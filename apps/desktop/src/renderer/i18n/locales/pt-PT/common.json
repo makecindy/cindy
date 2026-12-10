@@ -24436,6 +24436,31 @@
       "retryFailed": "Tentar criar novamente os membros que falharam"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favoritos",
+        "navigation": "Favoritos e modelos",
+        "new": "Novo favorito",
+        "empty": "Ainda não há favoritos.",
+        "unavailable": "Este computador não pode guardar favoritos de equipa.",
+        "customized": "Personalizado",
+        "save": "Guardar equipa nos favoritos",
+        "saved": "Guardado nos favoritos",
+        "remove": "Remover equipa dos favoritos",
+        "removeNamed": "Remover {{name}} dos favoritos",
+        "rename": "Mudar o nome",
+        "renameNamed": "Mudar o nome de {{name}}",
+        "name": "Nome do favorito",
+        "limit": "Pode guardar até 50 favoritos. Remova um para guardar outro.",
+        "invalid": "Algumas definições precisam de atenção.",
+        "writeFailed": "Não foi possível guardar as alterações nos favoritos.",
+        "fix": {
+          "executionDevice": "Verifique o computador onde este membro é executado.",
+          "companion": "Verifique o amigo selecionado.",
+          "model": "Verifique o modelo e as permissões.",
+          "project": "Escolha uma pasta de projeto disponível.",
+          "worktree": "Escolha um ramo de worktree disponível."
+        }
+      },
       "templates": "Modelos de equipa",
       "developmentReview": "Desenvolvimento + revisão",
       "developmentTest": "Desenvolvimento + testes",

@@ -24021,6 +24021,31 @@
       "retryFailed": "重试没建成的"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏和通用模板",
+        "new": "新的收藏",
+        "empty": "还没有收藏。",
+        "unavailable": "这台任务电脑暂不能保存收藏。",
+        "customized": "已自定义",
+        "save": "存为收藏",
+        "saved": "已收藏",
+        "remove": "取消收藏",
+        "removeNamed": "取消收藏「{{name}}」",
+        "rename": "改名",
+        "renameNamed": "为「{{name}}」改名",
+        "name": "收藏名称",
+        "limit": "最多保存 50 个收藏。先取消一个，再保存新的。",
+        "invalid": "有设置需要修正。",
+        "writeFailed": "无法保存收藏的更改。",
+        "fix": {
+          "executionDevice": "请检查这个成员的运行设备。",
+          "companion": "请检查选中的伙伴。",
+          "model": "请检查模型和权限。",
+          "project": "请选择可用的项目目录。",
+          "worktree": "请选择可用的 worktree 分支。"
+        }
+      },
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",
       "developmentTest": "开发 + 测试",

@@ -24160,6 +24160,31 @@
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favoriten",
+        "navigation": "Favoriten und Vorlagen",
+        "new": "Neuer Favorit",
+        "empty": "Noch keine Favoriten.",
+        "unavailable": "Auf diesem Computer lassen sich keine Teamfavoriten speichern.",
+        "customized": "Angepasst",
+        "save": "Team als Favorit speichern",
+        "saved": "Als Favorit gespeichert",
+        "remove": "Team aus den Favoriten entfernen",
+        "removeNamed": "{{name}} aus den Favoriten entfernen",
+        "rename": "Umbenennen",
+        "renameNamed": "{{name}} umbenennen",
+        "name": "Name des Favoriten",
+        "limit": "Bis zu 50 Favoriten sind möglich. Entferne einen, um einen neuen zu speichern.",
+        "invalid": "Einige Einstellungen müssen geprüft werden.",
+        "writeFailed": "Änderungen an den Favoriten konnten nicht gespeichert werden.",
+        "fix": {
+          "executionDevice": "Prüfe den Computer für dieses Mitglied.",
+          "companion": "Prüfe den gewählten Freund.",
+          "model": "Prüfe Modell und Berechtigungen.",
+          "project": "Wähle einen verfügbaren Projektordner.",
+          "worktree": "Wähle einen verfügbaren Worktree-Branch."
+        }
+      },
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
       "developmentTest": "Entwicklung + Tests",

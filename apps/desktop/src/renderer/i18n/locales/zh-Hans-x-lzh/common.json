@@ -24021,6 +24021,31 @@
       "retryFailed": "再试未置之员"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏与通用范式",
+        "new": "新藏",
+        "empty": "尚无所藏。",
+        "unavailable": "此任事之机暂不可收藏。",
+        "customized": "已自定",
+        "save": "存为收藏",
+        "saved": "已藏",
+        "remove": "撤藏",
+        "removeNamed": "撤藏「{{name}}」",
+        "rename": "易名",
+        "renameNamed": "易「{{name}}」之名",
+        "name": "所藏之名",
+        "limit": "至多藏 50 项。先撤一项，乃可新藏。",
+        "invalid": "有规制须正。",
+        "writeFailed": "未能存所改。",
+        "fix": {
+          "executionDevice": "请察此成员所用之机。",
+          "companion": "请察所选同伴。",
+          "model": "请察模型与权限。",
+          "project": "请选择可用之项目目录。",
+          "worktree": "请选择可用之 worktree 分支。"
+        }
+      },
       "templates": "通用范式",
       "developmentReview": "营造与审阅",
       "developmentTest": "营造与试验",

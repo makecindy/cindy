@@ -10,6 +10,13 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { cn } from '@/lib/utils';
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
+import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
+import {
+  restoreWorkerTeamFavoriteMember,
+  unavailableFavoriteMemberFields,
+  type FavoriteMemberField,
+  type WorkerTeamFavoritesContext,
+} from './workerTeamFavoriteDraft';
 import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
 import { BUILTIN_WORKER_ROLES, resolveCustomWorkerRole } from './workerTemplates';
 import {
@@ -66,6 +73,7 @@ export interface WorkerTeamViewProps {
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
+  favoritesContext?: WorkerTeamFavoritesContext;
   onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
   title?: string;
   submitLabel?: string;
@@ -79,6 +87,7 @@ interface TeamMemberCard {
   name: string;
   model?: string;
   companion: SelectableCompanion | null;
+  favoriteIssues: readonly FavoriteMemberField[];
   valid: boolean;
   error?: string;
   notice?: string;
@@ -86,7 +95,7 @@ interface TeamMemberCard {
 
 export function WorkerTeamView({
   open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, favoritesContext, onSubmit, title, headerControls,
   prepareAllMembers = false, submitLabel, submitHint,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -95,21 +104,38 @@ export function WorkerTeamView({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [templateId, setTemplateId] = useState<TemplateId | null>(null);
   const [settlingVoice, setSettlingVoice] = useState(false);
+  const [favoritesMenuOpen, setFavoritesMenuOpen] = useState(false);
   const settlingVoiceRef = useRef(false);
   const voiceRef = useRef<WorkerTeamTaskVoice>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (!open) setSelectedId(null);
+    if (!open) {
+      setSelectedId(null);
+      setFavoritesMenuOpen(false);
+    }
   }, [open]);
   const roleChoices = [...new Set([...roles, ...draft.customRoles])];
   const builtinRoleName = (role: string) => t(`orca.createWorker.templates.${role}.name`);
   const roleLabel = (role: string) => BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role;
   const deviceById = new Map(devices.map((device) => [device.deviceId, device]));
   const companionByKey = new Map(companions.map((companion) => [companion.key, companion]));
-  const names = draft.members.map(({ values }) => {
+  const memberName = ({ values }: WorkerMemberDraft) => {
     const selected = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
     if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
+  };
+  const names = draft.members.map(memberName);
+  const favorites = useWorkerTeamFavorites({
+    open,
+    context: favoritesContext,
+    members: draft.members,
+    setupName: (members) => members.map(memberName).join(' + '),
+    validateMember: ({ id, values }) => validateMember(values, id)
+      && unavailableFavoriteMemberFields(values, devices, companions).length === 0,
+    deviceAvailable: (deviceId) => {
+      const device = deviceById.get(deviceId);
+      return device?.online === true && device.supported;
+    },
   });
   const cards: TeamMemberCard[] = draft.members.map((member, index) => {
     const { values } = member;
@@ -121,6 +147,12 @@ export function WorkerTeamView({
       && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
     );
     const validDraft = validateMember(values, member.id);
+    const favoriteIssues = favorites.available
+      ? [...new Set([...favorites.getIssues(member), ...unavailableFavoriteMemberFields(values, devices, companions)])]
+      : [];
+    if (favorites.changed || favorites.matched) {
+      if (!validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+    }
     const name = names[index];
     const repeated = !values.selectedBotKey && names.filter((label, i) => label === name && !draft.members[i].values.selectedBotKey).length > 1;
     const number = repeated
@@ -131,7 +163,8 @@ export function WorkerTeamView({
       name: number === null ? name : `${name} ${number}`,
       model: modelLabel(values, member.id),
       companion,
-      valid: validDraft && available && companionAvailable,
+      favoriteIssues,
+      valid: validDraft && available && companionAvailable && !favoriteIssues.length,
       error: memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };
@@ -144,8 +177,8 @@ export function WorkerTeamView({
   const aboveSoftLimit = softLimit !== undefined && total > softLimit;
   const invalidMember = cards.some((card) => !card.valid);
   const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
-  const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember });
-  latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember };
+  const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
+  latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
@@ -198,8 +231,9 @@ export function WorkerTeamView({
     onClose();
   };
 
+  const createMemberId = () => `${idPrefix}-${++nextId.current}`;
   const createMember = (seed: WorkerTeamMemberSeed): WorkerMemberDraft => ({
-    id: `${idPrefix}-${++nextId.current}`,
+    id: createMemberId(),
     values: workerTeamMemberDraft(seed, restoreMember),
   });
 
@@ -269,8 +303,51 @@ export function WorkerTeamView({
     });
     setSelectedId(null);
     setTemplateId(template.id);
+    latestView.current.favorites.markTemplate(members);
     onDraftChange((current) => ({ ...current, members, pinnedDevices: [] }));
   });
+
+  const replaceTeam = (members: readonly WorkerMemberDraft[]) => {
+    const latest = latestView.current;
+    if (!latest.open || !fitsTeamSize(latest.limits, members.length)) return false;
+    setSelectedId(null);
+    setTemplateId(null);
+    setFavoritesMenuOpen(false);
+    onDraftChange((current) => ({
+      ...current,
+      members,
+      pinnedDevices: [],
+      customRoles: [...new Set([...current.customRoles, ...members.flatMap(({ values }) =>
+        !values.selectedBotKey && values.selectedRole && !BUILTIN_WORKER_ROLES.includes(values.selectedRole) ? [values.selectedRole] : [])])],
+    }));
+    return true;
+  };
+
+  const saveFavorite = (members: readonly WorkerMemberDraft[]) => void afterVoiceSettles(() => {
+    void latestView.current.favorites.save(members);
+  });
+
+  const favoriteRows = <TeamFavoriteRows
+    favorites={favorites}
+    canApply={(size) => fitsTeamSize(limits, size)}
+    unavailable={(favorite) => favorite.members.some((snapshot) => {
+      const values = restoreWorkerTeamFavoriteMember(snapshot);
+      return unavailableFavoriteMemberFields(values, devices, companions).length > 0 || !validateMember(values);
+    })}
+    onApply={(favorite) => void afterVoiceSettles((stopped) => {
+      const latest = latestView.current;
+      void latest.favorites.apply(favorite, updateStoppedTask(latest.draft.members, stopped), createMemberId, replaceTeam);
+    })}
+    onPickScratch={() => void afterVoiceSettles(() => {
+      const next = latestView.current.favorites;
+      if (next.scratch && !next.scratch.editing && replaceTeam(next.scratch.members)) next.pickScratch();
+    })}
+    onSave={saveFavorite}
+  />;
+
+  const memberIssue = (card: TeamMemberCard) => card.favoriteIssues.length
+    ? card.favoriteIssues.map((field) => t(`orca.teamView.favorites.fix.${field}`)).join(' ')
+    : t('orca.teamView.invalidMember');
 
   const renderMember = (card: TeamMemberCard) => (
     <div key={card.member.id} className="group relative min-w-0" data-team-action>
@@ -300,8 +377,8 @@ export function WorkerTeamView({
       </button>
       {card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
       {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
-        : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
-      {count > 1 && (
+        : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{memberIssue(card)}</span>}
+      {(count > 1 || card.favoriteIssues.length > 0) && (
         <Button
           type="button"
           size="sm"
@@ -387,7 +464,11 @@ export function WorkerTeamView({
             style={WINDOW_NO_DRAG_STYLE}
           >
             <header className="flex min-w-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-4 py-3">
-              <Dialog.Title className="min-w-0 truncate text-16 font-medium">{title ?? t('orca.createWorker.enableCollabTitle')}</Dialog.Title>
+              <div className="min-w-0">
+                <Dialog.Title className="truncate text-16 font-medium">{title ?? t('orca.createWorker.enableCollabTitle')}</Dialog.Title>
+                {favorites.changed && <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.customized')}</p>}
+                {favorites.matched && <p className="truncate text-12 text-[var(--text-secondary)]" title={favorites.matched.name}>{favorites.matched.name}</p>}
+              </div>
               {headerControls && (
                 <div className="ml-auto flex shrink-0 items-center">
                   {headerControls(action => void afterVoiceSettles(() => action()))}
@@ -405,15 +486,16 @@ export function WorkerTeamView({
               </Button>
             </header>
             <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] min-[1080px]:grid-cols-[170px_minmax(0,1fr)] min-[1080px]:grid-rows-[minmax(0,1fr)]">
-              <nav aria-label={t('orca.teamView.templates')} className="hidden min-w-0 border-r border-[var(--border-default)] p-3 min-[1080px]:block">
-                <h2 className="mb-2 px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.templates')}</h2>
+              <nav aria-label={t('orca.teamView.favorites.navigation')} className="hidden min-h-0 min-w-0 overflow-y-auto border-r border-[var(--border-default)] p-3 min-[1080px]:block">
+                {favoriteRows}
+                <h2 className="mb-2 mt-4 px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.templates')}</h2>
                 <div className="grid gap-1">
                   {WORKER_TEAM_TEMPLATES.map((template) => (
                     <button
                       key={template.id}
                       type="button"
                       aria-pressed={template.id === templateId}
-                      disabled={!fitsTeamSize(limits, template.roles.length)}
+                      disabled={favorites.pending || !fitsTeamSize(limits, template.roles.length)}
                       className={cn(
                         'flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left text-13 outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]',
                         template.id === templateId ? 'bg-[var(--surface-chip)] font-medium' : 'hover:bg-[var(--surface-hover)]',
@@ -426,7 +508,7 @@ export function WorkerTeamView({
                   ))}
                 </div>
               </nav>
-              <div className="border-b border-[var(--border-default)] px-4 py-2 min-[1080px]:hidden">
+              <div className="grid gap-2 border-b border-[var(--border-default)] px-4 py-2 min-[1080px]:hidden">
                 <Select
                   label={t('orca.teamView.templates')}
                   placeholder={t('orca.teamView.templates')}
@@ -434,10 +516,20 @@ export function WorkerTeamView({
                   size="compact"
                   width="full"
                   options={WORKER_TEAM_TEMPLATES.map((template) => ({
-                    value: template.id, label: t(`orca.teamView.${template.id}`), disabled: !fitsTeamSize(limits, template.roles.length),
+                    value: template.id, label: t(`orca.teamView.${template.id}`), disabled: favorites.pending || !fitsTeamSize(limits, template.roles.length),
                   }))}
                   onValueChange={applyTemplate}
                 />
+                {favorites.available ? <Popover open={favoritesMenuOpen} onOpenChange={setFavoritesMenuOpen}>
+                  <PopoverTrigger asChild>
+                    <Button size="sm" variant="secondary" tone="quiet">
+                      {t('orca.teamView.favorites.title')}<ChevronDown size={14} aria-hidden />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} onEscapeKeyDown={preventCompositionEscape}>
+                    {favoriteRows}
+                  </PopoverContent>
+                </Popover> : <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p>}
               </div>
               <div className="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[max-content_max-content] overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:grid-rows-[minmax(0,1fr)] min-[720px]:overflow-hidden min-[1080px]:grid-cols-[minmax(0,1fr)_340px]">
                 <div
@@ -513,7 +605,7 @@ export function WorkerTeamView({
                             onChoose={(role, customRole) => replaceMemberRole(selected.member.id, role, customRole)}
                           />
                         )}
-                        {count > 1 && <Button
+                        {(count > 1 || selected.favoriteIssues.length > 0) && <Button
                           size="sm"
                           variant="secondary"
                           tone="quiet"
@@ -522,6 +614,7 @@ export function WorkerTeamView({
                           onClick={() => removeMember(selected.member.id)}
                         ><X size={14} aria-hidden /></Button>}
                       </div>
+                      {selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected)}</p>}
                       {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
                     </>
                   ) : (
@@ -557,8 +650,20 @@ export function WorkerTeamView({
                 </p>
               )}
               {submitHint && <span className="mr-auto text-12 text-[var(--text-secondary)]">{submitHint}</span>}
-              <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice} onClick={() => {
-                if (!canSubmit) return;
+              {favorites.failure && <p role="status" className="text-12 text-[var(--warning-fg)]">{
+                favorites.failure === 'limit' ? t('orca.teamView.favorites.limit')
+                  : favorites.failure === 'invalid-input' ? t('orca.teamView.favorites.invalid')
+                    : t('orca.teamView.favorites.writeFailed')
+              }</p>}
+              {favorites.available && count > 0 && <FavoriteStar
+                text
+                saved={!!favorites.matched}
+                name={favorites.matched?.name}
+                disabled={favorites.pending || settlingVoice || (invalidMember && !favorites.matched)}
+                onClick={() => favorites.matched ? void favorites.change(favorites.matched.id) : saveFavorite(draft.members)}
+              />}
+              <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice || favorites.pending} onClick={() => {
+                if (!canSubmit || favorites.pending) return;
                 void afterVoiceSettles((stopped) => {
                   const latest = latestView.current;
                   if (!latest.canSubmit) return;
