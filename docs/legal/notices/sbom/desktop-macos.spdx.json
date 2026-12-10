@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/ecb658309c106417b7c9427ba4f7b6f3c1bdf780be9dd8180c84072c28b3a345",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/39d624c4f1a75e9df1eddca1a82d53e54608b75e2b4fac6cb09a89bdb621d2f2",
   "creationInfo": {
-    "created": "2026-12-10T19:35:53Z",
+    "created": "2026-12-10T20:54:18Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -15909,6 +15909,23 @@
     },
     {
       "name": "uuid",
+      "SPDXID": "SPDXRef-Package-8b93cbd05979eef4",
+      "versionInfo": "11.1.1",
+      "downloadLocation": "https://github.com/uuidjs/uuid",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/uuid@11.1.1"
+        }
+      ]
+    },
+    {
+      "name": "uuid",
       "SPDXID": "SPDXRef-Package-0ba81ad163d7682e",
       "versionInfo": "14.0.1",
       "downloadLocation": "https://github.com/uuidjs/uuid",
@@ -15921,23 +15938,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/uuid@14.0.1"
-        }
-      ]
-    },
-    {
-      "name": "uuid",
-      "SPDXID": "SPDXRef-Package-781eb11958365689",
-      "versionInfo": "8.3.2",
-      "downloadLocation": "https://github.com/uuidjs/uuid",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/uuid@8.3.2"
         }
       ]
     },
@@ -21157,12 +21157,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-0ba81ad163d7682e"
+      "relatedSpdxElement": "SPDXRef-Package-8b93cbd05979eef4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-781eb11958365689"
+      "relatedSpdxElement": "SPDXRef-Package-0ba81ad163d7682e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
