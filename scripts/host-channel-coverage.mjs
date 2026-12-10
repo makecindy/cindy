@@ -25,6 +25,7 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
+  { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },

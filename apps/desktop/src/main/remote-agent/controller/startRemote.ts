@@ -1229,7 +1229,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
-      options: encodeStartOptions(startOptions),
+      options: encodeStartOptions(startOptions, kind),
       workspace: {
         workingDir: opts.workingDir,
         ...openedDirs,
@@ -1287,6 +1287,9 @@ async function prepareAndStartRemoteAgentSession(
       }
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
+      }
+      if (pluginEngine && isolatedBotProfile(opts.botRuntimeProfile) && caps.pluginEngineHostedSkills && !caps.pluginEngineSkillPolicy) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer to run this isolated teammate with a plugin engine.');
       }
       if (applicationClient && caps.localApplication !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to use it from an external application.');

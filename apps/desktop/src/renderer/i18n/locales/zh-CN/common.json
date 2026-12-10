@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话插件",
+    "companionDelegationPayloadTitle": "委派任务插件",
+    "companionDelegationPayloadDescription": "允许选中的插件读取并优化该伙伴委派的任务所发送的模型请求。",
     "companionPayloadDescription": "使用本机支持的模型连接时，允许所选插件读取并改写此伙伴主对话的模型请求正文。",
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
@@ -17469,6 +17471,7 @@
         "openSettings": "去设置"
       },
       "permissionSwitchFailed": "权限模式切换失败，已保留原设置",
+      "permissionSwitched": "权限模式已切换为「{{mode}}」",
       "retryPluginWriteAccess": "重新确认插件写权限",
       "fullAccessConfirmation": {
         "title": "开启 Full access？",
@@ -26971,6 +26974,7 @@
       "invalidKey": "密钥失效",
       "temporarilyUnavailable": "暂时不能用",
       "billingRecovery": "余额不足，测试连接成功后恢复",
+      "quotaResetOn": "配额用完，{{time}} 重置",
       "quotaResetTime": "配额用完，{{time}} 重置",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
       "sources": "可以用的来源",
@@ -27059,7 +27063,9 @@
         "paygNote": "按量计费，没有订阅余额",
         "unreadable": "读不到余额",
         "off": "没在用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",

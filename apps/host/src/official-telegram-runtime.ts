@@ -29,7 +29,7 @@ import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { beginHeadlessGhostSetupTurn } from '../../desktop/src/main/mcp-integrations/ghostSetupInteractionSurface.js';
 import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
-import { resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
+import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -199,7 +199,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
                   }
                 : undefined;
             const prepared = await prepareHandoffWorktree({
-              getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
+              getForSession, listAll, resolveCommit: revParseCommit, ...hostHandoffSourceResolvers,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
               createId: () => options?.sessionId ?? randomUUID(),
               createWorktree: (request, createOptions) =>

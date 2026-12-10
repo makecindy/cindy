@@ -1065,6 +1065,7 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
+  navIconPlaybackDurationMs?: number;
   defaultSidebarPlacement?: 'top';
   organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
@@ -6978,8 +6979,13 @@ interface GhostCindyEmbedResultMeta {
 
 export type GhostPipeModelResult =
   | GhostDirectMediaResponse
-  | { ok: true; models: Array<{ model: string; providerId: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean }> }
-  | { ok: true; model: string; providerId?: string; source?: 'own'; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
+  | { ok: true; models: Array<{
+      model: string; providerId: string; name: string;
+      source?: 'cindy' | 'own' | 'remote'; subscription?: boolean;
+      agentDeviceId?: string; deviceName?: string; shared?: boolean;
+    }> }
+  | { ok: true; model: string; providerId?: string; agentDeviceId?: string; source?: 'own' | 'remote';
+      answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
       usage: unknown; estimatedCost: { amount: number; currency: 'USD' | 'CNY' } | null }
 
   | {
@@ -7184,6 +7190,11 @@ export interface GhostRuntimePointData {
   retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
+export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
+  phase: 'payload';
+  route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
+}
+
 export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
 
 export interface GhostMemorySearchPointData {
@@ -7195,7 +7206,7 @@ export interface GhostMemorySearchPointData {
 export interface GhostComposeContextPointData { sessionId: string; text: string }
 
 export type GhostToolPointData = import('@cindy/maker-core/tool-lifecycle').ToolLifecycleEvent & { sessionId: string };
-export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
+export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostModelPayloadPointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
 
 export interface GhostPickerModel {
   pluginId: string;

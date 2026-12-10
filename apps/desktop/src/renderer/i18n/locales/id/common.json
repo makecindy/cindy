@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugin percakapan utama",
+    "companionDelegationPayloadTitle": "Plugin untuk tugas yang didelegasikan",
+    "companionDelegationPayloadDescription": "Izinkan plugin terpilih membaca dan mengoptimalkan permintaan model pada tugas yang didelegasikan oleh rekan ini.",
     "companionPayloadDescription": "Saat menggunakan koneksi model yang didukung di komputer ini, izinkan plugin yang dipilih membaca dan mengubah isi permintaan model untuk percakapan utama rekan ini.",
     "save": "Simpan",
     "promptUnsupported": "Lokasi eksekusi Pi saat ini tidak mendukung fragmen system prompt.",
@@ -17537,6 +17539,7 @@
         "openSettings": "Buka Pengaturan"
       },
       "permissionSwitchFailed": "Perubahan mode izin gagal; pengaturan sebelumnya dipertahankan",
+      "permissionSwitched": "Mode izin dialihkan ke {{mode}}",
       "retryPluginWriteAccess": "Konfirmasi ulang izin tulis Plugin",
       "fullAccessConfirmation": {
         "title": "Aktifkan Akses penuh?",
@@ -27090,6 +27093,7 @@
       "invalidKey": "Kunci API tidak valid",
       "temporarilyUnavailable": "Sementara tidak tersedia",
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
+      "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
@@ -27178,7 +27182,9 @@
         "paygNote": "Bayar sesuai pemakaian, tanpa kuota langganan",
         "unreadable": "Kuota tidak dapat dibaca",
         "off": "Tidak dipakai",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} kredit",
+        "creditsUnlimited": "{{left}}% · kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
       "recentEmpty": "Belum ada tugas yang memakai mode.",
