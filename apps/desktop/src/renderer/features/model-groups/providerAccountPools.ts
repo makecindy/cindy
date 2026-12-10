@@ -17,6 +17,7 @@ import {
   scopedLabelAppliesToModel,
   windowsRemainingPercent,
   type AccountResetSoon as SharedAccountResetSoon,
+  type PluginWindowMatchOptions,
 } from '@cindy/maker-shared/mixed-balance';
 import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 
@@ -38,9 +39,10 @@ export function accountUsageCard(
     t: TFunction;
     nowMs: number;
     locale?: string;
+    model?: PluginQuotaModelRef | null;
   },
 ): UsageCardAccount | null {
-  const { providerName, label, t, nowMs, locale } = options;
+  const { providerName, label, t, nowMs, locale, model } = options;
   if (account.apiKey) return null;
   const identity = account.identity || label;
   const base: UsageCardAccount | null = account.usage?.plugin
@@ -51,6 +53,7 @@ export function accountUsageCard(
         t,
         identity,
         planLabel: account.plan ?? null,
+        ...(model ? { model } : {}),
       })
     : buildSubscriptionAccountUsageCard(account.usage, t, nowMs, locale);
 
@@ -88,16 +91,18 @@ export function accountUsageCard(
 
 export function accountLeftPercent(
   account: Pick<SubscriptionAccountView, 'usage'>, _t: TFunction, nowMs: number, model?: PluginQuotaModelRef | null,
+  options?: PluginWindowMatchOptions,
 ): number | null {
-  return accountRemainingPercent(account.usage, nowMs, model);
+  return accountRemainingPercent(account.usage, nowMs, model, options);
 }
 
 export type AccountResetSoon = SharedAccountResetSoon;
 
 export function accountResetSoon(
   account: Pick<SubscriptionAccountView, 'usage'>, nowMs: number, model?: PluginQuotaModelRef | null,
+  options?: PluginWindowMatchOptions,
 ): AccountResetSoon | null {
-  return sharedAccountResetSoon(account.usage, nowMs, model);
+  return sharedAccountResetSoon(account.usage, nowMs, model, undefined, options);
 }
 
 export function useProviderAccountPools(providerIds: readonly string[], refreshKey: unknown = null): ReadonlyMap<string, SubscriptionPoolView> {

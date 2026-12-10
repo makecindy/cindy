@@ -302,6 +302,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     start: () => guest.startProviderShareGuest({ changed: () => {}, settled: () => {} }),
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
+    refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
     snapshot() {
       const snapshot = guest.getReceivedSharesSnapshot();
       if (!unconfirmedByPolicy()) return snapshot;

@@ -67,7 +67,7 @@ export interface MobilePluginEngine {
   favoriteSource?: ProviderShareFavoriteSource;
   accountProviderOf?: string;
   hostModelRouting?: {
-    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai')[];
     providers?: string[];
   };
   hostModelRoutingDeclared?: true;
@@ -358,8 +358,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ? item.hostModelRouting as Record<string, unknown>
       : null;
     const validProtocols = Array.isArray(rawRouting?.protocols)
-      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
-          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages' || p === 'google-generative-ai')
       : [];
     const validProviders = Array.isArray(rawRouting?.providers)
       ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
@@ -837,13 +837,14 @@ export function formatPluginEngineModelQuota(
   countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
   modelName?: string | null,
   exhaustedLabel?: string,
+  knownMultiPool = false,
 ): string | null {
   if (!usage?.windows?.length || !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
   const { primary, windows } = pickPluginModelPickerWindow(
     usage,
     { id: modelId, displayName: modelName },
     now,
-    { prefer: 'weekly' },
+    { prefer: 'weekly', ...(knownMultiPool ? { knownMultiPool: true } : {}) },
   );
   if (!primary) return null;
   const exhausted = windows.filter(

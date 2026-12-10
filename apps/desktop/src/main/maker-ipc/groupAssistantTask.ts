@@ -7,10 +7,13 @@ import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder
 
 export interface GroupAssistantTask {
   sessionId: string;
+  sessionChanged?: boolean;
   topicName?: { initialTitle?: string; topic: GroupTaskTopic };
   delivered: Record<string, string>;
   modelFallback?: { name?: string };
 }
+
+const MAX_PREVIOUS_ASSISTANT_SESSION_IDS = 50;
 
 function taskKey(roomId: string, threadRootId?: string): string {
   return threadRootId ? `${roomId}:thread:${threadRootId}` : roomId;
@@ -41,10 +44,28 @@ export function createGroupAssistantTasks(deps: {
     if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));
     if (!deps.current()) throw new Error('OWNER_CHANGED');
     const all = deps.store().read();
-    const record = all[key]?.sessionId === ensured.sessionId ? all[key]! : { sessionId: ensured.sessionId, resolved: true, projectDir: folder.dir };
+    const existing = all[key];
+    const sessionChanged = existing?.sessionId !== ensured.sessionId;
+    let record: ChatAssistantSessionRecord;
+    if (!sessionChanged && existing) {
+      record = existing;
+    } else {
+      const previousSessionIds = [
+        ...(existing?.sessionId ? [existing.sessionId] : []),
+        ...(existing?.previousSessionIds ?? []),
+      ].filter((id, index, list) => id !== ensured.sessionId && list.indexOf(id) === index)
+        .slice(0, MAX_PREVIOUS_ASSISTANT_SESSION_IDS);
+      record = {
+        sessionId: ensured.sessionId,
+        resolved: true,
+        projectDir: folder.dir,
+        ...(previousSessionIds.length ? { previousSessionIds } : {}),
+      };
+    }
     all[key] = record;
     deps.store().save(all);
     return { sessionId: record.sessionId, delivered: record.deliveredSeq ?? {},
+      ...(sessionChanged ? { sessionChanged: true } : {}),
       ...(ensured.created && ensured.modelFallback ? { modelFallback: ensured.modelFallback } : {}),
       ...(name.topic ? { topicName: { initialTitle: ensured.created ? name.title : undefined, topic: name.topic } } : {}) };
   }

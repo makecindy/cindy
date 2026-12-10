@@ -350,18 +350,10 @@ describe('bot group remote resources', () => {
     expect(ownItem.display.preview).toEqual(peerItem.display.preview);
   });
 
-  it('localizes join previews for every phone language without an author prefix', () => {
+  it('omits join notices from the phone group list preview', () => {
     const preview = botGroupRemotePreview(summary({ openPlan: null, lastMessage: { authorKind: 'system',
       authorName: 'Taylor', noticeCode: 'member-joined', preview: 'Fallback', createdAt: 50 } }));
-    expect(preview).toEqual({ fallback: 'Taylor joined the group', translations: {
-      'zh-CN': 'Taylor加入了群聊', 'zh-TW': 'Taylor加入了群聊',
-      ja: 'Taylorさんがグループに参加しました', ko: 'Taylor 님이 그룹에 참여했습니다',
-      es: 'Taylor se unió al grupo', fr: 'Taylor a rejoint le groupe', de: 'Taylor ist der Gruppe beigetreten',
-      'pt-PT': 'Taylor juntou-se ao grupo', 'pt-BR': 'Taylor se juntou ao grupo',
-      id: 'Taylor bergabung ke grup',
-      'zh-Hant-x-lzh': 'Taylor入群議',
-      'zh-Hans-x-lzh': 'Taylor入群议',
-    } });
+    expect(preview).toBeUndefined();
   });
 
   it('uses creation for empty group ordering without publishing a creation notice or counting settings edits', () => {
@@ -494,10 +486,10 @@ describe('bot group remote resources', () => {
   it('forwards actions to the group service and reports its error code when refused', async () => {
     const send = await remoteResourceRegistry.invoke(context, {
       client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'send', resourceRef: ref('g1'),
-      input: { text: '安排一下', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' } },
+      input: { text: '安排一下', title: '本周计划', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' } },
     });
     expect(service.sendMessage).toHaveBeenCalledWith({
-      groupId: 'g1', text: '安排一下', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' },
+      groupId: 'g1', text: '安排一下', title: '本周计划', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' },
     }, { controllerDeviceId: 'phone-1' });
     expect(send.effects).toEqual([{ kind: 'refresh-resource', ref: ref('g1') }]);
 

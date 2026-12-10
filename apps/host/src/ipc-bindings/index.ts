@@ -18,6 +18,7 @@ import { MAKER_CONTEXT_WINDOW_RESULT_FIELDS, makerContextWindowIpcBindings, type
 import { MAKER_CORE_SETTINGS_RESULT_FIELDS, makerCoreSettingsIpcBindings, type MakerCoreSettingsDeps } from './maker-core-settings.js';
 import { MAKER_MCP_RESULT_FIELDS, makerMcpIpcBindings, type MakerMcpDeps } from './maker-mcp.js';
 import { MAKER_MEMORY_RESULT_FIELDS, makerMemoryIpcBindings, type MakerMemoryDeps } from './maker-memory.js';
+import { MAKER_MEMORY_ENTRIES_RESULT_FIELDS, makerMemoryEntriesIpcBindings, type MakerMemoryEntriesDeps } from './maker-memory-entries.js';
 import { MAKER_MEMORY_SETTINGS_RESULT_FIELDS, makerMemorySettingsIpcBindings, type MakerMemorySettingsDeps } from './maker-memory-settings.js';
 import { MAKER_MODEL_FAVORITES_RESULT_FIELDS, makerModelFavoritesIpcBindings, type MakerModelFavoritesDeps } from './maker-model-favorites.js';
 import { MAKER_MODEL_SETTINGS_RESULT_FIELDS, makerModelSettingsIpcBindings, type MakerModelSettingsDeps } from './maker-model-settings.js';
@@ -38,6 +39,7 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 
 type HostBindingContext = HostIpcHandlerContext & {
   readonly uiLocale?: SupportedLocale;
+  readonly paging?: { connection: string; sequence: number; clientVersion: string };
   readonly registerReplyCheck?: (check: () => boolean) => void;
 };
 export type { HostBindingContext as HostIpcHandlerContext };
@@ -63,6 +65,7 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
   ...MAKER_MEMORY_RESULT_FIELDS,
+  ...MAKER_MEMORY_ENTRIES_RESULT_FIELDS,
   ...MAKER_MEMORY_SETTINGS_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
@@ -107,6 +110,7 @@ export type HostIpcBindingsDeps =
   & MakerCoreSettingsDeps
   & MakerMcpDeps
   & MakerMemoryDeps
+  & MakerMemoryEntriesDeps
   & MakerMemorySettingsDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
@@ -141,6 +145,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
     'maker-memory': makerMemoryIpcBindings(deps),
+    'maker-memory-entries': makerMemoryEntriesIpcBindings(deps),
     'maker-memory-settings': makerMemorySettingsIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),

@@ -2950,10 +2950,10 @@ export class AcpSession {
     const input = toolCall.rawInput;
     const hasInputRecord = input !== null && typeof input === 'object' && !Array.isArray(input);
     const requestInput = hasInputRecord ? input as AcpRecord : input === undefined ? {} : { value: input };
+    const canonicalMcpToolName = mcpTarget ? `mcp__${mcpTarget.serverName}__${mcpTarget.toolName}` : undefined;
     const policyToolName = toolCall.kind && Object.hasOwn(ACP_KIND_POLICY_NAMES, toolCall.kind)
       ? ACP_KIND_POLICY_NAMES[toolCall.kind]
       : undefined;
-    const toolName = (gate?.policy ? policyToolName : undefined) ?? acpToolDisplayName(toolCall);
     if (gate?.policy && toolCall.kind === 'execute'
       && (typeof requestInput.command !== 'string' || requestInput.command.trim() === '')) {
       this.reportPermissionDenial({
@@ -2966,15 +2966,34 @@ export class AcpSession {
     }
     const canRunRoutine = gate?.policy?.origin.kind !== 'im'
       || toolCall.kind === 'read' || toolCall.kind === 'search';
-    const turnPolicyForcePrompt = Boolean(
-      gate?.policy && (
-        (policyToolName && this.policyForcesConfirmation(gate.policy, policyToolName, requestInput))
-        || (toolCall.name && toolCall.name !== policyToolName
-          && this.policyForcesConfirmation(gate.policy, toolCall.name, requestInput))
-        || (!policyToolName && !toolCall.name
-          && this.policyForcesConfirmation(gate.policy, acpToolDisplayName(toolCall), requestInput))
-      ),
-    );
+    let policyMatchedToolName: string | undefined;
+    if (gate?.policy) {
+      const candidates: string[] = [];
+      const addCandidate = (candidate: string | undefined): void => {
+        if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+      };
+      addCandidate(canonicalMcpToolName);
+      if (toolCall.kind === 'execute') {
+        addCandidate(policyToolName);
+        addCandidate(toolCall.name);
+      } else {
+        addCandidate(toolCall.name);
+        addCandidate(policyToolName);
+      }
+      if (candidates.length === 0) {
+        addCandidate(acpToolDisplayName(toolCall));
+      }
+      for (const candidate of candidates) {
+        if (this.policyForcesConfirmation(gate.policy, candidate, requestInput)) {
+          policyMatchedToolName = candidate;
+          break;
+        }
+      }
+    }
+    const turnPolicyForcePrompt = policyMatchedToolName !== undefined;
+    const toolName = canonicalMcpToolName
+      ?? (gate?.policy ? (policyMatchedToolName ?? policyToolName) : undefined)
+      ?? acpToolDisplayName(toolCall);
     if (gate?.policy && canRunRoutine && policyToolName && hasInputRecord && requestGate.routine === true
       && !turnPolicyForcePrompt) {
       let writeOutsideAllowedDirs = false;

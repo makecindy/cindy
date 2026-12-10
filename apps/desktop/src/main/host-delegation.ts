@@ -1,10 +1,13 @@
+import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
-import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
+import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
+import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -52,11 +55,13 @@ export function resolveHostDelegation(input: {
 }
 
 export interface HostClient {
+  readonly instanceId?: string;
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
+    instanceId: config.instanceId,
     async request(path, body, signal) {
       const response = await fetch(`${config.baseUrl}${path}`, {
         method: 'POST',
@@ -71,6 +76,12 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host does not support project search');
+        }
+        if (path === '/api/ghosts/roster-changed') {
+          throw Object.assign(new Error('Host refused the roster change'), { status: response.status });
+        }
         if ((path === '/api/auth/state' || path === '/control/attachment') && response.status === 401) {
           throw new HostEventAuthorizationError('Host authorization is required');
         }
@@ -125,11 +136,25 @@ export const HOST_CLIENT_CAPABILITIES = {
   ghostComposerList: 'ghosts-composer-list',
 } as const;
 
-export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
+export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+
+export async function readHostCapability(client: HostClient, name: string): Promise<boolean | undefined> {
   try {
-    const body = await client.request('/control/attachment', null) as { capabilities?: unknown } | null;
+    const reply = await client.request('/control/attachment', null, AbortSignal.timeout(5000)) as { capabilities?: unknown; protocol?: unknown } | null;
+    if (Array.isArray(reply?.capabilities)) return reply.capabilities.includes(name);
+    if (reply?.protocol === 1 && reply.capabilities === undefined) return false;
+  } catch { }
+}
+
+export async function readHostCapabilities(
+  client: HostClient, onAttachment?: (capabilities: ReadonlySet<string>, instanceId?: string) => void,
+): Promise<ReadonlySet<string>> {
+  try {
+    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown; instanceId?: unknown } | null;
     const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
-    return new Set(offered.filter((item): item is string => typeof item === 'string'));
+    const capabilities = new Set(offered.filter((item): item is string => typeof item === 'string'));
+    onAttachment?.(capabilities, typeof body?.instanceId === 'string' ? body.instanceId : undefined);
+    return capabilities;
   } catch {
     return new Set();
   }
@@ -320,6 +345,7 @@ export interface HostDelegatedIpcDeps {
   readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  readonly resolveLocalPluginInstallConsent?: (senderId: number, raw: unknown) => boolean;
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
   readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly deferChannels?: readonly string[];
@@ -397,8 +423,13 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         return deps.forwardProjectWrite(deps.client, event, args[0]);
       }
       if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
-        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true)
+        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
+        if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+          deps.assertTrusted(event);
+          if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
+        }
         throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+      }
       if (entry.channel === 'update-relaunch:blocking-activity') {
         const isLocalBusyNow = () => {
           try {
@@ -629,6 +660,7 @@ export interface HostEventBridgeInput {
   readonly onMessageCreated?: (event: unknown) => void;
   readonly onMessageDeleted?: (event: unknown) => void;
   readonly onErrorPersisted?: (event: unknown) => void;
+  readonly orcaMemberRefresh?: ReturnType<typeof import('./orcaMemberReadCore.js').createOrcaMemberRefresh>;
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
@@ -637,11 +669,14 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
+  readonly onModelConnection?: (stream?: ModelPageConnection) => void;
+  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
@@ -649,7 +684,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
     if (input.instanceId || !input.owner) return input.instanceId;
-    const reply = await client.request('/control/attachment', null, signal) as {
+    const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
       protocol?: unknown; instanceId?: unknown;
     } | null;
     if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
@@ -660,6 +695,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   }
   let subscribedInstance: string | undefined;
   let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  let modelConnection: ModelPageConnection | undefined;
+  let modelDisconnect: AbortController | undefined;
+  let gitWatchStream: Parameters<NonNullable<HostEventBridgeInput['onGitWatchStream']>>[0];
   const refreshOwner = () => {
     const owner = input.owner?.();
     if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
@@ -669,6 +707,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     }
   };
   const connection = startHostEventStream({
+    projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
     open: async (query, signal) => {
@@ -679,9 +718,18 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
+      modelDisconnect = new AbortController();
+      modelConnection = owner && instance && input.onModelConnection ? { id: randomUUID(), instance, owner,
+        signal: AbortSignal.any([signal, modelDisconnect.signal]) } : undefined;
+      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? {
+        id: randomUUID(), owner, signal, client: createHostClient({ ...input, instanceId: instance }),
+      } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
           ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
+          ...(modelConnection ? { [MODEL_CONNECTION_HEADER]: modelConnection.id } : {}),
+          ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
             'x-cindy-host-owner-generation': String(owner.ownerGeneration),
@@ -693,10 +741,32 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       await input.beforeEvents?.(signal, subscribedInstance);
       if (!signal.aborted) refreshOwner();
     },
-    onState: state => input.onConnectionState?.(state),
+    onState: state => {
+      input.orcaMemberRefresh?.state(state, subscribedOwner);
+      if (state.status !== 'connected') modelDisconnect?.abort();
+      input.onModelConnection?.(state.status === 'connected' ? modelConnection : undefined);
+      input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
+      input.onConnectionState?.(state);
+    },
     onError: input.onError,
     onEvent: payload => {
-      if (payload?.type === 'input_projection') {
+      if ((payload?.type === 'input_projection' || payload?.type === 'message_created' || payload?.type === 'error')
+        && Object.hasOwn(payload, 'ownerStamp')) {
+        const owner = input.owner?.();
+        if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
+          || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
+      }
+      if (payload?.type === 'project_search') {
+        input.onProjectSearch?.(payload.streamId, payload.batch);
+      } else if (payload?.type === 'orca_worker_changed') {
+        const { type, seq, leadSessionId, sessionId, ownerStamp } = payload;
+        const active = input.owner?.();
+        if (ownerStamp !== undefined && (!subscribedOwner || !active || !matchesHostIpcOwnerStamp(ownerStamp, active)
+          || !matchesHostIpcOwnerStamp(ownerStamp, subscribedOwner))) return;
+        if (ownerStamp !== undefined && (typeof leadSessionId !== 'string'
+          || !input.orcaMemberRefresh?.event(leadSessionId, ownerStamp))) return;
+        input.broadcast({ type, seq, leadSessionId, sessionId });
+      } else if (payload?.type === 'input_projection') {
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });

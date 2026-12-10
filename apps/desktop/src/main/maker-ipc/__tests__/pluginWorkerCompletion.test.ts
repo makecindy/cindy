@@ -3,11 +3,13 @@ import {pluginWorkerCompletedAt} from '../pluginWorkerCompletion.js';
 import {readFileSync} from 'node:fs';
 import Database from 'better-sqlite3';
 import {drizzle} from 'drizzle-orm/better-sqlite3';
-import {and, asc, desc, eq, gte, inArray, isNull, sql} from 'drizzle-orm';
+import {and, desc, eq, inArray, isNull, sql} from 'drizzle-orm';
 import {integer, sqliteTable, text} from 'drizzle-orm/sqlite-core';
 import ts from 'typescript';
 import {ORCA_WORKER_READY_MESSAGE} from '../orcaLifecycleService.js';
 import {PluginTaskError} from '../pluginTaskService.js';
+import {getPluginTaskTeam} from '../pluginTaskCore.js';
+import type {CurrentDbClientSnapshot} from '../../localDb/client/current.js';
 const final = {status:'idle',working:false,queued:0,paused:false,startedAt:100,endedAt:200,anchor:{role:'assistant',createdAt:190,agentMeta:'{"turnCompleted":true}'},taskInput:{createdAt:90,content:JSON.stringify('Evaluate this answer')}};
 describe('released Worker completion',()=>{
  it('recovers a released final turn from host metadata',()=>expect(pluginWorkerCompletedAt(final)).toBe(200));
@@ -21,7 +23,10 @@ it.each(['none', 'ready', 'auto-only', 'ready-auto', 'real', 'real-auto', 'ready
   sqlite.exec('CREATE TABLE sessions(id TEXT, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, cleared_at INTEGER); CREATE TABLE messages(session_id TEXT, role TEXT, created_at INTEGER, agent_meta TEXT, rewind_at INTEGER, content TEXT);');
   const sessions = sqliteTable('sessions', {id:text('id'),activeTurnStartedAt:integer('active_turn_started_at'),lastTurnEndedAt:integer('last_turn_ended_at'),clearedAt:integer('cleared_at')});
   const messages = sqliteTable('messages', {sessionId:text('session_id'),role:text('role'),createdAt:integer('created_at'),agentMeta:text('agent_meta'),rewindAt:integer('rewind_at'),content:text('content')});
-  sqlite.prepare('INSERT INTO sessions VALUES (?, 100, 200, ?)').run('worker', scenario === 'cleared' ? 95 : null);
+  sqlite.exec("CREATE TABLE daily_session_usage(session_id TEXT, tokens INTEGER); INSERT INTO daily_session_usage VALUES ('worker', 20), ('worker', 30), ('lead', 60), ('other', 500);");
+  sqlite.exec('ALTER TABLE sessions ADD total_token_usage INTEGER DEFAULT 0; ALTER TABLE sessions ADD total_cost_currency TEXT; ALTER TABLE sessions ADD total_cost_amount INTEGER DEFAULT 0; ALTER TABLE sessions ADD total_cost_is_approximate INTEGER DEFAULT 0;');
+  sqlite.prepare('INSERT INTO sessions (id, active_turn_started_at, last_turn_ended_at, cleared_at) VALUES (?, 100, 200, ?)').run('worker', scenario === 'cleared' ? 95 : null);
+  sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run('lead');
   const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)');
   const user = (content:string, meta='{}', at=90, session='worker', rewind:number|null=null) => insert.run(session,'user',at,meta,rewind,JSON.stringify(content));
   if (scenario.startsWith('ready')) user(ORCA_WORKER_READY_MESSAGE);
@@ -43,15 +48,21 @@ it.each(['none', 'ready', 'auto-only', 'ready-auto', 'real', 'real-auto', 'ready
   expect(result.completedAt).toBe(completed ? 200 : null);
   expect(result.status).toBe(completed ? 'done' : 'idle');
   expect(result.row.lastTurnEndedAt).toBe(200);
-  const branch = source.slice(source.indexOf("      case 'getTeam': {"), source.indexOf("      case 'create': return service.create"));
-  const bindings = {...deps, asc, gte, PluginTaskError, readPluginTaskPlanReceipt:JSON.parse, readPluginWorkerCompletion:read,
-    service:{get:async()=>({})},inputCoordinator:{ensureQueueRestored:async()=>{},isQueueRestored:()=>true,getQueueControlSnapshot:()=>({pendingQueue:[]})},
-    getOrcaWorkspaceInfoReadOnly:async()=>({ok:true,workers:[{session_id:'worker',status}]}),
-    maker:{getSession:()=>undefined},createPluginTaskStore:()=>({get:async()=>({payload:'{}'})}),readCollaborationSettings:()=>({workerHardLimit:4}),
-    workerCapacitySnapshot:(limit:{workerHardLimit:number})=>({...limit,occupiedSlots:0,remainingSlots:limit.workerHardLimit})};
-  const getTeam = new Function(...Object.keys(bindings),ts.transpileModule(`return async function(pluginId,request){switch(request.kind){${branch}}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(...Object.values(bindings));
-  const view = await getTeam('plugin',{kind:'getTeam',taskId:'lead'});
-  expect(view.workers[0]).toMatchObject({status:completed?'done':'idle',completedAt:completed?200:null,lastTurnEndedAt:200});
+  const view = await getPluginTaskTeam('plugin', 'lead', {
+    getCurrentDbClientSnapshot: () => epoch as unknown as CurrentDbClientSnapshot,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: async () => ({ ok: true, workers: [{ session_id: 'worker', status }] }),
+    readWorkerCompletion: read,
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 4, occupiedSlots, remainingSlots: 4 - occupiedSlots }),
+    inputQueue: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  expect(view.workers[0]).toMatchObject({status:completed?'done':'idle',completedAt:completed?200:null,lastTurnEndedAt:200,usage:{tokens:50}});
+  expect(view.coordinatorUsage.tokens).toBe(60);
  } finally {sqlite.close();}
 });
 

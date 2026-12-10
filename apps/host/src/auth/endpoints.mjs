@@ -10,7 +10,11 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
   const file = path.join(dir, region === 'cn' ? 'endpoint.json' : 'endpoint.global.json');
-  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return parseAuthEndpoints(fs.readFileSync(file, 'utf8'), file);
+}
+
+function parseAuthEndpoints(text, file) {
+  const manifest = JSON.parse(text);
   const base = manifest.authApiBaseUrl;
   if (typeof base !== 'string' || !/^https:\/\//.test(base)) {
     throw new Error(`endpoint manifest has no usable authApiBaseUrl: ${file}`);
@@ -57,5 +61,26 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
     ...(typeof manifest.agentNetApiBaseUrl === 'string' && /^https:\/\//.test(manifest.agentNetApiBaseUrl)
       ? { agentNetApiBaseUrl: manifest.agentNetApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof callback === 'string' && callback ? { authDesktopCallbackUrl: callback } : {}),
+  };
+}
+
+export function createModelMarketEndpointReader(region, configDir) {
+  let cached;
+  const identity = s => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  return () => {
+    try {
+      const dir = process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || configDir;
+      const file = path.join(dir, region() === 'cn' ? 'endpoint.json' : 'endpoint.global.json');
+      const key = identity(fs.statSync(file, { bigint: true }));
+      if (cached?.file === file && cached.key === key) return cached.endpoint;
+      const fd = fs.openSync(file, 'r');
+      try {
+        if (identity(fs.fstatSync(fd, { bigint: true })) !== key) return '';
+        const endpoint = parseAuthEndpoints(fs.readFileSync(fd, 'utf8'), file).pluginApiBaseUrl ?? '';
+        if (identity(fs.fstatSync(fd, { bigint: true })) !== key || identity(fs.statSync(file, { bigint: true })) !== key) return '';
+        cached = { file, key, endpoint };
+        return endpoint;
+      } finally { fs.closeSync(fd); }
+    } catch { return ''; }
   };
 }

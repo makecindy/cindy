@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { GhostPermissionItem } from '../../../shared/ghost.js';
+import { ghostPermissionItems, type InstalledGhost, type GhostPermissionItem } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -10,6 +10,9 @@ import {
   createTaskInstallConsentPrompt,
   renderGhostInstallConsentText,
 } from '../ghostInstallConsentInteraction.js';
+
+import { createPluginResourceProjection } from '../pluginResourceProjection.js';
+import { createMainI18n } from '../../i18n.js';
 
 const HOST: GhostPermissionItem = {
   key: 'network:host:api.weather.test',
@@ -59,6 +62,36 @@ const INSTALL: Omit<GhostInstallConsentRequest, 'requestId'> = {
 };
 
 describe('plugin install confirmation card', () => {
+  it('keeps the exact permissions of declared native pages and notifications in consent and plugin details', async () => {
+    const page = { title: 'Board', html: 'board.html' };
+    const ghost: InstalledGhost = { dir: '/fixture/board', enabled: true, approval: { state: 'approved', revision: '1' },
+      manifest: { schemaVersion: 3, id: 'board', kind: 'chip', name: 'Board', entry: 'main.js', version: '1',
+        panel: page, mainView: page, taskView: page, notify: true } };
+    const { t } = createMainI18n(() => ['en']);
+    const projection = createPluginResourceProjection({ list: () => [ghost], find: () => ghost,
+      revision: () => '1', unread: () => null, translate: t, pages: false, showLocation: false });
+    const detail = await projection.get({ controllerDeviceId: 'viewer' }, {
+      ref: { collectionId: 'plugins', kind: 'plugin', id: 'board' }, client: { protocolVersion: 1, primitives: [], locale: 'en' },
+    });
+    const consent = renderGhostInstallConsentText({ ...INSTALL, facts: {
+      kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: ghostPermissionItems(ghost.manifest),
+    } }, key => t(key, 'en'));
+    const expected = [
+      ['Panel “Board” · shown in the sidebar', ''],
+      ["Can add a “Board” entry to Cindy's left navigation", 'Opening it displays the main view in the plugin sandbox and does not grant file, network, or credential access.'],
+      ["Session page “Board” · opens in the session's sidebar", 'The tab follows the session and opens in the plugin sandbox; it does not grant file, network, or credential access.'],
+      ['Can show system tips (light banner at the top of the screen)', 'Tip text is provided by this plugin and labeled with its name; tips fade automatically and never block your work.'],
+    ];
+    const capabilities = detail.blocks?.find(block => block.id === 'capabilities')?.data;
+    for (const [title, description] of expected) {
+      expect(capabilities).toMatchObject({
+        permissions: expect.arrayContaining([expect.objectContaining({ title, description })]),
+      });
+      expect(consent.description.split('• ').slice(1).map(section => section.trimEnd())).toContain(
+        description ? title + '\n  ' + description : title);
+    }
+  });
+
   it('renders host permissions as readable text in task installation confirmation', () => {
     const permission: GhostPermissionItem = { key: 'ui:host:capability:draft', kind: 'panel', labelKey: 'uiHost',
       detailKey: 'uiHostAccess', detailArgs: { subject: 'capability:draft', access: 'draft' } };

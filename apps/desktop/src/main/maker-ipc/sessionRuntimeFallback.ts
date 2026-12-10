@@ -91,6 +91,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
   broadcastSessionRuntimeProjection(sessionId: string): Promise<unknown>;
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   performSessionAgentSwitch: PerformSessionAgentSwitch;
+  releaseProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string | null }): Promise<void>;
   runtimeSelectionRequiresModelWindowConfirmation(result: Awaited<ReturnType<FallbackRuntimeSelection>>): boolean;
   log: {
     debug(message: string, meta?: Record<string, unknown>): void;
@@ -104,6 +105,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
   readModelGroupFallbackCandidate, readSessionAgentDeviceId, readSessionRuntimeFallbackSettings, getDesktopProviderService,
   pendingSessionRuntimeFallbackRebuilds, applySessionRuntimeSelection, getPendingCredentialSwitchTarget,
   clearPendingCredentialSwitchForSession, broadcastSessionRuntimeProjection, agentSwitchDeps, performSessionAgentSwitch,
+  releaseProviderGroup,
   runtimeSelectionRequiresModelWindowConfirmation, log,
 }: SessionRuntimeFallbackPorts<RuntimeSession>) {
   return async (
@@ -325,12 +327,17 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           );
           if (result.persistedRoute && !result.deferred && !result.superseded &&
               sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+            const committedProviderId = result.effectiveProviderId === undefined ? selected.providerId : result.effectiveProviderId;
             step?.bindCommittedRoute?.({
               ...selected,
               model: result.effectiveModelId ?? selected.model,
-              providerId: result.effectiveProviderId === undefined ? selected.providerId : result.effectiveProviderId,
+              providerId: committedProviderId,
             });
             await step?.localAccount?.commit().catch(() => undefined);
+            await releaseProviderGroup?.(sessionId, {
+              agentDeviceId: selected.agentDeviceId ?? null,
+              providerId: committedProviderId,
+            }).catch(() => undefined);
           }
           if (requireRouteChange && result.deferred && result.generation !== undefined &&
               cancelPendingSessionRuntimeMutation(sessionId, result.generation)) {

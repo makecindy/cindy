@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { AsyncResource } from 'node:async_hooks';
 import { once } from 'node:events';
+import { createMaintenanceDrain } from '../maintenance-drain.ts';
+import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -53,6 +55,7 @@ import { createHostService } from '../service.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { checkImportedWorkerLimit } from '../test-support/orca-collaboration-settings.ts';
 import { initializeOrcaAcrossDesktopRelease } from '../test-support/orca-permission-initialization.ts';
 import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
@@ -267,7 +270,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }
     });
     const persist = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
-    const input = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+    const input = createInputQueue({ maintenance, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
       getOrca: () => orca, readSession: read, persistMessage: persist, hub,
       hasAssistantProgressAfter: hasAssistantProgressAfterMessage,
       persistQueueSnapshot: saveAgentInputQueueSnapshot,
@@ -286,6 +290,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     });
     let host;
     const orca = createHostOrca({
+      captureNewWork: maintenance.captureAdmission,
       profileDir: profile, ownerDir: profile, current: () => getActiveAppSession().dataOwnerId === ownerId, getMaker: () => maker, input,
       selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches }, modelGroups: {},
       readProviderViews: async () => [provider], assertProviderExecutionSupported() {}, readClaudeApiKey: () => null,
@@ -335,7 +340,6 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         getActiveInputClientIds: input.activeInputClientIds,
         getAcceptedInputProvenance: input.acceptedInputProvenance,
       }),
-      broadcastWorkerChanged: leadSessionId => hub.publish({ type: 'orca_worker_changed', leadSessionId, sessionId: leadSessionId }),
     });
     orca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
       mcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
@@ -378,13 +382,57 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await until(() => host.state().status === 'online');
     await orca.startRemoteWorkers();
     if (restoreReports) await orca.restoreReportQueues();
-    return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish,
+    return { orca, mcp, input, maker, maintenance, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
       pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
   runtime = await start();
+  await t.test('delayed Orca and MCP completions keep the producing account and database', async t => {
+    await insert('member-test-lead');
+    await insert('member-test-worker');
+    const dates = { createdAt: 1, updatedAt: 1 };
+    db.drizzle.insert(orcaTeams).values({ id: 'member-team', leadSessionId: 'member-test-lead', status: 'active', ...dates }).run();
+    db.drizzle.insert(orcaWorkers).values({ id: 'member-worker', sessionId: 'member-test-worker',
+      teamId: 'member-team', status: 'idle', ...dates }).run();
+    for (const change of ['generation', 'database']) {
+      const updated = Promise.withResolvers(), ended = Promise.withResolvers(), release = Promise.withResolvers();
+      const update = db.drizzle.update(orcaWorkers).set({ status: 'idle' }).where(eq(orcaWorkers.id, 'member-worker'));
+      update.run();
+      const prototype = Object.getPrototypeOf(update);
+      const execute = prototype.execute;
+      const pauseStatus = t.mock.method(prototype, 'execute', async function (...args) {
+        const result = await execute.apply(this, args);
+        updated.resolve();
+        await release.promise;
+        return result;
+      });
+      const pauseEnd = t.mock.method(runtime.orca, 'endTeam', async () => {
+        ended.resolve();
+        await release.promise;
+        return { ok: true };
+      });
+      const emitted = () => runtime.eventsSince(0).filter(event => event.type === 'orca_worker_changed').length;
+      const before = emitted();
+      const worker = runtime.orca.team.handleWorkerTurnStarted('member-test-worker');
+      const mcp = runtime.mcp.deps.endTeam({ leadSessionId: 'member-test-lead' });
+      try {
+        await Promise.all([Promise.race([updated.promise, worker.then(() => assert.fail('status did not reach storage'))]),
+          Promise.race([ended.promise, mcp.then(result => assert.fail(JSON.stringify(result)))])]);
+        if (change === 'generation') commitVolatileAppSession('cloud', ownerId, true);
+        else setCurrentDbClient(db, ownerId);
+      } finally {
+        release.resolve();
+        pauseStatus.mock.restore();
+        pauseEnd.mock.restore();
+      }
+      await Promise.all([worker, mcp]);
+      assert.equal(emitted(), before);
+      await runtime.stop();
+      runtime = await start();
+    }
+  });
   const open = async (id, topics) => {
     const item = await openController(url, id, topics, server.invokes);
     clients.add(item);
@@ -397,6 +445,19 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal(result.ok, true, JSON.stringify(result));
     return result.result;
   };
+  await t.test('Device Link sends only original member notifications to subscribed controllers', async () => {
+    const received = peer => peer.pushes.filter(push => push.channel === MAKER_PUSH.ORCA_WORKER_CHANGED);
+    await call(phone, 'device-link:unsubscribe', { topics: ['session:lead'] });
+    await call(phone, 'device-link:subscribe', { topics: ['session:unattended'] });
+    const seen = received(desktop).length, other = received(phone).length;
+    runtime.publish({ type: 'orca_worker_changed', sessionId: 'lead', leadSessionId: 'lead' });
+    runtime.orca.publishWorkerChanged('lead');
+    runtime.orca.publishWorkerChanged('unattended');
+    await until(() => received(phone).length > other && received(desktop).length > seen);
+    assert.deepEqual(received(desktop).slice(seen).map(push => push.payload), [{ leadSessionId: 'lead' }]);
+    assert.deepEqual(received(phone).slice(other).map(push => push.payload), [{ leadSessionId: 'unattended' }]);
+    await call(phone, 'device-link:subscribe', { topics: ['sessions', 'session:lead'] });
+  });
   const sidebar = (...ids) => call(phone, 'local-db:sessions:get-many', { projection: 'sidebar-status', ids });
   await t.test('desktop Lead opens, dispatches to, and releases a cloud Worker', async t => {
     const sessionId = 'remote-worker';
@@ -606,7 +667,29 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal((await call(desktop, ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: unknownId })).sessionId, unknownId);
     assert.equal(sql.prepare('SELECT count(*) AS count FROM sessions WHERE id = ?').get(unknownId).count, 1);
     await call(desktop, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, { sessionId: unknownId });
+    const archiving = runtime.maker.getSession(sessionId);
+    const sent = archiving.sent.length;
+    await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, sessionId, {
+      clientId: 'archive-partial', text: 'Produce partial output', origin: { kind: 'orca' },
+    });
+    await until(() => archiving.sent.length > sent);
+    const currentTurn = { sessionInstanceId: archiving.instanceId, sessionTurnGeneration: archiving.getTurnGeneration() };
+    archiving.emit({ ...currentTurn, type: 'text', source: 'codex', data: { text: 'Partial output before archive' } });
+    const closeSession = runtime.maker.closeSession.bind(runtime.maker);
+    const close = t.mock.method(runtime.maker, 'closeSession', async (id, reason) => {
+      assert.equal(reason, 'orca-archive');
+      archiving.emit({ ...currentTurn, type: 'error', source: 'codex', data: {
+        isTerminal: true, reason: 'orca_worker_archived_mid_turn', message: 'Orca Lead requested Worker archive',
+      } });
+      await closeSession(id);
+    });
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId }), { runtimeClosed: true });
+    assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId }), { runtimeClosed: true });
+    assert.deepEqual(close.mock.calls.map(call => call.arguments), [[sessionId, 'orca-archive']]);
+    close.mock.restore();
+    assert.equal(archiving.aborted, 0);
+    const countErrors = sql.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'error' AND json_extract(content, '$.reason') = 'orca_worker_archived_mid_turn'");
+    await until(() => countErrors.get(sessionId).n === 1);
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, { sessionId }), { released: true });
     assert.equal((await getRemoteOrcaSession(sessionId)).orcaRemoteLead.runtimeClosed, true);
     assert.equal(runtime.maker.getSession(sessionId), null);
@@ -617,9 +700,82 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       clientId: 'released-assignment', text: 'late arrival', origin: { kind: 'orca' },
     })).ok, false);
   });
+  await t.test('the next Host turn notices a Worker created on mobile even after the Lead creates its own Worker', async () => {
+    const id = 'roster-lead';
+    await insert(id);
+    assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+    assert.deepEqual((await fromAgent(runtime.mcp, id, 'list_workers', {})).workers, []);
+    const byPhone = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+      leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'phone-worker',
+    });
+    const byTool = await fromAgent(runtime.mcp, id, 'create_worker', {
+      agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'tool-worker',
+    });
+    assert.equal(byTool.ok, true, JSON.stringify(byTool));
+    const send = async (clientId, text) => {
+      const sent = Promise.withResolvers();
+      const stop = runtime.maker.onSent(taskId => { if (taskId === id) sent.resolve(); });
+      try {
+        await call(phone, MAKER_INVOKE.INPUT_ENQUEUE, id, { clientId, text });
+        await sent.promise;
+        const session = runtime.maker.getSession(id);
+        const wire = JSON.stringify(session.sent.at(-1));
+        runtime.terminal(session, 'done');
+        await until(() => !runtime.input.isTurnRunning(id));
+        return wire;
+      } finally {
+        stop();
+      }
+    };
+    const outboundCalls = () => server.invokes.filter(request => request.src === 'host').length;
+    const before = outboundCalls();
+    const wire = await send('roster-one', 'Check the worker roster');
+    assert.equal(outboundCalls(), before);
+    assert.match(wire, /新增成员/);
+    assert.ok(wire.includes(byPhone.workerId));
+    assert.ok(!wire.includes(byTool.worker_id));
+    assert.ok(!wire.includes('tool-worker'));
+    const [saved] = await db.drizzle.select({ content: messages.content }).from(messages)
+      .where(eq(messages.clientId, 'roster-one'));
+    assert.match(saved.content, /Check the worker roster/);
+    assert.doesNotMatch(saved.content, /团队名单/);
+
+    assert.doesNotMatch(await send('roster-two', 'Continue'), /团队名单/);
+    await until(() => !runtime.input.isTurnRunning(byPhone.workerSessionId) && !runtime.input.isTurnRunning(byTool.worker_session_id));
+    assert.equal((await call(phone, MAKER_INVOKE.SESSION_DISABLE_ORCA, id)).ok, true);
+    assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+    const afterRestart = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+      leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'new-team-worker',
+    });
+    const reopened = await send('roster-three', 'Check the new team');
+    assert.match(reopened, /当前名单（尚未完整确认）及已确认成员的变化/);
+    assert.ok(reopened.includes(afterRestart.workerId));
+    assert.ok(!reopened.includes(byPhone.workerId));
+    assert.doesNotMatch(reopened, /不在名单里了/);
+    const updated = await call(phone, MAKER_INVOKE.WORKER_UPDATE, {
+      leadSessionId: id, workerId: afterRestart.workerId, label: 'seen-in-workspace',
+    });
+    assert.equal(updated.ok, true);
+    const workspace = await fromAgent(runtime.mcp, id, 'get_workspace_info', {});
+    assert.equal(workspace.workers[0].label, 'seen-in-workspace');
+    assert.doesNotMatch(await send('roster-four', 'Continue after checking the workspace'), /团队名单/);
+    const editedByTool = await fromAgent(runtime.mcp, id, 'update_worker', {
+      worker_id: afterRestart.workerSessionId, role: 'reviewer',
+    });
+    assert.equal(editedByTool.ok, true);
+    assert.doesNotMatch(await send('roster-five', 'Continue after changing the role'), /团队名单/);
+    await until(() => !runtime.input.isTurnRunning(afterRestart.workerSessionId));
+    const archivedByTool = await fromAgent(runtime.mcp, id, 'archive_worker', { worker_id: afterRestart.workerSessionId });
+    assert.equal(archivedByTool.ok, true);
+    assert.equal(archivedByTool.worker_id, afterRestart.workerSessionId);
+    assert.doesNotMatch(await send('roster-six', 'Continue after archiving'), /团队名单/);
+    assert.equal((await call(phone, MAKER_INVOKE.SESSION_DISABLE_ORCA, id)).ok, true);
+  });
+
   const first = await call(desktop, MAKER_INVOKE.SESSION_ENABLE_ORCA, 'lead', {
     workerAgent: 'codex', model: model.id, providerId: provider.id, label: 'first', workerPermissionMode: 'auto',
   });
+  await checkImportedWorkerLimit(profile, ownerId, desktop, model.id, provider.id);
   const second = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
     leadSessionId: 'lead', agent: 'codex', model: model.id, providerId: provider.id, role: 'reviewer', label: 'second',
   });
@@ -655,6 +811,30 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
   await until(() => runtime.maker.getSession(first.workerSessionId)?.sent.some(text => typeof text === 'string' && text.includes('check the fixture')));
+  await t.test('maintenance refuses a real interrupt_worker spanning the target metadata read', async t => {
+    const id = first.workerSessionId;
+    const reading = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const getMeta = runtime.maker.getSessionMeta.bind(runtime.maker);
+    t.mock.method(runtime.maker, 'getSessionMeta', async target => {
+      if (target === id) { reading.resolve(); await resume.promise; }
+      return getMeta(target);
+    });
+    const session = runtime.maker.getSession(id);
+    let stops = 0;
+    const originalStop = session.requestGracefulStop;
+    session.requestGracefulStop = async () => { stops++; return { status: 'requested' }; };
+    t.after(() => { session.requestGracefulStop = originalStop; });
+    const call = fromAgent(runtime.mcp, 'lead', 'interrupt_worker', { target_session_id: id, message: 'late priority' });
+    await Promise.race([reading.promise, call.then(result => { throw Error(JSON.stringify(result)); })]);
+    runtime.maintenance.prepare(new AbortController().signal).cancel();
+    resume.resolve();
+    const result = await call;
+    assert.equal(stops, 0);
+    assert.equal(result.ok, false);
+    assert.equal(result.queued_message_id, undefined);
+  });
+
   await t.test('Host diagnostics expose pending interactions and clear them without crossing Lead ownership', async t => {
     t.mock.method(runtime.orca.remoteWorkers, 'listExecutionDirectory', async () => ({ devices: [], authoritative: false }));
     const sessionId = first.workerSessionId;
@@ -692,6 +872,59 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   runtime.terminal(runtime.maker.getSession(first.workerSessionId), 'checked the fixture');
   await until(() => runtime.maker.getSession('lead')?.sent.some(text => typeof text === 'string' && text.includes('checked the fixture')));
+
+  await t.test('Host read_report and read_lead_history(report_id) page active Worker reports and reject rewound or worker callers', async () => {
+    const longReport = `${'报'.repeat(16_000)}尾`;
+    const reportMeta = JSON.stringify({ origin: { kind: 'orca', senderLabel: 'first', displayText: longReport } });
+    const reportBody = JSON.stringify({ orcaSource: 'worker', content: longReport });
+    await db.drizzle.insert(messages).values([
+      { id: 'host-report-1', clientId: 'host-report-id-1', sessionId: 'lead', role: 'user', content: reportBody, agentMeta: reportMeta, createdAt: Date.now() },
+      { id: 'host-report-rewound', clientId: 'host-report-rewound-id', sessionId: 'lead', role: 'user', content: reportBody, agentMeta: reportMeta, createdAt: Date.now(), rewindAt: Date.now() },
+    ]);
+
+    const leadPage1 = await fromAgent(runtime.mcp, 'lead', 'read_report', { report_id: 'host-report-id-1' });
+    assert.equal(leadPage1.ok, true, JSON.stringify(leadPage1));
+    assert.equal(leadPage1.report_id, 'host-report-id-1');
+    assert.equal(leadPage1.from, 'first');
+    assert.equal(leadPage1.total_chars, 16_001);
+    assert.equal(leadPage1.next_offset, 16_000);
+    const leadPage2 = await fromAgent(runtime.mcp, 'lead', 'read_report', { report_id: 'host-report-id-1', offset: leadPage1.next_offset });
+    assert.equal(leadPage2.ok, true, JSON.stringify(leadPage2));
+    assert.equal(leadPage2.text, '尾');
+    assert.equal(leadPage2.next_offset, null);
+
+    const rewoundLead = await fromAgent(runtime.mcp, 'lead', 'read_report', { report_id: 'host-report-rewound-id' });
+    assert.equal(rewoundLead.ok, false);
+    assert.equal(rewoundLead.errorCode, 'REPORT_NOT_FOUND');
+
+    const workerCallingLeadTool = await fromAgent(runtime.mcp, first.workerSessionId, 'read_report', { report_id: 'host-report-id-1' });
+    assert.equal(workerCallingLeadTool.ok, false);
+
+    const workerCtx = {
+      sessionId: second.workerSessionId,
+      agentKind: 'codex',
+      workingDir: profile,
+      mcpCallerAttested: true,
+      mcpCallerKind: 'root',
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: second.workerId, orcaWorkerSessionId: second.workerSessionId },
+    };
+    const bridgePage1 = JSON.parse((await runtime.mcp.bridge.invokeTool(workerCtx, 'read_lead_history', {
+      worker_id: second.workerId, report_id: 'host-report-id-1',
+    })).content[0].text);
+    assert.equal(bridgePage1.worker_id, second.workerId);
+    assert.equal(bridgePage1.report_id, 'host-report-id-1');
+    assert.equal(bridgePage1.next_offset, 16_000);
+    const bridgePage2 = JSON.parse((await runtime.mcp.bridge.invokeTool(workerCtx, 'read_lead_history', {
+      worker_id: second.workerId, report_id: 'host-report-id-1', offset: bridgePage1.next_offset,
+    })).content[0].text);
+    assert.equal(bridgePage2.text, '尾');
+    assert.equal(bridgePage2.next_offset, null);
+
+    const bridgeRewound = await runtime.mcp.bridge.invokeTool(workerCtx, 'read_lead_history', {
+      worker_id: second.workerId, report_id: 'host-report-rewound-id',
+    });
+    assert.equal(bridgeRewound.isError, true);
+  });
 
   const before = sql.prepare('SELECT count(*) AS count FROM orca_teams').get().count;
   const ignored = await fromAgent(runtime.mcp, 'unattended', 'start_team', { worker_permission_mode: 'bypassPermissions' });

@@ -75,7 +75,7 @@ function isDirectoryActionEntry(entry: ComposerSuggestionEntry): boolean {
 export type AtPanelState =
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
-  | { kind: 'ready'; items: AtResourceItem[]; truncated: boolean; searching?: boolean };
+  | { kind: 'ready'; items: AtResourceItem[]; truncated: boolean; warning?: string; searching?: boolean };
 
 interface ReferenceDirsSection {
   dirs: string[];
@@ -466,6 +466,7 @@ export function AtMentionPanel({
   const hasDirectoryRows = isEmptyRootQuery && directoryRows.length > 0;
   const showLoadingSkeleton = state.kind === 'loading' && entries.length === 0 && !hasDirectoryRows;
   const showErrorState = state.kind === 'error' && entries.length === 0 && !hasDirectoryRows;
+  const warning = state.kind === 'ready' ? state.warning : state.kind === 'error' && !showErrorState ? state.message : undefined;
   const showEmptyState = !showLoadingSkeleton && !showErrorState && entries.length === 0 && !hasDirectoryRows;
 
   return (
@@ -515,6 +516,9 @@ export function AtMentionPanel({
             />
           </div>
         ) : null}
+        {warning && (
+          <div role="status" className="px-2.5 py-2 text-12 text-[var(--cmd-palette-item-meta)]">{warning}</div>
+        )}
         {showLoadingSkeleton && (
           <div className="space-y-1 p-1">
             {[0, 1, 2].map((i) => (
