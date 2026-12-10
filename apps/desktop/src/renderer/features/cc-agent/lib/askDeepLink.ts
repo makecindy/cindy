@@ -14,6 +14,7 @@ import {
   waitForPendingComposerSend,
 } from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import {
   cancelPendingDraftAttachments,
   draftHasContent,
@@ -22,10 +23,9 @@ import {
   hasPendingDraftAttachments,
   plainTextToTiptapDoc,
   saveDraft,
-  suppressNextDraftMoveTo,
   waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
-import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
 export interface AskDeepLinkDeps {
   getInstalledGhosts: () => readonly InstalledGhost[];
@@ -144,6 +144,8 @@ async function runAskDeepLink(
   await waitForPendingComposerSend(NEW_MAKER_DRAFT_KEY);
   if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
 
+  takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+
   if (payload.prompt) {
     cancelPendingDraftAttachments(NEW_MAKER_DRAFT_KEY);
     if (hasArmedDetachedVoiceDraft(NEW_MAKER_DRAFT_KEY)) clearArmedDetachedVoiceDraft();
@@ -167,9 +169,6 @@ async function runAskDeepLink(
       ...(pendingGhostId ? { pendingGhostId } : {}),
       focusAtEnd: true,
     });
-  }
-  if (getWorkspaceDraft().deviceLinkDeviceId) {
-    suppressNextDraftMoveTo(NEW_MAKER_DRAFT_KEY);
   }
   resetDraftWorkspaceTargets();
   deps.navigate('/cc-agent/new');

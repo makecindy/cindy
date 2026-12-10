@@ -16,10 +16,10 @@ import {
   settleArmedDetachedVoiceDraft,
 } from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { peekComposerSubmitRequest, requestComposerSubmit } from '@/lib/composerActionsBus';
 import {
   clearDraft,
   getDraft,
-  moveDraftToSession,
   plainTextToTiptapDoc,
   registerDraftFlush,
   resetComposerDraftSyncForTest,
@@ -432,19 +432,14 @@ describe('applyAskDeepLink', () => {
     expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
   });
 
-  it('suppresses remote draft carry-over into the ask prompt when switching from a remote target', async () => {
-    const remoteKey = 'remote:remote-a:new-session';
-    patchDraft({ deviceLinkDeviceId: 'remote-a', deviceLinkDeviceName: 'Remote Mac' });
-    saveDraft(remoteKey, { text: plainTextToTiptapDoc('unsent remote draft'), attachments: [] });
-    const { deps, navigate } = makeDeps();
+  it('cancels queued composer submit requests before applying an ask plugin or prompt', async () => {
+    requestComposerSubmit({ storageKey: NEW_MAKER_DRAFT_KEY, attachmentUrl: 'cindy-media://blobs/shot.png' });
+    expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).not.toBeNull();
 
-    expect(await applyAskDeepLink({ type: 'ask', prompt: 'fresh local ask' }, deps)).toBe('opened-new-chat');
+    const { deps, navigate } = makeDeps();
+    expect(await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, deps)).toBe('opened-new-chat');
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
-    expect(getWorkspaceDraft().deviceLinkDeviceId).toBeNull();
-    expect(moveDraftToSession(remoteKey, NEW_MAKER_DRAFT_KEY, plainTextToTiptapDoc('unsent remote draft'))).toBe(false);
-    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('fresh local ask'));
-    expect(getDraft(remoteKey)?.text).toEqual(plainTextToTiptapDoc('unsent remote draft'));
-    clearDraft(remoteKey);
+    expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
   });
 
   it('serializes back-to-back prompt and plugin-only ask links so the plugin-only link preserves the prompt', async () => {

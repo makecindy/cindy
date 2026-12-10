@@ -3802,9 +3802,6 @@ export function ChatInput({
       }
       isRestoringRef.current = true;
       try {
-        if (source === 'local' && voiceInputBusyRef.current) {
-          voiceInputCancelRef.current();
-        }
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
           if (source === 'local') editor.commands.focus('end');
