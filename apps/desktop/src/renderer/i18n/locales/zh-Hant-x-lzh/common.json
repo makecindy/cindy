@@ -457,6 +457,8 @@
     "connectionFailed": "不能連共享服務或東道之機，請察網路而後再試",
     "requestTimedOut": "請求逾時，請察網路與東道之機的連線，而後再試",
     "retry": "操作未竟，請稍後再試；若仍未成，請重啟共事",
+    "hostRemoteControlOff": "東道之機已闔遠端控制，此共享差事暫不可啟。請於東道之機「規制 → 遠端連線」啟遠端控制，而後再試。",
+    "hostControlOffHere": "此機已闔對東道之機之控制。請於「規制 → 遠端連線」復許之，而後再試。",
     "upgrade": "共事須更新用戶端與伺服器。",
     "open": "啟共享",
     "host": "東道",
@@ -505,7 +507,11 @@
     "managementIntro": "理君所發起與所入之共享。",
     "returnToTasks": "歸差事錄",
     "closeAllLabel": "盡罷共享",
-    "closeAllDescription": "諸賓皆不能再存取，差事紀錄仍留。"
+    "closeAllDescription": "諸賓皆不能再存取，差事紀錄仍留。",
+    "guestDelegation": "許賓委事於他差事",
+    "guestDelegationHint": "啟之，則處賓於共享差事所發之訊時，Agent 亦可於此機新立差事，或傳訊於君此機及他機既有之差事。唯此機所發之共享從之；己所發之訊與定時差事不受其限。",
+    "guestDelegationSaveError": "存之未成，請再試。",
+    "guestDelegationLoadError": "此設未能讀取，請再試。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享循邀請所定中轉；舊版分享仍經 Cindy 官方中轉。",

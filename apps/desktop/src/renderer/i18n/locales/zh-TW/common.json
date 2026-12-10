@@ -457,6 +457,8 @@
     "connectionFailed": "無法連接共享服務或房主電腦，請檢查網路後重試",
     "requestTimedOut": "請求逾時，請檢查網路和房主電腦的連線後重試",
     "retry": "操作未完成，請稍後重試；若仍失敗，請重新開啟共享任務",
+    "hostRemoteControlOff": "房主電腦已關閉遠端控制，暫時打不開這個共享任務。請在房主電腦的「設定 → 遠端連線」中開啟遠端控制後再試。",
+    "hostControlOffHere": "這台電腦已關閉對房主電腦的控制。請在「設定 → 遠端連線」中重新允許控制這台房主電腦後再試。",
     "upgrade": "共享任務需要更新客戶端與伺服器。",
     "open": "開啟共享",
     "host": "房主",
@@ -505,7 +507,11 @@
     "managementIntro": "管理你發起和加入的共享。",
     "returnToTasks": "返回任務清單",
     "closeAllLabel": "取消全部共享",
-    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。"
+    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。",
+    "guestDelegation": "允許訪客委派工作到其他任務",
+    "guestDelegationHint": "開啟後，處理訪客在共享任務裡傳的訊息時，Agent 也能在這台電腦上新建任務，或傳訊息給你在這台電腦和其他裝置上的既有任務。只對這台電腦上發起的共享生效；你自己傳的訊息和排程任務不受影響。",
+    "guestDelegationSaveError": "儲存失敗，請重試。",
+    "guestDelegationLoadError": "無法讀取這項設定，請重試。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享使用邀請指定的中繼；舊版分享仍經 Cindy 官方中繼。",

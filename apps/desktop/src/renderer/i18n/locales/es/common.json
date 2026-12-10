@@ -463,6 +463,8 @@
     "connectionFailed": "No se puede conectar al servicio de uso compartido ni a la computadora del anfitrión. Verifica tu red e inténtalo de nuevo.",
     "requestTimedOut": "La solicitud expiró. Verifica tu red y la conexión de la computadora del anfitrión, y vuelve a intentarlo.",
     "retry": "La acción no se pudo completar. Vuelve a intentarlo más tarde o vuelve a abrir la tarea compartida si sigue fallando.",
+    "hostRemoteControlOff": "El control remoto está apagado en la computadora del anfitrión, así que ahora no se puede abrir esta tarea compartida. Activa el control remoto en Configuración > Conexión remota en esa computadora y vuelve a intentarlo.",
+    "hostControlOffHere": "El control de la computadora del anfitrión está desactivado en esta computadora. Vuelve a permitirlo en Configuración > Conexión remota y vuelve a intentarlo.",
     "upgrade": "Compartir requiere clientes y servidores actualizados.",
     "open": "Empezar a compartir",
     "host": "Anfitrión",
@@ -511,7 +513,11 @@
     "managementIntro": "Gestiona las tareas que compartes y a las que te unes.",
     "returnToTasks": "Volver a Tareas",
     "closeAllLabel": "Dejar de compartir todo",
-    "closeAllDescription": "Los invitados perderán el acceso. Se mantiene el historial de tareas."
+    "closeAllDescription": "Los invitados perderán el acceso. Se mantiene el historial de tareas.",
+    "guestDelegation": "Permitir que los invitados deleguen trabajo a otras tareas",
+    "guestDelegationHint": "Si está activado, al procesar los mensajes que envíen los invitados en una tarea compartida, el Agent también podrá crear tareas en esta computadora o enviar mensajes a tus tareas existentes en esta computadora y en tus otros dispositivos. Solo se aplica a las tareas compartidas desde esta computadora. Tus propios mensajes y las tareas programadas no se ven afectados.",
+    "guestDelegationSaveError": "No se pudo guardar. Inténtalo de nuevo.",
+    "guestDelegationLoadError": "No se pudo cargar este ajuste. Inténtalo de nuevo."
   },
   "providerShare": {
     "officialRelayNote": "Los recursos compartidos de Agent-Net usan el relé indicado en la invitación; los recursos compartidos antiguos siguen usando el relé de Cindy.",

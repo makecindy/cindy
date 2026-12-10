@@ -457,6 +457,8 @@
     "connectionFailed": "无法连接共享服务或房主电脑，请检查网络后重试",
     "requestTimedOut": "请求超时，请检查网络和房主电脑的连接后重试",
     "retry": "操作未完成，请稍后重试；如果仍失败，请重新打开共享任务",
+    "hostRemoteControlOff": "房主电脑已关闭远程控制，暂时打不开这个共享任务。请在房主电脑的「设置 → 远程连接」中开启远程控制后再试。",
+    "hostControlOffHere": "这台电脑已关闭对房主电脑的控制。请在「设置 → 远程连接」中重新允许控制这台房主电脑后再试。",
     "upgrade": "共享任务需要更新客户端和服务器。",
     "open": "开启共享",
     "host": "房主",
@@ -505,7 +507,11 @@
     "managementIntro": "管理你发起和加入的共享。",
     "returnToTasks": "返回任务列表",
     "closeAllLabel": "取消全部共享",
-    "closeAllDescription": "所有访客将无法继续访问，任务记录保留。"
+    "closeAllDescription": "所有访客将无法继续访问，任务记录保留。",
+    "guestDelegation": "允许访客委派工作到其他任务",
+    "guestDelegationHint": "开启后，处理访客在共享任务里发的消息时，Agent 也能在这台电脑上新建任务，或给你在这台电脑和其他设备上的已有任务发消息。只对这台电脑上发起的共享生效；你自己发的消息和定时任务不受影响。",
+    "guestDelegationSaveError": "保存失败，请重试。",
+    "guestDelegationLoadError": "无法读取这项设置，请重试。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享使用邀请指定的中转；旧版分享仍经 Cindy 官方中转。",

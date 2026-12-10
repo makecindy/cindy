@@ -463,6 +463,8 @@
     "connectionFailed": "Impossible de se connecter au service de partage ou à l'ordinateur de l'hôte. Vérifiez votre réseau et réessayez.",
     "requestTimedOut": "La requête a expiré. Vérifiez votre réseau et la connexion de l'ordinateur de l'hôte, puis réessayez.",
     "retry": "Impossible d'effectuer l'action. Réessayez plus tard, ou rouvrez la tâche partagée si l'échec persiste.",
+    "hostRemoteControlOff": "Le contrôle à distance est désactivé sur l'ordinateur de l'hôte, cette tâche partagée ne peut donc pas être ouverte pour le moment. Activez le contrôle à distance dans Paramètres > Connexion à distance sur cet ordinateur, puis réessayez.",
+    "hostControlOffHere": "Le contrôle de l'ordinateur de l'hôte est désactivé sur cet ordinateur. Autorisez-le à nouveau dans Paramètres > Connexion à distance, puis réessayez.",
     "upgrade": "Le partage nécessite des clients et un serveur à jour.",
     "open": "Démarrer le partage",
     "host": "Hôte",
@@ -511,7 +513,11 @@
     "managementIntro": "Gérez les tâches que vous partagez et celles que vous rejoignez.",
     "returnToTasks": "Retour aux tâches",
     "closeAllLabel": "Arrêter tous les partages",
-    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé."
+    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé.",
+    "guestDelegation": "Autoriser les invités à déléguer du travail à d'autres tâches",
+    "guestDelegationHint": "Si cette option est activée, en traitant les messages envoyés par des invités dans une tâche partagée, l'Agent peut aussi créer des tâches sur cet ordinateur ou envoyer des messages à vos tâches existantes sur cet ordinateur et vos autres appareils. S'applique uniquement aux tâches partagées depuis cet ordinateur. Vos propres messages et les tâches planifiées ne sont pas concernés.",
+    "guestDelegationSaveError": "Échec de l'enregistrement. Réessayez.",
+    "guestDelegationLoadError": "Impossible de charger ce réglage. Réessayez."
   },
   "providerShare": {
     "officialRelayNote": "Les partages Agent-Net utilisent le relais de l’invitation ; les anciens partages utilisent toujours le relais Cindy.",
