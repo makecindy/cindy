@@ -62,6 +62,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/../shared/pluginEngines';
 import { builtInSkillDescriptionKey } from '@/features/skillhub/lib/builtInSkillPresentation';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { OrcaTeamEnableChatCard } from '@/features/cc-agent/OrcaTeamEnableChatCard';
 
 interface SystemCardProps {
   cardType:
@@ -81,6 +82,7 @@ interface SystemCardProps {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
     | 'review'
@@ -1535,6 +1537,8 @@ export function SystemCard({
       return <GoalCompleteCard data={data} />;
     case 'goal-resumed':
       return <GoalResumedCard data={data as { kind?: string } | undefined} />;
+    case 'orca-team-enable':
+      return <OrcaTeamEnableChatCard sessionId={sessionId} runId={data?.runId} />;
     case 'plugin-model-route':
       return <PluginModelRouteCard data={data as Partial<PluginModelRouteNote> | undefined} />;
     case 'auto-resume': {

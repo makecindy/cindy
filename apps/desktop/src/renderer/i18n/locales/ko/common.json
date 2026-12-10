@@ -23956,6 +23956,23 @@
         "first-member-uncertain": "첫 번째 멤버의 결과를 확인할 수 없습니다."
       }
     },
+    "teamChatCard": {
+      "creating": "팀 만드는 중",
+      "finished": "팀 준비 완료",
+      "partial": "일부 팀원 준비 완료",
+      "incomplete": "팀 만들기 미완료",
+      "count": "{{ready}} / {{total}}명 준비 완료",
+      "readyWaiting": "준비 완료 · 대기 중",
+      "readyWorking": "준비 완료 · 작업 시작",
+      "failed": "생성 실패: {{reason}}",
+      "unconfirmed": "확인 필요: {{reason}}",
+      "notStarted": "시작 안 함: {{reason}}",
+      "branchUnavailable": "브랜치를 사용할 수 없음",
+      "companionModel": "파트너의 자체 모델",
+      "leadNextTurn": "다음 턴에 리드가 멤버 목록을 받습니다",
+      "viewProgress": "진행 상황 보기",
+      "retryFailed": "생성에 실패한 멤버 다시 시도"
+    },
     "teamView": {
       "templates": "공통 템플릿",
       "developmentReview": "개발 + 검토",

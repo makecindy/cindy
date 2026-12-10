@@ -24370,6 +24370,23 @@
         "first-member-uncertain": "O resultado do primeiro membro é incerto."
       }
     },
+    "teamChatCard": {
+      "creating": "Criando a equipe",
+      "finished": "Equipe pronta",
+      "partial": "Parte da equipe está pronta",
+      "incomplete": "Criação da equipe incompleta",
+      "count": "{{ready}} / {{total}} prontos",
+      "readyWaiting": "Pronto · Em espera",
+      "readyWorking": "Pronto · Começou a trabalhar",
+      "failed": "Não foi criado: {{reason}}",
+      "unconfirmed": "A confirmar: {{reason}}",
+      "notStarted": "Não iniciado: {{reason}}",
+      "branchUnavailable": "Branch indisponível",
+      "companionModel": "Modelo próprio do parceiro",
+      "leadNextTurn": "O líder receberá a lista de membros no próximo turno",
+      "viewProgress": "Ver progresso",
+      "retryFailed": "Tentar criar novamente os membros que falharam"
+    },
     "teamView": {
       "templates": "Modelos de equipe",
       "developmentReview": "Desenvolvimento + revisão",

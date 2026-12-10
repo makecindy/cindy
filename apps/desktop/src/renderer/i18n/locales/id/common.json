@@ -24056,6 +24056,23 @@
         "first-member-uncertain": "Hasil pembuatan anggota pertama belum pasti."
       }
     },
+    "teamChatCard": {
+      "creating": "Sedang membuat tim",
+      "finished": "Tim siap",
+      "partial": "Sebagian tim sudah siap",
+      "incomplete": "Pembuatan tim belum selesai",
+      "count": "{{ready}} / {{total}} siap",
+      "readyWaiting": "Siap · Menunggu",
+      "readyWorking": "Siap · Mulai bekerja",
+      "failed": "Gagal dibuat: {{reason}}",
+      "unconfirmed": "Belum dikonfirmasi: {{reason}}",
+      "notStarted": "Belum dimulai: {{reason}}",
+      "branchUnavailable": "Cabang tidak tersedia",
+      "companionModel": "Model bawaan rekan",
+      "leadNextTurn": "Lead akan menerima daftar anggota pada giliran berikutnya",
+      "viewProgress": "Lihat progres",
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+    },
     "teamView": {
       "templates": "Templat tim",
       "developmentReview": "Pengembangan + tinjauan",

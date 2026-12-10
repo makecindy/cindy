@@ -567,6 +567,7 @@ export interface ChatMessage {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
     | 'review'
@@ -15714,7 +15715,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
 function insertSystemCard(
   sessionId: string,
   cardType:
-    | 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'compact' | 'cmd' | 'learn' | 'cindy-make-doctor' | 'cindy-make',
+    | 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'compact' | 'cmd' | 'learn' | 'cindy-make-doctor' | 'cindy-make' | 'orca-team-enable',
   data?: Record<string, unknown>,
 ): string | null {
   if (!sessionId) return null;

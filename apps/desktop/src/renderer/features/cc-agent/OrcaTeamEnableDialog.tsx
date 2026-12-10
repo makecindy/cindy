@@ -14,7 +14,7 @@ import { CreateWorkerPopover, type CreateWorkerPopoverProps } from './CreateWork
 import { OrcaTeamEnableProgress } from './OrcaTeamEnableProgress';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { OrcaMemberCreationQueueInput } from './orcaMemberCreationQueue';
-import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { isTeamEnableRunBlocking, isTeamEnableRunDismissed, isTeamEnableRunForSession, orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { composerDocPlainText } from './provisionalDraftTask';
 import type { CreateWorkerForm } from './workerFormDraft';
@@ -29,7 +29,7 @@ export function useOrcaTeamEnableRun(sessionId: string | undefined, viewId: stri
     : [];
   const blockingRun = matching.find(isTeamEnableRunBlocking);
   const viewedRun = viewing?.viewId === viewId && matching.includes(viewing.run) ? viewing.run : undefined;
-  return { run: viewedRun ?? blockingRun ?? matching.at(-1), blockingRun, viewing: viewedRun !== undefined };
+  return { run: viewedRun ?? blockingRun ?? matching.findLast(item => !isTeamEnableRunDismissed(item)), blockingRun, viewing: viewedRun !== undefined };
 }
 
 export type OrcaTeamFirstRequest = NonNullable<OrcaMemberCreationQueueInput['enableFirst']>;
@@ -127,6 +127,7 @@ export function OrcaTeamEnableDialog({
           onEdit={eligible && leadSessionId === run.sourceSessionId ? () => {
             if (!run.queue.canEditFailedEnable()) return;
             orcaTeamEnableRuns.dismiss(run, viewId);
+            run.queue.stop();
             setEdit({ leadSessionId, owner: getDataOwnerGeneration(), draft: run.draft });
           } : undefined}
         />

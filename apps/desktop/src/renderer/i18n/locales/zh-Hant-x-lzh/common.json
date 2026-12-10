@@ -23956,6 +23956,23 @@
         "first-member-uncertain": "首員之結果待核。"
       }
     },
+    "teamChatCard": {
+      "creating": "正籌團隊",
+      "finished": "團隊盡置",
+      "partial": "團隊已置數員",
+      "incomplete": "團隊未置畢",
+      "count": "{{ready}} / {{total}} 員已置",
+      "readyWaiting": "已置 · 候命",
+      "readyWorking": "已置 · 已任事",
+      "failed": "未置：{{reason}}",
+      "unconfirmed": "待核：{{reason}}",
+      "notStarted": "未始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "夥伴自備模型",
+      "leadNextTurn": "Lead 下輪得員冊",
+      "viewProgress": "觀進度",
+      "retryFailed": "再試未置之員"
+    },
     "teamView": {
       "templates": "通用範式",
       "developmentReview": "營造與審閱",

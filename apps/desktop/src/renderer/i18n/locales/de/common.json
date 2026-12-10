@@ -24094,6 +24094,23 @@
         "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
       }
     },
+    "teamChatCard": {
+      "creating": "Team wird erstellt",
+      "finished": "Team ist bereit",
+      "partial": "Ein Teil des Teams ist bereit",
+      "incomplete": "Teamerstellung unvollständig",
+      "count": "{{ready}} / {{total}} bereit",
+      "readyWaiting": "Bereit · Wartet",
+      "readyWorking": "Bereit · Arbeit begonnen",
+      "failed": "Nicht erstellt: {{reason}}",
+      "unconfirmed": "Nicht bestätigt: {{reason}}",
+      "notStarted": "Nicht gestartet: {{reason}}",
+      "branchUnavailable": "Branch nicht verfügbar",
+      "companionModel": "Eigenes Modell des Begleiters",
+      "leadNextTurn": "Der Lead erhält die Mitgliederliste im nächsten Zug",
+      "viewProgress": "Fortschritt ansehen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
+    },
     "teamView": {
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
