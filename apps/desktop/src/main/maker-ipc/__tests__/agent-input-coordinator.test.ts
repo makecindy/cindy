@@ -57,7 +57,7 @@ import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remote
 import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
-import { ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
+import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
@@ -16946,7 +16946,7 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void> }) {
+    routed?: { failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
@@ -16975,7 +16975,7 @@ describe('Bot subscription startup admission', () => {
       ? routed.failure : new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
     let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
-      if (routed && (routedStarts += 1) <= (routed.failingSources ?? 1)) throw failure;
+      if (routed?.failure !== undefined && (routedStarts += 1) <= (routed.failingSources ?? 1)) throw failure;
       if (!routed && !backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
@@ -16993,6 +16993,7 @@ describe('Bot subscription startup admission', () => {
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-5-5' }),
       withRehydrateCloseSuppressed: async (_id, fn) => fn(), bootstrapSession: bootstrap,
       restoreArchivedSessionForSend: routed?.restoreBeforeSend,
+      applyPendingAgentSwitch: routed?.applyPendingAgentSwitch,
       beforeProviderStart: routed?.beforeProviderStart,
       markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
       prepareSendUserMessage: async (_id, message) => message as string,
@@ -17038,7 +17039,7 @@ describe('Bot subscription startup admission', () => {
       agentKind: routed?.byokRelay ? 'acp' : 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
     } });
     if (bot) botFallbackInputs.add(item.createOpts);
-    if (routed && !routed.byokRelay) modelGroupOpts.add(item.createOpts);
+    if (routed && !routed.byokRelay && routed.modelGroup !== false) modelGroupOpts.add(item.createOpts);
     if (quota) {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
@@ -17308,6 +17309,45 @@ describe('Bot subscription startup admission', () => {
       usageLimit: true, providerGroupUsageLimit: { resetAtMs: 9_000_000 }, usageResetAt: 9_000_000,
     }), expect.objectContaining({ clientId: 'original' }), expect.any(Number));
     expect(h.onRejectedUserTurn).toHaveBeenCalledOnce();
+  });
+
+  it('switches a routed task when its assigned provider group member is paused before dispatch', async () => {
+    vi.useFakeTimers();
+    try {
+      const applyPendingAgentSwitch = vi.fn<() => Promise<void>>()
+        .mockRejectedValueOnce(new ProviderGroupMemberBlockedError('paused'))
+        .mockResolvedValue(undefined);
+      const h = startupHarness(false, true, false, false, { applyPendingAgentSwitch });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+      await flush();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, autoResumePending: { attempt: 1 } });
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ retrySameSource: false, accountUnavailable: true, providerGroupMemberBlocked: true }), 'failed');
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original', 'original']);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('rejects a task without a route when its assigned provider group member is paused before dispatch', async () => {
+    const applyPendingAgentSwitch = vi.fn<() => Promise<void>>()
+      .mockRejectedValue(new ProviderGroupMemberBlockedError('paused'));
+    const h = startupHarness(false, true, false, false, { applyPendingAgentSwitch, modelGroup: false });
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+    await flush();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+      error: expect.stringContaining('SUBSCRIPTION_ACCOUNT_UNAVAILABLE'),
+    });
+    expect(h.coordinator.getProjection(h.sid).autoResumePending).toBeUndefined();
   });
 
   it('keeps switching a routed task when the next source also fails at startup', async () => {

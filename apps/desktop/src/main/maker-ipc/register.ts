@@ -228,6 +228,7 @@ import { createNativeHistoryRelocator } from '../remote-agent/controller/relocat
 import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHistoryBackup.js';
 import { remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { providerGroupBindingMatchesLocation } from '../../shared/providerGroup.js';
 import { withSharedSessionResumeRecovery } from './sharedSessionResumeRecovery.js';
 import {
   isProviderGroupReleased,
@@ -6417,6 +6418,21 @@ async function pinRoutedLocalAccount(sessionId: string, providerId: string, acco
 async function releaseRoutedLocalProviderGroup(sessionId: string, providerId: string): Promise<void> {
   if (readProviderGroupBinding(sessionId)) await writeProviderGroupBinding(sessionId, null).catch(() => undefined);
   if (readProviderGroup(providerId)) await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
+}
+
+async function releaseForeignProviderGroup(
+  sessionId: string,
+  target: { agentDeviceId: string | null; providerId: string | null },
+): Promise<void> {
+  if (target.agentDeviceId === null && target.providerId) {
+    await releaseRoutedLocalProviderGroup(sessionId, target.providerId);
+    return;
+  }
+  const binding = readProviderGroupBinding(sessionId);
+  if (!binding) return;
+  if ((binding.groupDeviceId ?? null) !== target.agentDeviceId || binding.providerId !== target.providerId) {
+    await writeProviderGroupBinding(sessionId, null).catch(() => undefined);
+  }
 }
 
 async function pinRoutedLocalSource(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
@@ -20137,6 +20153,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     const binding = await readActiveModelGroupBindingForDispatch(sessionId, row);
     if (binding) return binding;
+    const groupBinding = readProviderGroupBinding(sessionId);
+    if (
+      groupBinding
+      && providerGroupBindingMatchesLocation(
+        groupBinding,
+        { agentDeviceId: row.agentDeviceId ?? null, providerId: row.providerId },
+        getSelfDeviceId() ?? null,
+      )
+    ) {
+      const originDeviceId = groupBinding.groupDeviceId ?? null;
+      if (originDeviceId !== (row.agentDeviceId ?? null) || groupBinding.providerId !== row.providerId) {
+        const originBinding = await readActiveModelGroupBindingForDispatch(sessionId, {
+          ...row,
+          providerId: groupBinding.providerId,
+          agentDeviceId: originDeviceId,
+        });
+        if (originBinding) return originBinding;
+      }
+    }
     if (row.source === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))) {
       const profileSelection = await readBotProfileModelGroupSelection(sessionId).catch(() => null);
       if (profileSelection) {
@@ -20270,6 +20305,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }),
         pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalAccount(sid, providerId, accountId),
         releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
+        releaseForeignProviderGroup,
         writeSwitchNote: async (sid, note, clientId) => {
           await createDbMessage(sid, {
             clientId,
@@ -20344,11 +20380,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
       if (!offer) return { candidate: null };
       const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
+      const groupBinding = readProviderGroupBinding(sessionId);
+      const detachingForeignProviderGroup = Boolean(
+        recovery.providerGroupMemberBlocked
+        && groupBinding
+        && ((groupBinding.groupDeviceId ?? null) !== (offer.agentDeviceId ?? null) || groupBinding.providerId !== offer.providerId),
+      );
       if (dbToMakerEngineKind(offer.agentKind) === current.agentKind
         && offer.providerId === current.providerId
         && offer.model === current.model
         && (offer.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
-        && !localAccount?.changes) return { candidate: null };
+        && !localAccount?.changes
+        && !detachingForeignProviderGroup) return { candidate: null };
       return {
         candidate: {
           agentKind: dbToMakerEngineKind(offer.agentKind),
@@ -20380,6 +20423,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastSessionRuntimeProjection: (sessionId) => broadcastSessionRuntimeProjection(sessionId),
     agentSwitchDeps,
     performSessionAgentSwitch,
+    releaseProviderGroup: releaseForeignProviderGroup,
     runtimeSelectionRequiresModelWindowConfirmation: (result) => runtimeSelectionRequiresModelWindowConfirmation(result),
     log,
   });
