@@ -24458,6 +24458,7 @@
           "companion": "Verifique o amigo selecionado.",
           "model": "Verifique o modelo e as permissões.",
           "project": "Escolha uma pasta de projeto disponível.",
+          "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique o favorito novamente quando o computador estiver online.",
           "worktree": "Escolha uma branch de worktree disponível."
         }
       },

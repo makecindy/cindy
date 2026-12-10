@@ -24458,6 +24458,7 @@
           "companion": "Vérifiez l’ami sélectionné.",
           "model": "Vérifiez le modèle et les autorisations.",
           "project": "Choisissez un dossier de projet disponible.",
+          "directoryUnchecked": "Ce dossier doit encore être vérifié. Appliquez de nouveau le favori quand l’ordinateur sera en ligne.",
           "worktree": "Choisissez une branche de worktree disponible."
         }
       },

@@ -24043,6 +24043,7 @@
           "companion": "请察所选同伴。",
           "model": "请察模型与权限。",
           "project": "请选择可用之项目目录。",
+          "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此收藏。",
           "worktree": "请选择可用之 worktree 分支。"
         }
       },

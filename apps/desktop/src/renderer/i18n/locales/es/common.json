@@ -24458,6 +24458,7 @@
           "companion": "Revisa el amigo seleccionado.",
           "model": "Revisa el modelo y los permisos.",
           "project": "Elige una carpeta de proyecto disponible.",
+          "directoryUnchecked": "Falta comprobar esta carpeta. Vuelve a aplicar el favorito cuando el ordenador esté en línea.",
           "worktree": "Elige una rama de worktree disponible."
         }
       },

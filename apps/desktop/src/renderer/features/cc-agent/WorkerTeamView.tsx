@@ -106,6 +106,7 @@ export function WorkerTeamView({
   const [settlingVoice, setSettlingVoice] = useState(false);
   const [favoritesMenuOpen, setFavoritesMenuOpen] = useState(false);
   const settlingVoiceRef = useRef(false);
+  const settlingDraftScope = useRef<(() => boolean) | undefined>(undefined);
   const voiceRef = useRef<WorkerTeamTaskVoice>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -200,23 +201,28 @@ export function WorkerTeamView({
   const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
   const remainingDevices = devices.filter(({ deviceId }) => !visibleIds.has(deviceId));
 
-  const afterVoiceSettles = async (action: (stopped?: StoppedTask) => void) => {
-    if (settlingVoiceRef.current) return;
+  const afterVoiceSettles = async (action: (stopped?: StoppedTask) => void, isCurrent?: () => boolean) => {
+    if (settlingVoiceRef.current || isCurrent?.() === false) return;
     const voice = voiceRef.current;
     if (!selectedId || !voice || !voiceIsBusy(voice)) {
       action();
       return;
     }
     settlingVoiceRef.current = true;
+    settlingDraftScope.current = isCurrent;
     setSettlingVoice(true);
     try {
       const initialTask = await voice.stop();
-      if (initialTask === null || !latestView.current.open || voiceRef.current !== voice || voiceIsBusy(voice)) return;
+      if (initialTask === null || !latestView.current.open || voiceRef.current !== voice || voiceIsBusy(voice)
+        || isCurrent?.() === false) return;
       const stopped = { id: selectedId, initialTask };
-      onDraftChange((current) => ({ ...current, members: updateStoppedTask(current.members, stopped) }));
+      onDraftChange((current) => isCurrent?.() === false ? current : ({
+        ...current, members: updateStoppedTask(current.members, stopped),
+      }));
       action(stopped);
     } finally {
       settlingVoiceRef.current = false;
+      settlingDraftScope.current = undefined;
       setSettlingVoice(false);
     }
   };
@@ -257,7 +263,9 @@ export function WorkerTeamView({
   });
 
   const updateMember = useCallback((id: string, update: SetStateAction<WorkerDraftValues>) => {
+    const isCurrent = settlingDraftScope.current;
     onDraftChange((current) => {
+      if (isCurrent?.() === false) return current;
       const target = current.members.find(member => member.id === id);
       if (!target) return current;
       const values = typeof update === 'function' ? update(target.values) : update;
@@ -267,7 +275,7 @@ export function WorkerTeamView({
     });
   }, [onDraftChange]);
   const updateSelectedMember = (update: SetStateAction<WorkerDraftValues>) => {
-    if (selectedId === null) return;
+    if (selectedId === null || settlingDraftScope.current?.() === false) return;
     setTemplateId(null);
     updateMember(selectedId, update);
   };
@@ -324,8 +332,8 @@ export function WorkerTeamView({
   };
 
   const saveFavorite = (members: readonly WorkerMemberDraft[]) => void afterVoiceSettles(() => {
-    void latestView.current.favorites.save(members);
-  });
+    void favorites.save(members);
+  }, favorites.isCurrent);
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
@@ -335,13 +343,11 @@ export function WorkerTeamView({
       return unavailableFavoriteMemberFields(values, devices, companions).length > 0 || !validateMember(values);
     })}
     onApply={(favorite) => void afterVoiceSettles((stopped) => {
-      const latest = latestView.current;
-      void latest.favorites.apply(favorite, updateStoppedTask(latest.draft.members, stopped), createMemberId, replaceTeam);
-    })}
+      void favorites.apply(favorite, updateStoppedTask(latestView.current.draft.members, stopped), createMemberId, replaceTeam);
+    }, favorites.isCurrent)}
     onPickScratch={() => void afterVoiceSettles(() => {
-      const next = latestView.current.favorites;
-      if (next.scratch && !next.scratch.editing && replaceTeam(next.scratch.members)) next.pickScratch();
-    })}
+      if (favorites.scratch && !favorites.scratch.editing && replaceTeam(favorites.scratch.members)) favorites.pickScratch();
+    }, favorites.isCurrent)}
     onSave={saveFavorite}
   />;
 

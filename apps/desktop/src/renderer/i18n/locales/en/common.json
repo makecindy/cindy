@@ -24180,6 +24180,7 @@
           "companion": "Check this member’s buddy.",
           "model": "Check the model and permissions.",
           "project": "Choose an available project directory.",
+          "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         }
       },

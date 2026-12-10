@@ -10,7 +10,7 @@ import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTeamMemberFields';
 import { WorkerTeamView } from '../WorkerTeamView';
 import { createWorkerDraft, type WorkerMemberDraft } from '../workerFormDraft';
-import type { WorkerTeamDraft, WorkerTeamLimits } from '../workerTeamDraft';
+import type { WorkerTeamDevice, WorkerTeamDraft, WorkerTeamLimits } from '../workerTeamDraft';
 import type { WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
@@ -76,15 +76,22 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits;
   favoritesContext?: WorkerTeamFavoritesContext;
+  devices?: readonly WorkerTeamDevice[];
+  directory?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
     members: [
-      { id: 'first', values: { ...createWorkerDraft(false), selectedRole: 'developer', initialTask: 'Draft: ' } },
+      { id: 'first', values: {
+        ...createWorkerDraft(false),
+        selectedRole: 'developer',
+        initialTask: 'Draft: ',
+        ...(directory ? { project: { target: { directory }, worktreeChecked: false, sourceBranch: '' } } : {}),
+      } },
       { id: 'second', values: { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask: 'Check the patch.' } },
     ],
     pinnedDevices: [],
@@ -99,7 +106,7 @@ function Planner({ onSubmit, limits, favoritesContext }: {
         lead={{ name: 'Lead' }}
         draft={draft}
         onDraftChange={setDraft}
-        devices={[]}
+        devices={devices}
         roles={['developer', 'reviewer']}
         companions={[]}
         limits={limits}
@@ -222,7 +229,7 @@ function setUpFavoriteStorage() {
   const projectContext = vi.fn(async (_leadId: string, directory?: string) => {
     const selected = {
       directory: directory ?? '/lead',
-      baseRepo: directory === '/repo' ? '/repo' : null,
+      baseRepo: directory?.startsWith('/repo') ? '/repo' : null,
       branch: directory === '/repo' ? 'main' : null,
       exists: directory !== '/deleted',
     };
@@ -238,9 +245,12 @@ function setUpFavoriteStorage() {
   return projectContext;
 }
 
-function openFavorites(context: WorkerTeamFavoritesContext = localFavoriteContext) {
+function openFavorites(
+  context: WorkerTeamFavoritesContext = localFavoriteContext,
+  options: { devices?: readonly WorkerTeamDevice[]; directory?: string } = {},
+) {
   const submit = vi.fn<(members: readonly WorkerMemberDraft[]) => void>();
-  const result = render(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={context} />);
+  const result = render(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={context} {...options} />);
   fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
   return { result, submit };
 }
@@ -306,6 +316,65 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('saves the selected project root separately and rejects a directory that moved to another repository', async () => {
+    const projectContext = setUpFavoriteStorage();
+    const directory = '/repo/modules/service';
+    const { submit } = openFavorites(localFavoriteContext, { directory });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    const [favorite] = listOrcaTeamFavorites(ownerId);
+    expect(favorite.members[0]).toMatchObject({ projectPath: '/repo', workingDir: directory });
+    expect(favorite.members[1]).not.toHaveProperty('projectPath');
+    expect(favorite.members[1]).not.toHaveProperty('workingDir');
+
+    projectContext.mockImplementation(async (_leadId, path) => {
+      const selected = { directory: path ?? '/lead', baseRepo: path ? '/new-repo' : null, branch: null, exists: true };
+      return path === undefined ? { selected, inherited: selected, dialogue: false } : selected;
+    });
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    expect(projectContext).not.toHaveBeenCalledWith('lead', '/repo');
+    const card = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+    expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent)
+      .toBe('orca.teamView.favorites.fix.project');
+    expect((screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the restored remote directory blocked after reconnecting until it is checked successfully', async () => {
+    setUpFavoriteStorage();
+    const invoke = vi.fn().mockResolvedValueOnce({ kind: 'missing' }).mockResolvedValueOnce({ kind: 'dir' });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const directory = '/remote/project';
+    const device = { deviceId: 'remote', name: 'Remote', platform: null, supported: true, online: false };
+    await makeFavorite('Remote setup', directory, { executionDeviceId: device.deviceId });
+    const { result, submit } = openFavorites(localFavoriteContext, { devices: [device] });
+    const apply = () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Remote setup' }));
+    const start = () => screen.getByRole('button', { name: 'orca.teamView.start 1' }) as HTMLButtonElement;
+    const error = () => {
+      const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      return document.getElementById(card.getAttribute('aria-describedby')!)?.textContent;
+    };
+    await act(async () => apply());
+    expect(error()).toContain('orca.teamView.favorites.fix.directoryUnchecked');
+    expect(invoke).not.toHaveBeenCalled();
+
+    result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
+      devices={[{ ...device, online: true }]} />);
+    expect(start().disabled).toBe(true);
+    expect(error()).toBe('orca.teamView.favorites.fix.directoryUnchecked');
+    expect(invoke).not.toHaveBeenCalled();
+
+    await act(async () => apply());
+    expect(start().disabled).toBe(true);
+    expect(error()).toBe('orca.teamView.favorites.fix.project');
+    await act(async () => apply());
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith(device.deviceId, 'fs:stat-path', [{ path: directory, canonicalDirectory: true }]);
+    expect(start().disabled).toBe(false);
+    fireEvent.click(start());
+    expect(submit.mock.calls[0][0][0].values).toMatchObject({ executionDeviceId: 'remote', remoteDir: directory });
+  });
+
   it('keeps one unsaved setup when switching to a favorite and restores its task text on return', async () => {
     setUpFavoriteStorage();
     await makeFavorite('Release review');
@@ -369,6 +438,27 @@ describe('team favorites', () => {
     expect(screen.queryByRole('button', { name: 'Previous account' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
     expect(submit.mock.calls[0][0].map(({ values }) => values.selectedRole)).toEqual(['developer', 'reviewer']);
+  });
+
+  it.each(['save', 'apply'])('does not %s a favorite or change the draft after the account changes during voice stop', async (action) => {
+    const projectContext = setUpFavoriteStorage();
+    const favorite = await makeFavorite('Previous account', '/repo');
+    const storage = vi.spyOn(Storage.prototype, 'setItem');
+    const { submit } = openFavorites();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(screen.getByTestId('collab-task-voice'));
+    fireEvent.click(screen.getByRole('button', { name: action === 'save' ? 'orca.teamView.favorites.save' : favorite.name }));
+    expect((screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => setDataOwnerGeneration('other-owner'));
+    await act(async () => recognition.get('first')!.resolve('Private task from the earlier account'));
+    expect(storage).not.toHaveBeenCalled();
+    expect(projectContext).not.toHaveBeenCalled();
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
+    expect(listOrcaTeamFavorites('other-owner')).toEqual([]);
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Draft: ');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
+    expect(tasksSubmitted(submit)).toEqual([['first', 'Draft: '], ['second', 'Check the patch.']]);
   });
 
   it('keeps a task edited while a favorite project is being checked', async () => {

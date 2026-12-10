@@ -24043,6 +24043,7 @@
           "companion": "請檢查選中的夥伴。",
           "model": "請檢查模型與權限。",
           "project": "請選擇可用的專案目錄。",
+          "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用收藏。",
           "worktree": "請選擇可用的 worktree 分支。"
         }
       },

@@ -1,5 +1,5 @@
 import { Pencil, Star, TriangleAlert } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -114,16 +114,17 @@ export function useWorkerTeamFavorites({
     }
   }, [scope, changed, members, matched, matchesTemplate]);
 
+  const isCurrent = () => scope !== null && latest.current.scope === scope && isDataOwnerGenerationCurrent(owner);
+
   const begin = () => {
-    if (!scope || !context || operation.current || latest.current.scope !== scope
-      || !isDataOwnerGenerationCurrent(owner)) return null;
+    if (operation.current || !isCurrent()) return null;
     const token = Symbol();
     operation.current = token;
     setPending(true);
     setFailure(undefined);
     return {
       ownerId: owner.dataOwnerId,
-      current: () => operation.current === token && latest.current.scope === scope && isDataOwnerGenerationCurrent(owner),
+      current: () => operation.current === token && isCurrent(),
       finish: () => {
         if (operation.current !== token) return;
         operation.current = null;
@@ -262,6 +263,7 @@ export function useWorkerTeamFavorites({
     pending,
     failure,
     marked,
+    isCurrent,
     getIssues,
     apply,
     save,
@@ -285,6 +287,7 @@ export function TeamFavoriteRows({
   onSave: (members: Members) => void;
 }) {
   const { t } = useTranslation();
+  const warningId = useId();
   const { available, entries, scratch, matched, pending, marked } = favorites;
   return (
     <section className="grid gap-1">
@@ -299,21 +302,25 @@ export function TeamFavoriteRows({
             <FavoriteStar disabled={pending} onClick={() => onSave(scratch.members)} />
           </div>}
           {!scratch && !entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
-          {entries.map((favorite) => (
-            <div key={favorite.id} className={cn('flex min-w-0 items-center rounded-lg', matched?.id === favorite.id && 'bg-[var(--surface-chip)]')}>
-              <button type="button" aria-pressed={matched?.id === favorite.id}
-                disabled={pending || !canApply(favorite.members.length)}
-                className="flex min-w-0 grow items-center gap-1 rounded-lg px-2 py-2 text-left text-13 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
-                onClick={() => onApply(favorite)}>
-                <span className="truncate" title={favorite.name}>{favorite.name}</span>
-                {(marked.has(favorite.id) || unavailable(favorite)) && (
-                  <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" role="img" aria-label={t('orca.teamView.favorites.invalid')} />
-                )}
-              </button>
-              <FavoriteRename favorite={favorite} disabled={pending} onRename={favorites.change} />
-              <FavoriteStar saved name={favorite.name} disabled={pending} onClick={() => void favorites.change(favorite.id)} />
-            </div>
-          ))}
+          {entries.map((favorite, index) => {
+            const invalid = marked.has(favorite.id) || unavailable(favorite);
+            const description = invalid ? `${warningId}-${index}` : undefined;
+            return (
+              <div key={favorite.id} className={cn('flex min-w-0 items-center rounded-lg', matched?.id === favorite.id && 'bg-[var(--surface-chip)]')}>
+                <button type="button" aria-pressed={matched?.id === favorite.id}
+                  aria-label={favorite.name} aria-describedby={description}
+                  disabled={pending || !canApply(favorite.members.length)}
+                  className="flex min-w-0 grow items-center gap-1 rounded-lg px-2 py-2 text-left text-13 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+                  onClick={() => onApply(favorite)}>
+                  <span className="truncate" title={favorite.name}>{favorite.name}</span>
+                  {invalid && <TriangleAlert id={description} size={13} className="shrink-0 text-[var(--warning-fg)]"
+                    role="img" aria-label={t('orca.teamView.favorites.invalid')} />}
+                </button>
+                <FavoriteRename favorite={favorite} disabled={pending} onRename={favorites.change} />
+                <FavoriteStar saved name={favorite.name} disabled={pending} onClick={() => void favorites.change(favorite.id)} />
+              </div>
+            );
+          })}
         </>
       )}
     </section>

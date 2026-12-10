@@ -20,7 +20,7 @@ export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | 
   return context?.leadIsOnCurrentComputer === true && context.capabilities?.supportsOrcaWorkerProject === true;
 }
 
-export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | 'project' | 'worktree';
+export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | 'project' | 'directoryUnchecked' | 'worktree';
 
 export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;
@@ -112,6 +112,8 @@ export function favoriteFieldValue(values: WorkerDraftValues, field: FavoriteMem
   switch (field) {
     case 'project':
       return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir, values.project.target]);
+    case 'directoryUnchecked':
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir]);
     case 'worktree':
       return JSON.stringify([values.executionDeviceId, values.project.target, values.project.worktreeChecked, values.project.sourceBranch]);
     case 'model':
@@ -181,8 +183,9 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
     const { executionDeviceId, workerDialogue, workingDir, projectPath, worktree } = snapshot;
     if (executionDeviceId) {
       if (worktree) fields.push('worktree');
-      if (workerDialogue || projectPath || (workingDir && (!isAbsoluteRemoteDir(workingDir)
-        || (deviceAvailable && !(await readRemoteDirectory(executionDeviceId, workingDir)))))) fields.push('project');
+      if (workerDialogue || projectPath || (workingDir && !isAbsoluteRemoteDir(workingDir))) fields.push('project');
+      else if (workingDir && !deviceAvailable) fields.push('directoryUnchecked');
+      else if (workingDir && !(await readRemoteDirectory(executionDeviceId, workingDir))) fields.push('project');
       return { snapshot, fields };
     }
     if (workerDialogue) {
@@ -192,16 +195,12 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
     }
     const directory = workingDir ?? projectPath;
     if (!directory && !worktree) return { snapshot, fields };
-    const [project, repository] = await Promise.all([
-      readProject(directory),
-      projectPath && projectPath !== directory ? readProject(projectPath) : Promise.resolve(null),
-    ]);
+    const project = await readProject(directory);
     const selected = project?.selected;
-    if (!selected?.exists || (projectPath && projectPath !== directory
-      && (!repository?.selected?.exists || !sameDirectory(
-        selected.baseRepo ?? selected.directory,
-        repository.selected.baseRepo ?? repository.selected.directory,
-      )))) fields.push('project');
+    const projectRoot = selected?.baseRepo ?? selected?.directory;
+    if (!selected?.exists || (projectPath && !sameDirectory(projectRoot, projectPath))) fields.push('project');
+    const resolvedSnapshot = saving && workingDir && selected?.exists && projectRoot
+      ? { ...snapshot, projectPath: projectRoot, workingDir: selected.directory } : snapshot;
     if (worktree) {
       let sourceBranch = saving ? qualifyLocalWorkerBranch(worktree.sourceBranch) : worktree.sourceBranch;
       if (saving && project && selected?.baseRepo && !sourceBranch) {
@@ -223,8 +222,8 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
           || (await readBranches(selected.baseRepo)).some((name) => name === sourceBranch || qualifyLocalWorkerBranch(name) === sourceBranch);
         if (!available) fields.push('worktree');
       }
-      return { snapshot: { ...snapshot, worktree: { sourceBranch } }, fields };
+      return { snapshot: { ...resolvedSnapshot, worktree: { sourceBranch } }, fields };
     }
-    return { snapshot, fields };
+    return { snapshot: resolvedSnapshot, fields };
   };
 }

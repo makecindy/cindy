@@ -24182,6 +24182,7 @@
           "companion": "Prüfe den gewählten Freund.",
           "model": "Prüfe Modell und Berechtigungen.",
           "project": "Wähle einen verfügbaren Projektordner.",
+          "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende den Favoriten erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         }
       },
