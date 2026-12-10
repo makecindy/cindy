@@ -17,6 +17,7 @@ import {
 
 import { BOT_MEMORY_CHANGED } from '../../../shared/botMemory';
 import { importFailureCode } from '../../bot-import/types.js';
+import { botMemoryEntryResourceId, createBotRemoteMemoryEditor } from '../../localDb/ipc/botRemoteMemory.js';
 import { botMemoryDescriptionFromBody, createBotMemoryService } from '../botMemoryService';
 import { createMakerMemoryEntriesService } from '../makerMemoryEntriesService';
 
@@ -131,13 +132,23 @@ describe('bot memory service', () => {
           requestRefresh: vi.fn(),
         });
         expect((await loadMemoryContext({ scopeKey: v2Workspace, manager })).index).toContain(core);
-        expect((await service.list('classic')).map(record => record.filename)).toEqual(['feedback_verify-before-claiming.md']);
-        expect(await service.list('empty')).toEqual([]);
-        expect(await service.list('v2')).toEqual([expect.objectContaining({
+        const local = { includeCoreMemory: true };
+        expect((await service.list('classic', undefined, local)).map(record => record.filename)).toEqual(['feedback_verify-before-claiming.md']);
+        expect(await service.list('empty', undefined, local)).toEqual([]);
+        expect(await service.list('v2')).toEqual([]);
+        expect(await service.list('v2', undefined, local)).toEqual([expect.objectContaining({
           filename: 'MEMORY.md', title: 'Core memory', preview: 'Core memory Synthetic preference: reply with violet-pineapple.',
         })]);
         expect(await service.read('v2', 'MEMORY.md')).toMatchObject({ body: core });
-        expect(await service.list('empty')).toEqual([]);
+        const bind = vi.fn();
+        const remote = createBotRemoteMemoryEditor({ owner: () => 'fixture', assertOwner: () => {}, memory: service }, bind);
+        const request = { botId: 'v2', botName: 'Fixture', primitives: ['form'] };
+        const context = { controllerDeviceId: 'fixture-phone' };
+        expect((await remote(context, request)).blocks).toEqual([]);
+        const entry = botMemoryEntryResourceId('v2', 'MEMORY.md').split('/').at(-1);
+        await expect(remote(context, { ...request, entry })).rejects.toThrow('Memory not found');
+        expect(bind).not.toHaveBeenCalled();
+        expect(await service.list('empty', undefined, local)).toEqual([]);
         expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toBe(core);
       } finally {
         manager.dispose();
@@ -153,7 +164,7 @@ describe('bot memory service', () => {
       { filename: 'user_missing.md', type: 'user', title: '', snippet: '', score: 0 },
       { filename: 'feedback_verify-before-claiming.md', type: 'feedback', title: '', snippet: '', score: 0 },
     ];
-    const entries = await service.list('bot-1', ' 核实 ');
+    const entries = await service.list('bot-1', ' 核实 ', { includeCoreMemory: true });
     expect(store.search).toHaveBeenCalledWith('核实', { limit: 50, excludeTypes: ['digest'] });
     expect(coreRead).not.toHaveBeenCalled();
     expect(entries.map((entry) => entry.filename)).toEqual(['feedback_verify-before-claiming.md']);
@@ -171,10 +182,12 @@ describe('bot memory service', () => {
     const coreRead = vi.spyOn(store, 'readCoreMemory').mockImplementation(() => v2Storage.readCoreMemory());
     try {
       expect((await service.list('bot-1')).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
+      expect(coreRead).not.toHaveBeenCalled();
+      expect((await service.list('bot-1', undefined, { includeCoreMemory: true })).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
       hits = [{ filename: 'feedback_verify-before-claiming.md', type: 'feedback', title: '', snippet: '', score: 0 }];
       expect((await service.list('bot-1', '核实')).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
       coreRead.mockRejectedValueOnce(new MemoryError('not-ready', 'owner changed'));
-      await expect(service.list('bot-1')).rejects.toThrow('[PRECONDITION_FAILED]');
+      await expect(service.list('bot-1', undefined, { includeCoreMemory: true })).rejects.toThrow('[PRECONDITION_FAILED]');
     } finally {
       spy.mockRestore();
       coreRead.mockRestore();
