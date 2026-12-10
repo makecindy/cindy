@@ -360,15 +360,35 @@ export class NativeDesktopCapture {
           this.display = display;
           this.config = config;
         }
-        const jpeg = (await this.windows.request('f')).trim();
+        const raw = (await this.windows.request('f')).trim();
         if (generation !== this.generation) return null;
         if (overlay) {
-          return decodeWindowsCursorFrame(jpeg, selected.scaleFactor, (pixels, size) =>
+          const decoded = decodeWindowsCursorFrame(raw, selected.scaleFactor, (pixels, size) =>
             nativeImage.createFromBitmap(pixels, size).toPNG(),
           );
+          if (typeof decoded === 'string') return decoded;
+          if ('unchanged' in decoded) {
+            if (!this.lastJpeg) throw new Error('INVALID_CURSOR_FRAME');
+            if (
+              request?.unchanged &&
+              !request.keyframe &&
+              this.deliveredVersion === this.pictureVersion
+            )
+              return decoded;
+            if (request?.unchanged) this.deliveredVersion = this.pictureVersion;
+            return { jpeg: this.lastJpeg, cursor: decoded.cursor };
+          }
+          const follows = this.deliveredVersion === this.pictureVersion;
+          this.pictureVersion++;
+          this.lastJpeg = decoded.jpeg;
+          if (!request?.unchanged) return { jpeg: decoded.jpeg, cursor: decoded.cursor };
+          this.deliveredVersion = this.pictureVersion;
+          return follows && typeof decoded.change === 'number'
+            ? decoded
+            : { jpeg: decoded.jpeg, cursor: decoded.cursor };
         }
-        return generation === this.generation && jpeg.length <= 240000 && isStrictBase64Chars(jpeg)
-          ? jpeg
+        return generation === this.generation && raw.length <= 240000 && isStrictBase64Chars(raw)
+          ? raw
           : null;
       } catch {
         if (generation === this.generation) this.stop();

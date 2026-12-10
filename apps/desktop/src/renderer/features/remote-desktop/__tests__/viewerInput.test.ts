@@ -734,6 +734,51 @@ it('continues input over relay after the input channel closes without replacing 
   expect(close).not.toHaveBeenCalled();
   expect(messages.some((message) => message.type === 'fallback')).toBe(false);
 });
+it('flushes discrete inputs immediately and coalesces motion on a short 8ms window over an open data channel', async () => {
+  const channel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  class Peer {
+    connectionState = 'connected';
+    iceGatheringState = 'complete';
+    localDescription = { sdp: 'offer' };
+    close = vi.fn();
+    createDataChannel() {
+      return channel;
+    }
+    addTransceiver() {}
+    async createOffer() {
+      return this.localDescription;
+    }
+    async setLocalDescription() {}
+  }
+  vi.stubGlobal('RTCPeerConnection', Peer);
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600 });
+  const config = messages.findLast((message) => message.type === 'iceConfig')!;
+  viewer.receive({
+    type: 'iceConfig',
+    epoch: 'lease',
+    attemptId: config.attemptId,
+    iceServers: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointermove', 200, 352);
+  expect(channel.send).toHaveBeenCalledTimes(1);
+  pointer('pointermove', 300, 352);
+  pointer('pointermove', 400, 352);
+  expect(channel.send).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(8);
+  expect(channel.send).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(channel.send.mock.calls[1][0]).events).toEqual([
+    { kind: 'move', x: 0.4, y: 0.5 },
+  ]);
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  input.focus();
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true }));
+  expect(channel.send).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(channel.send.mock.calls[2][0]).events).toEqual([
+    { kind: 'key', code: 'Enter', down: true },
+  ]);
+});
 it('commits IME text once and never forwards local toolbar keyboard input', () => {
   pointer('pointerdown');
   pointer('pointerup');

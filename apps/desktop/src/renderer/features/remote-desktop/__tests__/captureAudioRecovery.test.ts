@@ -73,6 +73,9 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
     };
     video = {
       track: video.video,
+      replaceTrack: vi.fn(async (next: any) => {
+        this.video.track = next;
+      }),
       getParameters: () => ({
         encodings: [{}],
         ...(codecs.length ? { codecs } : {}),
@@ -180,14 +183,30 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
     offerWithoutSettings,
     reset: (resume = false) =>
       command({ op: 'capture-reset', lease: 'lease', nativeAudio: resume }),
+    restoreDisplay: (sourceId = 'screen:1') =>
+      command({
+        op: 'capture-reset',
+        lease: 'lease',
+        restoreDisplayCapture: true,
+        sourceId,
+      }),
     stop: () => command({ op: 'stop' }),
   };
 }
 
-it.each([true, false])(
-  'answers with the available codecs when hardware H.264 is %s',
-  async (hardware) => {
+it.each([
+  ['MacIntel', true],
+  ['MacIntel', false],
+  ['Win32', true],
+  ['Linux x86_64', true],
+] as const)(
+  'answers with the available codecs on %s when hardware H.264 is %s',
+  async (platform, hardware) => {
     const vp8 = { mimeType: 'video/VP8' };
+    const h264Legacy = {
+      mimeType: 'video/H264',
+      sdpFmtpLine: 'packetization-mode=0;profile-level-id=42001f',
+    };
     const h264 = {
       mimeType: 'video/H264',
       sdpFmtpLine: 'packetization-mode=1;profile-level-id=42001f',
@@ -202,19 +221,24 @@ it.each([true, false])(
     const h = setup([negotiated]);
     const encodingInfo = vi.fn(async ({ video }: MediaEncodingConfiguration) => ({
       supported: true,
-      powerEfficient: hardware && video?.contentType === 'video/H264;' + h264.sdpFmtpLine,
+      powerEfficient:
+        hardware &&
+        (video?.contentType === 'video/H264;' + h264.sdpFmtpLine ||
+          video?.contentType === 'video/H264;' + h264Legacy.sdpFmtpLine),
     }));
     vi.stubGlobal('navigator', {
-      platform: 'MacIntel',
+      platform,
       mediaCapabilities: { encodingInfo },
       mediaDevices: { getDisplayMedia: h.capture },
     });
-    vi.stubGlobal('RTCRtpSender', { getCapabilities: () => ({ codecs: [vp8, rtx, h264] }) });
+    vi.stubGlobal('RTCRtpSender', {
+      getCapabilities: () => ({ codecs: [vp8, h264Legacy, rtx, h264] }),
+    });
     vi.stubGlobal('RTCRtpReceiver', undefined);
     h.offer(false, true, false, 'auto');
     await flush();
     if (hardware) {
-      expect(h.peers[0].setCodecPreferences).toHaveBeenCalledWith([h264, vp8, rtx]);
+      expect(h.peers[0].setCodecPreferences).toHaveBeenCalledWith([h264, h264Legacy, vp8, rtx]);
       expect(h.peers[0].video.setParameters).toHaveBeenCalledWith(
         expect.objectContaining({ encodings: [{ codec: negotiated }] }),
       );
@@ -222,6 +246,41 @@ it.each([true, false])(
     expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
   },
 );
+
+it('pushes cursor updates immediately over the input data channel without waiting for the 50ms interval', async () => {
+  const h = setup();
+  h.offer(false, true, false, 'auto');
+  await flush();
+  const reportCursor = vi.mocked(nativeCaptureStream).mock.calls.at(-1)?.[3];
+  expect(reportCursor).toBeTypeOf('function');
+  const send = vi.fn();
+  const channel = {
+    label: 'input-v1',
+    readyState: 'open',
+    bufferedAmount: 0,
+    send,
+    close: vi.fn(),
+    onopen: null as (() => void) | null,
+    onmessage: null as ((event: { data: unknown }) => void) | null,
+  };
+  (h.peers[0] as unknown as { ondatachannel?: (event: { channel: typeof channel }) => void }).ondatachannel?.({
+    channel,
+  });
+  const cursor = {
+    visible: true,
+    x: 0.25,
+    y: 0.5,
+    width: 16,
+    height: 16,
+    hotX: 1,
+    hotY: 1,
+    png: 'iVBORw0KGgo=',
+  };
+  reportCursor!(cursor);
+  expect(send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: 'cursor', cursor }));
+  reportCursor!(cursor);
+  expect(send).toHaveBeenCalledTimes(1);
+});
 
 function nativeSound() {
   const sound = media().sound;
@@ -725,6 +784,65 @@ it('reports a browser-captured stream as not kept, so the video is rebuilt', asy
   await flush();
   expect(h.hold).not.toHaveBeenCalled();
   expect(h.reply).toHaveBeenLastCalledWith('swap', false);
+});
+
+it('falls back to native capture on lock or UAC, restores GPU capture on unlock, and can fall back again', async () => {
+  const h = setup();
+  const initial = media(true);
+  const restored = media(true);
+  const nativeFirst = media(false);
+  const nativeSecond = media(false);
+  const stopFirst = vi.fn();
+  const stopSecond = vi.fn();
+  vi.mocked(nativeCaptureStream)
+    .mockResolvedValueOnce({
+      stream: nativeFirst,
+      stop: stopFirst,
+      clear: vi.fn(),
+      hold: vi.fn(),
+      resume: vi.fn(() => true),
+      setPaused: vi.fn(),
+      refresh: vi.fn(),
+    } as any)
+    .mockResolvedValueOnce({
+      stream: nativeSecond,
+      stop: stopSecond,
+      clear: vi.fn(),
+      hold: vi.fn(),
+      resume: vi.fn(() => true),
+      setPaused: vi.fn(),
+      refresh: vi.fn(),
+    } as any);
+  h.capture
+    .mockResolvedValueOnce(initial)
+    .mockRejectedValueOnce(new Error('NotAllowedError'))
+    .mockResolvedValueOnce(restored);
+
+  h.offer(true, false, false, 'auto', 60);
+  await flush();
+  const [peer] = h.peers;
+  peer.video.track = initial.video;
+  expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
+
+  (initial.video as { onmute?: () => void }).onmute?.();
+  await flush();
+  expect(peer.video.replaceTrack).toHaveBeenLastCalledWith(nativeFirst.video);
+  expect(initial.video.stop).toHaveBeenCalledOnce();
+
+  h.restoreDisplay('screen:1');
+  await flush();
+  expect(stopFirst).not.toHaveBeenCalled();
+
+  h.restoreDisplay('screen:1');
+  await flush();
+  expect(peer.video.replaceTrack).toHaveBeenLastCalledWith(restored.video);
+  expect(peer.audio.sender.replaceTrack).toHaveBeenLastCalledWith(restored.sound);
+  expect(stopFirst).toHaveBeenCalledOnce();
+
+  h.reset();
+  await flush();
+  expect(peer.video.replaceTrack).toHaveBeenLastCalledWith(nativeSecond.video);
+  expect(restored.video.stop).toHaveBeenCalledOnce();
 });
 
 it('reports a native stream that already ended as not kept', async () => {

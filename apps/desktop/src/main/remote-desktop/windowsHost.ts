@@ -270,6 +270,8 @@ export async function openWindowsDesktopConnection(
     DesktopConnection: { open(binary: string, init: string): Promise<WindowsDesktopConnection> };
   };
   const options =
-    init.mode === 'capture' && init.cursorOverlay ? { ...init, cursorPng: true } : init;
+    init.mode === 'capture' && init.cursorOverlay
+      ? { ...init, cursorPng: true, sameFrame: true }
+      : init;
   return native.DesktopConnection.open(binary, JSON.stringify(options));
 }

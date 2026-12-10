@@ -55,6 +55,7 @@ export interface DesktopHostCommand {
   after?: number;
   nativeCapture?: boolean;
   continuousNativeCapture?: boolean;
+  restoreDisplayCapture?: boolean;
   nativeAudio?: boolean;
   cursorOverlay?: boolean;
   liveScreen?: boolean;
