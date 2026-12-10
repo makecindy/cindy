@@ -128,6 +128,7 @@ const state = vi.hoisted(() => ({
   mode: 'light',
   platform: 'android',
   prepare: vi.fn(),
+  packageNative: false,
   random: 0,
   foreground: 'active',
   keyboardVisible: false,
@@ -143,7 +144,10 @@ vi.mock('../session/NativeMcpAppSurface', () => ({
   NativeMcpAppHost: ({ children, surfaceId }: any) => createElement('div', { 'data-host': surfaceId }, children),
   NativeMcpAppSlot: ({ surfaceId }: any) => createElement('div', { 'data-slot': surfaceId }),
 }));
-vi.mock('../session/mcpAppNativeDocument', () => ({ prepareMcpAppNativeDocument: state.prepare }));
+vi.mock('../session/mcpAppNativeDocument', () => ({
+  prepareMcpAppNativeDocument: state.prepare,
+  supportsNativeViewPackages: () => state.packageNative,
+}));
 vi.mock('react-native', () => ({
   View: ({ children, ref, onLayout }: any) => {
     if (onLayout) state.cardLayout = onLayout;
@@ -349,6 +353,7 @@ beforeEach(() => {
   state.mounts = 0;
   state.webviews = [];
   state.surfaceAvailable = true;
+  state.packageNative = false;
   state.foreground = 'active';
   state.appStateListeners.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1286,3 +1291,31 @@ it('reopens only the first waiting card when scrolling another page offscreen fr
   expect(opens.slice(7)).toEqual(['e', 'g']);
   expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'wait-for-view-slot')).toBe(false);
 });
+
+it('keeps the open-on-computer fallback for a plugin card on a phone without the native surface', async () => {
+  state.surfaceAvailable = false;
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card"
+    title="Plugin" plugin={{ name: 'Plugin' }} fallbackText="Saved text" />));
+  expect(container.textContent).toContain('mcpApps.openOnPluginComputer');
+  expect(container.textContent).toContain('Saved text');
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it.each([[false, false], [false, true], [true, false]])(
+  'falls back without requesting bundles when native=%s and executor=%s',
+  async (native, host) => {
+    state.packageNative = native;
+    const prepare = vi.fn(async () => host ? { assertCurrent: () => {}, invoke: vi.fn(), dispose: vi.fn() } : undefined);
+    const invoke = vi.fn(async (_device: string, _channel: string, [_, input]: unknown[]) => {
+      if ((input as { op?: string }).op === 'open') throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+      return {};
+    });
+    const view = new McpAppView(invoke, 'device', 'task', 'card', () => {}, () => {}, async () => {}, 0,
+      MCP_APP_DEFAULT_HEIGHT, true, undefined, undefined, false, prepare);
+    await view.open({});
+    expect(view.state.error).toBe('mcpApps.openOnPluginComputer');
+    expect(invoke.mock.calls[0]?.[2][1]).not.toHaveProperty('viewPackage');
+    expect(prepare).toHaveBeenCalledTimes(native ? 1 : 0);
+    await view.close();
+  },
+);
