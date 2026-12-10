@@ -17,7 +17,7 @@ import {
 import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
-import { creditsBackupOf, type CreditsBackup } from './creditsBackup';
+import { creditsBackupOf, mergeCreditsBackups, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -326,6 +326,33 @@ export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: 
     out.set(account, left);
   }
   return out;
+}
+
+export function reachableCredits(edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): (id: string) => CreditsBackup | null {
+  const next = new Map<string, MapEdge[]>();
+  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+  const cache = new Map<string, CreditsBackup | null>();
+  return (id) => {
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
+    const found = new Map<string, CreditsBackup>();
+    const visited = new Set<string>();
+    const walk = (at: string, scope: EdgeScope | null) => {
+      const key = `${at}\u0000${scope?.key ?? ''}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      const own = nodes.get(at)?.credits;
+      if (own) found.set(at, own);
+      for (const edge of next.get(at) ?? []) {
+        if (edge.off || edge.unavailable || !forwardAllowed(edge, scope)) continue;
+        walk(edge.to, scopeFromEdge(edge) ?? scope);
+      }
+    };
+    walk(id, null);
+    const merged = mergeCreditsBackups(found.values());
+    cache.set(id, merged);
+    return merged;
+  };
 }
 
 

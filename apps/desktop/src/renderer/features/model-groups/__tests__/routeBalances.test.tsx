@@ -46,6 +46,7 @@ import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPoo
 import {
   buildRelationGraph,
   quotaProbes,
+  reachableCredits,
   referenceBalanceKey,
   relatedGraph,
   routeBalanceKey,
@@ -1428,5 +1429,37 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(cell('broke').credits).toBeNull();
     expect(cell('held').credits).toBeNull();
     expect(cell('remote').credits).toBeUndefined();
+  });
+
+  it('adds up only the credits of accounts a referenced model actually uses', () => {
+    const sourceRoute: ModelGroupSourceRoute = {
+      id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+      sources: [{ providerId: 'openai', accountId: 'small' }, { providerId: 'openai', accountId: 'big' }],
+    };
+    const child = (model: string, accountId: string): ModelGroupRoute => ({
+      id: `src:${model}`, name: model, strategy: 'expiring', parent: { id: sourceRoute.id, name: 'OpenAI', model },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', accountId, model }],
+    });
+    const graph = buildRelationGraph({
+      userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [
+        { agentKind: 'codex', providerId: 'openai', accountId: 'small', model: 'sol', merged: { id: sourceRoute.id, model: 'sol' } },
+      ] }],
+      providerRoutes: [{ route: sourceRoute, children: [child('sol', 'small'), child('terra', 'big')] }],
+      standalone: [],
+      pools: new Map([['openai', pool(
+        spent('small', { hasCredits: true, unlimited: false, balance: '100' }),
+        spent('big', { hasCredits: true, unlimited: false, balance: '900' }),
+      )]]),
+      remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+      decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+    });
+    const nodes = new Map<string, MapNode>();
+    for (const node of [...graph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...graph.accounts]) nodes.set(node.id, node);
+    const creditsAt = reachableCredits(graph.edges, nodes);
+    const reference = graph.groups.flatMap((group) => group.sources).find((node) => node.sameAs)!;
+    expect(creditsAt(reference.id)).toEqual({ unlimited: false, balance: 100 });
+    expect(creditsAt(routeBalanceKey('r'))).toEqual({ unlimited: false, balance: 100 });
+    expect(creditsAt(routeBalanceKey(sourceRoute.id))).toEqual({ unlimited: false, balance: 1000 });
   });
 });

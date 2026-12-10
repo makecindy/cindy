@@ -11,7 +11,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
-import { creditsBackupText, mergeCreditsBackups, type CreditsBackup } from '@/features/model-groups/creditsBackup';
+import { creditsBackupText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
 import {
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
@@ -19,6 +19,7 @@ import {
   buildRelationGraph,
   decisionCandidate,
   mapEdgeKey,
+  reachableCredits,
   relatedGraph,
   scopedAccountLeft,
   useRelationGraphData,
@@ -277,24 +278,8 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
       }
     };
     for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
-    const nodeById = new Map(everyNode.map((node) => [node.id, node]));
-    const creditsOf = new Map<string, CreditsBackup | null>();
-    const creditsAt = (id: string): CreditsBackup | null => {
-      if (creditsOf.has(id)) return creditsOf.get(id) ?? null;
-      const found = new Map<string, CreditsBackup>();
-      const seen = new Set<string>();
-      const collect = (at: string) => {
-        if (seen.has(at)) return;
-        seen.add(at);
-        const own = nodeById.get(at)?.credits;
-        if (own) found.set(at, own);
-        for (const edge of next.get(at) ?? []) if (!edge.off && !edge.unavailable) collect(edge.to);
-      };
-      if (enabledNodes.has(id)) collect(id);
-      const merged = mergeCreditsBackups(found.values());
-      creditsOf.set(id, merged);
-      return merged;
-    };
+    const creditsReach = reachableCredits(allEdges, new Map(everyNode.map((node) => [node.id, node])));
+    const creditsAt = (id: string): CreditsBackup | null => (enabledNodes.has(id) ? creditsReach(id) : null);
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
         if (edge.back) continue;
