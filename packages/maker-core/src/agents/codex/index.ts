@@ -5770,9 +5770,16 @@ assertRouteCurrent();
     } | null = null;
     let subagentWakeInFlight = false;
     let subagentWakeAbort: AbortController | null = null;
+    let rewindInFlight = false;
     let wakeDisabledThroughSendGen = 0;
 
-    const cancelPendingSubagentWake = (reason: string): void => {
+    const cancelPendingSubagentWake = (
+      reason: string,
+      options?: { disableCurrentSend?: boolean },
+    ): void => {
+      if (options?.disableCurrentSend) {
+        wakeDisabledThroughSendGen = Math.max(wakeDisabledThroughSendGen, sendGeneration);
+      }
       idleWakeCandidate = null;
       if (pendingSubagentWake) {
         if (pendingSubagentWake.debounceTimer) {
@@ -5801,6 +5808,7 @@ assertRouteCurrent();
 
     const hasPermanentWakeBlocker = (): boolean =>
       closed
+      || rewindInFlight
       || subagentWakeInFlight
       || isTurnInFlight
       || manualCompact !== null
@@ -11956,12 +11964,12 @@ assertRouteCurrent();
           pendingToolCount: pendingToolItemIds.size,
         });
         if (!hadPendingWork) {
-          cancelPendingSubagentWake('app-server force-retired');
+          cancelPendingSubagentWake('app-server force-retired', { disableCurrentSend: true });
           log.info('idle Codex session invalidated by forced host retirement', { threadId });
           eventQueue.end();
           return;
         }
-        cancelPendingSubagentWake('app-server force-retired');
+        cancelPendingSubagentWake('app-server force-retired', { disableCurrentSend: true });
         discardYieldContinuationClaims('app-server force-retired');
 
         markInFlightStartsTerminallySettled();
@@ -12711,7 +12719,7 @@ assertRouteCurrent();
           terminalDescendantTurnIds.clear();
           submittedUserInputByTurn.clear();
           clearAllPendingUserInputInteractions();
-          cancelPendingSubagentWake('transport error');
+          cancelPendingSubagentWake('transport error', { disableCurrentSend: true });
           cancelActiveYieldContinuation('transport error');
         }
         if (!isTransportError && shouldIgnoreStaleTurnEvent(params.turnId)) return;
@@ -13044,7 +13052,7 @@ assertRouteCurrent();
       descendantUsageStateByThread.clear();
       for (const update of subagentLiveCards.drainRunningForShutdown()) emitSubagentCardUpdate(update);
       subagentLiveCards.clear();
-      cancelPendingSubagentWake('session closed');
+      cancelPendingSubagentWake('session closed', { disableCurrentSend: true });
       discardYieldContinuationClaims('session closed');
       abandonBufferedTurns('session closed');
       abandonPendingCapabilitySteers();
@@ -13138,6 +13146,7 @@ assertRouteCurrent();
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
         if (manualCompact) throw new Error('Cannot send while Codex is compacting');
+        if (rewindInFlight) throw new Error('Cannot send while Codex is rewinding');
         if (rejectClosedOrCancelledSend(sendOpts, 'before start')) {
           return;
         }
@@ -13880,8 +13889,7 @@ assertRouteCurrent();
       },
 
       async requestGracefulStop(stopOpts) {
-        wakeDisabledThroughSendGen = Math.max(wakeDisabledThroughSendGen, sendGeneration);
-        cancelPendingSubagentWake('graceful stop');
+        cancelPendingSubagentWake('graceful stop', { disableCurrentSend: true });
         if (!currentTurnId && interactionContinuation) {
           await handle.abort();
           return;
@@ -13992,8 +14000,7 @@ assertRouteCurrent();
       },
 
       async abort() {
-        wakeDisabledThroughSendGen = Math.max(wakeDisabledThroughSendGen, sendGeneration);
-        cancelPendingSubagentWake('aborted');
+        cancelPendingSubagentWake('aborted', { disableCurrentSend: true });
         const pendingHelperRecovery = mcpRecoveryPending;
         mcpRecoveryAbort?.abort();
         if (pendingHelperRecovery) await pendingHelperRecovery.catch(() => {});
@@ -14322,6 +14329,7 @@ assertRouteCurrent();
       },
 
       async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts) {
+        cancelPendingSubagentWake('rewind', { disableCurrentSend: true });
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) {
           log.warn('commitRewindFiles called without tailTurnsToDrop; skipping thread/rollback', {
@@ -14329,136 +14337,141 @@ assertRouteCurrent();
           });
           return { sdkSessionId: threadId };
         }
-        const previousThreadId = threadId;
-        let replacementThread: ThreadRollbackResponse['thread'] | undefined;
-        let rollbackUnavailableReason: string | undefined = supportsCodexThreadRollback(initResp.userAgent)
-          ? undefined
-          : `thread/rollback removed in Codex app-server ${initResp.userAgent ?? 'unknown'} (0.156.0+)`;
-        if (!rollbackUnavailableReason) {
-          log.info('commitRewindFiles ▶ thread/rollback', {
-            threadId,
-            tailTurnsToDrop,
-          });
-          assertCurrentHost('thread/rollback');
-          try {
-            const rollbackResp = await host.request<ThreadRollbackResponse>(
-              Method.ThreadRollback,
-              { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
-            );
-            replacementThread = rollbackResp.thread;
-          } catch (error) {
-            if (!isCodexRollbackUnavailableError(error)) throw error;
-            rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
-              ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
-              : 'paginated thread rejects thread/rollback';
-          }
-        }
-        if (!replacementThread) {
-          const unavailableReason = rollbackUnavailableReason ?? 'thread/rollback unavailable';
-          const rollbackMethodRemoved = unavailableReason.includes('unknown method')
-            || unavailableReason.includes('removed in Codex');
-          if (
-            rewindOpts?.rewindsToNativeThreadStart === true
-            && !normalizeNativeForkTurnId(rewindOpts.lastTurnId)
-            && rewindOpts.forkAtTimestampMs === undefined
-          ) {
-            log.info('commitRewindFiles ▶ rewinding to native thread start; replacing with a fresh thread', {
-              threadId,
-              tailTurnsToDrop,
-              reason: unavailableReason,
-            });
-            await replaceThreadWithCurrentProfile();
-            currentTurnId = null;
-            isTurnInFlight = false;
-            log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
-              previousThreadId,
+        rewindInFlight = true;
+        try {
+          const previousThreadId = threadId;
+          let replacementThread: ThreadRollbackResponse['thread'] | undefined;
+          let rollbackUnavailableReason: string | undefined = supportsCodexThreadRollback(initResp.userAgent)
+            ? undefined
+            : `thread/rollback removed in Codex app-server ${initResp.userAgent ?? 'unknown'} (0.156.0+)`;
+          if (!rollbackUnavailableReason) {
+            log.info('commitRewindFiles ▶ thread/rollback', {
               threadId,
               tailTurnsToDrop,
             });
-            return sdkSessionId ? { sdkSessionId } : {};
+            assertCurrentHost('thread/rollback');
+            try {
+              const rollbackResp = await host.request<ThreadRollbackResponse>(
+                Method.ThreadRollback,
+                { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
+              );
+              replacementThread = rollbackResp.thread;
+            } catch (error) {
+              if (!isCodexRollbackUnavailableError(error)) throw error;
+              rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
+                ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
+                : 'paginated thread rejects thread/rollback';
+            }
           }
-          if (!rollbackMethodRemoved && !supportsCodexNativeTurnFork(initResp.userAgent)) {
-            throw new Error(
-              `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and predates native turn fork (0.145.0); rewind is unavailable for this thread`,
-            );
-          }
-          let lastTurnId = normalizeNativeForkTurnId(rewindOpts?.lastTurnId);
-          if (!lastTurnId) {
-            if (!rollbackMethodRemoved && !codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])) {
+          if (!replacementThread) {
+            const unavailableReason = rollbackUnavailableReason ?? 'thread/rollback unavailable';
+            const rollbackMethodRemoved = unavailableReason.includes('unknown method')
+              || unavailableReason.includes('removed in Codex');
+            if (
+              rewindOpts?.rewindsToNativeThreadStart === true
+              && !normalizeNativeForkTurnId(rewindOpts.lastTurnId)
+              && rewindOpts.forkAtTimestampMs === undefined
+            ) {
+              log.info('commitRewindFiles ▶ rewinding to native thread start; replacing with a fresh thread', {
+                threadId,
+                tailTurnsToDrop,
+                reason: unavailableReason,
+              });
+              await replaceThreadWithCurrentProfile();
+              currentTurnId = null;
+              isTurnInFlight = false;
+              log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
+                previousThreadId,
+                threadId,
+                tailTurnsToDrop,
+              });
+              return sdkSessionId ? { sdkSessionId } : {};
+            }
+            if (!rollbackMethodRemoved && !supportsCodexNativeTurnFork(initResp.userAgent)) {
               throw new Error(
-                `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and cannot list native turns (0.153.4); rewind is unavailable for this thread`,
+                `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and predates native turn fork (0.145.0); rewind is unavailable for this thread`,
               );
             }
-            lastTurnId = await resolveForkTurnAnchor(
-              (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+            let lastTurnId = normalizeNativeForkTurnId(rewindOpts?.lastTurnId);
+            if (!lastTurnId) {
+              if (!rollbackMethodRemoved && !codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])) {
+                throw new Error(
+                  `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and cannot list native turns (0.153.4); rewind is unavailable for this thread`,
+                );
+              }
+              lastTurnId = await resolveForkTurnAnchor(
+                (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+                threadId,
+                rewindOpts?.forkAtTimestampMs,
+              );
+            }
+            log.info('commitRewindFiles ▶ thread/rollback unavailable; forking at native turn boundary', {
               threadId,
-              rewindOpts?.forkAtTimestampMs,
-            );
+              tailTurnsToDrop,
+              lastTurnId,
+              reason: unavailableReason,
+            });
+            assertCurrentHost('thread/fork (rewind)');
+            const forkParams: ThreadForkParams = {
+              threadId,
+              lastTurnId,
+              ...(rollbackMethodRemoved || supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
+              ...(opts.workingDir ? { cwd: opts.workingDir } : {}),
+              ...currentThreadWorkspaceConfig(),
+              ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
+              ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+              ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
+              ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
+            };
+            const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
+              Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
+            ));
+            replacementThread = forkResp.thread;
           }
-          log.info('commitRewindFiles ▶ thread/rollback unavailable; forking at native turn boundary', {
+          const nextThreadId = replacementThread.id || previousThreadId;
+          await recordNativeThreadLocation(replacementThread);
+          if (nextThreadId !== previousThreadId) {
+            const released = await releaseCurrentThreadSubscription('thread/rollback subscription release');
+            if (!released) {
+              throw staleHostError('thread/rollback subscription cleanup');
+            }
+            unregisterCodexMcpContext(previousThreadId);
+            if (closed) {
+              await unsubscribeDetachedThread(
+                nextThreadId,
+                'thread/rollback replacement cleanup after close',
+              );
+              log.info('commitRewindFiles discarded replacement after concurrent close', {
+                previousThreadId,
+                nextThreadId,
+              });
+              return sdkSessionId ? { sdkSessionId } : {};
+            }
+            threadId = nextThreadId;
+            sdkSessionId = nextThreadId;
+            workspacePermissionProfileActive = false;
+            workspacePermissionProfileFingerprint = null;
+            threadMayHaveRollout = true;
+            subscription = host.subscribeThread(threadId, handlers, threadOwner);
+            registerRootCodexMcpContext();
+            refreshCodexAutoReviewerRoute(threadId);
+            registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+            eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
+            await reportExpectedRuntimeMcpAvailability();
+          } else {
+            sdkSessionId = threadId;
+            threadMayHaveRollout = true;
+          }
+          currentTurnId = null;
+          isTurnInFlight = false;
+          log.info('commitRewindFiles ◀ thread/rollback done', {
             threadId,
             tailTurnsToDrop,
-            lastTurnId,
-            reason: unavailableReason,
           });
-          assertCurrentHost('thread/fork (rewind)');
-          const forkParams: ThreadForkParams = {
-            threadId,
-            lastTurnId,
-            ...(rollbackMethodRemoved || supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
-            ...(opts.workingDir ? { cwd: opts.workingDir } : {}),
-            ...currentThreadWorkspaceConfig(),
-            ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-            ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
-            ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
-            ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
-          };
-          const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
-          ));
-          replacementThread = forkResp.thread;
+          return sdkSessionId ? { sdkSessionId } : {};
+        } finally {
+          rewindInFlight = false;
         }
-        const nextThreadId = replacementThread.id || previousThreadId;
-        await recordNativeThreadLocation(replacementThread);
-        if (nextThreadId !== previousThreadId) {
-          const released = await releaseCurrentThreadSubscription('thread/rollback subscription release');
-          if (!released) {
-            throw staleHostError('thread/rollback subscription cleanup');
-          }
-          unregisterCodexMcpContext(previousThreadId);
-          if (closed) {
-            await unsubscribeDetachedThread(
-              nextThreadId,
-              'thread/rollback replacement cleanup after close',
-            );
-            log.info('commitRewindFiles discarded replacement after concurrent close', {
-              previousThreadId,
-              nextThreadId,
-            });
-            return sdkSessionId ? { sdkSessionId } : {};
-          }
-          threadId = nextThreadId;
-          sdkSessionId = nextThreadId;
-          workspacePermissionProfileActive = false;
-          workspacePermissionProfileFingerprint = null;
-          threadMayHaveRollout = true;
-          subscription = host.subscribeThread(threadId, handlers, threadOwner);
-          registerRootCodexMcpContext();
-          refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
-          eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
-          await reportExpectedRuntimeMcpAvailability();
-        } else {
-          sdkSessionId = threadId;
-          threadMayHaveRollout = true;
-        }
-        currentTurnId = null;
-        isTurnInFlight = false;
-        log.info('commitRewindFiles ◀ thread/rollback done', {
-          threadId,
-          tailTurnsToDrop,
-        });
-        return sdkSessionId ? { sdkSessionId } : {};
       },
 
       compactSession(instructions?: string): Promise<ManualCompactResult> {
@@ -14475,7 +14488,7 @@ assertRouteCurrent();
         }
         assertCurrentHost('thread/compact/start');
         resubscribeAfterTransportErrorIfNeeded();
-        cancelPendingSubagentWake('manual compact');
+        cancelPendingSubagentWake('manual compact', { disableCurrentSend: true });
         discardOverloadRetry('manual compact');
         compactionStormTracker.reset();
         usageTracker.beginTurn();

@@ -39111,6 +39111,59 @@ describe('Codex native subagent idle wake continuation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cancels debounced and future idle subagent wakes before commitRewindFiles mutates native history', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Spawn two children then rewind during debounce' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-rewind-1',
+          kind: 'started',
+          agentThreadId: 'child-rewind-1',
+          agentPath: '/root/worker-a',
+        } as never,
+      });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-rewind-2',
+          kind: 'started',
+          agentThreadId: 'child-rewind-2',
+          agentPath: '/root/worker-b',
+        } as never,
+      });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      h.descendantNotification!('child-rewind-1', 'turn/completed', {
+        turn: { id: 'c-rw-1', status: 'completed' },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+
+      const commitRewindFiles = handle.commitRewindFiles;
+      if (!commitRewindFiles) throw new Error('expected commitRewindFiles');
+      await commitRewindFiles('', '', { tailTurnsToDrop: 1 });
+
+      await vi.advanceTimersByTimeAsync(300);
+      h.descendantNotification!('child-rewind-2', 'turn/completed', {
+        turn: { id: 'c-rw-2', status: 'completed' },
+      });
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(turnStartInputs(host)).toHaveLength(1);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('live review app-server transport', () => {
