@@ -1,5 +1,5 @@
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { forgetProjectRoot, recordProjectRoot, withProjectRootLock } from '../../projectDirectoryStore.js';
+import { forgetProjectRoot, forgetProjectRootIdentity, recordProjectRoot, withProjectRootLock } from '../../projectDirectoryStore.js';
 import { stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -103,12 +103,12 @@ export async function upsertRecentWorkdir(
       await withProjectRootLock(check, async () => {
         const existing = await hasRecentWorkdir(normalized, targetClient);
         const root = existing ? null : await captureProjectRoot(normalized).catch(() => null);
-        if (root) await recordProjectRoot(root, check);
+        const recorded = root ? await recordProjectRoot(root, check) : false;
         try {
           check();
           await write();
         } catch (error) {
-          if (root) await forgetProjectRoot(normalized, check);
+          if (recorded) await forgetProjectRootIdentity(normalized, check);
           throw error;
         }
       });
