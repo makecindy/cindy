@@ -1730,7 +1730,10 @@ describe('OpenHubs complete account inventory', () => {
     }
     window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry }));
     const discovered = kind === 'full'
-      ? Array.from({ length: 104 }, (_, i) => ({ id: `account-model-${i}`, name: `Account Model ${i}` }))
+      ? Array.from({ length: 104 }, (_, i) => ({
+        id: `account-model-${String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26)}`,
+        name: `Account Model ${i}`,
+      }))
       : kind === 'partial' ? [{ id: ids[0], name: 'DeepSeek V4 Flash' }, { id: 'new-model', name: 'New Account Model' }] : [];
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => kind === 'failed'
       ? { ok: false, code: 'UPSTREAM_UNREACHABLE' as const }
