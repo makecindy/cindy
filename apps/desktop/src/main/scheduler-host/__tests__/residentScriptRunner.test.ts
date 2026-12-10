@@ -448,12 +448,23 @@ rl.on('line', line => {
     const group = -instance.pid!;
     expect(() => process.kill(group, 0)).not.toThrow();
     const owner = instance['owner']!;
-    await owner.physicalCompletion;
-    expect(await instance.waitForExit(10_000)).not.toBeNull();
-    expect(owner.treeConfirmed).toBe(true);
-    expect(() => process.kill(group, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
-    const signal = vi.spyOn(process, 'kill');
+    const originalKill = process.kill.bind(process);
+    let injectedPermissionError = false;
+    const signal = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => {
+      if (pid === group && sig === 0 && !injectedPermissionError) {
+        injectedPermissionError = true;
+        expect(owner.treeConfirmed).toBe(false);
+        throw Object.assign(new Error('group contains zombies'), { code: 'EPERM' });
+      }
+      return originalKill(pid, sig);
+    });
     try {
+      await owner.physicalCompletion;
+      expect(await instance.waitForExit(10_000)).not.toBeNull();
+      expect(injectedPermissionError).toBe(true);
+      expect(owner.treeConfirmed).toBe(true);
+      expect(() => process.kill(group, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      signal.mockClear();
       instance.kill();
       expect(signal).not.toHaveBeenCalledWith(group, expect.anything());
     } finally {

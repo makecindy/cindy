@@ -35,14 +35,14 @@ export function spawnResidentProcess(command: string, cwd: string | undefined, e
         };
         const group = -child.pid;
         try { process.kill(group, 'SIGKILL'); } catch (error) {
-          complete(error);
-          return;
+          if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
         }
         const deadline = Date.now() + 2_000;
         const poll = () => {
           try { process.kill(group, 0); } catch (error) {
-            complete(error);
-            return;
+            // macOS can report EPERM while the group contains only zombies.
+            // Keep ownership until the group actually disappears.
+            if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
           }
           setTimeout(poll, Date.now() < deadline ? 50 : 1_000);
         };
