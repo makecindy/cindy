@@ -3062,7 +3062,7 @@ it.each([
       expect(readModelGroupSessionBinding(task.taskId)).toMatchObject({ selection: route, pickedKey: modelGroupCandidateKey(b) });
       const host = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
       const readStart = host.indexOf('      readSession: async (taskId, imLane) =>');
-      expect(readStart).toBeGreaterThan(-1);
+      if (readStart < 0) throw new Error('Missing production readSession adapter');
       const readProperty = host.slice(readStart, host.indexOf('      scheduleAutoTitle:', readStart)).trim().replace(/,$/, '');
       f.deps.readSession = compile('return ({' + readProperty + '}).readSession;', {
         assertCurrent: () => {}, snapshot: { client: db }, sessions: schema.sessions, eq,
