@@ -12,6 +12,7 @@ import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-cor
 import type { AgentKind } from '@cindy/model-providers';
 import { readAccountBeforeSend } from './remotePreflight.js';
 import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
+import { resolveCapacityObservedPlanTier } from '@cindy/maker-shared/subscription-capacity';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
   bindNativeProviderAuth,
@@ -1173,7 +1174,7 @@ async function snapshot(
     const codexPlanSeqAtStart = state.codexUsagePlanSeq;
     let result: AccountSnapshot;
     let observedUsage = false;
-    let reusedUsageForCapacity = false;
+    let capacityPersistOption: Parameters<typeof persistUsage>[4];
     if (id === 'default' && !defaultAccountBound(provider)) {
       result = { auth: { authenticated: false }, at: Date.now() };
     } else {
@@ -1356,6 +1357,8 @@ async function snapshot(
         }
         const eventDuringRead = auth.authenticated && sameAccount(latest)
           && latest?.usage !== current?.usage;
+        const rpcCodexUsage = provider === 'openai' && readSucceeded ? usage?.codexUsage : undefined;
+        const rpcClaudeUsage = provider === 'anthropic' && readSucceeded ? usage?.claudeUsage : undefined;
         if (eventDuringRead && usage !== latest?.usage) {
           if (provider === 'anthropic' && latest?.usage?.claudeUsage) {
             usage = { ...usage, claudeUsage: usage?.claudeUsage ? mergeClaudeSubscriptionUsageDuringRead(
@@ -1433,7 +1436,54 @@ async function snapshot(
             : reuseUsage || !readSucceeded ? current?.usageAt
             : eventDuringRead && usage === latest?.usage ? latest?.usageAt : Date.now(),
         };
-        reusedUsageForCapacity = reuseUsage || !readSucceeded;
+        if (reuseUsage || !readSucceeded) {
+          capacityPersistOption = { capacity: 'reconcile-only' };
+        } else if (eventDuringRead && provider === 'openai') {
+          const eventCodexTier = resolveCapacityObservedPlanTier('codex', [eventReportedCodexPlan]);
+          const rpcCodexTier = resolveCapacityObservedPlanTier('codex', [rpcReportedCodexPlan]);
+          if (eventReportedCodexPlan) {
+            capacityPersistOption = eventCodexTier && rpcCodexTier && eventCodexTier === rpcCodexTier
+              ? undefined
+              : { capacity: 'reconcile-only' };
+          } else if (rpcReportedCodexPlan) {
+            capacityPersistOption = rpcCodexUsage
+              ? { capacity: { codex: rpcCodexUsage } }
+              : { capacity: 'reconcile-only' };
+          } else {
+            const previousCodexTier = sameAccount(current)
+              ? resolveCapacityObservedPlanTier('codex', [
+                  current?.usage?.codexUsagePlan,
+                  current?.auth.planType,
+                  current?.auth.plan,
+                  current?.usage?.codexPlan,
+                ])
+              : null;
+            const nextCodexTier = resolveCapacityObservedPlanTier('codex', [
+              codexUsagePlan,
+              result.auth.planType,
+              result.auth.plan,
+            ]);
+            capacityPersistOption = previousCodexTier && nextCodexTier && previousCodexTier !== nextCodexTier
+              ? { capacity: 'reconcile-only' }
+              : undefined;
+          }
+        } else if (eventDuringRead && provider === 'anthropic') {
+          const previousClaudeTier = sameAccount(current)
+            ? resolveCapacityObservedPlanTier('claude', [
+                current?.auth.planTier,
+                current?.auth.planDisplayName,
+                current?.auth.plan,
+              ])
+            : null;
+          const nextClaudeTier = resolveCapacityObservedPlanTier('claude', [
+            result.auth.planTier,
+            result.auth.planDisplayName,
+            result.auth.plan,
+          ]);
+          capacityPersistOption = previousClaudeTier && nextClaudeTier && previousClaudeTier !== nextClaudeTier
+            ? (rpcClaudeUsage ? { capacity: { claude: rpcClaudeUsage } } : { capacity: 'reconcile-only' })
+            : undefined;
+        }
         observedUsage ||= !!current?.usage && (current.auth.plan !== result.auth.plan
           || current.auth.planTier !== result.auth.planTier || current.auth.planDisplayName !== result.auth.planDisplayName
           || current.auth.planType !== result.auth.planType);
@@ -1490,7 +1540,7 @@ async function snapshot(
       provider,
       id,
       result,
-      reusedUsageForCapacity ? { capacity: 'reconcile-only' } : undefined,
+      capacityPersistOption,
     );
     if (provider === 'openai' && !result.auth.authenticated && !result.unavailable
       && (!previous || previous.auth.authenticated || previous.unavailable)) {

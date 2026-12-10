@@ -3648,26 +3648,17 @@ it('prefers a fresh Codex RPC planType over an inherited plan from an overlappin
       authenticated: true, identity: 'rpc-overlap@example.test', plan: 'plus', planType: 'plus',
     }));
     h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'ws-overlap', canDispatch: () => true }));
-    let releaseRpc: (() => void) | undefined;
-    h.usage.mockImplementation(async () => {
-      if (releaseRpc) {
-        await new Promise<void>((resolve) => {
-          const prev = releaseRpc!;
-          releaseRpc = () => { prev(); resolve(); };
-        });
-      }
-      return {
-        ...(usagePlan ? { codexPlan: usagePlan } : {}),
-        codexUsage: {
-          appServerBuckets: {
-            codex: {
-              limitId: 'codex', updatedAt: Date.now(), primary: null,
-              secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
-            },
+    h.usage.mockImplementation(async () => ({
+      ...(usagePlan ? { codexPlan: usagePlan } : {}),
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex', updatedAt: Date.now(), primary: null,
+            secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
           },
         },
-      };
-    });
+      },
+    }));
 
     const store = getSubscriptionCapacityStore();
     const accountScopeKey = codexCapacityAccountKey('default');
@@ -3689,7 +3680,6 @@ it('prefers a fresh Codex RPC planType over an inherited plan from an overlappin
       usedPercent = 5;
       let finishRpc!: () => void;
       const rpcGate = new Promise<void>((resolve) => { finishRpc = resolve; });
-      releaseRpc = () => {};
       h.usage.mockImplementationOnce(async () => {
         await rpcGate;
         return {
@@ -3717,6 +3707,136 @@ it('prefers a fresh Codex RPC planType over an inherited plan from an overlappin
     }
     expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'warming', fullUsd: null });
     expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.planTier).toBe('pro');
+    expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.active?.baselineUsedPercent).toBe(5);
+
+    vi.setSystemTime(baseNow + 4_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 40, tokens: 200_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 5_000);
+    usedPercent = 25;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 200 });
+    store.clearAccount(accountScopeKey);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('seeds new-tier Codex capacity baseline only from windows belonging to that tier across overlapping events', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 9, 13, 30, 0);
+    vi.setSystemTime(baseNow);
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    let usedPercent = 5;
+    let usagePlan = 'pro';
+    const resetsAt = Math.floor(baseNow / 1000) + 86_400;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'rpc-downgrade@example.test', plan: 'pro', planType: 'pro',
+    }));
+    h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'ws-downgrade', canDispatch: () => true }));
+    h.usage.mockImplementation(async () => ({
+      codexPlan: usagePlan,
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex', updatedAt: Date.now(), primary: null,
+            secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+          },
+        },
+      },
+    }));
+
+    const store = getSubscriptionCapacityStore();
+    const accountScopeKey = codexCapacityAccountKey('default');
+    const poolKey = 'weekly';
+    store.clearAccount(accountScopeKey);
+
+    await readSubscriptionPool('openai');
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 40, tokens: 200_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 2_000);
+    usedPercent = 25;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 200 });
+
+    const downgradeLease = await acquireSubscriptionAccount('openai', undefined, []);
+    try {
+      vi.setSystemTime(baseNow + 3_000);
+      let finishDowngradeRpc!: () => void;
+      const downgradeGate = new Promise<void>((resolve) => { finishDowngradeRpc = resolve; });
+      h.usage.mockImplementationOnce(async () => {
+        await downgradeGate;
+        return {
+          codexPlan: 'plus',
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex', updatedAt: Date.now(), primary: null,
+                secondary: { usedPercent: 50, windowMinutes: 10_080, resetsAt },
+              },
+            },
+          },
+        };
+      });
+      const pendingDowngrade = refreshSubscriptionPool('openai', true);
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(3));
+      observeSubscriptionAccountUsage(downgradeLease!.account, {
+        limitId: 'codex',
+        secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt },
+      });
+      finishDowngradeRpc();
+      await pendingDowngrade;
+
+      expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'warming', fullUsd: null });
+      expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.planTier).toBe('plus');
+
+      vi.setSystemTime(baseNow + 4_000);
+      store.recordTurn({ accountScopeKey, poolKey, usd: 12, tokens: 60_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 5_000);
+      observeSubscriptionAccountUsage(downgradeLease!.account, {
+        limitId: 'codex',
+        secondary: { usedPercent: 70, windowMinutes: 10_080, resetsAt },
+      });
+      expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 60 });
+    } finally {
+      downgradeLease?.release();
+    }
+
+    const reverseLease = await acquireSubscriptionAccount('openai', undefined, []);
+    try {
+      vi.setSystemTime(baseNow + 6_000);
+      let finishReverseRpc!: () => void;
+      const reverseGate = new Promise<void>((resolve) => { finishReverseRpc = resolve; });
+      h.usage.mockImplementationOnce(async () => {
+        await reverseGate;
+        return {
+          codexPlan: 'plus',
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex', updatedAt: Date.now(), primary: null,
+                secondary: { usedPercent: 75, windowMinutes: 10_080, resetsAt },
+              },
+            },
+          },
+        };
+      });
+      const pendingReverse = refreshSubscriptionPool('openai', true);
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(4));
+      observeSubscriptionAccountUsage(reverseLease!.account, {
+        limitId: 'codex',
+        planType: 'pro',
+        primary: { usedPercent: 15, windowMinutes: 300, resetsAt: Math.floor(baseNow / 1000) + 18_000 },
+      });
+      finishReverseRpc();
+      await pendingReverse;
+      const reverseRecord = store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey);
+      expect(reverseRecord?.planTier).toBe('pro');
+      expect(reverseRecord?.samples).toEqual([]);
+      expect(reverseRecord?.active).toBeNull();
+    } finally {
+      reverseLease?.release();
+    }
     store.clearAccount(accountScopeKey);
   } finally {
     vi.useRealTimers();
