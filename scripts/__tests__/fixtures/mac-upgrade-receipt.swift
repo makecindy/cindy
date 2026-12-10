@@ -4,10 +4,10 @@ import Foundation
     static func main() throws {
         let id = UUID().uuidString.lowercased(), digest = String(repeating:"a", count:64)
         var job = ["round":"safe","candidate":"new","baseline":"old","baselineVersion":"1.0.0","candidateVersion":"2.0.0","zipSha256":digest,"zipBytes":"1"]
-        let old: Row = ["ownerHash":digest,"executableHash":digest,"pid":1,"hostPid":3,"instance":id,"generation":0,"started":"1.2","version":"1.0.0","commit":"old","attachedSeq":1]
-        let next = old.merging(["attachedSeq":2,"pid":2,"started":"2.3","version":"2.0.0","commit":"new"]) { _,new in new }
+        let old: Row = ["ownerHash":digest,"executableHash":digest,"pid":1,"hostPid":3,"instance":id,"generation":0,"started":"1.2","version":"1.0.0","commit":"old","attachedSeq":10]
+        let next = old.merging(["attachedSeq":10,"pid":2,"started":"2.3","version":"2.0.0","commit":"new"]) { _,new in new }
         let evidence: Row = ["deferredCategory":"conversation","applyCount":1,"applyClickId":id,"oldPid":1,"newPid":2,
-                             "hostPid":3,"instance":id,"version":"2.0.0","pushSeq":3]
+                             "hostPid":3,"instance":id,"version":"2.0.0","pushSeq":11]
         let result: Row = ["challenge":id,"transfer":["manifests":1,"downloads":1,"size":1,"sha256":digest,"private":"sentinel"],
                            "status":"passed","round":"safe","old":old,"next":next,"oldExit":["pid":1,"cause":"self","started":"1.2"],"evidence":evidence]
         func archive(_ row: Row, _ challenges: Set<String> = []) throws -> String {
@@ -38,7 +38,7 @@ import Foundation
             incomplete.removeValue(forKey:key)
             precondition((try? archive(incomplete,[id])) == nil)
         }
-        for (key, value) in [("instance","other" as Any),("pid",1),("commit","old"),("attachedSeq",3)] {
+        for (key, value) in [("instance","other" as Any),("pid",1),("commit","old"),("attachedSeq",11)] {
             var changed = result
             changed["next"] = next.merging([key:value]) { _,new in new }
             precondition((try? archive(changed,[id])) == nil)

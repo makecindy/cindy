@@ -52,7 +52,7 @@ export function preflight(pins: Pins, image?: Image) {
   checkCandidatePair(image, image);
 }
 
-function instrumentation(socketPath: string, run: string, signal: AbortSignal) {
+export function instrumentation(socketPath: string, run: string, signal: AbortSignal) {
   return function call<T>(op: string, input?: unknown): Promise<T> {
     return new Promise((resolve, reject) => {
       const req = request({ socketPath, path: '/v1/measurement', method: 'POST', signal,
@@ -68,7 +68,8 @@ function instrumentation(socketPath: string, run: string, signal: AbortSignal) {
         res.on('end', () => {
           try {
             const reply = JSON.parse(Buffer.concat(chunks).toString());
-            assert.ok(res.statusCode === 200 && reply.run === run && reply.op === op);
+            if (res.statusCode !== 200) throw Error('measurement ' + String(reply.reason ?? 'rejected'));
+            assert.ok(reply.run === run && reply.op === op);
             resolve(reply.value);
           } catch (error) { reject(error); }
         });
@@ -79,7 +80,7 @@ function instrumentation(socketPath: string, run: string, signal: AbortSignal) {
   };
 }
 
-export async function guestRound(pins: Pins, job?: { driver: string; tag: string }) {
+export async function guestRound(pins: Pins, job?: { driver: string; tag: string; nonce: string }) {
   try { assertRunAllowed(process.env); } catch { return blocked('gui-test-disabled'); }
   if (process.platform !== 'darwin') return blocked('macos-required');
   const config = path.join(root, 'guest.json');
@@ -98,8 +99,8 @@ export async function guestRound(pins: Pins, job?: { driver: string; tag: string
   const isolation = await withMacUpgradeGuest(image.target, image.share, async (readWindow, birth, challenge) => {
     const signal = AbortSignal.timeout(19 * 60_000);
     const deadline = Date.now() + 19 * 60_000;
-    const socket = path.join(root, 'instrumentation.sock');
-    const call = instrumentation(socket, randomUUID(), signal);
+    const socket = path.join(root, 'instrumentation', 'observer.sock');
+    const call = instrumentation(socket, job?.nonce ?? randomUUID(), signal);
     const needs = ['native-launch-events', 'renderer-inspector', 'original-invocation', 'click-correlation', 'synthetic-owner',
       'model-queue-latches', ...(pins.round.includes('retry') || pins.round === 'manual-reopen' ? ['native-open-fault'] : [])];
     try {
@@ -226,7 +227,7 @@ export async function guestRound(pins: Pins, job?: { driver: string; tag: string
                 respond: decision => respond(latest().record.pid, prepared.blocker.requestId, decision),
                 publishMarker: async (sessionId, title) => { await hostCall(host, '/api/sessions/update', { sessionId, patch: { title } }, 'barrier'); } },
               failureSnapshot: () => call('business-snapshot'), observeFirstFailure: () => call('snapshot-at-first-open-failure'),
-              launchAttempts: () => call('native-open-attempts'),
+              launchAttempts: count => call('native-open-attempts', { count }), seal: attempts => call('seal-observation', { round: pins.round, attempts }),
               async manualOpen() { await execute('/usr/bin/open', [bundle], { signal }); return call('manual-launch-attempt'); },
               readRecovered: async w => ({ ...await call<Awaited<ReturnType<RoundPorts['failureSnapshot']>>>('business-snapshot', { pid: w.pid }),
                 host: await hostScope(), history: await read(w, pair.session, pair.queuedSession) }),

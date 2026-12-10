@@ -17,7 +17,8 @@ export interface RoundPorts {
   log: Trace;
   failureSnapshot(): Promise<FailedLaunchState>;
   observeFirstFailure(): Promise<FailedLaunchState>;
-  launchAttempts(): Promise<RecoveryAttempt[]>;
+  launchAttempts(count: number): Promise<RecoveryAttempt[]>;
+  seal(attempts?: number): Promise<unknown>;
   manualOpen(): Promise<RecoveryAttempt>;
   readRecovered(window: WindowObservation): Promise<FailedLaunchState>;
 }
@@ -27,12 +28,13 @@ export async function runNativeRound(round: MacRound, p: RoundPorts, signal: Abo
   const pair = original.replacement;
   const ports = { ...original.handoff, waitForOldExit: log.waitForOldExit };
   const { category, ...interaction } = blocker;
+  const sealed = async <T,>(evidence: T, attempts?: number) => { await p.seal(attempts); return { round, evidence }; };
   if (round === 'safe' || round === 'continuity') {
     const evidence = round === 'safe' ? await verifySafeReplacement(pair, ports,
       () => verifyDeferredThenApplied(p.banner, blocker, pair.newBuild.version))
       : await verifyOriginalInteraction(pair.host, p.token, interaction, { ...original, handoff: ports }, signal);
     assert.deepEqual(await log.finish(), { firstOpenExit: 0, updaterRetried: false, processStartFailed: false });
-    return { round, evidence };
+    return sealed(evidence);
   }
   const expected = await p.failureSnapshot();
   assert.deepEqual(expected.pending, interaction);
@@ -44,7 +46,7 @@ export async function runNativeRound(round: MacRound, p: RoundPorts, signal: Abo
   const atFailure = await failed;
   assert.deepEqual(atFailure, expected);
   const outcome = await log.finish();
-  const attempts = await p.launchAttempts();
+  const attempts = await p.launchAttempts(outcome.updaterRetried ? 2 : 1);
   assert.ok(attempts.length === (outcome.updaterRetried ? 2 : 1) && attempts.every(a => a.source === 'updater'));
   assert.equal(attempts[0].openExit, outcome.firstOpenExit);
   if (attempts.some(a => a.processObserved && !a.windowReady)) throw Error('window-not-ready');
@@ -58,5 +60,5 @@ export async function runNativeRound(round: MacRound, p: RoundPorts, signal: Abo
     { pair, ports, readRecovered: p.readRecovered });
   if (evidence.status === 'window-not-ready') throw Error(evidence.status);
   assert.equal(evidence.status, round);
-  return { round, evidence };
+  return sealed(evidence, attempts.length);
 }

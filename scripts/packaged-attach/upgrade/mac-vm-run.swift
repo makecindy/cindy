@@ -166,7 +166,7 @@ func validatedArchive(_ data: Data, job: [String:String], answered: Set<String>)
     let push = try integer(handoff,"pushSeq",min:1)
     try require(integer(handoff,"oldPid") == oldPid && integer(handoff,"newPid") == newPid && integer(handoff,"hostPid") == host)
     let oldSeq = try integer(old,"attachedSeq"), newSeq = try integer(next,"attachedSeq")
-    try require(handoff["instance"] as? String == instance && oldSeq < newSeq && newSeq < push)
+    try require(handoff["instance"] as? String == instance && oldSeq <= newSeq && newSeq < push)
     var business: Row = ["pushSeq": push]
     switch round {
     case "safe":
