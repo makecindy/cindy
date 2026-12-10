@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const nativeMock = vi.hoisted(() => ({
   sha256File: undefined as undefined | ReturnType<typeof vi.fn>,
+  beginSha256File: undefined as undefined | ReturnType<typeof vi.fn>,
   sha256FileCancellable: undefined as undefined | ReturnType<typeof vi.fn>,
   cancelSha256File: undefined as undefined | ReturnType<typeof vi.fn>,
   expoFileBytes: new Uint8Array([97, 98, 99]),
@@ -11,6 +12,7 @@ const nativeMock = vi.hoisted(() => ({
 vi.mock('../../modules/cindy-agent-net/src', () => ({
   agentNetNative: {
     get sha256File() { return nativeMock.sha256File; },
+    get beginSha256File() { return nativeMock.beginSha256File; },
     get sha256FileCancellable() { return nativeMock.sha256FileCancellable; },
     get cancelSha256File() { return nativeMock.cancelSha256File; },
   },
@@ -46,6 +48,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   nativeMock.sha256File = undefined;
+  nativeMock.beginSha256File = undefined;
   nativeMock.sha256FileCancellable = undefined;
   nativeMock.cancelSha256File = undefined;
   nativeMock.expoFileBytes = new Uint8Array([97, 98, 99]);
@@ -206,32 +209,83 @@ describe('mobile attachment SHA-256', () => {
     expect(nativeMock.expoFileClosed).toHaveBeenCalledOnce();
   });
 
-  it('forwards AbortSignal to cancelSha256File while native whole-file hashing is in flight', async () => {
-    const controller = new AbortController();
-    let rejectHash: ((err: Error) => void) | undefined;
-    let markStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => { markStarted = resolve; });
-    const cancelSha256File = vi.fn(() => {
-      rejectHash?.(Object.assign(new Error('AGENT_NET_HASH_CANCELLED'), { code: 'AGENT_NET_HASH_CANCELLED' }));
+  it('cancels before queued AsyncFunction execution without opening the file, and cancels mid-read with zero state leaks', async () => {
+    const hashTasks = new Map<string, { started: boolean; cancelled: boolean }>();
+    let tokenSeq = 0;
+    const queuedAsyncBodies: Array<() => void> = [];
+    const openNativeFile = vi.fn();
+    let chunksRead = 0;
+    let releaseReadChunk: (() => void) | undefined;
+
+    nativeMock.beginSha256File = vi.fn(() => {
+      const id = `native-task-${++tokenSeq}`;
+      hashTasks.set(id, { started: false, cancelled: false });
+      return id;
     });
-    const sha256FileCancellable = vi.fn((_taskId: string) => {
-      markStarted?.();
-      return new Promise((_resolve, reject) => {
-        rejectHash = reject;
+    nativeMock.cancelSha256File = vi.fn((taskId: string) => {
+      const task = hashTasks.get(taskId);
+      hashTasks.delete(taskId);
+      if (task) task.cancelled = true;
+    });
+    nativeMock.sha256FileCancellable = vi.fn((taskId: string, _uri: string, expectedSize: number) => new Promise((resolve, reject) => {
+      queuedAsyncBodies.push(() => {
+        const task = hashTasks.get(taskId);
+        if (!task || task.started || task.cancelled) {
+          if (task) hashTasks.delete(taskId);
+          reject(Object.assign(new Error('AGENT_NET_HASH_CANCELLED'), { code: 'AGENT_NET_HASH_CANCELLED' }));
+          return;
+        }
+        task.started = true;
+        openNativeFile(taskId);
+        void (async () => {
+          try {
+            const totalChunks = Math.ceil(expectedSize / (256 * 1024));
+            for (let i = 0; i < totalChunks; i += 1) {
+              if (task.cancelled) {
+                reject(Object.assign(new Error('AGENT_NET_HASH_CANCELLED'), { code: 'AGENT_NET_HASH_CANCELLED' }));
+                return;
+              }
+              chunksRead += 1;
+              await new Promise<void>((r) => { releaseReadChunk = r; });
+            }
+            if (task.cancelled) {
+              reject(Object.assign(new Error('AGENT_NET_HASH_CANCELLED'), { code: 'AGENT_NET_HASH_CANCELLED' }));
+              return;
+            }
+            resolve({ sha256: ABC_SHA256, bytesRead: expectedSize });
+          } finally {
+            if (hashTasks.get(taskId) === task) hashTasks.delete(taskId);
+          }
+        })();
       });
-    });
-    nativeMock.sha256FileCancellable = sha256FileCancellable;
-    nativeMock.cancelSha256File = cancelSha256File;
+    }));
 
-    const pending = sha256MobileAttachmentFile('file:///huge.mov', 512 * 1024 * 1024, {
-      signal: controller.signal,
+    const preStartAbort = new AbortController();
+    const preStartPromise = sha256MobileAttachmentFile('file:///huge-prestart.mov', 512 * 1024 * 1024, {
+      signal: preStartAbort.signal,
     });
-    await started;
-    controller.abort();
+    await vi.waitFor(() => expect(queuedAsyncBodies).toHaveLength(1));
+    preStartAbort.abort();
+    expect(hashTasks.size).toBe(0);
+    queuedAsyncBodies.shift()!();
+    await expect(preStartPromise).rejects.toThrow(/取消|cancel/i);
+    expect(openNativeFile).not.toHaveBeenCalled();
+    expect(chunksRead).toBe(0);
+    expect(hashTasks.size).toBe(0);
 
-    await expect(pending).rejects.toThrow(/取消|cancel/i);
-    expect(sha256FileCancellable).toHaveBeenCalledOnce();
-    expect(cancelSha256File).toHaveBeenCalledExactlyOnceWith(sha256FileCancellable.mock.calls[0]?.[0]);
+    const midReadAbort = new AbortController();
+    const midReadPromise = sha256MobileAttachmentFile('file:///huge-midread.mov', 512 * 1024 * 1024, {
+      signal: midReadAbort.signal,
+    });
+    await vi.waitFor(() => expect(queuedAsyncBodies).toHaveLength(1));
+    queuedAsyncBodies.shift()!();
+    await vi.waitFor(() => expect(chunksRead).toBe(1));
+    expect(openNativeFile).toHaveBeenCalledOnce();
+    midReadAbort.abort();
+    releaseReadChunk?.();
+    await expect(midReadPromise).rejects.toThrow(/取消|cancel/i);
+    expect(chunksRead).toBe(1);
+    expect(hashTasks.size).toBe(0);
   });
 
   it('falls back to cancellable JS chunk hashing for large files when native build lacks sha256FileCancellable', async () => {

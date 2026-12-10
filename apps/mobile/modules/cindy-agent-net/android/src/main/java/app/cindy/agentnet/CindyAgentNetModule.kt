@@ -74,8 +74,13 @@ class CindyAgentNetModule : Module() {
     }
     fun kick() = synchronized(signal) { work = true; signal.notifyAll() }
   }
+  private class HashTask {
+    val started = AtomicBoolean(false)
+    val cancelled = AtomicBoolean(false)
+    fun tryStart(): Boolean = !cancelled.get() && started.compareAndSet(false, true) && !cancelled.get()
+  }
   private val pumps = java.util.concurrent.ConcurrentHashMap<String, Pump>()
-  private val hashTasks = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
+  private val hashTasks = java.util.concurrent.ConcurrentHashMap<String, HashTask>()
   private val waitThreads = Executors.newCachedThreadPool()
   private fun waitForWork(id: String, maxMs: Int): Boolean {
     var ready = false
@@ -286,34 +291,50 @@ class CindyAgentNetModule : Module() {
     AsyncFunction("sha256File") { uri: String, expectedSize: Double, promise: Promise ->
       runAsync(promise) { hashFileSha256(uri, expectedSize) }
     }
-    AsyncFunction("sha256FileCancellable") { taskId: String, uri: String, expectedSize: Double, promise: Promise ->
-      val cancelled = synchronized(lock) {
-        if (destroyed) null
-        else AtomicBoolean(false).also { hashTasks[taskId] = it }
+    Function("beginSha256File") {
+      synchronized(lock) {
+        if (destroyed) failure("AGENT_NET_HASH_CANCELLED")
+        UUID.randomUUID().toString().also { hashTasks[it] = HashTask() }
       }
-      if (cancelled == null) {
+    }
+    AsyncFunction("sha256FileCancellable") { taskId: String, uri: String, expectedSize: Double, promise: Promise ->
+      val task = synchronized(lock) {
+        if (destroyed) {
+          null
+        } else {
+          val registered = hashTasks[taskId]
+          if (registered != null && registered.tryStart()) {
+            registered
+          } else {
+            if (registered != null) hashTasks.remove(taskId, registered)
+            null
+          }
+        }
+      }
+      if (task == null) {
         promise.reject(CodedException("AGENT_NET_HASH_CANCELLED", "AGENT_NET_HASH_CANCELLED", null))
       } else {
         try {
           waitThreads.execute {
             try {
-              promise.resolve(hashFileSha256(uri, expectedSize, cancelled))
+              promise.resolve(hashFileSha256(uri, expectedSize, task.cancelled))
             } catch (error: CodedException) {
               promise.reject(error)
             } catch (_: Throwable) {
               promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null))
             } finally {
-              hashTasks.remove(taskId, cancelled)
+              hashTasks.remove(taskId, task)
             }
           }
         } catch (_: Throwable) {
-          hashTasks.remove(taskId, cancelled)
+          hashTasks.remove(taskId, task)
           promise.reject(CodedException("AGENT_NET_ENGINE_CLOSED", "AGENT_NET_ENGINE_CLOSED", null))
         }
       }
     }
     Function("cancelSha256File") { taskId: String ->
-      hashTasks[taskId]?.set(true)
+      val task = synchronized(lock) { hashTasks.remove(taskId) }
+      task?.cancelled?.set(true)
       Unit
     }
     AsyncFunction("sha256Bytes") { data: ByteArray, promise: Promise ->
@@ -330,7 +351,7 @@ class CindyAgentNetModule : Module() {
       Handler(Looper.getMainLooper()).post { lan.values.forEach { it.close() }; lan.clear() }
       synchronized(lock) {
         destroyed = true
-        hashTasks.values.forEach { it.set(true) }
+        hashTasks.values.forEach { it.cancelled.set(true) }
         hashTasks.clear()
         pumps.values.forEach { it.closed = true }
         pumps.clear()

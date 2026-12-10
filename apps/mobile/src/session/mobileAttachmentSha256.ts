@@ -4,7 +4,6 @@ import { i18n } from '@/i18n';
 
 const HASH_CHUNK_BYTES = 1024 * 1024;
 const NON_CANCELLABLE_NATIVE_HASH_MAX_BYTES = 16 * 1024 * 1024;
-let nativeHashTaskSeq = 0;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_DECODE_TABLE = (() => {
   const table = new Int8Array(128).fill(-1);
@@ -145,20 +144,37 @@ async function trySha256FileNative(
   signal?: AbortSignal,
 ): Promise<{ sha256: string; bytesRead: number } | null> {
   const { agentNetNative } = await import('../../modules/cindy-agent-net/src');
-  if (typeof agentNetNative?.sha256FileCancellable === 'function'
+  if (typeof agentNetNative?.beginSha256File === 'function'
+    && typeof agentNetNative?.sha256FileCancellable === 'function'
     && typeof agentNetNative?.cancelSha256File === 'function') {
     if (signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
-    const taskId = `sha256-${++nativeHashTaskSeq}`;
-    const onAbort = () => {
+    let taskId: string;
+    try {
+      taskId = agentNetNative.beginSha256File();
+    } catch (error) {
+      if (signal?.aborted || matchesNativeErrorCode(error, 'AGENT_NET_HASH_CANCELLED')) {
+        throw new Error(i18n.t('composer.upload.cancelled'));
+      }
+      throw error;
+    }
+    const cancelNative = () => {
       try {
         agentNetNative.cancelSha256File?.(taskId);
       } catch {
       }
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener('abort', cancelNative, { once: true });
+    let started = false;
     try {
-      return await agentNetNative.sha256FileCancellable(taskId, uri, expectedSize);
+      if (signal?.aborted) {
+        cancelNative();
+        throw new Error(i18n.t('composer.upload.cancelled'));
+      }
+      const pending = agentNetNative.sha256FileCancellable(taskId, uri, expectedSize);
+      started = true;
+      return await pending;
     } catch (error) {
+      if (!started) cancelNative();
       if (signal?.aborted || matchesNativeErrorCode(error, 'AGENT_NET_HASH_CANCELLED')) {
         throw new Error(i18n.t('composer.upload.cancelled'));
       }
@@ -167,7 +183,7 @@ async function trySha256FileNative(
       }
       throw error;
     } finally {
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', cancelNative);
     }
   }
   if (typeof agentNetNative?.sha256File !== 'function') return null;

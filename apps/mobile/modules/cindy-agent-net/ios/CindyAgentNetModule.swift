@@ -44,7 +44,14 @@ public final class CindyAgentNetModule: Module {
   }
   private final class HashCancelFlag {
     private let lock = NSLock()
+    private var started = false
     private var cancelled = false
+    func tryStart() -> Bool {
+      lock.lock(); defer { lock.unlock() }
+      if started || cancelled { return false }
+      started = true
+      return true
+    }
     func cancel() { lock.lock(); cancelled = true; lock.unlock() }
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
   }
@@ -144,16 +151,27 @@ public final class CindyAgentNetModule: Module {
         catch { promise.reject(error) }
       }
     }
-    AsyncFunction("sha256FileCancellable") { (taskId: String, uri: String, expectedSize: Double, promise: Promise) in
+    Function("beginSha256File") { () throws -> String in
+      let taskId = UUID().uuidString
       let flag = HashCancelFlag()
       self.hashTasksLock.lock()
-      if self.hashTasksClosed {
-        self.hashTasksLock.unlock()
+      defer { self.hashTasksLock.unlock() }
+      if self.hashTasksClosed { throw self.failure("AGENT_NET_HASH_CANCELLED") }
+      self.hashTasks[taskId] = flag
+      return taskId
+    }
+    AsyncFunction("sha256FileCancellable") { (taskId: String, uri: String, expectedSize: Double, promise: Promise) in
+      self.hashTasksLock.lock()
+      let flag = self.hashTasksClosed ? nil : self.hashTasks[taskId]
+      let accepted = flag?.tryStart() ?? false
+      if !accepted, let flag, self.hashTasks[taskId] === flag {
+        self.hashTasks.removeValue(forKey: taskId)
+      }
+      self.hashTasksLock.unlock()
+      guard accepted, let flag else {
         promise.reject(self.failure("AGENT_NET_HASH_CANCELLED"))
         return
       }
-      self.hashTasks[taskId] = flag
-      self.hashTasksLock.unlock()
       self.waitQueue.async {
         defer {
           self.hashTasksLock.lock()
@@ -166,7 +184,7 @@ public final class CindyAgentNetModule: Module {
     }
     Function("cancelSha256File") { (taskId: String) -> Void in
       self.hashTasksLock.lock()
-      let flag = self.hashTasks[taskId]
+      let flag = self.hashTasks.removeValue(forKey: taskId)
       self.hashTasksLock.unlock()
       flag?.cancel()
     }
