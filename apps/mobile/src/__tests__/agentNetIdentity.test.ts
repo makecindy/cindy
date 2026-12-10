@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   writes: vi.fn(),
   destroy: vi.fn(),
   created: [] as Array<{ id: number; destroyed: boolean; destroy: ReturnType<typeof vi.fn> }>,
+  createGate: null as ((index: number) => Promise<void> | void) | null,
   relayGeneration: 0,
   routeListeners: new Set<() => void>(),
 }));
@@ -35,7 +36,12 @@ vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: class {
     this.record = { id: state.created.length + 1, destroyed: false, destroy: vi.fn() };
     state.created.push(this.record);
   }
-  static async create(options: { context: string; seed: string; deviceId: string }, guard: () => void) { guard(); return new this(options, guard); }
+  static async create(options: { context: string; seed: string; deviceId: string }, guard: () => void) {
+    guard();
+    const gate = state.createGate;
+    if (gate) await gate(state.created.length + 1);
+    return new this(options, guard);
+  }
   async sign(text: string) { this.assertCurrent(); return signature(this.identity.signingPrivateKey, text); }
   async random() { return randomBytes(32).toString('base64url'); }
   async destroy() {
@@ -51,6 +57,7 @@ const options = { deviceId: 'phone', deviceName: 'Phone', getAccessToken: async 
 let root = generateKeyPairSync('ed25519').privateKey;
 let issuedAt = Date.now(), status = 200, failure: Error | null = null, changeOwner = false;
 beforeEach(async () => {
+  state.createGate = null;
   await clearMobileAgentNetIdentity(); state.vault.clear(); state.writes.mockClear(); state.destroy.mockClear();
   state.created.length = 0; state.relayGeneration = 0; state.routeListeners.clear();
   setMobileAuthOwner('member'); root = generateKeyPairSync('ed25519').privateKey;
@@ -258,4 +265,89 @@ it('drains active shared and overflow crypto engines across same-scope certifica
   await ensureMobileAgentNetIdentity({ ...options, rejoin: true });
   expect(renewedSharedRecord.destroyed).toBe(true);
   await secondLease.release();
+});
+
+it('enforces the 12-session shared cap when renewal retires an identity while concurrent callers wait on initial crypto engine creation', async () => {
+  issuedAt = Date.now() - 13.5 * 24 * 60 * 60_000;
+  const first = await ensureMobileAgentNetIdentity(options);
+  let releaseInitialCrypto!: () => void;
+  let initialBlocked = false;
+  const blockedId = state.created.length + 1;
+  state.createGate = (nextId) => {
+    if (nextId === blockedId && !initialBlocked) {
+      initialBlocked = true;
+      return new Promise<void>((resolve) => { releaseInitialCrypto = resolve; });
+    }
+    return undefined;
+  };
+
+  const pendingLeases = Promise.all(
+    Array.from({ length: 17 }, () => first.acquireCryptoEngine()),
+  );
+  await vi.waitFor(() => expect(initialBlocked).toBe(true));
+
+  state.createGate = null;
+  issuedAt = Date.now();
+  const renewed = await ensureMobileAgentNetIdentity(options);
+  expect(renewed).not.toBe(first);
+
+  const createdBeforeRelease = state.created.length;
+  releaseInitialCrypto();
+  const leases = await pendingLeases;
+  expect(leases).toHaveLength(17);
+
+  const perEngine = new Map<unknown, number>();
+  for (const lease of leases) {
+    perEngine.set(lease.engine, (perEngine.get(lease.engine) ?? 0) + 1);
+  }
+  expect(Math.max(...perEngine.values())).toBe(12);
+  expect(perEngine.size).toBe(6);
+
+  const drainRecords = state.created.slice(createdBeforeRelease);
+  expect(drainRecords).toHaveLength(6);
+  expect(drainRecords.every(record => !record.destroyed)).toBe(true);
+
+  await clearMobileAgentNetIdentity();
+  expect(drainRecords.every(record => record.destroyed)).toBe(true);
+  for (const lease of leases) await lease.release();
+  expect(drainRecords.every(record => record.destroy.mock.calls.length === 1)).toBe(true);
+});
+
+it('keeps draining cleanup hooks alive when shared leases release before a pending overflow engine finishes creation', async () => {
+  issuedAt = Date.now() - 13.5 * 24 * 60 * 60_000;
+  const first = await ensureMobileAgentNetIdentity(options);
+  const sharedLeases = await Promise.all(
+    Array.from({ length: 12 }, () => first.acquireCryptoEngine()),
+  );
+
+  let releaseOverflow!: () => void;
+  let overflowBlocked = false;
+  const overflowId = state.created.length + 1;
+  state.createGate = (nextId) => {
+    if (nextId === overflowId && !overflowBlocked) {
+      overflowBlocked = true;
+      return new Promise<void>((resolve) => { releaseOverflow = resolve; });
+    }
+    return undefined;
+  };
+  const pendingOverflowLease = first.acquireCryptoEngine();
+  await vi.waitFor(() => expect(overflowBlocked).toBe(true));
+
+  state.createGate = null;
+  issuedAt = Date.now();
+  await ensureMobileAgentNetIdentity(options);
+
+  for (const lease of sharedLeases) await lease.release();
+  const overflowRecordIndex = state.created.length;
+  releaseOverflow();
+  const overflowLease = await pendingOverflowLease;
+  const overflowRecord = state.created[overflowRecordIndex]!;
+  expect(overflowRecord.destroyed).toBe(false);
+
+  await clearMobileAgentNetIdentity();
+  expect(overflowRecord.destroyed).toBe(true);
+  expect(overflowRecord.destroy).toHaveBeenCalledTimes(1);
+
+  await overflowLease.release();
+  expect(overflowRecord.destroy).toHaveBeenCalledTimes(1);
 });

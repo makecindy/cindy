@@ -160,6 +160,7 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
   if (existing) existing.replaceCredentials(signer, certificate);
   let sharedCrypto: MobileAgentNetEngine | null = null;
   let sharedCryptoPending: Promise<MobileAgentNetEngine> | null = null;
+  let settlingShared: MobileAgentNetEngine | null = null;
   let sharedPendingWaiters = 0;
   let retired = false;
   let hardDisposed = false;
@@ -171,6 +172,7 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     if (!engine) return Promise.resolve();
     leases.delete(engine);
     overflowEngines.delete(engine);
+    if (settlingShared === engine) settlingShared = null;
     return engine.destroy().catch(() => undefined);
   };
   let unsubscribeRoute = () => {};
@@ -208,7 +210,9 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
       ...overflowEngines,
     ]);
     if (sharedCrypto) activeEngines.add(sharedCrypto);
+    if (settlingShared) activeEngines.add(settlingShared);
     sharedCrypto = null;
+    settlingShared = null;
     leases.clear();
     overflowEngines.clear();
     await Promise.all([
@@ -258,23 +262,28 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     let ephemeral: MobileAgentNetEngine;
     try {
       ephemeral = await creation;
-    } finally {
+    } catch (error) {
       pendingOverflow.delete(creation);
       maybeFinishDrain();
+      throw error;
     }
     if (hardDisposed) {
+      pendingOverflow.delete(creation);
       await ephemeral.destroy().catch(() => undefined);
+      maybeFinishDrain();
       throw new Error('AGENT_NET_OWNER_CHANGED');
     }
     try {
       cryptoGuard();
       extraGuard?.();
     } catch (error) {
+      pendingOverflow.delete(creation);
       await ephemeral.destroy().catch(() => undefined);
       maybeFinishDrain();
       throw error;
     }
     overflowEngines.add(ephemeral);
+    pendingOverflow.delete(creation);
     let released = false;
     return {
       engine: ephemeral,
@@ -315,6 +324,7 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
             void engine.destroy().catch(() => undefined);
             throw error;
           }
+          settlingShared = engine;
           if (!retired) sharedCrypto = engine;
           return engine;
         },
@@ -330,10 +340,17 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     let engine: MobileAgentNetEngine;
     try {
       engine = await sharedCryptoPending;
-    } finally {
+    } catch (error) {
       sharedPendingWaiters = Math.max(0, sharedPendingWaiters - 1);
+      maybeFinishDrain();
+      throw error;
     }
+    const finishWaiter = () => {
+      sharedPendingWaiters = Math.max(0, sharedPendingWaiters - 1);
+      if (sharedPendingWaiters === 0 && settlingShared === engine) settlingShared = null;
+    };
     if (hardDisposed || engine.isDestroyed === true) {
+      finishWaiter();
       if (sharedCrypto !== engine && (leases.get(engine) ?? 0) === 0 && sharedPendingWaiters === 0) {
         await destroyEngine(engine);
       }
@@ -344,19 +361,21 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
       cryptoGuard();
       extraGuard?.();
     } catch (error) {
+      finishWaiter();
       if (sharedCrypto !== engine && (leases.get(engine) ?? 0) === 0 && sharedPendingWaiters === 0) {
         await destroyEngine(engine);
       }
       maybeFinishDrain();
       throw error;
     }
-    if (retired) {
-      return leaseShared(engine);
+    if ((retired || sharedCrypto === engine) && (leases.get(engine) ?? 0) < MAX_SHARED_CRYPTO_SESSIONS) {
+      const lease = leaseShared(engine);
+      finishWaiter();
+      return lease;
     }
-    if (sharedCrypto !== engine || (leases.get(engine) ?? 0) >= MAX_SHARED_CRYPTO_SESSIONS) {
-      return createOverflowLease(extraGuard);
-    }
-    return leaseShared(engine);
+    const overflowPromise = createOverflowLease(extraGuard);
+    finishWaiter();
+    return overflowPromise;
   };
   return { scope, api, signer, seed: native.seed, context: native.context, legacySigning: native.legacySigning === true,
     newTransportEngine(extraGuard, enhancedTransport) { return MobileAgentNetEngine.create({ ...native, udp: true, enhancedTransport }, () => { guard(); extraGuard(); }); },
