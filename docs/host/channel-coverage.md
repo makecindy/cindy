@@ -1915,6 +1915,7 @@
 | `worktree:get-for-session` | invoke | contract | — | 2 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:list-all` | invoke | contract | — | 1 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:list-branches` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |
+| `worktree:list-sparse-profiles` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:open-multibox-ui` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 两次快照都未注册（按需注册或未走到） | 0 | `worktree/index.ts` |
 | `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |

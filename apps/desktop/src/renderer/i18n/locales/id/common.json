@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugin percakapan utama",
+    "companionDelegationPayloadTitle": "Plugin untuk tugas yang didelegasikan",
+    "companionDelegationPayloadDescription": "Izinkan plugin terpilih membaca dan mengoptimalkan permintaan model pada tugas yang didelegasikan oleh rekan ini.",
     "companionPayloadDescription": "Saat menggunakan koneksi model yang didukung di komputer ini, izinkan plugin yang dipilih membaca dan mengubah isi permintaan model untuk percakapan utama rekan ini.",
     "save": "Simpan",
     "promptUnsupported": "Lokasi eksekusi Pi saat ini tidak mendukung fragmen system prompt.",
@@ -17962,7 +17964,16 @@
       "enterAnyway": "Tetap masuk",
       "enteredExistingToast": "Memilih worktree yang ada untuk {{branch}}",
       "enteredExistingDirtyToast": "Memilih worktree untuk {{branch}} ({{count}} belum commit)",
-      "returnedToMainToast": "Kembali ke folder utama ({{branch}})"
+      "returnedToMainToast": "Kembali ke folder utama ({{branch}})",
+      "sparseScopeLabel": "Cakupan checkout",
+      "sparseScopeFastBadge": "Ringan",
+      "sparseScopeFullLabel": "Ruang kerja penuh",
+      "sparseScopeFullDesc": "Checkout semua file dan cache lokal",
+      "sparsePathCount": "{{count}} direktori",
+      "sparseScopeLoadFailed": "Tidak dapat membaca cakupan checkout repositori ini. Coba lagi atau lanjutkan dengan ruang kerja penuh.",
+      "sparseScopeRetry": "Coba lagi",
+      "tooltipNewSparse": "Dimulai di worktree ringan ({{profile}})",
+      "tooltipOneOffSparse": "Membuat worktree ringan ({{profile}}) untuk tugas ini saja; bawaan proyek tetap mati"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Bersihkan worktree & branch menganggur",
@@ -27091,6 +27102,7 @@
       "invalidKey": "Kunci API tidak valid",
       "temporarilyUnavailable": "Sementara tidak tersedia",
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
+      "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
@@ -27179,7 +27191,9 @@
         "paygNote": "Bayar sesuai pemakaian, tanpa kuota langganan",
         "unreadable": "Kuota tidak dapat dibaca",
         "off": "Tidak dipakai",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} kredit",
+        "creditsUnlimited": "{{left}}% · kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
       "recentEmpty": "Belum ada tugas yang memakai mode.",
