@@ -635,6 +635,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Passe die Filter in den Anzeigeeinstellungen an oder setze sie zurück.",
       "filterTeammatesHeading": "Freunde",
+      "showTeammateTasks": "Aufgaben von Freunden anzeigen",
       "filterAnySource": "Alle",
       "filterHideAutomations": "Automatisierte Aufgaben ausblenden",
       "filterHideAllTeammates": "Alle ausblenden",

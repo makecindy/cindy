@@ -20291,6 +20291,7 @@
         "custom": "프로젝트 행 끌기"
       },
       "filterCreatorsHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterCreatorsAny": "전체",
       "hideHeading": "숨기기",
       "hideOptions": {
