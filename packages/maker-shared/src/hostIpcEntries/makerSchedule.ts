@@ -8,6 +8,7 @@ const RUN_PHASE: HostIpcSchema = {
   enum: ['loading', 'claiming', 'persisting', 'running', 'queued', 'cancelling', 'finalizing'],
 };
 const EXECUTION_MODE: HostIpcSchema = { type: 'string', enum: ['agent', 'script'] };
+const LIFECYCLE: HostIpcSchema = { type: 'string', enum: ['oneshot', 'resident'], optional: true };
 const WORKSPACE_KIND: HostIpcSchema = { type: 'string', enum: ['project', 'dialogue'] };
 const SOURCE: HostIpcSchema = { type: 'string', enum: ['user', 'project', 'bot'] };
 const COST_ATTRIBUTION: HostIpcSchema = {
@@ -75,6 +76,8 @@ const SCHEDULE = {
     persistentSession: { type: 'boolean', optional: true },
     silentWhenIdle: { type: 'boolean', optional: true },
     executionMode: { ...EXECUTION_MODE, optional: true },
+    lifecycle: LIFECYCLE,
+    residentConfig: OPTIONAL_OPAQUE,
     scriptConfig: OPTIONAL_OPAQUE,
     prTrigger: OPTIONAL_OPAQUE,
     preRunHook: OPTIONAL_OPAQUE,
@@ -249,6 +252,8 @@ const CREATE_PROPERTIES = {
   persistentSession: { type: 'boolean', optional: true },
   silentWhenIdle: { type: 'boolean', optional: true },
   executionMode: { ...EXECUTION_MODE, optional: true },
+  lifecycle: LIFECYCLE,
+  residentConfig: OPTIONAL_OPAQUE,
   scriptConfig: OPTIONAL_OPAQUE,
   prTrigger: OPTIONAL_OPAQUE,
   preRunHook: OPTIONAL_OPAQUE,

@@ -1,0 +1,255 @@
+import { access, mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { buildService, createTestLogDir, removeTestLogDir } from './backgroundCommandsTestHarness.js';
+import { createSchedulerQueueBridge } from '../../maker-ipc/schedulerQueueBridge.js';
+import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { BackgroundCommandReportRequest } from '../background-commands.js';
+
+let logDir: string;
+
+beforeEach(async () => {
+  logDir = await createTestLogDir();
+});
+
+afterEach(async () => {
+  await removeTestLogDir(logDir);
+});
+it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并删除', async () => {
+  const staleLog = path.join(logDir, 'bg-crashtest.log');
+  const staleMeta = `${staleLog}.meta.json`;
+  await writeFile(staleLog, 'stale-partial-out\n', 'utf8');
+  await writeFile(
+    staleMeta,
+    JSON.stringify({
+      sessionId: 'sess-crash',
+      command: 'bash /tmp/ab-old3.sh',
+      runId: 'bg-crashtest',
+      logPath: staleLog,
+      startedAt: Date.now() - 60_000,
+    }),
+    'utf8',
+  );
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(staleMeta, stale, stale);
+  const capture = vi.fn();
+  buildService(capture, logDir);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  const report = capture.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
+  expect(report.sessionId).toBe('sess-crash');
+  expect(report.text).toContain('观察中断');
+  expect(report.text).toContain('资源状态：进程树终止未确认');
+  expect(report.persistedContent).toContain('资源释放未确认');
+  expect(report.text).not.toContain('后台命令完成');
+  expect(report.text).toContain('ab-old3.sh');
+  await vi.waitFor(() => expect(access(staleMeta)).rejects.toThrow(), { timeout: 5_000 });
+});
+
+
+it('对账的新鲜记录延后复查：活写者 mtime 前进=跳过，死残留=接管补投', async () => {
+  const liveLog = path.join(logDir, 'bg-freshlive.log');
+  const liveMeta = `${liveLog}.meta.json`;
+  const deadLog = path.join(logDir, 'bg-freshdead.log');
+  const deadMeta = `${deadLog}.meta.json`;
+  for (const [log, meta, runId, sessionId] of [
+    [liveLog, liveMeta, 'bg-freshlive', 'sess-fresh-live'],
+    [deadLog, deadMeta, 'bg-freshdead', 'sess-fresh-dead'],
+  ] as const) {
+    await writeFile(log, 'out\n', 'utf8');
+    await writeFile(
+      meta,
+      JSON.stringify({
+        sessionId,
+        command: `cmd-${runId}`,
+        runId,
+        logPath: log,
+        startedAt: Date.now() - 60_000,
+      }),
+      'utf8',
+    );
+  }
+  const toucher = setInterval(() => {
+    void utimes(liveMeta, new Date(), new Date()).catch(() => {});
+  }, 100);
+  toucher.unref?.();
+  try {
+    const capture = vi.fn();
+    buildService(capture, logDir, { reconcileRecheckDelayMs: 200 });
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    const report = capture.mock.calls[0]?.[0] as { sessionId?: string };
+    expect(report.sessionId).toBe('sess-fresh-dead');
+    await vi.waitFor(() => expect(access(deadMeta)).rejects.toThrow(), { timeout: 5_000 });
+    await expect(access(liveMeta)).resolves.toBeUndefined();
+  } finally {
+    clearInterval(toucher);
+  }
+});
+
+
+it('对账定格写回失败：原凭证保留、照常补投（宁双投不丢投）', async () => {
+  const log = path.join(logDir, 'bg-reconcile-wfail.log');
+  const meta = `${log}.meta.json`;
+  await writeFile(log, 'wfail-out\n', 'utf8');
+  await writeFile(
+    meta,
+    JSON.stringify({
+      sessionId: 'sess-wfail',
+      command: 'reconcile --wfail',
+      runId: 'bg-reconcile-wfail',
+      logPath: log,
+      startedAt: Date.now() - 60_000,
+    }),
+    'utf8',
+  );
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(meta, stale, stale);
+  await mkdir(`${meta}.reconcile.tmp`);
+  const capture = vi.fn();
+  capture.mockImplementation(async () => ({ clientId: 'c-wfail' }));
+  buildService(capture, logDir);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  const report = capture.mock.calls[0]?.[0] as { sessionId?: string; text?: string };
+  expect(report.sessionId).toBe('sess-wfail');
+  expect(report.text).toContain('观察中断');
+  expect(report.text).toContain('reconcile --wfail');
+  const kept = JSON.parse(await readFile(meta, 'utf8')) as { state?: string; runId?: string };
+  expect(kept.state).toBeUndefined();
+  expect(kept.runId).toBe('bg-reconcile-wfail');
+});
+
+
+it('对账补投命中 duplicate：磁盘上已有同一条，凭证交接后就删（重启不重复唤醒）', async () => {
+  const logPath = path.join(logDir, 'bg-dupmeta.log');
+  const metaPath = `${logPath}.meta.json`;
+  await writeFile(
+    metaPath,
+    JSON.stringify({
+      sessionId: 'sess-dupmeta',
+      command: 'dup-meta-cmd',
+      runId: 'dupmeta1',
+      logPath,
+      startedAt: Date.now() - 60_000,
+      state: 'settled',
+      report: { text: '重复唤醒定格 尾行 dup-tail', persistedContent: '重复唤醒定格' },
+    }),
+    'utf8',
+  );
+  const longAgo = new Date(Date.now() - 60_000);
+  await utimes(metaPath, longAgo, longAgo);
+  const capture = vi.fn().mockResolvedValue({ duplicate: true });
+  const service = buildService(capture, logDir);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
+  // real-wait: 断言 duplicate 后不再排重试是负向观察，只能真实等过一个重试周期。
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(capture).toHaveBeenCalledTimes(1);
+  await service.dispose();
+});
+
+it.each(['before retry', 'during retry lookup'] as const)('committed delivery cancels snapshot-failure retry %s', async timing => {
+  const sessionId = 'sess-report-commit';
+  const runId = 'bg-report-commit';
+  const logPath = path.join(logDir, `${runId}.log`);
+  const metaPath = `${logPath}.meta.json`;
+  await writeFile(logPath, 'completed\n');
+  await writeFile(metaPath, JSON.stringify({ sessionId, runId, command: 'test', logPath,
+    startedAt: Date.now() - 60_000, state: 'settled', report: { text: 'completed', persistedContent: 'completed' } }));
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(metaPath, stale, stale);
+
+  const accepted = createQueuedAcceptedCallbacks();
+  let queued: AgentInputQueuedMessage | undefined;
+  let releaseLookup!: () => void;
+  const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve; });
+  const getSessionMeta = vi.fn(async () => {
+    if (timing === 'during retry lookup' && getSessionMeta.mock.calls.length > 1) await lookupGate;
+    return {};
+  });
+  const enqueue = vi.fn(async (request: Parameters<Parameters<typeof createSchedulerQueueBridge>[0]['enqueue']>[0]) => {
+    request.assertDispatchCurrent?.();
+    accepted.register(request.clientId, request.onAccepted, request.onAcceptedRollback, request.onAcceptedCommit);
+    queued = {
+      clientId: request.clientId, text: request.message, persistedContent: request.persistedContent, origin: request.origin,
+      model: 'test', effort: '', permissionMode: 'ask', workingDir: logDir,
+      createOpts: { agentKind: 'pi', model: 'test', workingDir: logDir, permissionMode: 'ask', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+      chatMessage: { clientId: request.clientId, role: 'user', content: request.persistedContent },
+    };
+  });
+  const bridge = createSchedulerQueueBridge({
+    coordinator: {
+      ensureQueueRestored: async () => {}, isQueueRestored: () => true, isQueuePaused: () => false,
+      hasPendingQueuedWork: () => !!queued, hasQueuedItemWhere: (_sid, predicate) => !!queued && predicate(queued), remove: () => { throw new Error('unexpected remove'); },
+    },
+    isSessionBusy: () => true, getSessionMeta,
+    getSessionRowSnapshot: async () => ({ status: 'active', title: null, userSendAt: null, workingDir: logDir, workspaceKind: null, providerId: null }),
+    createId: () => 'report-client', discardWatchers: new Map(), preparations: new Map(), enqueue,
+  });
+  const capture = vi.fn(async (request: BackgroundCommandReportRequest) => {
+    await bridge.enqueuePrompt(request);
+    throw new Error('snapshot temporarily unavailable');
+  });
+  const service = buildService(capture, logDir, { reportRetryDelayMs: 500, reportRetryMaxDelayMs: 500 });
+  try {
+    await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([{ runId, state: 'failed' }]));
+    if (timing === 'during retry lookup') await vi.waitFor(() => expect(getSessionMeta).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    expect(queued).toBeDefined();
+    const original = queued!;
+    await accepted.run(sessionId, original);
+    await accepted.settle(sessionId, { persistUserMessage: { clientId: original.clientId, content: original.persistedContent, delivery: 'turn' } },
+      { kind: 'session-dispatch', source: 'test', dispatched: true });
+    queued = undefined;
+    releaseLookup();
+    await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow());
+    // real-wait: observe one full retry interval after durable dispatch.
+    await new Promise(resolve => setTimeout(resolve, 650));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(timing === 'before retry' ? 1 : 2);
+    expect(service.getStatusSnapshot().pendingReports).toEqual([]);
+  } finally {
+    releaseLookup();
+    await service.dispose();
+  }
+});
+
+
+it('桌面键鼠模拟命令直接拒绝且不 spawn（与 Bash PreToolUse 守卫同一判定）', async () => {
+  const capture = vi.fn();
+  const service = buildService(capture, logDir);
+
+  const blocked = await service.start({
+    sessionId: 'sess-desktop-input',
+    command: "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+    cwd: logDir,
+  });
+  expect(blocked).toMatchObject({ ok: false, errorCode: 'DESKTOP_INPUT_BLOCKED' });
+  expect(capture).not.toHaveBeenCalled();
+});
+
+
+it('日志目录建不出来:拒绝启动且不回注', async () => {
+  const capture = vi.fn();
+  const blocker = path.join(logDir, 'not-a-dir');
+  await writeFile(blocker, 'x');
+  const service = buildService(capture, logDir, { resolveLogDir: () => blocker });
+
+  const result = await service.start({
+    sessionId: 'sess-log-fail',
+    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    cwd: logDir,
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'LOG_FAILED' });
+  expect(capture).not.toHaveBeenCalled();
+});
+
+it('空命令直接拒绝且不回注（INVALID_ARGS 在 spawn 之前拦截）', async () => {
+  const capture = vi.fn();
+  const service = buildService(capture, logDir);
+
+  await expect(service.start({ sessionId: 's', command: '   ', cwd: logDir })).resolves.toMatchObject({
+    ok: false,
+    errorCode: 'INVALID_ARGS',
+  });
+  expect(capture).not.toHaveBeenCalled();
+});

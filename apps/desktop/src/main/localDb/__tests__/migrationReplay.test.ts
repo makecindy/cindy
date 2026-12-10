@@ -330,6 +330,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0175_yummy_ozymandias.sql',
         '0176_schedule_group_delivery.sql',
         '0177_review_start_receipts.sql',
+        '0178_schedule_resident_lifecycle.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -547,10 +548,11 @@ describeMigrationReplay('migration replay', () => {
         db.exec(readFileSync(path.join(drizzleDir(), '0083_gray_katie_power.sql'), 'utf-8'));
         db.exec(readFileSync(path.join(drizzleDir(), '0088_thankful_captain_midlands.sql'), 'utf-8'));
         db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
+        db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -603,6 +605,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec('ALTER TABLE session_pr_refs ADD removed_at integer');
           db.exec("ALTER TABLE session_pr_refs ADD host text DEFAULT 'github.com' NOT NULL");
         }
+        db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
         runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 137 });
         expect(db.prepare('SELECT * FROM session_pr_refs').get()).toEqual({
           id: 'r',
@@ -641,6 +644,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0083_gray_katie_power.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0088_thankful_captain_midlands.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
       runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 131 });
       expect(db.prepare('SELECT call_id,subject_id,occurred_at,entry_kind FROM plugin_usage_events').all()).toEqual([
         { call_id: 'legacy-tool', subject_id: 'subject', occurred_at: 100, entry_kind: 'tool' },
@@ -700,6 +704,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0083_gray_katie_power.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0088_thankful_captain_midlands.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 125 });
       expect(result.applied.map((migration) => migration.seq)[0]).toBe(126);
       expect(columnNames(db, 'sessions')).toContain('hidden_at');
@@ -720,9 +725,10 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0083_gray_katie_power.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0088_thankful_captain_midlands.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
@@ -1033,9 +1039,15 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
-  it('bridges the exact legacy migration lineage through 0074 replay', () => {
+  it('bridges the exact legacy migration lineage through 0074 replay up to schema 176', () => {
     const { db, cleanup } = createTempDb();
+    const stagedDir = mkdtempSync(path.join(tmpdir(), 'cindy-legacy-lineage-'));
     try {
+      mkdirSync(path.join(stagedDir, 'scripts'));
+      for (const migration of listMigrations(drizzleDir()).filter(item => item.seq <= 176)) {
+        copyFileSync(migration.sqlPath, path.join(stagedDir, migration.fileName));
+        if (migration.tsScriptPath) copyFileSync(migration.tsScriptPath, path.join(stagedDir, 'scripts', path.basename(migration.tsScriptPath)));
+      }
       db.exec(`
         CREATE TABLE migration_meta (
           key TEXT PRIMARY KEY NOT NULL,
@@ -1071,12 +1083,12 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
 
       const result = runMigrationReplay(db, {
-        drizzleDir: drizzleDir(),
+        drizzleDir: stagedDir,
         currentVersion: 73,
       });
 
       expect(result.applied.map((migration) => migration.seq)).toEqual(
-        listMigrations(drizzleDir()).filter((migration) => migration.seq > 73).map((migration) => migration.seq),
+        listMigrations(drizzleDir()).filter((migration) => migration.seq > 73 && migration.seq <= 176).map((migration) => migration.seq),
       );
       expect(
         db
@@ -1120,6 +1132,7 @@ describeMigrationReplay('migration replay', () => {
         { seq: 78, file_name: '0078_same_juggernaut.sql' },
       ]);
     } finally {
+      rmSync(stagedDir, { recursive: true, force: true });
       cleanup();
     }
   });
@@ -1227,7 +1240,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1270,6 +1283,7 @@ describeMigrationReplay('migration replay', () => {
       db.prepare('INSERT INTO auxiliary_usage_receipts VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(
         'aux-1', 'xd', 'gpt-5.4', 'title', null, 'http', '2026-11-27', 1000, 50, 10, 0, 0,
       );
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
       runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 166 });
       expect(db.prepare('SELECT * FROM daily_token_attribution').all()).toEqual([{
         day: '2026-11-27', provider: 'xd', billing_source: 'cindy-ai', model: 'gpt-5.4', harness: 'unknown',
@@ -1338,8 +1352,9 @@ describeMigrationReplay('migration replay', () => {
       insertSession.run('deleted-slack', 'desktop', 'deleted');
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1385,8 +1400,9 @@ describeMigrationReplay('migration replay', () => {
         } else {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
+        db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
         const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full
@@ -1397,6 +1413,29 @@ describeMigrationReplay('migration replay', () => {
       }
     }
   });
+  it('adds resident lifecycle and leases together when upgrading from schema 176', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.pragma('foreign_keys = ON');
+      db.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        INSERT INTO migration_meta VALUES ('schema_version', '176');
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+        CREATE TABLE messages (session_id TEXT, client_id TEXT, content TEXT);
+        CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT);
+        INSERT INTO schedules VALUES ('saved', 'retain this prompt');`);
+      expect(runMigrationReplay(db, { drizzleDir: drizzleDir() }).applied.map(migration => migration.seq)).toEqual([177, 178]);
+      expect(db.prepare('SELECT * FROM schedules').get()).toEqual({
+        id: 'saved', prompt: 'retain this prompt', lifecycle: 'oneshot', resident_config: null, resident_lease: null,
+      });
+      db.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?').run('{"generation":1}', 'saved');
+      expect(db.prepare('SELECT resident_lease FROM schedules').get()).toEqual({ resident_lease: '{"generation":1}' });
+      db.exec("DELETE FROM schedules WHERE id = 'saved'");
+      expect(db.prepare('SELECT resident_lease FROM schedules').all()).toEqual([]);
+      expect(runMigrationReplay(db, { drizzleDir: drizzleDir() }).applied).toEqual([]);
+    } finally { cleanup(); }
+  });
+
   it.each([false, true])('replays group delivery on a populated schedule database (already present: %s)', alreadyPresent => {
     const { db, cleanup } = createTempDb();
     try {

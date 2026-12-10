@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
-import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
-import { capAppend as capAppendBase, killProcessTree } from './proc-util';
-import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
+import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen } from './proc-util';
+import { PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -23,18 +23,7 @@ export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript
 const OUTPUT_CAP = 8 * 1024;
 const preRunHookTimeoutGate = createSleepTimeoutGate('scheduler-pre-run-hook');
 
-export interface PreRunHookStdinPayload {
-  event: 'schedule-pre-run';
-  scheduleId: string;
-  scheduleName: string;
-  runId: string;
-  firedAt: number;
-  workingDir?: string;
-  lastFinishedAt?: number;
-  webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
-  trigger?: { kind: 'watch'; source: string; detail?: string; reason?: 'reconcile' };
-  webhookHealthy?: boolean;
-}
+export type { PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 
 export interface PreRunHookInput {
   command: string;
@@ -441,7 +430,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let settled = false;
-    let child: ReturnType<typeof spawn>;
+    let killTree: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unsubscribeAwake: (() => void) | undefined;
     const cancelTimeout = (): void => {
@@ -497,10 +486,6 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       });
     };
 
-    const armForceSettle = (): void => {
-      setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
-    };
-
     const armTimeout = (delayMs: number): void => {
       timer = setTimeout(onTimeout, delayMs);
       timer.unref?.();
@@ -518,7 +503,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       timedOut = true;
-      if (child) killProcessTree(child.pid, child, armForceSettle);
+      if (killTree) killTree();
       else settle({ exitCode: null });
     };
     if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
@@ -526,7 +511,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const onAbort = (): void => {
       aborted = true;
       cancelTimeout();
-      if (child) killProcessTree(child.pid, child, armForceSettle);
+      if (killTree) killTree();
       else settle({ exitCode: null });
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -537,7 +522,9 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let spawnErrorPending = false;
     const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
+      let child: ReturnType<typeof spawn>;
       try {
+        assertSchedulerProcessScopeOpen();
         if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
@@ -571,30 +558,32 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
         stderr = capAppendBase(stderr, text, OUTPUT_CAP);
       });
-      child.on('error', (err) => {
-        spawnErrorPending = true;
-        void formatSpawnCwdError(err, effectiveCwd, {
-          timeoutMs: currentRemainingMs(),
-          signal: input.signal,
-        }).then((spawnError) => settle({ exitCode: null, spawnError }));
-      });
-      if (nodeScript && process.versions.electron && remainingTimeoutMs !== undefined) {
-        child.once('exit', (code) => {
-          if (code !== null) cancelTimeout();
-        });
-      }
-      child.on('close', (code) => {
-        if (spawnErrorPending) return;
-        if (nodeScript && code === null && !aborted && !timedOut && explicitCwd) {
-          void probeSpawnWorkingDir(explicitCwd, {
-            timeoutMs: currentRemainingMs(),
-            signal: input.signal,
-          }).then((spawnError) =>
-            settle({ exitCode: code, ...(spawnError ? { spawnError } : {}) }),
-          );
+      const owner = ownProcess(child);
+      killTree = () => owner.boundCompletion(1_000, () => { void owner.terminate(1_000); });
+      void owner.physicalCompletion.then(async result => {
+        if (settled) return;
+        if (result.kind === 'spawn-failure') {
+          spawnErrorPending = true;
+          const spawnError = await formatSpawnCwdError(result.error, effectiveCwd, {
+            timeoutMs: currentRemainingMs(), signal: input.signal,
+          });
+          settle({ exitCode: null, spawnError });
           return;
         }
-        settle({ exitCode: code });
+        if (nodeScript && process.versions.electron && result.code !== null) cancelTimeout();
+        if (!await owner.drain(1_000)) settle({ exitCode: null });
+      });
+      void owner.completion.then(async result => {
+        if (spawnErrorPending || result.kind === 'error') return;
+        if (result.kind === 'kill-timeout') owner.cleanupStreams();
+        if (nodeScript && result.code === null && !aborted && !timedOut && explicitCwd) {
+          const spawnError = await probeSpawnWorkingDir(explicitCwd, {
+            timeoutMs: currentRemainingMs(), signal: input.signal,
+          });
+          settle({ exitCode: null, ...(spawnError ? { spawnError } : {}) });
+          return;
+        }
+        settle({ exitCode: result.code });
       });
 
       try {

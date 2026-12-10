@@ -106,6 +106,25 @@ describe('host IPC registry', () => {
     }
   });
 
+  it('keeps the schedule handshake for the exact optional lifecycle extension only', () => {
+    const entry = findHostIpcEntry('maker:schedule:get')!;
+    const result = entry.result;
+    if (result.type !== 'object') throw new Error('Expected schedule result object');
+    const { lifecycle, residentConfig, ...legacyProperties } = result.properties;
+    const withProperties = (properties: typeof result.properties): HostIpcEntry => ({
+      ...entry, result: { ...result, properties },
+    });
+    expect(hostIpcFingerprint(withProperties(legacyProperties))).toBe(hostIpcFingerprint(entry));
+    expect(checkHostIpcValue({ type: 'object', properties: { lifecycle, residentConfig } }, {})).toBeNull();
+    expect(checkHostIpcValue(lifecycle, 'oneshot')).toBeNull();
+    expect(checkHostIpcValue(lifecycle, 'resident')).toBeNull();
+    expect(checkHostIpcValue(lifecycle, 'unknown')).not.toBeNull();
+    expect(hostIpcFingerprint(withProperties({ ...legacyProperties, lifecycle: { ...lifecycle, optional: false }, residentConfig })))
+      .not.toBe(hostIpcFingerprint(entry));
+    expect(hostIpcFingerprint(withProperties({ ...result.properties, other: { type: 'string', optional: true } })))
+      .not.toBe(hostIpcFingerprint(entry));
+  });
+
   it('checks arguments like the embedded handler and result shapes strictly', () => {
     const entry = findHostIpcEntry('maker:side-chat:list:v1')!;
     expect.soft(checkHostIpcArgs(entry, ['parent-1'])).toBeNull();

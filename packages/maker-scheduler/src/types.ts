@@ -6,7 +6,7 @@ export type ScheduleAgentKind = AgentKind | 'acp';
 export type ScheduleStatus = 'active' | 'paused' | 'expired';
 export type ScheduleWorkspaceKind = 'project' | 'dialogue';
 export type ScheduleExecutionMode = 'agent' | 'script';
-export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read';
+export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read' | 'state.get' | 'state.set' | 'notify';
 
 export const SCHEDULER_RUN_ID_VENDOR_OPTION = '__cindySchedulerRunId';
 
@@ -92,6 +92,9 @@ export const SCRIPT_CAPABILITIES: readonly ScriptCapability[] = [
   'feishu.read',
   'settings.read',
   'usage.read',
+  'state.get',
+  'state.set',
+  'notify',
 ];
 
 export interface ScriptExecutionConfig {
@@ -99,6 +102,106 @@ export interface ScriptExecutionConfig {
   timeoutMs?: number;
   capabilities: ScriptCapability[];
 }
+
+export type ScheduleLifecycle = 'oneshot' | 'resident';
+
+export const SCHEDULER_SUSPEND_GAP_MS = 30_000;
+
+export interface ScheduleResidentConfig {
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
+  startTimeoutMs?: number;
+  eventHardCapMs?: number;
+  stopGraceMs?: number;
+  maxRestartsPerHour?: number;
+  breakerCooldownMs?: number;
+  memoryLimitMb?: number;
+}
+
+export const RESIDENT_CONFIG_DEFAULTS: Required<ScheduleResidentConfig> = {
+  heartbeatIntervalMs: 10_000,
+  heartbeatTimeoutMs: 60_000,
+  startTimeoutMs: 15_000,
+  eventHardCapMs: 300_000,
+  stopGraceMs: 10_000,
+  maxRestartsPerHour: 5,
+  breakerCooldownMs: 1_800_000,
+  memoryLimitMb: 256,
+} as const;
+
+export const RESIDENT_CONFIG_KEYS = [
+  'heartbeatIntervalMs',
+  'heartbeatTimeoutMs',
+  'startTimeoutMs',
+  'eventHardCapMs',
+  'stopGraceMs',
+  'maxRestartsPerHour',
+  'breakerCooldownMs',
+  'memoryLimitMb',
+] as const;
+
+export type ScheduleResidentConfigKey = (typeof RESIDENT_CONFIG_KEYS)[number];
+
+const RESIDENT_CONFIG_RANGES: Record<ScheduleResidentConfigKey, { min: number; max: number; integer?: true }> = {
+  heartbeatIntervalMs: { min: 1_000, max: 600_000 },
+  heartbeatTimeoutMs: { min: 5_000, max: 3_600_000 },
+  startTimeoutMs: { min: 1_000, max: 600_000 },
+  eventHardCapMs: { min: 5_000, max: 3_600_000 },
+  stopGraceMs: { min: 1_000, max: 120_000 },
+  maxRestartsPerHour: { min: 1, max: 60, integer: true },
+  breakerCooldownMs: { min: 10_000, max: 86_400_000 },
+  memoryLimitMb: { min: 32, max: 4_096, integer: true },
+};
+
+export function resolveResidentConfig(config?: ScheduleResidentConfig | null): Required<ScheduleResidentConfig> {
+  return { ...RESIDENT_CONFIG_DEFAULTS, ...(config ?? {}) };
+}
+
+export function residentConfigEquals(
+  a: Required<ScheduleResidentConfig>,
+  b: Required<ScheduleResidentConfig>,
+): boolean {
+  return RESIDENT_CONFIG_KEYS.every((key) => a[key] === b[key]);
+}
+
+export function normalizeScheduleResidentConfig(value: unknown): ScheduleResidentConfig | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid resident config: expected an object');
+  }
+  const input = value as Record<string, unknown>;
+  const result: ScheduleResidentConfig = {};
+  for (const key of RESIDENT_CONFIG_KEYS) {
+    const raw = input[key];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new Error(`Invalid resident config: ${key} must be a finite number`);
+    }
+    const range = RESIDENT_CONFIG_RANGES[key];
+    if (raw < range.min || raw > range.max || (range.integer && !Number.isInteger(raw))) {
+      throw new Error(
+        `Invalid resident config: ${key} must be between ${range.min} and ${range.max}${range.integer ? ' (integer)' : ''}`,
+      );
+    }
+    (result as Record<string, number>)[key] = raw;
+  }
+  const resolved = resolveResidentConfig(result);
+  if (resolved.heartbeatTimeoutMs < resolved.heartbeatIntervalMs) {
+    throw new Error('Invalid resident config: heartbeatTimeoutMs must be >= heartbeatIntervalMs');
+  }
+  if (resolved.eventHardCapMs < resolved.startTimeoutMs) {
+    throw new Error('Invalid resident config: eventHardCapMs must be >= startTimeoutMs');
+  }
+  return result;
+}
+
+export function normalizeScheduleLifecycle(value: unknown): ScheduleLifecycle {
+  if (value === undefined || value === null) return 'oneshot';
+  if (value === 'oneshot' || value === 'resident') return value;
+  throw new Error(`Invalid schedule lifecycle: ${String(value)}`);
+}
+
 export type RunStatus = 'running' | 'success' | 'failed' | 'aborted' | 'interrupted' | 'skipped';
 export type JobType = 'prompt' | 'issue-triage';
 
@@ -289,6 +392,8 @@ export interface Schedule {
   silentWhenIdle?: boolean;
   executionMode?: ScheduleExecutionMode;
   scriptConfig?: ScriptExecutionConfig;
+  lifecycle?: ScheduleLifecycle;
+  residentConfig?: ScheduleResidentConfig | null;
   prTrigger?: import('./pr-trigger.js').SchedulePrTrigger | null;
   preRunHook?: PreRunHookConfig;
   webhookTrigger?: ScheduleWebhookTrigger;
@@ -394,6 +499,8 @@ export interface CreateScheduleInput {
   silentWhenIdle?: boolean;
   executionMode?: ScheduleExecutionMode;
   scriptConfig?: ScriptExecutionConfig | null;
+  lifecycle?: ScheduleLifecycle;
+  residentConfig?: ScheduleResidentConfig | null;
   prTrigger?: import('./pr-trigger.js').SchedulePrTrigger | null;
   preRunHook?: PreRunHookConfig | null;
   webhookTrigger?: ScheduleWebhookTriggerInput | null;

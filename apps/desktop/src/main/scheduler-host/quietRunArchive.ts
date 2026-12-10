@@ -19,6 +19,7 @@ export interface QuietRunArchiveDeps {
 
 export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiveDeps): ScheduleRunner {
   return {
+    ...runner,
     fire: async (schedule, ctx) => {
       const target = ctx.resumeSessionId ? undefined : schedule.targetSessionId;
       const isPerRound = !schedule.targetSessionId && !schedule.persistentSession && !ctx.resumeSessionId;

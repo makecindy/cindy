@@ -39,6 +39,8 @@ export interface SchedulerQueuedPromptRequest {
   onPersistedFailure?: (message: string, recovering: boolean) => void;
   onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => void | Promise<void>;
   onAcceptedRollback?: () => void | Promise<void>;
+  onAcceptedCommit?: () => void | Promise<void>;
+  assertDispatchCurrent?: () => void;
   onDiscarded?: () => void;
 }
 
@@ -73,6 +75,8 @@ interface SchedulerQueueBridgeDeps<Meta> {
     inheritTargetPlanMode?: boolean; meta: NonNullable<Meta>; dbRow: SessionRowSnapshot;
     onAccepted: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
+    onAcceptedCommit?: SchedulerQueuedPromptRequest['onAcceptedCommit'];
+    assertDispatchCurrent?: SchedulerQueuedPromptRequest['assertDispatchCurrent'];
     origin: SchedulerQueuedPromptRequest['origin'];
     manualUiSend?: boolean;
   }): Promise<void>;
@@ -174,6 +178,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       if (inputCoordinator.isQueuePaused(req.sessionId)) {
         return { retry: true as const };
       }
+      req.assertDispatchCurrent?.();
       if (
         inputCoordinator.hasQueuedItemWhere(
           req.sessionId,
@@ -198,6 +203,8 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           dbRow,
           onAccepted,
           onAcceptedRollback: req.onAcceptedRollback,
+          onAcceptedCommit: req.onAcceptedCommit,
+          assertDispatchCurrent: req.assertDispatchCurrent,
           origin: req.origin,
           manualUiSend: true,
         });

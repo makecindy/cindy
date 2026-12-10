@@ -202,6 +202,10 @@ try {
   if (process.platform === 'win32') {
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
     if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
+    execFileSync(process.execPath, [
+      path.join(desktop, 'native/windows-process-job/build.mjs'), process.arch,
+      path.join(resources, 'windows-process-job', 'cindy-windows-process-job.node'),
+    ], { stdio: 'inherit', windowsHide: true });
     const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
     await fs.mkdir(helperRoot, { recursive: true });

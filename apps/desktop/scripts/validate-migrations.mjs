@@ -73,10 +73,10 @@ for (let i = 0; i < sqlFiles.length; i++) {
   }
 }
 const maxSeq = sqlFiles[sqlFiles.length - 1].seq;
-info(`step 1/6 ok — ${sqlFiles.length} sql file(s), seq 0000..${String(maxSeq).padStart(4, '0')}`);
+info(`step 1/5 ok — ${sqlFiles.length} sql file(s), seq 0000..${String(maxSeq).padStart(4, '0')}`);
 
 if (!fs.existsSync(JOURNAL_PATH)) {
-  fail(`drizzle/meta/_journal.json 不存在（请跑 pnpm db:generate 重新生成）`);
+  fail(`drizzle/meta/_journal.json 不存在，请恢复迁移历史`);
 }
 
 let journal;
@@ -96,7 +96,7 @@ const entries = journal.entries;
 if (entries.length !== sqlFiles.length) {
   fail(
     `_journal.json.entries 数量 ${entries.length} ≠ sql 文件数量 ${sqlFiles.length}；` +
-      `很可能有 sql 文件手工新增或删除后忘了重新 drizzle-kit generate。`,
+      `请核对 SQL 与 journal 的迁移序号。`,
   );
 }
 
@@ -117,75 +117,24 @@ for (let i = 0; i < entries.length; i++) {
       `_journal.json entries[${i}].tag = "${entry.tag}"，但对应的 sql 文件 tag 是 "${expectedTag}"（${sqlFiles[i].file}）`,
     );
   }
-  const snapshotByIdx = path.join(META_DIR, `${String(i).padStart(4, '0')}_snapshot.json`);
-  if (!fs.existsSync(snapshotByIdx)) {
-    fail(
-      `snapshot 文件缺失：${path.relative(DESKTOP_ROOT, snapshotByIdx)}（entries[${i}].tag="${entry.tag}"）`,
-    );
-  }
 }
-
-const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
-let prevSnapshotId = ZERO_UUID;
-for (let i = 0; i < entries.length; i++) {
-  const snapshotPath = path.join(META_DIR, `${String(i).padStart(4, '0')}_snapshot.json`);
-  let snap;
+const snapshotFiles = fs.readdirSync(META_DIR).filter(file => /^\d{4}_snapshot\.json$/.test(file)).sort();
+let prevSnapshotId = '00000000-0000-0000-0000-000000000000';
+for (const file of snapshotFiles) {
+  const idx = Number(file.slice(0, 4));
+  if (!entries[idx]) fail(`孤儿 snapshot：${file}`);
+  let snapshot;
   try {
-    snap = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8'));
+    snapshot = JSON.parse(fs.readFileSync(path.join(META_DIR, file), 'utf8'));
   } catch (err) {
-    fail(
-      `snapshot 解析失败：${path.relative(DESKTOP_ROOT, snapshotPath)} — ${err instanceof Error ? err.message : String(err)}`,
-    );
+    fail(`snapshot 解析失败：${file} — ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (typeof snap.id !== 'string' || typeof snap.prevId !== 'string') {
-    fail(`snapshot 缺少 id/prevId 字段：${path.relative(DESKTOP_ROOT, snapshotPath)}`);
+  if (typeof snapshot.id !== 'string' || snapshot.prevId !== prevSnapshotId) {
+    fail(`snapshot 链断裂：${file}`);
   }
-  if (snap.prevId !== prevSnapshotId) {
-    fail(
-      `snapshot 链断裂：${path.relative(DESKTOP_ROOT, snapshotPath)} 的 prevId="${snap.prevId}"` +
-        `，应等于上一份（${i === 0 ? '全零 uuid' : `${String(i - 1).padStart(4, '0')}_snapshot.json`}）` +
-        `的 id="${prevSnapshotId}"。常见原因：手写了 NNNN_xxx.sql 但忘了跑 pnpm db:generate 补 snapshot。`,
-    );
-  }
-  prevSnapshotId = snap.id;
+  prevSnapshotId = snapshot.id;
 }
-info(`step 2/6 ok — _journal.json entries 与 sql 文件、snapshot 全部对齐，snapshot 链 id/prevId 连续`);
-
-info(`step 3/6 running — drizzle-kit check ...`);
-const isWin = process.platform === 'win32';
-const checkResult = spawnSync(
-  isWin ? 'pnpm.cmd' : 'pnpm',
-  ['exec', 'drizzle-kit', 'check'],
-  {
-    cwd: DESKTOP_ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf-8',
-    shell: isWin,
-  },
-);
-
-if (checkResult.status !== 0) {
-  const stderrOut = (checkResult.stderr || '').toString().trim();
-  const stdoutOut = (checkResult.stdout || '').toString().trim();
-  console.error('[db:validate] drizzle-kit check failed. stdout:');
-  console.error(stdoutOut || '(empty)');
-  console.error('[db:validate] drizzle-kit check failed. stderr:');
-  console.error(stderrOut || '(empty)');
-  fail(
-    `drizzle-kit check 返回 ${checkResult.status}；通常意味着 schema.ts 改动后忘了跑 pnpm db:generate`,
-  );
-}
-info(`step 3/6 ok — drizzle-kit check 通过（无 schema drift）`);
-
-const metaFiles = fs.readdirSync(META_DIR);
-const snapshotFiles = metaFiles.filter((f) => /^\d{4}_snapshot\.json$/.test(f));
-if (snapshotFiles.length !== entries.length) {
-  fail(
-    `meta/ 下的 snapshot 文件数 ${snapshotFiles.length} ≠ journal entries 数 ${entries.length}` +
-      `（可能有孤儿 snapshot 或丢失 snapshot，请跑 pnpm db:generate 重新生成）`,
-  );
-}
-info(`step 4/6 ok — ${snapshotFiles.length} snapshot file(s) 与 journal entries 数量一致`);
+info(`step 2/5 ok — journal entries 与 SQL 文件对齐，已有 ${snapshotFiles.length} 份 snapshot 链连续`);
 
 const SCRIPTS_DIR = path.join(DRIZZLE_DIR, 'scripts');
 const ESM_EXPORT_RE = /^[ \t]*export\b/m;
@@ -211,9 +160,9 @@ if (fs.existsSync(SCRIPTS_DIR)) {
       );
     }
   }
-  info(`step 5/6 ok — ${scriptFiles.length} 个配套迁移脚本均为 CommonJS（无顶层 ESM export/import）`);
+  info(`step 3/5 ok — ${scriptFiles.length} 个配套迁移脚本均为 CommonJS（无顶层 ESM export/import）`);
 } else {
-  info(`step 5/6 ok — 无 drizzle/scripts/ 目录，跳过`);
+  info(`step 3/5 ok — 无 drizzle/scripts/ 目录，跳过`);
 }
 
 let freezeResult;
@@ -250,7 +199,7 @@ const mainSummary = freezeResult.mainCheck
     `${freezeResult.mainCheck.runtimeScriptCount} 条 runtime script`
   : '；新仓尚无 main commit，跳过增量 Git 基线';
 info(
-  `step 6/6 ok — 固定 SHA256 基线冻结 ${freezeResult.fixedCheck.migrationCount} 条 migration SQL + ` +
+  `step 4/5 ok — 固定 SHA256 基线冻结 ${freezeResult.fixedCheck.migrationCount} 条 migration SQL + ` +
     `${freezeResult.fixedCheck.runtimeScriptCount} 条 runtime script${mainSummary}`,
 );
 
@@ -318,8 +267,14 @@ if (commentViolations.length > 0) {
   fail(commentViolations.map((v) => `${v.file}: ${v.reason}`).join('; '));
 }
 info(
-  `step 7/7 ok — companion 基名对齐 + 持久 DDL 无连接级 UDF + 新增 migration 零注释`,
+  `step 5/5 ok — companion 基名对齐 + 持久 DDL 无连接级 UDF + 新增 migration 零注释`,
 );
+
+const replayResult = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/migration-schema.mts'], {
+  cwd: DESKTOP_ROOT,
+  stdio: 'inherit',
+});
+if (replayResult.status !== 0) fail('migration replay / schema consistency check failed');
 
 const maxSeqTag = String(maxSeq).padStart(4, '0');
 console.log(

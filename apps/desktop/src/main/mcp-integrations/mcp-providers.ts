@@ -173,7 +173,12 @@ import {
   confirmTaskAction,
   requestMcpSetupForSession,
   requestPhoneDiagnosticLogs,
+  enqueueSchedulerPrompt,
+  awaitSchedulerQueueSnapshotPersistence,
 } from '../maker-ipc/register.js';
+import { onQuit } from '../lifecycle.js';
+import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
+import { createBackgroundCommandRetirement } from '../maker-host/background-command-retirement.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
 import { readDesktopHistoryAttachment } from './historyAttachment.desktop.js';
@@ -318,7 +323,65 @@ const feishuTransportFor = createFeishuTransportResolver({
 
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
+let backgroundCommandService: BackgroundCommandService | undefined;
+let backgroundCommandServiceDb: ReturnType<typeof getCurrentDbClientSnapshot>;
+let backgroundCommandServiceOwner: string | undefined;
+let backgroundCommandQuitHookRegistered = false;
+let backgroundCommandQuitting = false;
+const backgroundCommandRetirement = createBackgroundCommandRetirement(createLogger('mcp/background-commands'));
+
+function getBackgroundCommandService(): BackgroundCommandService {
+  const db = getCurrentDbClientSnapshot();
+  const owner = activeOwnerScopeKey();
+  if (backgroundCommandServiceDb !== db || backgroundCommandServiceOwner !== owner) resetBackgroundCommandService();
+  if (!backgroundCommandService) {
+    const logDir = ownerScopedUserDataPath('background-commands');
+    backgroundCommandServiceDb = db;
+    backgroundCommandServiceOwner = owner;
+    const assertCurrent = () => {
+      if (isAppSessionBoundaryPending() || !db || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey()) {
+        throw new Error('Account changed');
+      }
+    };
+    backgroundCommandService = createBackgroundCommandService({
+      resolveLogDir: () => logDir,
+      windowsProcessJobAddon: process.platform === 'win32' ? (app.isPackaged
+        ? pathJoin(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
+        : pathJoin(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node')) : undefined,
+      logger: createLogger('mcp/background-commands'),
+      enqueueReport: async (req) => {
+        assertCurrent();
+        const result = await enqueueSchedulerPrompt(req);
+        assertCurrent();
+        if (!('retry' in result)) {
+          await awaitSchedulerQueueSnapshotPersistence(req.sessionId);
+          assertCurrent();
+          req.onSnapshotPersisted?.();
+        }
+        return result;
+      },
+    });
+  }
+  if (!backgroundCommandQuitHookRegistered) {
+    backgroundCommandQuitHookRegistered = true;
+    onQuit('background-commands', async () => {
+      backgroundCommandQuitting = true;
+      await backgroundCommandRetirement.shutdown(backgroundCommandService);
+    }, 'async');
+  }
+  return backgroundCommandService;
+}
+
+export function resetBackgroundCommandService(): void {
+  const service = backgroundCommandService;
+  backgroundCommandService = undefined;
+  backgroundCommandServiceDb = null;
+  backgroundCommandServiceOwner = undefined;
+  if (service) backgroundCommandRetirement.retire(service);
+}
+
 export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMcpProvider[] {
+  if (!backgroundCommandQuitting && !isAppSessionBoundaryPending() && tryGetDbClient()) getBackgroundCommandService();
   setSessionPathAuthorizer((request) =>
     authorizeDesktopSessionPath(request, deps.getLiveSessionGrantState),
   );
@@ -1344,6 +1407,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             throw new Error('Stale Grok login caller');
           return cancelGrokDeviceLogin();
         },
+      },
+      backgroundCommands: async (request) => {
+        if (backgroundCommandQuitting || isAppSessionBoundaryPending() || !tryGetDbClient() ||
+          !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        return getBackgroundCommandService().start(request);
       },
       sessionTags: async (callerSessionId, request) => {
         const plugin = getPluginHostToolCaller();

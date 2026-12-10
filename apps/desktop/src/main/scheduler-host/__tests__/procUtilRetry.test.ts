@@ -8,7 +8,7 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
 
-import { killProcessTree } from '../proc-util';
+import { killProcessTree, observeProcess, ownProcess } from '../proc-util';
 
 type FakeChild = EventEmitter & {
   kill: ReturnType<typeof vi.fn>;
@@ -36,6 +36,38 @@ describe('killProcessTree win32 PID identity safety', () => {
   afterEach(() => {
     vi.useRealTimers();
     Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+  });
+
+  it('reports identity-bound termination as unconfirmed and permits retry', async () => {
+    const child = Object.assign(fakeProcess(), { pid: 123 });
+    const owner = ownProcess(child as unknown as ChildProcess, {
+      requireWindowsIdentityBoundTermination: true,
+      requireTreeConfirmation: true,
+    });
+    expect(await owner.terminate(100)).toBe(false);
+    expect(await owner.terminate(100)).toBe(false);
+    expect(child.kill).toHaveBeenCalledTimes(2);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(owner.treeConfirmed).toBe(false);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds observation even when taskkill never reports completion', async () => {
+    const killer = new EventEmitter();
+    spawnMock.mockReturnValue(killer);
+    const child = Object.assign(fakeProcess(), { pid: 123 });
+    const lifecycle = observeProcess(child as unknown as ChildProcess, 1_000);
+    lifecycle.killTree();
+    expect(spawnMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(lifecycle.completion).resolves.toEqual({ kind: 'kill-timeout', code: null });
+    expect(child.exitCode).toBeNull();
+    killer.emit('exit', 0);
+    child.emit('close', null, 'SIGKILL');
+    await expect(lifecycle.completion).resolves.toEqual({ kind: 'kill-timeout', code: null });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('普通模式重试三次成功，不回落直接 kill', async () => {

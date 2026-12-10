@@ -124,13 +124,17 @@ describe('desktop Claude read-only allowlist', () => {
     ['cindy_helper', 'rewind_session'],
     ['cindy_helper', 'export_session'],
     ['cindy_helper', 'import_session'],
+    ['cindy_helper', 'run_command_background'],
     ['cindy_helper', 'terminal_start'],
     ['cindy_helper', 'terminal_write'],
     ['cindy_helper', 'terminal_resize'],
     ['cindy_helper', 'terminal_stop'],
     ['cindy_helper', 'terminal_forget'],
   ])('routes %s %s through ordinary per-call approval', (serverName, name) => {
-    for (const toolParams of [{ id: 'automation' }, { id: 'automation', device: 'local' }]) {
+    const inputs = name === 'run_command_background'
+      ? [{ command: 'echo approved' }]
+      : [{ id: 'automation' }, { id: 'automation', device: 'local' }];
+    for (const toolParams of inputs) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName, toolName: name, toolParams })).toBe('prompt-each-time');
       for (const args of [toolParams, JSON.stringify(toolParams)]) {
         for (const toolName of ['call_tool', undefined]) {

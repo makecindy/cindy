@@ -1,3 +1,5 @@
+import { ResidentStateStore } from '../../../desktop/src/main/scheduler-host/resident-state-store.js';
+import type { ResidentLeaseStore } from '../../../desktop/src/main/scheduler-host/resident-lease-store.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { isTrustedXdGhostForScriptTarget } from '../../../desktop/src/main/cindy-brain/ghostTrustedXdTarget.js';
@@ -13,6 +15,8 @@ type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 
 export function createHostSchedulerScriptBroker(ports: {
   plugins(): Plugins | null;
+  residentLeaseStore: ResidentLeaseStore;
+  residentStateDir: string;
   listProviders(): Promise<ProviderView[]>;
   restoreArchivedSessionForSend(sessionId: string): Promise<void>;
 }) {
@@ -27,6 +31,8 @@ export function createHostSchedulerScriptBroker(ports: {
       return resolveDefaultScheduleRouteFromProviders(await ports.listProviders(), () => null, agent, provider);
     },
   }, {
+    residentLeaseStore: ports.residentLeaseStore,
+    residentStateStore: () => new ResidentStateStore(ports.residentStateDir),
     findTrustedXdGhostForScript(id) {
       const runtime = plugins();
       const ghost = runtime.getGhost(id);

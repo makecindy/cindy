@@ -194,7 +194,10 @@ jobs:
         if: needs.changes.outputs.db_validate == 'true'
         env:
           XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
-        run: pnpm --filter desktop db:validate
+        run: |
+          git lfs pull --include="apps/desktop/native/sqlite-vec/linux-x64/vec0.so" --exclude=""
+          pnpm --filter desktop db:validate
+          pnpm --filter desktop exec node --import tsx --test scripts/migration-schema.test.mts
 
       - name: Run scheduler architecture guard
         run: pnpm ci:scheduler-guard
@@ -836,6 +839,13 @@ jobs:
         if: matrix.shard == 3
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
+      - name: Build Windows process job addon for Host acceptance
+        if: runner.os == 'Windows' && matrix.shard == 3
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
       - name: Host acceptance - scheduler runtime
         if: matrix.shard == 3
         run: pnpm --filter @cindy/host test:scheduler
@@ -1037,6 +1047,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install:ripgrep
 
+      - name: Build Windows process job addon
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
+
       - name: Run Desktop unit tests
         # 通过 package script 传递
         # npm_execpath，避免 Windows 子进程退回 PATH 上的 pnpm.cmd。
@@ -1119,6 +1136,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install:ripgrep
+
+      - name: Build Windows process job addon
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
 
       - name: Run targeted Desktop unit tests
         run: pnpm run test:desktop:ci -- --mode targeted

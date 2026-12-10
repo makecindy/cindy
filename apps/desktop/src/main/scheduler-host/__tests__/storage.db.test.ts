@@ -9,7 +9,7 @@ import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema';
@@ -28,6 +28,7 @@ import {
 } from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { DrizzleResidentLeaseStore } from '../resident-lease-store';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -81,6 +82,8 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     intervalMs: undefined,
     agentKind: 'claude-code',
     executionMode: 'agent',
+    lifecycle: 'oneshot',
+    residentConfig: null,
     scriptConfig: undefined,
     fastMode: false,
     workspaceKind: 'project',
@@ -150,6 +153,9 @@ const SCHEDULER_DDL = [
       job_config TEXT,
       execution_mode TEXT NOT NULL DEFAULT 'agent',
       script_config TEXT,
+      lifecycle TEXT NOT NULL DEFAULT 'oneshot',
+      resident_config TEXT,
+      resident_lease TEXT,
       webhook_trigger TEXT,
       pr_trigger TEXT,
       source TEXT DEFAULT 'user',
@@ -810,6 +816,60 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       });
       await harness.storage.delete(schedule.id);
       await expect(harness.storage.get(schedule.id)).resolves.toBeNull();
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('round-trips resident lifecycle fields and lease rows through SQLite', async () => {
+    const harness = createStorageHarness();
+    try {
+      await harness.storage.insert(baseSchedule());
+      expect(await harness.storage.get('sch-1')).toMatchObject({
+        lifecycle: 'oneshot',
+        residentConfig: null,
+      });
+
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-resident',
+        name: 'resident watch',
+        executionMode: 'script',
+        lifecycle: 'resident',
+        residentConfig: { heartbeatIntervalMs: 20_000 },
+      }));
+      expect(await harness.storage.get('sch-resident')).toMatchObject({
+        lifecycle: 'resident',
+        residentConfig: { heartbeatIntervalMs: 20_000 },
+      });
+      const leaseStore = new DrizzleResidentLeaseStore(() => harness.db);
+      const lease = await leaseStore.takeover('sch-resident', 1000);
+      expect(lease).toMatchObject({ generation: 1, state: 'starting' });
+      const updated = await harness.storage.update('sch-resident', {
+        residentConfig: { heartbeatIntervalMs: 30_000, memoryLimitMb: 512 },
+      });
+      expect(updated?.residentConfig).toEqual({ heartbeatIntervalMs: 30_000, memoryLimitMb: 512 });
+      expect(updated).not.toHaveProperty('residentLease');
+      expect(await harness.storage.get('sch-resident')).not.toHaveProperty('residentLease');
+      expect(await leaseStore.read('sch-resident')).toEqual(lease);
+      await harness.storage.delete('sch-resident');
+      expect(await leaseStore.list()).toEqual([]);
+
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('keeps the handwritten scheduler DDL aligned with the drizzle schema', () => {
+    const harness = createStorageHarness();
+    try {
+      const scheduleDdlCols = (
+        harness.sqlite.pragma('table_info(schedules)') as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(scheduleDdlCols).toEqual(
+        expect.arrayContaining(
+          Object.values(getTableColumns(schema.schedules)).map((c) => c.name),
+        ),
+      );
     } finally {
       harness.close();
     }

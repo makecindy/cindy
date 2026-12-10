@@ -1,4 +1,4 @@
-import type { ScheduleRunner } from '@cindy/maker-scheduler';
+import type { Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import type { TeammateProjectState } from './ownTeammateProject.js';
@@ -19,7 +19,7 @@ export function withTeammateHomeGuard(runner: ScheduleRunner, demotedBotIds: () 
   teammateState: (workingDir: string | null | undefined) => Promise<TeammateProjectState | null> = async () => null,
   captureProjectHome?: (workingDir: string) => Promise<TeammateProjectHomeCheck>): ScheduleRunner {
   const skip = (resultText: string) => ({ sessionId: '', skipped: true, resultText });
-  return {
+  const guarded: ScheduleRunner = {
     fire: async (schedule, ctx) => {
       if (isTeammateProjectElsewhere(schedule.workingDir, demotedBotIds())) {
         return skip('Skipped: this buddy runs on another computer now');
@@ -47,4 +47,29 @@ export function withTeammateHomeGuard(runner: ScheduleRunner, demotedBotIds: () 
       return runner.fire(schedule, ctx);
     },
   };
+  const ensure = runner.ensureResidentExecutor;
+  const release = runner.releaseResidentExecutor;
+  if (ensure) {
+    const eligible = async (schedule: Schedule): Promise<boolean> => {
+      if (isTeammateProjectElsewhere(schedule.workingDir, demotedBotIds())) return false;
+      const state = teammateFolderOfProjectPath(schedule.workingDir) ? await teammateState(schedule.workingDir) : null;
+      if (state === 'stopped' || state === 'deleted') return false;
+      if (captureProjectHome && schedule.source === 'project') {
+        if (state !== 'active' || !schedule.workingDir) return false;
+        const home = await captureProjectHome(schedule.workingDir);
+        if (home === 'elsewhere' || home === 'inactive' || !home?.canDispatch()) return false;
+      }
+      return true;
+    };
+    guarded.ensureResidentExecutor = async input => {
+      if (!(await eligible(input.schedule))) {
+        await release?.({ schedule: input.schedule, signal: input.signal });
+        return;
+      }
+      return ensure(input);
+    };
+  }
+  if (runner.releaseResidentExecutor) guarded.releaseResidentExecutor = input => runner.releaseResidentExecutor!(input);
+  if (runner.refreshResidentSchedule) guarded.refreshResidentSchedule = schedule => runner.refreshResidentSchedule!(schedule);
+  return guarded;
 }

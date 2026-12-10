@@ -65,35 +65,16 @@ vi.mock('../../localDb/schema', () => ({
 }));
 
 
-const killProcessTreeMock = vi.hoisted(() =>
-  vi.fn(
-    (
-      _pid: number | undefined,
-      child: { kill: (signal: string) => void },
-      onSettled?: () => void,
-    ) => {
-      child.kill('SIGKILL');
-      onSettled?.();
-    },
-  ),
-);
-vi.mock('../proc-util', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../proc-util')>();
-  return { ...actual, killProcessTree: killProcessTreeMock };
-});
-
 import { ScriptScheduleRunner, buildScriptEnv } from '../script-runner.desktop';
 import { ScheduleNotifier } from '../notifier';
 
 function childProcess() {
   const child = new EventEmitter() as EventEmitter & {
-    pid: number;
     stdin: PassThrough;
     stdout: PassThrough;
     stderr: PassThrough;
     kill: ReturnType<typeof vi.fn>;
   };
-  child.pid = 123;
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
@@ -131,6 +112,7 @@ function schedule() {
 
 describe('ScriptScheduleRunner', () => {
   beforeEach(() => {
+    configureUserDataDir(path.join(os.tmpdir(), 'cindy-script-runner-test'));
     spawnMock.mockReset();
     executePreRunHookMock.mockReset();
     restoreArchivedSessionForSend.mockReset();
@@ -139,7 +121,6 @@ describe('ScriptScheduleRunner', () => {
     getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
     ensureAttachedWorktreeReadyForSession.mockReset();
     ensureAttachedWorktreeReadyForSession.mockResolvedValue({ status: 'ready' });
-    killProcessTreeMock.mockClear();
   });
 
   it.each([
@@ -178,6 +159,75 @@ describe('ScriptScheduleRunner', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  it.each(['deleted', 'missing', 'moving', 'moved', 'archived'] as const)('checks warm resident admission for a %s owner', async (status) => {
+    const pause = vi.fn();
+    const owner = { status: status === 'archived' ? 'archived' : status === 'deleted' ? 'deleted' : 'active' };
+    const db = { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => status === 'missing' ? [] : [owner],
+    }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause } as never });
+    if (status === 'moving' || status === 'moved') {
+      readTaskMoveStateSafely.mockReturnValue({ state: status, deviceId: 'other', sessionId: 'target' });
+    }
+    restoreArchivedSessionForSend.mockImplementation(async () => { owner.status = 'active'; });
+    getSessionRowSnapshotStrict.mockImplementation(async () => ({ ...owner }));
+    try {
+      const outcome = await runner.admitResidentExecutor({ ...schedule(), lifecycle: 'resident', targetSessionId: 'owner' }, {
+        signal: new AbortController().signal,
+      });
+      if (status === 'archived') {
+        expect(outcome).toBeNull();
+        expect(owner.status).toBe('active');
+      } else {
+        expect(outcome).toMatchObject(status === 'moving' ? { deferred: true, deferReason: 'task-moving' } : { skipped: true });
+        expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
+      }
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(pause).not.toHaveBeenCalled();
+    expect(executePreRunHookMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('notifies once for a delivered resident event and stays silent for quiet, deferred or skipped results', async () => {
+    const notifier = { notify: vi.fn(async () => undefined) };
+    const deliver = vi.fn(async (): Promise<{
+      sessionId: string;
+      resultText: string;
+      quiet?: boolean;
+      deferred?: boolean;
+      skipped?: boolean;
+    }> => ({ sessionId: 'sess-1', resultText: 'delivered' }));
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {}, notifier,
+      residentSupervisor: { deliver } });
+    const fire = (runId: string) => runner.fire({ ...schedule(), lifecycle: 'resident' as const }, {
+      runId, firedAt: 1, signal: new AbortController().signal,
+    });
+    await expect(fire('run-delivered')).resolves.toMatchObject({ sessionId: 'sess-1' });
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'script-schedule' }),
+      expect.objectContaining({
+        id: 'run-delivered',
+        status: 'success',
+        sessionId: 'sess-1',
+        resultText: 'delivered',
+      }),
+    );
+    for (const [runId, outcome] of [
+      ['run-quiet', { sessionId: 'sess-1', resultText: 'delivered', quiet: true }],
+      ['run-deferred', { sessionId: '', resultText: '', deferred: true }],
+      ['run-skipped', { sessionId: '', resultText: '', skipped: true }],
+    ] as const) {
+      deliver.mockResolvedValueOnce(outcome);
+      await expect(fire(runId)).resolves.toMatchObject(outcome);
+    }
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['moved at fire', 'moved', 'fire', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: .*other::moved-copy/) }],
     ['moving at fire', 'moving', 'fire', { deferred: true, deferReason: 'task-moving' }],
@@ -202,6 +252,35 @@ describe('ScriptScheduleRunner', () => {
       readTaskMoveStateSafely.mockReturnValue(null);
     }
     expect(executePreRunHookMock).toHaveBeenCalledTimes(when === 'hook' ? 1 : 0);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['moving', { deferred: true, deferReason: 'task-moving' }],
+    ['moved', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: /) }],
+  ] as const)('hands no resident event to the executor for a bound task that turns %s during the hook', async (state, outcome) => {
+    const move = { state, deviceId: 'other', sessionId: 'moved-copy' };
+    let movedNow = false;
+    readTaskMoveStateSafely.mockImplementation((id) => (id === 'owner' && movedNow ? move : null));
+    executePreRunHookMock.mockImplementation(async () => {
+      movedNow = true;
+      return { decision: 'allow', exitCode: 0, durationMs: 1, stdout: '', stderr: '', timedOut: false };
+    });
+    const deliver = vi.fn(async () => ({ sessionId: '', resultText: 'delivered' }));
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause: vi.fn() } as never,
+      residentSupervisor: { deliver } });
+    try {
+      await expect(runner.fire({ ...schedule(), lifecycle: 'resident' as const, targetSessionId: 'owner',
+        preRunHook: { command: 'check' } }, {
+        runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+      })).resolves.toMatchObject(outcome);
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
+    expect(deliver).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
@@ -312,6 +391,29 @@ describe('ScriptScheduleRunner', () => {
     });
     expect(spawnMock).not.toHaveBeenCalled();
     expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 'aborted', decision: 'block', aborted: true },
+    { status: 'aborted', decision: 'skip', aborted: false },
+    { status: 'skipped', decision: 'skip', aborted: true },
+  ])('hook cancellation takes precedence over decision: %j', async (outcome) => {
+    executePreRunHookMock.mockResolvedValue({
+      ...outcome,
+      exitCode: null,
+      timedOut: false,
+      durationMs: 5,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+    await expect(runner.fire(
+      { ...schedule(), preRunHook: { command: 'node check.mjs' } },
+      { runId: 'run-aborted-hook', firedAt: 1, signal: new AbortController().signal },
+    )).rejects.toThrow('fire aborted during pre-run hook');
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it('services host calls and returns the terminal summary without an agent session', async () => {
@@ -724,7 +826,7 @@ describe('ScriptScheduleRunner', () => {
 
     controller.abort();
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
 
     resolveCall({ ok: true });
   });
@@ -759,7 +861,7 @@ describe('ScriptScheduleRunner', () => {
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
-    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
 
     resolveCall({ ok: true });
   });
@@ -797,6 +899,33 @@ describe('ScriptScheduleRunner', () => {
 
     resolveCall({ ok: true });
     await assertion;
+  });
+
+  it.each([0, 1])('bounds output drain without a script timeout after physical exit code %i', async (code) => {
+    vi.useFakeTimers();
+    try {
+      const child = childProcess();
+      spawnMock.mockReturnValue(child);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const result = runner.fire(schedule(), {
+        runId: 'run-drain', firedAt: 1, signal: new AbortController().signal,
+      });
+      const assertion = code === 0
+        ? expect(result).resolves.toEqual({ sessionId: '', resultText: 'done' })
+        : expect(result).rejects.toThrow('script exited with code 1: final diagnostic');
+      child.emit('exit', code, null);
+      await vi.advanceTimersByTimeAsync(500);
+      child.stdout.write(`${JSON.stringify({ protocol: 'xdt-maker-script/1', type: 'complete', resultText: 'done' })}\n`);
+      child.stderr.write('final diagnostic');
+      expect(child.stdout.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await assertion;
+      expect(child.stdout.destroyed).toBe(true);
+      expect(child.stderr.destroyed).toBe(true);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caps the post-exit in-flight-call wait at a host deadline even without a configured timeoutMs (Greptile 五轮发现)', async () => {
@@ -879,7 +1008,7 @@ describe('ScriptScheduleRunner', () => {
 
     await expect(resultPromise).rejects.toThrow('call frame received after complete');
     expect(broker.call).not.toHaveBeenCalled();
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('explains that plain stdout must be JSONL protocol frames and logs belong on stderr', async () => {
@@ -897,7 +1026,7 @@ describe('ScriptScheduleRunner', () => {
 
     await expect(resultPromise).rejects.toThrow('script stdout must contain JSONL protocol frames only');
     await expect(resultPromise).rejects.toThrow('logs belong on stderr');
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('rejects protocol JSON with an unknown or missing frame type', async () => {
@@ -916,7 +1045,7 @@ describe('ScriptScheduleRunner', () => {
     await expect(resultPromise).rejects.toThrow(
       'invalid or missing type; expected "call" or "complete"',
     );
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('explains that a successful exit still requires a complete protocol frame', async () => {
@@ -956,12 +1085,17 @@ describe('ScriptScheduleRunner', () => {
       spawnMock.mockReturnValue(child);
       const controller = new AbortController();
       controller.abort();
-      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const broker = { call: vi.fn() };
+      const runner = new ScriptScheduleRunner({ broker, logger: {} });
       const resultPromise = runner.fire(schedule(), { runId: 'run-1', firedAt: 1, signal: controller.signal });
       const assertion = expect(resultPromise).rejects.toThrow('script execution aborted');
 
       await vi.advanceTimersByTimeAsync(1_500);
       await assertion;
+      child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'call', id: 'late', method: 'jira.get' })}\n`);
+      expect(broker.call).not.toHaveBeenCalled();
+      child.emit('close', null);
+      expect(child.kill).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }

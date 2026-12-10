@@ -19,21 +19,28 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, formatSpawnCwdError } from './pre-run-hook';
+import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
-import { capAppend, killProcessTree } from './proc-util';
+import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
+import {
+  SCRIPT_FRAME_CAP,
+  SCRIPT_MAX_INFLIGHT_CALLS,
+  SCRIPT_PROTOCOL_LEGACY,
+  SCRIPT_RESULT_CAP,
+  createScriptFrameSession,
+  serializeScriptFrame,
+  type CallFrame,
+  type CompleteFrame,
+  type ScriptFrame,
+} from './script-protocol';
+import { ScriptLineBuffer, trackCall, callFailure } from './script-io';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
-
-const PROTOCOL = 'cindy-script/1' as const;
-const LEGACY_PROTOCOL = 'xdt-maker-script/1' as const;
-type ScriptProtocol = typeof PROTOCOL | typeof LEGACY_PROTOCOL;
+import type { ResidentSupervisor } from './resident-supervisor';
 
 const OUTPUT_CAP = 64 * 1024;
-const FRAME_CAP = 256 * 1024;
-const RESULT_CAP = 8 * 1024;
-const MAX_INFLIGHT_CALLS = 16;
 const POST_EXIT_CALL_SETTLE_TIMEOUT_MS = 30_000;
 
 const SCRIPT_ENV_ALLOWLIST = new Set([
@@ -84,7 +91,7 @@ export interface ScriptCapabilityBroker {
   call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown>;
   finalizeActiveCalls?(runId: string): void;
 }
@@ -98,25 +105,9 @@ export interface ScriptScheduleRunnerDeps {
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
+  residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
-
-interface CompleteFrame {
-  protocol: ScriptProtocol;
-  type: 'complete';
-  resultText?: string;
-  primarySessionId?: string | null;
-}
-
-interface CallFrame {
-  protocol: ScriptProtocol;
-  type: 'call';
-  id: string;
-  method: string;
-  params?: Record<string, unknown>;
-}
-
-type ScriptFrame = CompleteFrame | CallFrame;
 
 function safeError(error: unknown): { code: string; message: string } {
   const value = error as { errorCode?: unknown; code?: unknown; message?: unknown };
@@ -182,7 +173,7 @@ export class ScriptScheduleRunner {
     }
   }
 
-  private async retireUnavailableOwner(schedule: Schedule, ctx: FireContext, restore = false): Promise<FireResult | null> {
+  private async retireUnavailableOwner(schedule: Schedule, ctx: Pick<FireContext, 'signal'> & { runId?: string }, restore = false): Promise<FireResult | null> {
     if (schedule.targetSessionId) {
       if (!this.deps.getDb || !this.deps.scheduler) {
         throw new Error('bound script execution requires session storage and scheduler');
@@ -193,7 +184,9 @@ export class ScriptScheduleRunner {
           orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
         .where(eq(sessions.id, schedule.targetSessionId)).limit(1);
       if (!owner || owner.status === 'deleted' || (owner.status === 'archived' && this.targets.isManagedScheduledTarget(owner))) {
-        await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
+        if (ctx.runId !== undefined) {
+          await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
+        }
         return { sessionId: '', skipped: true,
           resultText: `Script stopped: target session ${owner?.status ?? 'missing'}` };
       }
@@ -214,11 +207,19 @@ export class ScriptScheduleRunner {
     return null;
   }
 
-  private async fireInner(
-    schedule: Schedule,
-    ctx: FireContext,
-    hookState: { quietFailure?: boolean; preRunHookResult?: ScheduleRun['preRunHookResult'] },
-  ): Promise<FireResult> {
+  async admitResidentExecutor(schedule: Schedule, ctx: Pick<FireContext, 'signal'>): Promise<FireResult | null> {
+    this.validateScriptConfig(schedule);
+    return this.admitScriptTarget(schedule, ctx);
+  }
+
+  private async admitScriptTarget(schedule: Schedule, ctx: Pick<FireContext, 'signal'> & { runId?: string }): Promise<FireResult | null> {
+    if (!schedule.targetSessionId) return null;
+    const moved = taskMoveOutcome(schedule);
+    const retired = await this.retireUnavailableOwner(schedule, ctx, !moved);
+    return retired ?? moved ?? taskMoveOutcome(schedule);
+  }
+
+  private validateScriptConfig(schedule: Schedule) {
     const config = schedule.scriptConfig;
     if (schedule.executionMode !== 'script' || !config?.command.trim()) {
       throw new Error('script execution requires a non-empty command');
@@ -230,11 +231,18 @@ export class ScriptScheduleRunner {
       throw new Error('script execution does not support worktrees or persistent sessions');
     }
 
+    return config;
+  }
+
+  private async fireInner(
+    schedule: Schedule,
+    ctx: FireContext,
+    hookState: { quietFailure?: boolean; preRunHookResult?: ScheduleRun['preRunHookResult'] },
+  ): Promise<FireResult> {
+    const config = this.validateScriptConfig(schedule);
     if (schedule.targetSessionId) {
-      const moved = taskMoveOutcome(schedule);
-      const retired = await this.retireUnavailableOwner(schedule, ctx, !moved);
-      if (retired) return retired;
-      if (moved) return moved;
+      const blocked = await this.admitScriptTarget(schedule, ctx);
+      if (blocked) return blocked;
     }
 
     if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
@@ -253,22 +261,11 @@ export class ScriptScheduleRunner {
         cwd: schedule.workingDir,
         signal: ctx.signal,
         env: this.deps.hookEnv?.(),
-        stdinPayload: {
-          event: 'schedule-pre-run',
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          runId: ctx.runId,
-          firedAt: ctx.firedAt,
-          ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
-          workingDir: schedule.workingDir,
-          lastFinishedAt: schedule.lastFinishedAt,
-          ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
-          ...(webhookHealthy ? { webhookHealthy: true } : {}),
-        },
+        stdinPayload: buildPreRunHookPayload(schedule, ctx, schedule.workingDir, webhookHealthy),
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       hookState.preRunHookResult = hook;
-      if (hook.aborted || ctx.signal.aborted) {
+      if (isPreRunHookAborted(hook, ctx.signal)) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
           runId: ctx.runId,
@@ -319,10 +316,22 @@ export class ScriptScheduleRunner {
     }
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
+    if (schedule.lifecycle === 'resident') {
+      ctx.assertFireContext?.();
+      ctx.signal.throwIfAborted();
+      const supervisor = this.deps.residentSupervisor;
+      if (!supervisor) throw new Error('resident executor supervisor is not wired');
+      const result = await supervisor.deliver(schedule, ctx);
+      if (!result.quiet && !result.deferred && !result.skipped) {
+        await this.notifySuccess(schedule, ctx, result);
+      }
+      return result;
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;
     try {
+      assertSchedulerProcessScopeOpen();
       child = spawn(config.command, {
         shell: true,
         cwd: schedule.workingDir,
@@ -336,21 +345,16 @@ export class ScriptScheduleRunner {
     }
     child.stdin?.on('error', () => {});
 
-    let stdoutBuffer = '';
+    const stdout = new ScriptLineBuffer();
     let stderr = '';
     let stderrTail = '';
     const collectStderr = (chunk: string): void => {
       stderr = capAppend(stderr, chunk, OUTPUT_CAP);
       stderrTail = (stderrTail + chunk).slice(-1_000);
     };
-    const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
-    let scheduleForceSettle: () => void = () => {};
-    let childHasExited = false;
-    const killTree = (): void => {
-      if (childHasExited) return;
-      killProcessTree(child.pid, child, () => scheduleForceSettle());
-    };
+    const owner = ownProcess(child);
+    const killTree = (): void => owner.boundCompletion(1_500, () => { void owner.terminate(1_500); });
     let completed: CompleteFrame | null = null;
     let completeReceived = false;
     let pendingComplete: CompleteFrame | null = null;
@@ -361,11 +365,12 @@ export class ScriptScheduleRunner {
     const seenIds = new Set<string>();
     const inflightCalls = new Set<Promise<void>>();
     let cutoffReject: ((error: Error) => void) | null = null;
-    let peerProtocol: ScriptProtocol | null = null;
+    let cutoffAfterExit = false;
+    const session = createScriptFrameSession({ mode: 'one-shot' });
 
     const writeFrame = (frame: Record<string, unknown>): void => {
       if (!child.stdin?.writable) return;
-      child.stdin.write(`${JSON.stringify({ protocol: peerProtocol ?? LEGACY_PROTOCOL, ...frame })}\n`);
+      child.stdin.write(serializeScriptFrame(frame, session.peerProtocol ?? SCRIPT_PROTOCOL_LEGACY));
     };
 
     const finalizeCompletion = (frame: CompleteFrame): void => {
@@ -385,13 +390,8 @@ export class ScriptScheduleRunner {
         return;
       }
       seenIds.add(frame.id);
-      if (inflight >= MAX_INFLIGHT_CALLS) {
-        writeFrame({
-          type: 'call_result',
-          id: frame.id,
-          ok: false,
-          error: { code: 'TOO_MANY_REQUESTS', message: 'too many in-flight calls' },
-        });
+      if (inflight >= SCRIPT_MAX_INFLIGHT_CALLS) {
+        writeFrame(callFailure(frame.id, 'TOO_MANY_REQUESTS', 'too many in-flight calls'));
         return;
       }
       inflight += 1;
@@ -420,7 +420,7 @@ export class ScriptScheduleRunner {
             deferredCallFailure = pauseError instanceof Error ? pauseError : new Error(String(pauseError));
           }
         }
-        writeFrame({ type: 'call_result', id: frame.id, ok: false, error: failure });
+        writeFrame(callFailure(frame.id, failure.code, failure.message));
         if (completeReceived && !deferredCallFailure) {
           deferredCallFailure = error instanceof Error ? error : new Error(safeError(error).message);
         }
@@ -436,57 +436,15 @@ export class ScriptScheduleRunner {
 
     const handleLine = (line: string): void => {
       if (!line.trim()) return;
-      if (line.length > FRAME_CAP) {
-        protocolError = new Error('script protocol frame too large');
+      const parsedFrame = session.parse(line);
+      if (!parsedFrame.ok) {
+        protocolError = parsedFrame.error;
         killTree();
         return;
       }
-      let frame: ScriptFrame;
-      try {
-        const parsed = JSON.parse(line) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          protocolError = new Error(
-            'script stdout must contain JSONL protocol frames only; each line must be a complete cindy-script/1 JSON object, and logs belong on stderr',
-          );
-          killTree();
-          return;
-        }
-        const record = parsed as Record<string, unknown>;
-        if (record.protocol !== PROTOCOL && record.protocol !== LEGACY_PROTOCOL) {
-          protocolError = new Error(
-            `script stdout frame has an unsupported protocol; expected "${PROTOCOL}" or "${LEGACY_PROTOCOL}"`,
-          );
-          killTree();
-          return;
-        }
-        if (peerProtocol !== null && record.protocol !== peerProtocol) {
-          protocolError = new Error('script changed protocol versions within one run');
-          killTree();
-          return;
-        }
-        peerProtocol = record.protocol;
-        if (record.type === 'call') {
-          frame = record as unknown as CallFrame;
-        } else if (record.type === 'complete') {
-          frame = record as unknown as CompleteFrame;
-        } else {
-          protocolError = new Error(
-            'script stdout frame has an invalid or missing type; expected "call" or "complete"',
-          );
-          killTree();
-          return;
-        }
-      } catch {
-        protocolError = new Error(
-          'script stdout must contain JSONL protocol frames only; each line must be valid JSON for a cindy-script/1 frame, and logs belong on stderr',
-        );
-        killTree();
-        return;
-      }
+      const frame: ScriptFrame = parsedFrame.frame;
       if (frame.type === 'call') {
-        const callPromise = handleCall(frame);
-        inflightCalls.add(callPromise);
-        void callPromise.finally(() => inflightCalls.delete(callPromise));
+        trackCall(inflightCalls, handleCall(frame));
         return;
       }
       if (frame.type === 'complete') {
@@ -505,23 +463,18 @@ export class ScriptScheduleRunner {
       }
     };
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdoutBuffer += stdoutDecoder.write(chunk);
-      while (true) {
-        const newline = stdoutBuffer.indexOf('\n');
-        if (newline < 0) break;
-        const line = stdoutBuffer.slice(0, newline);
-        stdoutBuffer = stdoutBuffer.slice(newline + 1);
-        handleLine(line);
-      }
-      if (stdoutBuffer.length > FRAME_CAP) {
+    const onStdout = (chunk: Buffer): void => {
+      stdout.write(chunk, handleLine);
+      if (stdout.pending.length > SCRIPT_FRAME_CAP) {
         protocolError = new Error('script protocol frame too large');
         killTree();
       }
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
+    };
+    const onStderr = (chunk: Buffer): void => {
       collectStderr(stderrDecoder.write(chunk));
-    });
+    };
+    child.stdout?.on('data', onStdout);
+    child.stderr?.on('data', onStderr);
 
     writeFrame({
       type: 'start',
@@ -536,33 +489,8 @@ export class ScriptScheduleRunner {
       },
     });
 
-    const exitPromise = new Promise<{ code: number | null; spawnError?: string }>((resolve) => {
-      let settled = false;
-      const settle = (value: { code: number | null; spawnError?: string }): void => {
-        if (settled) return;
-        settled = true;
-        resolve(value);
-      };
-      scheduleForceSettle = () => {
-        const timer = setTimeout(
-          () => settle({ code: null, spawnError: 'process did not exit after kill' }),
-          1_500,
-        );
-        timer.unref?.();
-      };
-      let spawnErrorPending = false;
-      child.on('error', (error) => {
-        spawnErrorPending = true;
-        void formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal }).then((spawnError) =>
-          settle({ code: null, spawnError }),
-        );
-      });
-      child.on('close', (code) => {
-        if (!spawnErrorPending) settle({ code });
-      });
-    });
-
     const onAbort = (): void => {
+      cutoffAfterExit ||= !!(owner.exit || owner.close);
       killTree();
       cutoffReject?.(new Error('script execution aborted'));
     };
@@ -576,32 +504,51 @@ export class ScriptScheduleRunner {
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
+            cutoffAfterExit ||= !!(owner.exit || owner.close);
             killTree();
             cutoffReject?.(new Error(`script execution timed out after ${timeoutMs}ms`));
           }, timeoutMs)
         : undefined;
     timer?.unref?.();
 
-    const exit = await exitPromise;
-    childHasExited = true;
-    stdoutBuffer += stdoutDecoder.end();
+    const diagnosedExit = owner.physicalCompletion.then(async (physical): Promise<ProcessCompletion> => {
+      if (physical.kind === 'spawn-failure') {
+        return {
+          kind: 'error',
+          code: null,
+          spawnError: await formatSpawnCwdError(physical.error, schedule.workingDir, { signal: ctx.signal }),
+        };
+      }
+      return await owner.drain(1_500) ?? { kind: 'close', code: physical.code, signal: physical.signal };
+    });
+    const exit = await Promise.race([
+      owner.completion.then(result => (result.kind === 'error' ? diagnosedExit : result)),
+      diagnosedExit,
+    ]);
+    if (exit.kind === 'kill-timeout') owner.cleanupStreams();
+    child.stdout?.removeListener('data', onStdout);
+    child.stderr?.removeListener('data', onStderr);
+    stdout.end();
     collectStderr(stderrDecoder.end());
 
-    const drainInflightCalls = async (): Promise<void> => {
+    const drainInflightCalls = async (terminalFailure: boolean): Promise<void> => {
       if (inflightCalls.size === 0) return;
-      await new Promise<void>((resolve) => {
-        const guard = setTimeout(resolve, POST_EXIT_CALL_SETTLE_TIMEOUT_MS);
+      if (terminalFailure && cutoffAfterExit) return;
+      await new Promise<void>((resolve, reject) => {
+        const settleWait = (fn: () => void): void => {
+          clearTimeout(guard);
+          fn();
+        };
+        const guard = setTimeout(() => {
+          if (terminalFailure) resolve();
+          else reject(new Error(
+            `host call did not settle within ${POST_EXIT_CALL_SETTLE_TIMEOUT_MS}ms after script exit`,
+          ));
+        }, POST_EXIT_CALL_SETTLE_TIMEOUT_MS);
         guard.unref?.();
-        Promise.all(inflightCalls).then(
-          () => {
-            clearTimeout(guard);
-            resolve();
-          },
-          () => {
-            clearTimeout(guard);
-            resolve();
-          },
-        );
+        cutoffReject = (error) => settleWait(() => terminalFailure ? resolve() : reject(error));
+        const settled = () => settleWait(resolve);
+        void Promise.all(inflightCalls).then(settled, settled);
       });
     };
 
@@ -611,39 +558,19 @@ export class ScriptScheduleRunner {
         : protocolError ??
           (timedOut
             ? new Error(`script execution timed out after ${timeoutMs}ms`)
-            : exit.spawnError
+            : exit.kind === 'error'
               ? new Error(`script spawn failed: ${exit.spawnError}`)
-              : exit.code !== 0
-                ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
-                : null);
+              : exit.kind === 'kill-timeout'
+                ? new Error('script spawn failed: process did not exit after kill')
+                : exit.code !== 0
+                  ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
+                  : null);
       if (preTerminalError) {
-        await drainInflightCalls();
+        await drainInflightCalls(true);
         throw preTerminalError;
       }
-      if (stdoutBuffer.trim()) handleLine(stdoutBuffer);
-      if (inflightCalls.size > 0) {
-        await new Promise<void>((resolve, reject) => {
-          const guard = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `host call did not settle within ${POST_EXIT_CALL_SETTLE_TIMEOUT_MS}ms after script exit`,
-                ),
-              ),
-            POST_EXIT_CALL_SETTLE_TIMEOUT_MS,
-          );
-          guard.unref?.();
-          const settleWait = (fn: () => void): void => {
-            clearTimeout(guard);
-            fn();
-          };
-          cutoffReject = (error) => settleWait(() => reject(error));
-          Promise.all(inflightCalls).then(
-            () => settleWait(resolve),
-            () => settleWait(resolve),
-          );
-        });
-      }
+      if (stdout.pending.trim()) handleLine(stdout.pending);
+      await drainInflightCalls(false);
       if (ctx.signal.aborted) throw new Error('script execution aborted');
       if (protocolError) throw protocolError;
       if (timedOut) throw new Error(`script execution timed out after ${timeoutMs}ms`);
@@ -705,25 +632,28 @@ export class ScriptScheduleRunner {
     });
     const result: FireResult = {
       sessionId: primarySessionId,
-      resultText: finished.resultText?.slice(0, RESULT_CAP),
+      resultText: finished.resultText?.slice(0, SCRIPT_RESULT_CAP),
     };
-    if (this.deps.notifier) {
-      const finalRun: ScheduleRun = {
-        id: ctx.runId,
-        scheduleId: schedule.id,
-        sessionId: result.sessionId || undefined,
-        firedAt: ctx.firedAt,
-        finishedAt: Date.now(),
-        status: 'success',
-        resultText: result.resultText,
-      };
-      try {
-        await this.deps.notifier.notify(schedule, finalRun);
-      } catch (err) {
-        this.deps.logger.warn?.('script notifier.notify threw (should not happen)', err);
-      }
-    }
+    await this.notifySuccess(schedule, ctx, result);
     return result;
+  }
+
+  private async notifySuccess(schedule: Schedule, ctx: FireContext, result: FireResult): Promise<void> {
+    if (!this.deps.notifier) return;
+    const finalRun: ScheduleRun = {
+      id: ctx.runId,
+      scheduleId: schedule.id,
+      sessionId: result.sessionId || undefined,
+      firedAt: ctx.firedAt,
+      finishedAt: Date.now(),
+      status: 'success',
+      resultText: result.resultText,
+    };
+    try {
+      await this.deps.notifier.notify(schedule, finalRun);
+    } catch (err) {
+      this.deps.logger.warn?.('script notifier.notify threw (should not happen)', err);
+    }
   }
 
   private async notifyFailure(
@@ -742,9 +672,6 @@ export class ScriptScheduleRunner {
       errorMsg: errMsg,
       ...(preRunHookResult ? { preRunHookResult } : {}),
     };
-    try {
-      await this.deps.notifier.notify(schedule, fauxRun);
-    } catch {
-    }
+    await this.deps.notifier.notify(schedule, fauxRun).catch(() => undefined);
   }
 }

@@ -263,6 +263,7 @@ export function getDesktopMcpToolApprovalPolicy(
     if (
       action &&
       [
+        'run_command_background',
         'terminal_start',
         'terminal_write',
         'terminal_resize',

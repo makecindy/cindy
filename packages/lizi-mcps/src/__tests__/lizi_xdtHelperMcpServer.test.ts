@@ -546,6 +546,97 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
+  it('runs a background command for a local task and rejects remote or unbound callers', async () => {
+    const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-1', logPath: '/tmp/bg-1.log', pid: 4321 }));
+    let context: Record<string, unknown> | undefined = {
+      agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task', sessionInstanceId: 'instance-1',
+    };
+    const server = createXdtHelperMcpServer({ backgroundCommands: start }, {
+      agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task',
+      getSessionContext: () => context as never,
+    });
+    const client = new Client({ name: 'bg-command-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const call = () => client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'run_command_background', args: { command: 'pnpm test', timeout_seconds: 600 } },
+      });
+      expect(parsePayload(await call())).toMatchObject({
+        ok: true, run_id: 'bg-1', log_path: '/tmp/bg-1.log', pid: 4321,
+      });
+      expect(start).toHaveBeenCalledWith({
+        sessionId: 'current-task', sessionInstanceId: 'instance-1',
+        command: 'pnpm test', cwd: '/repo', timeoutMs: 600_000,
+      });
+      await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'run_command_background', args: { command: 'Get-Content x', shell: 'powershell' } },
+      });
+      expect(start).toHaveBeenLastCalledWith({
+        sessionId: 'current-task', sessionInstanceId: 'instance-1',
+        command: 'Get-Content x', shell: 'powershell', cwd: '/repo',
+      });
+      context = { agentKind: 'pi', workingDir: '/remote', sessionId: 'ssh-task', remoteHostId: 'host-1' };
+      expect(parsePayload(await call())).toMatchObject({ ok: false, errorCode: 'REMOTE_SESSION_NOT_SUPPORTED' });
+      context = undefined;
+      expect(parsePayload(await call())).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('maps in-grace completion to synchronous payloads instead of follow-up reports', async () => {
+    const start = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        runId: 'bg-2',
+        logPath: '/tmp/bg-2.log',
+        pid: 7,
+        completed: { code: 3, signal: null, timedOut: false, tail: 'bash: cd: /e/nope: No such file or directory' },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        runId: 'bg-3',
+        logPath: '/tmp/bg-3.log',
+        pid: 8,
+        completed: { code: 0, signal: null, timedOut: false, tail: 'done' },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        runId: 'bg-4',
+        logPath: '/tmp/bg-4.log',
+        pid: 9,
+        completed: { code: 1, signal: null, timedOut: false, outputCapped: true, tail: 'xxxx' },
+      });
+    const server = createXdtHelperMcpServer({ backgroundCommands: start }, {
+      agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task',
+      getSessionContext: () => ({ agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task' } as never),
+    });
+    const client = new Client({ name: 'bg-command-grace-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const call = () => client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'run_command_background', args: { command: 'cd /e/nope && make' } },
+      });
+      const failed = parsePayload(await call()) as { ok: boolean; errorCode?: string; data?: { hint?: string } };
+      expect(failed).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED' });
+      expect(failed.data?.hint).toContain('exit 3');
+      expect(failed.data?.hint).toContain('/e/nope');
+      expect(failed.data?.hint).toContain('/tmp/bg-2.log');
+      const ok = parsePayload(await call()) as { ok: boolean; run_id?: string; log_tail?: string; note?: string };
+      expect(ok).toMatchObject({ ok: true, run_id: 'bg-3', log_tail: 'done' });
+      expect(ok.note).toContain('不会再有');
+      const capped = parsePayload(await call()) as { ok: boolean; data?: { hint?: string } };
+      expect(capped).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED' });
+      expect(capped.data?.hint).toContain('输出超过宿主上限');
+    } finally { await client.close(); await server.close(); }
+  });
+
+
   it('discovers shared progress and checks the live history scope before reading the link', async () => {
     const context = { agentKind: 'codex' as const, workingDir: '', sessionId: 'mine', sessionInstanceId: 'instance' };
     const link = 'cindy://session/session?device=fixture';
