@@ -7404,6 +7404,7 @@ function CCAgentSessionContent({
       </SessionNavigationModeProvider>
       <OrcaTeamEnableDialog
         viewId={teamProgressViewId}
+        viewVisible={viewVisible}
         eligible={teamEnableEligible}
         leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
         enableFirst={enableTeamFirst}

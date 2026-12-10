@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import type { JSONContent } from '@tiptap/core';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -58,10 +58,11 @@ function captureAdoptedDraft(draftKey: string, submittedTask: string | undefined
 }
 
 export function OrcaTeamEnableDialog({
-  eligible, leadName, enableFirst, onFirstCreated, companionDraftKey, viewId, ...popover
+  eligible, leadName, enableFirst, onFirstCreated, companionDraftKey, viewId, viewVisible = true, ...popover
 }: Omit<CreateWorkerPopoverProps, 'teamEnable'> & {
   eligible: boolean;
   viewId: string;
+  viewVisible?: boolean;
   leadName: string;
   enableFirst: OrcaTeamFirstRequest;
   companionDraftKey?: string;
@@ -70,6 +71,9 @@ export function OrcaTeamEnableDialog({
   const { leadSessionId, open, onClose } = popover;
   const { run, blockingRun, viewing } = useOrcaTeamEnableRun(leadSessionId, viewId);
   useEffect(() => () => orcaTeamEnableRuns.background(viewId), [viewId]);
+  useLayoutEffect(() => {
+    if (!viewVisible || !viewing) orcaTeamEnableRuns.background(viewId);
+  }, [viewId, viewVisible, viewing]);
   const [edit, setEdit] = useState<{ leadSessionId: string; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
   const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !blockingRun;
   const editDraft = edit && edit.leadSessionId === leadSessionId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
@@ -113,7 +117,7 @@ export function OrcaTeamEnableDialog({
           },
         } : undefined}
       />
-      {run && viewing && (
+      {viewVisible && run && viewing && (
         <OrcaTeamEnableProgress
           key={run.sourceSessionId}
           run={run}
