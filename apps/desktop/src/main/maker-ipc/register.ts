@@ -1984,7 +1984,7 @@ import {
   validateAskUserQuestionAttachments,
 } from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
-import { requireQueueMoveIndex } from './inputQueueEditCore.js';
+import { requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
@@ -25843,9 +25843,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_MOVE,
     async (_e, sessionId: unknown, clientId: unknown, targetIndex: unknown, opts?: unknown) => {
       const index = requireQueueMoveIndex(targetIndex);
+      const anchor = requireQueueMoveAnchor(opts);
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      return inputCoordinator.move(sid, requireClientId(clientId), index);
+      return inputCoordinator.move(sid, requireClientId(clientId), index, anchor);
     },
   );
 

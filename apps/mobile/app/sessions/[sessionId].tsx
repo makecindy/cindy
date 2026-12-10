@@ -614,6 +614,7 @@ import {
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
+import { moveQueuedInput } from '@/session/queueMove';
 import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
@@ -8184,8 +8185,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       visibleQueue,
       action.targetIndex,
     );
+    const visibleTargetIndex = action.targetIndex;
     setQueueSelectedClientId(null);
-    void runQueueAction(() => maker.input.move(sessionId, clientId, targetIndex));
+    void runQueueAction(() => moveQueuedInput(maker.input, sessionId, clientId, {
+      rawTargetIndex: targetIndex,
+      visibleQueue,
+      visibleTargetIndex,
+    }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
   const setQueueEditLock = useCallback((clientId: string, locked: boolean) => {
