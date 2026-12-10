@@ -17887,7 +17887,16 @@
       "enterAnyway": "仍直接进入",
       "enteredExistingToast": "已选定进入 {{branch}} 的已有 worktree",
       "enteredExistingDirtyToast": "已选定进入 {{branch}} 的已有 worktree（含 {{count}} 个未提交改动）",
-      "returnedToMainToast": "已回到主目录（{{branch}}）"
+      "returnedToMainToast": "已回到主目录（{{branch}}）",
+      "sparseScopeLabel": "检出范围",
+      "sparseScopeFastBadge": "轻量",
+      "sparseScopeFullLabel": "完整工作区",
+      "sparseScopeFullDesc": "检出全部文件与本地缓存",
+      "sparsePathCount": "{{count}} 个目录",
+      "sparseScopeLoadFailed": "暂时无法读取这个仓库的检出范围。可以重试，或改用完整工作区。",
+      "sparseScopeRetry": "重试",
+      "tooltipNewSparse": "将新建轻量 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "仅本次任务新建轻量 worktree（{{profile}}），不影响本项目默认开关"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",

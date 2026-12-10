@@ -5803,6 +5803,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }): Promise<unknown> => ipcRenderer.invoke('worktree:create', req),
   worktreeDetectCwd: (req: { cwd: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:detect-cwd', req),
@@ -5827,6 +5828,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
+  worktreeListSparseProfiles: (req: {
+    baseRepo: string;
+  }): Promise<import('../shared/worktreeSparseProfile').ListSparseProfilesResp> =>
+    ipcRenderer.invoke('worktree:list-sparse-profiles', req),
   worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>

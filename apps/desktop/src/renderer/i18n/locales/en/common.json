@@ -17980,7 +17980,16 @@
       "enterAnyway": "Enter anyway",
       "enteredExistingToast": "Selected existing worktree for {{branch}}",
       "enteredExistingDirtyToast": "Selected existing worktree for {{branch}} ({{count}} uncommitted)",
-      "returnedToMainToast": "Returned to main folder ({{branch}})"
+      "returnedToMainToast": "Returned to main folder ({{branch}})",
+      "sparseScopeLabel": "Checkout scope",
+      "sparseScopeFastBadge": "Lightweight",
+      "sparseScopeFullLabel": "Full workspace",
+      "sparseScopeFullDesc": "Check out all files and local caches",
+      "sparsePathCount": "{{count}} dirs",
+      "sparseScopeLoadFailed": "Couldn’t read checkout scopes for this repository. Retry, or continue with a full workspace.",
+      "sparseScopeRetry": "Retry",
+      "tooltipNewSparse": "Starts in a lightweight worktree ({{profile}})",
+      "tooltipOneOffSparse": "Creates a lightweight worktree ({{profile}}) for this session only; project default stays off"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",

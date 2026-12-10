@@ -17982,7 +17982,16 @@
       "enterAnyway": "Trotzdem öffnen",
       "enteredExistingToast": "Vorhandenes Worktree für {{branch}} gewählt",
       "enteredExistingDirtyToast": "Vorhandenes Worktree für {{branch}} gewählt ({{count}} uncommittet)",
-      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})"
+      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})",
+      "sparseScopeLabel": "Checkout-Umfang",
+      "sparseScopeFastBadge": "Schlank",
+      "sparseScopeFullLabel": "Vollständiger Arbeitsbereich",
+      "sparseScopeFullDesc": "Alle Dateien und lokalen Caches auschecken",
+      "sparsePathCount": "{{count}} Verzeichnisse",
+      "sparseScopeLoadFailed": "Die Checkout-Umfänge dieses Repositorys konnten nicht gelesen werden. Erneut versuchen oder mit dem vollständigen Arbeitsbereich fortfahren.",
+      "sparseScopeRetry": "Erneut versuchen",
+      "tooltipNewSparse": "Startet in einem schlanken Worktree ({{profile}})",
+      "tooltipOneOffSparse": "Erstellt nur für diese Aufgabe ein schlankes Worktree ({{profile}}); Projektstandard bleibt aus"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Inaktive Worktrees & Branches bereinigen",
