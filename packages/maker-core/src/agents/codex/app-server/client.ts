@@ -53,6 +53,12 @@ function isTerminalRecoveryStatus(status: unknown): boolean {
   return status === 'completed' || status === 'interrupted' || status === 'failed';
 }
 
+function agentMessageProgress(method: string, item?: RecoveredItem, delta?: string): string | undefined {
+  const text = method === 'item/agentMessage/delta' ? delta
+    : (method === 'item/started' || method === 'item/updated') && item?.type === 'agentMessage' ? item.text : undefined;
+  return typeof text === 'string' && text ? text : undefined;
+}
+
 function alignLegacyAgentMessages(
   { threadId, turn, observed, snapshotMessageCount }: RecoverySnapshot,
   replayMessages: readonly RecoveryMessage[],
@@ -61,14 +67,20 @@ function alignLegacyAgentMessages(
   const aliases = new Map<string, string>();
   if (!messages.length || !messages.every(({ id }) => /^item-\d+$/.test(id))) return aliases;
 
-  const completions = new Map<string, RecoveredItem>();
+  const bufferedItems = new Map<string, ObservedItem>();
   for (const { index, message } of replayMessages) {
     if (index >= snapshotMessageCount) break;
-    if (message.method !== 'item/completed') continue;
-    const event = message.params as { threadId?: string; turnId?: string; item?: RecoveredItem } | undefined;
-    if (event?.threadId === threadId && event.turnId === turn.id && event.item?.type === 'agentMessage' &&
-        !observed.items.get(event.item.id)?.completed && !completions.has(event.item.id)) {
-      completions.set(event.item.id, event.item);
+    const event = message.params as {
+      threadId?: string; turnId?: string; item?: RecoveredItem; itemId?: string; delta?: string;
+    } | undefined;
+    if (event?.threadId !== threadId || event.turnId !== turn.id) continue;
+    const id = event.item?.id ?? event.itemId;
+    if (!id || observed.items.get(id)?.completed || bufferedItems.get(id)?.completed) continue;
+    if (message.method === 'item/completed' && event.item?.type === 'agentMessage') {
+      bufferedItems.set(id, { completed: true, agentMessageText: event.item.text });
+    } else if (!bufferedItems.has(id)) {
+      const prefix = agentMessageProgress(message.method, event.item, event.delta);
+      if (prefix !== undefined) bufferedItems.set(id, { completed: false, agentMessageText: prefix });
     }
   }
 
@@ -77,7 +89,8 @@ function alignLegacyAgentMessages(
   for (const [id, { completed, agentMessageText }] of observed.items) {
     if (agentMessageText === undefined) continue;
     const item = messages[next];
-    const finalText = completed ? agentMessageText : completions.get(id)?.text;
+    const buffered = bufferedItems.get(id);
+    const finalText = completed ? agentMessageText : buffered?.completed ? buffered.agentMessageText : undefined;
     const matchesText = typeof item?.text === 'string' && (typeof finalText === 'string'
       ? item.text === finalText
       : item.text.startsWith(agentMessageText));
@@ -86,18 +99,19 @@ function alignLegacyAgentMessages(
       continue;
     }
     aliases.set(item.id, id);
-    completions.delete(id);
+    bufferedItems.delete(id);
     next++;
   }
-  for (const { id, text } of completions.values()) {
+  for (const [id, { completed, agentMessageText }] of bufferedItems) {
     const index = snapshotIds.get(id);
     if (index !== undefined) {
       if (index < next) throw new Error('SSH recovery could not align legacy messages');
       next = index + 1;
       continue;
     }
-    if (typeof text !== 'string') continue;
-    const matches = messages.slice(next).filter((item) => item.text === text);
+    if (typeof agentMessageText !== 'string') continue;
+    const matches = messages.slice(next).filter(({ text }) => typeof text === 'string' &&
+      (completed ? text === agentMessageText : text.startsWith(agentMessageText)));
     if (matches.length > 1) throw new Error('SSH recovery could not align legacy messages');
     if (matches.length === 1) {
       aliases.set(matches[0].id, id);
@@ -1046,9 +1060,8 @@ export class AppServerClient {
           active.items.set(id, { completed: true, agentMessageText });
           active.startedMcpCalls.delete(id);
         } else if (!active.items.has(id)) {
-          const prefix = method === 'item/agentMessage/delta' ? delta
-            : method === 'item/started' || method === 'item/updated' ? agentMessageText : undefined;
-          if (typeof prefix === 'string' && prefix) {
+          const prefix = agentMessageProgress(method, item, delta);
+          if (prefix !== undefined) {
             active.items.set(id, { completed: false, agentMessageText: prefix });
           }
         }

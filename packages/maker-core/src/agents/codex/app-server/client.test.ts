@@ -1022,7 +1022,9 @@ describe('AppServerClient SSH recovery', () => {
   it.each([
     { timing: 'before', expected: [item.id] },
     { timing: 'after', expected: ['item-2', item.id] },
-  ])('matches legacy IDs only for completions received $timing the snapshot response', async ({ timing, expected }) => {
+    { timing: 'progress-before', expected: [item.id] },
+    { timing: 'progress-after', expected: ['item-2', item.id] },
+  ])('matches legacy IDs only from evidence at the snapshot boundary ($timing)', async ({ timing, expected }) => {
     const snapshotItem = { ...item, id: 'item-2' };
     const { client, transport, replacement, fail } = await startCase('inProgress', {
       items: [snapshotItem], withSecondRoot: true, idleSecondRoot: true,
@@ -1039,9 +1041,12 @@ describe('AppServerClient SSH recovery', () => {
         return;
       }
       const completion = { method: 'item/completed', params: { threadId, turnId, item } };
+      const progress = { method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: item.id, delta: 'Complete' } };
       if (timing === 'before') replacement.emitLine(completion);
+      if (timing === 'progress-before') replacement.emitLine(progress);
       replacement.emitLine({ id, result: { data: [{ id: turnId, status: 'inProgress', items: [snapshotItem] }] } });
-      if (timing === 'after') replacement.emitLine(completion);
+      if (timing === 'progress-after') replacement.emitLine(progress);
+      if (timing !== 'before') replacement.emitLine(completion);
     };
     try {
       transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
