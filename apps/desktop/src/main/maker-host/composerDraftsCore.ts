@@ -518,10 +518,21 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     }
   }
 
-  async function loadLocked(target: DraftScope): Promise<DraftRead> {
-    if (cached && cached.scope === target.scope && cached.filePath === target.filePath) {
+  function cachedFor(target: DraftScope): (DraftScope & DraftRead) | null {
+    if (!cached || cached.scope !== target.scope || cached.filePath !== target.filePath) return null;
+    try {
       assertDirectoryCurrent(cached);
-      const entry = cached;
+    } catch (err) {
+      cached = null;
+      throw err;
+    }
+    return cached;
+  }
+
+  async function loadLocked(target: DraftScope): Promise<DraftRead> {
+    const current = cachedFor(target);
+    if (current) {
+      const entry = current;
       const state = adoptRead(target, entry);
       const pruned = pruneInPlace(state, now());
       if (pruned.dirty && isScopeCurrent(target)) {
@@ -705,10 +716,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
     let preMaterialized: ComposerDraftAttachment | undefined;
     if (parsed.op === 'addAttachment') {
-      if (!cached || cached.scope !== target.scope || cached.filePath !== target.filePath) {
-        adoptRead(target, await readDraftFile(target.filePath, now()));
-      }
-      if (cached && cached.scope === target.scope && cached.filePath === target.filePath) assertDirectoryCurrent(cached);
+      if (!cachedFor(target)) adoptRead(target, await readDraftFile(target.filePath, now()));
       preMaterialized = await materializeIncomingAttachment(
         parsed.sessionKey,
         parsed.attachment,

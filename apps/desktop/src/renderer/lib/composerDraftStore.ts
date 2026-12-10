@@ -428,8 +428,9 @@ export function setComposerDraftImeComposing(
   sessionId?: string | null,
   endReason?: 'confirmed' | 'cancelled',
   confirmedText?: JSONContent | null,
+  token?: object,
 ): void {
-  syncBridge.setImeComposing(active, sessionId, endReason, confirmedText);
+  syncBridge.setImeComposing(active, sessionId, endReason, confirmedText, token);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {

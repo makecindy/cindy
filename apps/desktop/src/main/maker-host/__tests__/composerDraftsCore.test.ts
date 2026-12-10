@@ -171,6 +171,31 @@ describe('composerDraftsCore', () => {
     expect(events).toHaveLength(1);
   });
 
+  it.each(['setText', 'addAttachment'] as const)('recovers on retry after a %s is refused for a replaced ancestor', async (firstOp) => {
+    const ancestor = path.join(tmpDir, 'active');
+    const moved = path.join(tmpDir, 'previous');
+    await fs.mkdir(ancestor);
+    const dir = path.join(ancestor, owner);
+    await fs.rename(path.join(tmpDir, owner), dir);
+    const file = path.join(dir, 'composer-drafts.json');
+    const store = makeStore({ resolveFilePath: () => file });
+    const local = { caller: 'local' } as const;
+    await store.mutate({ op: 'setText', sessionKey: 'task', text: 'original' }, local);
+    await fs.rename(ancestor, moved);
+    await fs.mkdir(ancestor);
+    await fs.rename(path.join(moved, owner), dir);
+    const stagedPath = path.join(dir, 'retry.pdf');
+    await fs.writeFile(stagedPath, 'attachment');
+    await expect(firstOp === 'setText'
+      ? store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, local)
+      : store.mutate({ op: 'addAttachment', sessionKey: 'task', attachment: {
+        id: 'pdf', name: 'retry.pdf', stagedPath, mimeType: 'application/pdf', ext: '.pdf', size: 10, category: 'pdf',
+      } }, local)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await store.mutate({ op: 'setText', sessionKey: 'task', text: 'retried' }, local);
+    expect((await store.list()).drafts.map(row => row.text)).toEqual(['retried']);
+    expect((await makeStore({ resolveFilePath: () => file }).list()).drafts.map(row => row.text)).toEqual(['retried']);
+  });
+
   it.each([
     ['future version', JSON.stringify({ version: 2, drafts: {}, futureField: 'retain me' }), 'UNSUPPORTED_CAPABILITY'],
     ['truncated bytes', '{"version":1,', 'INTERNAL'],

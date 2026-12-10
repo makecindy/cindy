@@ -23,7 +23,7 @@ import {
   appendBrowserCommentToDraft, clearDraft, clearDraftAndNotify, flushComposerDraftPersistence, getDraft as getComposerDraft,
   plainTextToTiptapDoc, resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
-import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
@@ -711,6 +711,252 @@ it.each(['local', 'remote'] as const)('keeps another unconfirmed draft when an u
     expect(localStorage.getItem(storageKey)).toBe(stagedB);
     expect(localStorage.getItem(nextStorageKey)).toBeNull();
     expect(mutate.mock.calls.filter(([mutation]) => mutation.op === 'setText')).toHaveLength(0);
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    localStorage.removeItem(storageKey);
+    localStorage.removeItem(nextStorageKey);
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('stages another draft edited while a composition is active', async () => {
+  const key = 'staging-ime-active-other';
+  const otherKey = 'staging-ime-active-other-target';
+  const owner = 'staging-ime-owner';
+  const storageKey = imeStagingKey(owner, key);
+  const otherStorageKey = imeStagingKey(owner, otherKey);
+  const previousOwner = getDataOwnerGeneration();
+  offlineComposerDraft([key, otherKey]);
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { h.editor!.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { h.editor!.commands.setContent('ni'); });
+    act(() => { saveComposerDraft(otherKey, { text: plainTextToTiptapDoc('D'), attachments: [], quotes: [], browserComments: [] }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(JSON.parse(localStorage.getItem(otherStorageKey)!).text).toEqual(plainTextToTiptapDoc('D'));
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    localStorage.removeItem(storageKey);
+    localStorage.removeItem(otherStorageKey);
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('stages edits in the next account after switching in the middle of a composition', async () => {
+  const key = 'staging-ime-switch-mid-composition';
+  const otherKey = 'staging-ime-switch-mid-composition-next';
+  const owner = 'staging-ime-owner';
+  const nextOwner = 'staging-ime-next-owner';
+  const storageKey = imeStagingKey(owner, key);
+  const nextStorageKey = imeStagingKey(nextOwner, key);
+  const nextOtherStorageKey = imeStagingKey(nextOwner, otherKey);
+  const previousOwner = getDataOwnerGeneration();
+  offlineComposerDraft([key, otherKey]);
+  localStorage.setItem(storageKey, JSON.stringify({ v: 1, text: plainTextToTiptapDoc('C'), updatedAt: 1 }));
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { h.editor!.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { h.editor!.commands.setContent('ni'); });
+    act(() => {
+      setDataOwnerGeneration(nextOwner);
+      setComposerDraftOwner(nextOwner);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    act(() => { saveComposerDraft(otherKey, { text: plainTextToTiptapDoc('E'), attachments: [], quotes: [], browserComments: [] }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(JSON.parse(localStorage.getItem(nextOtherStorageKey)!).text).toEqual(plainTextToTiptapDoc('E'));
+    expect(JSON.parse(localStorage.getItem(storageKey)!).text).toEqual(plainTextToTiptapDoc('C'));
+    expect(localStorage.getItem(nextStorageKey)).toBeNull();
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    localStorage.removeItem(storageKey);
+    localStorage.removeItem(nextStorageKey);
+    localStorage.removeItem(nextOtherStorageKey);
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('keeps the confirmed draft while another input composes at the same time', async () => {
+  const firstKey = NEW_MAKER_DRAFT_KEY;
+  const secondKey = 'staging-ime-overlap-second';
+  const owner = 'staging-ime-owner';
+  const firstStorageKey = imeStagingKey(owner, firstKey);
+  const secondStorageKey = imeStagingKey(owner, secondKey);
+  const previousOwner = getDataOwnerGeneration();
+  const mutate = offlineComposerDraft([firstKey, secondKey]);
+  const stagedC = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('C'), updatedAt: 1 });
+  localStorage.setItem(firstStorageKey, stagedC);
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    render(<ChatInput {...props} sessionId={undefined} draftKey={firstKey} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    const first = h.editor!;
+    first.view.setProps({ handleScrollToSelection: () => true });
+    render(<ChatInput {...props} sessionId={secondKey} draftKey={secondKey} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    const second = h.editor!;
+    second.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { first.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { first.commands.setContent('ni'); });
+    act(() => { second.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { first.commands.setContent('nihao'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    expect(localStorage.getItem(firstStorageKey)).toBe(stagedC);
+    expect(localStorage.getItem(secondStorageKey)).toBeNull();
+    act(() => { second.commands.setContent('好'); });
+    act(() => { second.view.dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    expect(localStorage.getItem(firstStorageKey)).toBe(stagedC);
+    expect(JSON.parse(localStorage.getItem(secondStorageKey)!).text).toEqual(plainTextToTiptapDoc('好'));
+    expect(mutate.mock.calls.filter(([mutation]) => mutation.sessionKey !== secondKey && mutation.text === 'nihao')).toHaveLength(0);
+    act(() => { first.commands.setContent('你好'); });
+    act(() => { first.view.dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    expect(JSON.parse(localStorage.getItem(firstStorageKey)!).text).toEqual(plainTextToTiptapDoc('你好'));
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    localStorage.removeItem(firstStorageKey);
+    localStorage.removeItem(secondStorageKey);
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('ignores a late compositionend from an unmounted editor of the previous account', async () => {
+  const key = NEW_MAKER_DRAFT_KEY;
+  const owner = 'staging-ime-owner';
+  const nextOwner = 'staging-ime-next-owner';
+  const storageKey = imeStagingKey(owner, key);
+  const nextStorageKey = imeStagingKey(nextOwner, key);
+  const previousOwner = getDataOwnerGeneration();
+  offlineComposerDraft([key]);
+  const stagedC = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('C'), updatedAt: 1 });
+  const stagedE = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('E'), updatedAt: 1 });
+  localStorage.setItem(storageKey, stagedC);
+  localStorage.setItem(nextStorageKey, stagedE);
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    const oldView = render(<ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    const oldEditor = h.editor!;
+    oldEditor.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { oldEditor.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { oldEditor.commands.setContent('olda'); });
+    act(() => {
+      setDataOwnerGeneration(nextOwner);
+      setComposerDraftOwner(nextOwner);
+    });
+    oldView.unmount();
+    render(<ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    const newEditor = h.editor!;
+    newEditor.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { newEditor.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    expect(oldEditor.isDestroyed).toBe(false);
+    act(() => { oldEditor.view.dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+    act(() => {
+      setDataOwnerGeneration(owner);
+      setComposerDraftOwner(owner);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(localStorage.getItem(storageKey)).toBe(stagedC);
+    expect(localStorage.getItem(nextStorageKey)).toBe(stagedE);
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    localStorage.removeItem(storageKey);
+    localStorage.removeItem(nextStorageKey);
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it.each([NEW_MAKER_DRAFT_KEY, 'staging-ime-rekey-task'])('stages ordinary edits in %s after its input switches drafts mid-composition and unmounts', async (key) => {
+  const nextKey = 'staging-ime-rekey-next';
+  const owner = 'staging-ime-owner';
+  const storageKey = imeStagingKey(owner, key);
+  const nextStorageKey = imeStagingKey(owner, nextKey);
+  const previousOwner = getDataOwnerGeneration();
+  offlineComposerDraft([key, nextKey]);
+  const stagedC = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('C'), updatedAt: 1 });
+  const stagedD = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('D'), updatedAt: 1 });
+  localStorage.setItem(storageKey, stagedC);
+  localStorage.setItem(nextStorageKey, stagedD);
+  const sessionOf = (draftKey: string) => draftKey === NEW_MAKER_DRAFT_KEY ? undefined : draftKey;
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    const view = render(<ChatInput {...props} sessionId={sessionOf(key)} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { h.editor!.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { h.editor!.commands.setContent('ni'); });
+    view.rerender(<ChatInput {...props} sessionId={nextKey} draftKey={nextKey} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(localStorage.getItem(storageKey)).toBe(stagedC);
+    expect(localStorage.getItem(nextStorageKey)).toBe(stagedD);
+    render(<ChatInput {...props} sessionId={sessionOf(key)} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { h.editor!.commands.setContent('fresh ordinary edit'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(JSON.parse(localStorage.getItem(storageKey)!).text).toEqual(plainTextToTiptapDoc('fresh ordinary edit'));
+    expect(localStorage.getItem(nextStorageKey)).toBe(stagedD);
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    localStorage.removeItem(storageKey);
+    localStorage.removeItem(nextStorageKey);
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('releases the previous draft when the same input starts composing in another draft', async () => {
+  const key = 'staging-ime-restart-task';
+  const nextKey = 'staging-ime-restart-next';
+  const owner = 'staging-ime-owner';
+  const storageKey = imeStagingKey(owner, key);
+  const nextStorageKey = imeStagingKey(owner, nextKey);
+  const previousOwner = getDataOwnerGeneration();
+  offlineComposerDraft([key, nextKey]);
+  const stagedC = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('C'), updatedAt: 1 });
+  localStorage.setItem(storageKey, stagedC);
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    const view = render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { h.editor!.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { h.editor!.commands.setContent('ni'); });
+    view.rerender(<ChatInput {...props} sessionId={nextKey} draftKey={nextKey} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    act(() => { h.editor!.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { h.editor!.commands.setContent('好'); });
+    act(() => { h.editor!.view.dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(localStorage.getItem(storageKey)).toBe(stagedC);
+    act(() => { saveComposerDraft(key, { text: plainTextToTiptapDoc('fresh ordinary edit'), attachments: [], quotes: [], browserComments: [] }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(JSON.parse(localStorage.getItem(storageKey)!).text).toEqual(plainTextToTiptapDoc('fresh ordinary edit'));
   } finally {
     cleanup();
     resetComposerDraftSyncForTest();
