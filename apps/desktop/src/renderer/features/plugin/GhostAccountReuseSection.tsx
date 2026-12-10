@@ -22,13 +22,16 @@ function AccountReuseControls({ ghostId, enabled }: { ghostId: string; enabled: 
   const [selection, setSelection] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
+  const refreshSequence = useRef(0);
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
+    const isLatest = () => sequence === refreshSequence.current && currentKey.current === key;
     try {
       const groups = await window.electronAPI.ghosts.reusableAccounts(ghostId);
-      if (currentKey.current !== key) return;
+      if (!isLatest()) return;
       setSnapshot({ key, groups }); setError(null);
     } catch {
-      if (currentKey.current === key) setError({ key, message: 'settings.ghosts.detail.reuseAccountLoadFailed' });
+      if (isLatest()) setError({ key, message: 'settings.ghosts.detail.reuseAccountLoadFailed' });
     }
   }, [ghostId, key]);
   useEffect(() => {

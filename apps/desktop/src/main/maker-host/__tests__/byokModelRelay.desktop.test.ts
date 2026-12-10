@@ -208,6 +208,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     };
     let relay: Awaited<ReturnType<typeof openDesktopByokModelRelay>> | undefined;
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getResolvedMainLocale: () => null, getMainClassicalStyle: () => 'prose',
       readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
       getSession: () => undefined, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
