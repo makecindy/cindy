@@ -496,6 +496,44 @@ describe('CreateWorkerPopover', () => {
     expect(Boolean(screen.queryByRole('radio', { name: 'orca.teamMode.team' }))).toBe(available);
   });
 
+  it('opens the local add popover from the collaboration dialog with the keyboard and restores focus on Escape', async () => {
+    vi.stubEnv('DEV', true);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+      } },
+    };
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(<OrcaTeamEnableDialog
+      leadSessionId="lead"
+      leadName="Task"
+      eligible
+      open
+      onClose={onClose}
+      onCreate={vi.fn()}
+      enableFirst={createOrcaEnableRequest()}
+      onFirstCreated={vi.fn()}
+    />);
+    const single = screen.getByRole('radio', { name: 'orca.teamMode.single' });
+    expect(single.getAttribute('aria-checked')).toBe('true');
+    single.focus();
+    await user.keyboard('{ArrowRight}');
+
+    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' }).getAttribute('aria-checked')).toBe('true');
+    const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
+    const local = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
+    const add = local.getByRole('button', { name: 'orca.teamView.addMember' });
+    await waitFor(() => expect(picker.contains(document.activeElement)).toBe(true));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(document.activeElement).toBe(add));
+    expect(screen.queryByRole('dialog', { name: 'orca.teamView.addMember' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('saves a team for the Lead composer before any session exists', async () => {
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');

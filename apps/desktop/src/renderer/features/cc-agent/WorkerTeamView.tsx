@@ -95,7 +95,7 @@ export interface WorkerTeamViewProps {
   headerControls?: (afterVoice: (action: () => void) => void) => ReactNode;
   prepareAllMembers?: boolean;
   autoOpenAddMember?: boolean;
-  activeCreationDeviceId?: string | null;
+  activeCreationDeviceIds?: ReadonlySet<string | null>;
   memberStatus?: ReadonlyMap<string, ReactNode>;
 }
 
@@ -113,7 +113,7 @@ interface TeamMemberCard {
 export function WorkerTeamView({
   open, onClose, lead, draft, draftMemoryScope = null, onDraftChange, devices, roles, companions, limits,
   restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, favoritesContext, onSubmit, title, headerControls,
-  prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceId, memberStatus,
+  prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -216,11 +216,12 @@ export function WorkerTeamView({
   const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
   latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
+  const limitsReady = limits !== null;
   useEffect(() => {
-    if (!open || !autoAddPending || !canAdd) return;
+    if (!open || !autoAddPending || !limitsReady) return;
     setAutoAddPending(false);
-    setAddDeviceId(null);
-  }, [open, autoAddPending, canAdd]);
+    if (canAdd) setAddDeviceId(null);
+  }, [open, autoAddPending, limitsReady, canAdd]);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
     if (selectedCompanionKeys.has(companion.key) || !companion.supported) return false;
@@ -235,6 +236,13 @@ export function WorkerTeamView({
     : t('orca.teamView.localComputerDescription');
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices]);
+  const addDevice = addDeviceId == null ? undefined : deviceById.get(addDeviceId);
+  const canKeepAddOpen = canAdd && (addDeviceId === null || (
+    addDeviceId !== undefined && visibleIds.has(addDeviceId) && addDevice?.online === true && addDevice.supported
+  ));
+  useEffect(() => {
+    if (addDeviceId !== undefined && !canKeepAddOpen) setAddDeviceId(undefined);
+  }, [addDeviceId, canKeepAddOpen]);
   const unavailableDevices: WorkerTeamDevice[] = [...visibleIds]
     .filter((deviceId): deviceId is string => deviceId !== null && !deviceById.has(deviceId))
     .map((deviceId) => ({
@@ -529,7 +537,7 @@ export function WorkerTeamView({
     const name = device?.name ?? localName;
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
     const status = device?.online ? (device.supported ? 'online' : 'needsUpdate') : 'offline';
-    const creating = activeCreationDeviceId === deviceId;
+    const creating = activeCreationDeviceIds?.has(deviceId);
     const canAddHere = canAdd && (!device || (device.online && device.supported));
     return (
       <section
@@ -575,7 +583,10 @@ export function WorkerTeamView({
           description={device ? <DeviceStatus status={status} protocol={device.protocol} /> : localDescription}
           label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
           open={canAddHere && addDeviceId === deviceId}
-          onOpenChange={(next) => setAddDeviceId(next ? deviceId : undefined)}
+          onOpenChange={(next) => {
+            setAutoAddPending(false);
+            setAddDeviceId((current) => next ? deviceId : current === deviceId ? undefined : current);
+          }}
           disabled={!canAddHere}
           roles={roleChoices}
           companions={availableCompanions.filter((companion) => companion.deviceId === deviceId)}

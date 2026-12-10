@@ -84,15 +84,16 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, activeCreationDeviceIds }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
-  limits: WorkerTeamLimits;
+  limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
   directory?: string;
   directoryDeviceId?: string;
   worktreeChecked?: boolean;
   autoOpenAddMember?: boolean;
+  activeCreationDeviceIds?: ReadonlySet<string | null>;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -125,6 +126,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
         limits={limits}
         favoritesContext={favoritesContext}
         autoOpenAddMember={autoOpenAddMember}
+        activeCreationDeviceIds={activeCreationDeviceIds}
         restoreMember={() => createWorkerDraft(false)}
         changeRole={(values) => values}
         validateMember={() => true}
@@ -240,7 +242,9 @@ describe('team planner voice tasks', () => {
 
 describe('team planner device layout', () => {
   it('opens the local add popover on entry and keeps member settings empty until selection', async () => {
-    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} autoOpenAddMember />);
+    const onSubmit = vi.fn();
+    const planner = (limits: WorkerTeamLimits) => <Planner onSubmit={onSubmit} limits={limits} autoOpenAddMember />;
+    const view = render(planner(limitsWithRoom));
     fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
 
     const device = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
@@ -257,8 +261,66 @@ describe('team planner device layout', () => {
 
     fireEvent.click(picker.getByRole('button', { name: 'orca.teamView.closeAddMember' }));
     expect(add.getAttribute('aria-expanded')).toBe('false');
+    view.rerender(planner({ ...limitsWithRoom, hardLimit: 2 }));
+    view.rerender(planner(limitsWithRoom));
+    expect(add.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(add);
     expect(add.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('uses the initial automatic add opening even when the first known limit is full', () => {
+    const onSubmit = vi.fn();
+    const planner = (limits: WorkerTeamLimits | null) => <Planner onSubmit={onSubmit} limits={limits} autoOpenAddMember />;
+    const view = render(planner(null));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const add = screen.getByRole('button', { name: 'orca.teamView.addMember' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    view.rerender(planner({ ...limitsWithRoom, hardLimit: 2 }));
+    expect(add.disabled).toBe(true);
+    const member = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+    member.focus();
+
+    view.rerender(planner(limitsWithRoom));
+    expect(add.disabled).toBe(false);
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(member);
+  });
+
+  it.each(['full team', 'offline device'] as const)('forgets an open add popover when it becomes unavailable (%s)', (reason) => {
+    const device: WorkerTeamDevice = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true };
+    const onSubmit = vi.fn();
+    const planner = (limits: WorkerTeamLimits, online: boolean) =>
+      <Planner onSubmit={onSubmit} limits={limits} devices={[{ ...device, online }]} />;
+    const view = render(planner(limitsWithRoom, true));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mini orca.createWorker.deviceOnline' }));
+    const add = within(screen.getByRole('region', { name: 'Mini' })).getByRole('button', {
+      name: 'orca.teamView.addToComputer',
+    }) as HTMLButtonElement;
+    fireEvent.click(add);
+    expect(add.getAttribute('aria-expanded')).toBe('true');
+
+    view.rerender(planner({ ...limitsWithRoom, hardLimit: reason === 'full team' ? 2 : 8 }, reason !== 'offline device'));
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+    view.rerender(planner(limitsWithRoom, true));
+    expect(add.disabled).toBe(false);
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('marks the local computer and multiple remote computers as creating at the same time', () => {
+    const devices: WorkerTeamDevice[] = ['Mini', 'Studio', 'Other'].map(name => ({
+      deviceId: name, name, platform: 'darwin', supported: true, online: true,
+    }));
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} devices={devices}
+      activeCreationDeviceIds={new Set([null, 'Mini', 'Studio'])} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    for (const { name } of devices) fireEvent.click(screen.getByRole('button', { name: `${name} orca.createWorker.deviceOnline` }));
+
+    const creating = ['orca.createWorker.thisComputer', 'Mini', 'Studio'];
+    expect(creating.map(name => screen.getByRole('region', { name }).getAttribute('data-creating')))
+      .toEqual(['true', 'true', 'true']);
+    expect(screen.getByRole('region', { name: 'Other' }).hasAttribute('data-creating')).toBe(false);
   });
 });
 

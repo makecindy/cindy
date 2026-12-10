@@ -688,7 +688,7 @@ function CreateWorkerPopoverForm({
   const activeCaps = activeCapabilitiesState.capabilities;
   const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
   const linkedDevices = useDeviceLinkDeviceList();
-  const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId && executionDevices.length > 0);
+  const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId, 'push');
   const leadComputer = linkedDevices?.find(device => device.deviceId === leadDeviceId);
   const projectTargetEnabled = projectSelectionEnabled && !!leadSessionId
     && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
