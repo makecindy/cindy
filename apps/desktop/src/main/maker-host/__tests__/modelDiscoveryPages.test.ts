@@ -75,7 +75,6 @@ describe('model list pagination', () => {
 
   it('discovers OpenRouter pure image models without losing chat or user choices', async () => {
     const url = 'https://openrouter.ai/api/v1/models';
-    // Reduced public OpenRouter responses for the default and image-filtered catalogs.
     const pureImage = { id: 'tencent/hy-image-v3.5-preview', name: 'Tencent: Hy Image 3.5 Preview',
       architecture: { input_modalities: ['text', 'image'], output_modalities: ['image'] } };
     const gemini = { id: 'google/gemini-test', architecture: {

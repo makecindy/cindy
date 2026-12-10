@@ -5,6 +5,7 @@ import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage
 import type { ModelDisplayPricing, RealtimeEndpoint, RealtimePurpose, RealtimeVoiceDefaults } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
+  isOfficialOpenRouterModelsEndpoint,
   isCustomRoutedProvider,
   isOrganizationManagedProvider,
   stripCodexGatewayWirePrefix,
@@ -1557,6 +1558,18 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   const modelRegistry = b.modelRegistry
     ? { ...b.modelRegistry, localModels: effectiveLocalModels }
     : undefined;
+  function preserveOpenRouterImageMode<T extends { mode?: string }>(provider: Provider, mediaModel: ProviderMediaModel, metadata: T) {
+    const dualImage = mediaModel.mode === 'image_generation' && mediaModel.modalities?.output.includes('text') &&
+      mediaModel.modalities.output.includes('image') && (mediaModel.sourceAgents ?? (mediaModel.sourceAgent ? [mediaModel.sourceAgent] : []))
+        .some(agent => {
+          const route = provider.routing[agent];
+          const member = provider.models[agent]?.find(model => model.id === mediaModel.id);
+          return (isOfficialOpenRouterModelsEndpoint(route?.modelsUrl) || isOfficialOpenRouterModelsEndpoint(route?.upstream)) &&
+            (member?.mode === undefined || member.mode === 'chat' || member.mode === 'responses') &&
+            member?.modalities?.output.includes('text') && member.modalities.output.includes('image');
+        });
+    return dualImage ? { ...metadata, mode: 'image_generation' } : metadata;
+  }
   const userMediaMetadata = (provider: Provider, modelId: string, mediaModel: ProviderMediaModel) => {
     const catalogId = providerCatalogId(provider);
     const catalogModelId = catalogId !== provider.id && modelId.startsWith(`${provider.id}/`)
@@ -1578,7 +1591,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   };
   providers = providers.map((provider) =>
     projectProviderMediaModels(provider, b.modelRegistry, {
-      userMetadata: (modelId, mediaModel) => userMediaMetadata(provider, modelId, mediaModel),
+      userMetadata: (modelId, mediaModel) => preserveOpenRouterImageMode(provider, mediaModel, userMediaMetadata(provider, modelId, mediaModel)),
     }),
   );
   const projectSubscriptionImage = (

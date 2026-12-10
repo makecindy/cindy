@@ -86,6 +86,7 @@ export { expandPresetModels } from "./presetModels.js";
 
 export {
   buildUserProvider,
+  isOfficialOpenRouterModelsEndpoint,
   DEFAULT_CUSTOM_CONTEXT_WINDOW,
   LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID,
   projectXaiApiImageModels,

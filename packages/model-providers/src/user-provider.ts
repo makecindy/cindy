@@ -79,13 +79,14 @@ function isOfficialXaiApiUpstream(upstream: string | undefined): boolean {
   }
 }
 
-function isOfficialOpenRouterModelsEndpoint(value: string | undefined): boolean {
+export function isOfficialOpenRouterModelsEndpoint(value: string | undefined): boolean {
   if (!value) return false;
   if (isOpenRouterModelsUrl(value)) return true;
   try {
     const url = new URL(value);
     if (url.search || url.username || url.password) return false;
-    url.pathname = `${url.pathname.replace(/\/+$/, '')}/models`;
+    const path = url.pathname.replace(/\/+$/, '');
+    url.pathname = `${path === '/api' && url.origin === 'https://openrouter.ai' ? '/api/v1' : path}/models`;
     return isOpenRouterModelsUrl(url.toString());
   } catch { return false; }
 }
@@ -746,7 +747,7 @@ export function buildUserProvider(
           ...pickModelMetadata(model),
           id: model.id,
           name: model.name,
-          mode: model.mode ?? (openRouterDualPurpose ? 'image_generation' : undefined),
+          mode: openRouterDualPurpose ? 'image_generation' : model.mode,
           defaultEnabled: model.defaultEnabled,
           discoveredMetadata: model.discoveredMetadata,
           sourceAgent: agent as AgentKind,

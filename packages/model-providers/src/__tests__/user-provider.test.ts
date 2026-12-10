@@ -1179,6 +1179,15 @@ describe("buildUserProvider (per-runtime)", () => {
       mode: 'image_generation', defaultEnabled: false })]);
   });
 
+  it.each(['chat', 'responses'] as const)('projects OpenRouter %s from the shipped Claude base as an image', mode => {
+    const p = buildUserProvider({ id: 'openrouter-custom', name: 'OpenRouter', runtimes: {
+      'claude-code': { baseUrl: 'https://openrouter.ai/api', models: [{ id: 'dual', name: 'Dual', mode,
+        modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    expect(p.models['claude-code']![0]!.mode).toBe(mode);
+    expect(p.imageModels).toEqual([expect.objectContaining({ id: 'dual', mode: 'image_generation' })]);
+  });
+
   it('does not project dual-output models from other providers into the image list', () => {
     const p = buildUserProvider({ id: 'other-custom', name: 'Other', runtimes: {
       pi: { baseUrl: 'https://other.example/v1', models: [{ id: 'google/gemini-test', name: 'Gemini',
