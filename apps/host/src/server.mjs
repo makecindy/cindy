@@ -427,7 +427,7 @@ export function createHostServer(input) {
                 [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(findHostIpcEntry(channel)) } : request.headers,
               body,
               signal: controller.signal, trustedNativeClient,
-              assertCallerAuthorized: () => { if (!isWebAuthorized(request, deps) || ownerRequestUnavailable()) throw new Error('CALLER_REVOKED'); },
+              ...(webPrompt && { assertCallerAuthorized: () => { if (!isWebAuthorized(request, deps) || ownerRequestUnavailable()) throw new Error('CALLER_REVOKED'); } }),
               onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
