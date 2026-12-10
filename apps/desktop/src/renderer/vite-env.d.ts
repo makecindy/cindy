@@ -1888,7 +1888,10 @@ interface ElectronAPI {
     resolveModelPicker: (
       requestId: string,
       route: import('../shared/pluginTasks').PluginTaskRoute | null,
-      options?: { cleared?: true },
+      options?: {
+        cleared?: true;
+        decisionChoice?: import('../shared/pluginModelPicker').PluginDecisionModelPickerChoice;
+      },
     ) => Promise<{ handled: boolean; accepted: boolean }>;
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
     /** taskView 槽:插件请求在指定任务的右侧栏打开 / 聚焦它的任务页页签(main 已资格审)。 */

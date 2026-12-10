@@ -142,6 +142,10 @@ import {
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
+import {
+  listDecisionPickerLocalModels,
+  listDecisionPickerRemoteModels,
+} from '../cindy-evaluate/decisionPickerModels.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readModelGroupsConfig } from '../model-groups/store.js';
 import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRouteRefs.js';
@@ -5000,6 +5004,8 @@ export function getGhostModelPicker(): GhostModelPicker {
       });
       return owner === activeOwnerScopeKey() && isPluginModelPickerRouteAvailable(route, views, agents);
     },
+    listLocalDecisionModels: listDecisionPickerLocalModels,
+    listRemoteDecisionModels: listDecisionPickerRemoteModels,
   });
 }
 
@@ -10617,15 +10623,22 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:model-picker:resolve', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const p = raw as { requestId?: unknown; route?: unknown; cleared?: unknown } | null;
+    const p = raw as {
+      requestId?: unknown;
+      route?: unknown;
+      cleared?: unknown;
+      decisionChoice?: unknown;
+    } | null;
     if (!p || typeof p.requestId !== 'string' || !p.requestId || p.requestId.length > 128)
       throwIpcError('INVALID_PARAMS', 'Invalid model picker response');
-    return getGhostModelPicker().resolve(
-      event.sender.id,
-      p.requestId,
-      p.route,
-      p.cleared === true ? { cleared: true } : undefined,
-    );
+    const resolveOptions =
+      p.cleared === true || p.decisionChoice !== undefined
+        ? {
+            ...(p.cleared === true ? { cleared: true } : {}),
+            ...(p.decisionChoice !== undefined ? { decisionChoice: p.decisionChoice } : {}),
+          }
+        : undefined;
+    return getGhostModelPicker().resolve(event.sender.id, p.requestId, p.route, resolveOptions);
   });
 
   ipcMain.handle('ghosts:confirm:resolve', async (event, raw: unknown) => {

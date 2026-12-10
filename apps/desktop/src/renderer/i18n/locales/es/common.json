@@ -10868,7 +10868,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuración",
         "title": "Elige un modelo para el complemento “{{name}}”",
-        "unavailable": "Esta configuración de modelo no está disponible. Vuelve a elegir y confirma."
+        "unavailable": "Esta configuración de modelo no está disponible. Vuelve a elegir y confirma.",
+        "otherOptions": "Otras opciones",
+        "loadingRemote": "Cargando proveedores remotos y compartidos…",
+        "remoteSearchResults": "Proveedores remotos y compartidos"
       },
       "workspace": {
         "dialogTitle": "Elige una carpeta de proyecto",

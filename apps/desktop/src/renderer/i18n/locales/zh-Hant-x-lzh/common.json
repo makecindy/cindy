@@ -10690,7 +10690,10 @@
       "modelPicker": {
         "useConfiguration": "用此設",
         "title": "為法器「{{name}}」擇模型",
-        "unavailable": "此模型之設暫不可用，請重擇後確認。"
+        "unavailable": "此模型之設暫不可用，請重擇後確認。",
+        "otherOptions": "餘項",
+        "loadingRemote": "方取遠端與共契之源…",
+        "remoteSearchResults": "遠端與共契之源"
       },
       "workspace": {
         "dialogTitle": "擇案之卷匣",
