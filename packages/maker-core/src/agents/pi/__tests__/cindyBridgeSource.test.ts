@@ -558,8 +558,8 @@ describe('cindy-bridge extension source', () => {
   it('reports which control request a steered input belongs to, without changing the cache key', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain('CINDY_CONTROL_REQUEST_ID');
-    expect(source).toContain('controlRequestMarker.tag(');
-    expect(source.indexOf('const tagged = controlRequestMarker.tag('))
+    expect(source).toContain('controlRequestMarker.finalizeEchoMessage(');
+    expect(source.indexOf('const echoMessage = controlRequestMarker.finalizeEchoMessage('))
       .toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
   });
 

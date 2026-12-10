@@ -218,7 +218,6 @@ function terminateOwnedTree(child, signal) {
   }
 }
 
-// True when the record reached the file.
 function safeAppendTranscript(state, record) {
   if (state.transcriptTruncated) return false;
   const line = JSON.stringify(record) + '\n';
@@ -342,8 +341,6 @@ function main() {
     lastControlSeq: 0,
     lastLegacyControlRequestId: '',
     processedControlIds: new Map(),
-    // Control requests whose own record is already in the transcript. Their
-    // echo from the child must not become a second copy of the same input.
     recordedControlRequests: new Set(),
     receiptCount: 0,
     lastReceiptSweepAt: 0,
@@ -356,10 +353,6 @@ function main() {
     resultWritten: false,
   };
 
-  // A runner that restarts on the same run directory keeps the transcript it
-  // already wrote. Read the control records back so the echo of a request that
-  // was recorded before the restart stays suppressed instead of returning as a
-  // second copy of the same input.
   function readRecordedControlRequestIds() {
     const ids = new Set();
     let raw = '';
@@ -384,10 +377,6 @@ function main() {
   }
   state.recordedControlRequests = readRecordedControlRequestIds();
 
-  // A child keeps the bridge it was launched with, so a run that started
-  // before this fix still runs a bridge that does not know the marker. Sending
-  // one to such a child would put an internal id in front of the model instead
-  // of in front of the runner.
   const bridgeKnowsMarker = (() => {
     try {
       return fs.readFileSync(config.bridgeExtension, 'utf8').includes(controlRequestMarker.token);
@@ -690,9 +679,6 @@ function main() {
         if (control.action === 'steer' && task.resultReady) {
           continue;
         }
-        // The marker carries the request id into the child so its echo can be
-        // recognised. Without a record to tie it to, the echo is the only copy
-        // of the input and stays untouched.
         const command = {
           id: control.action + '-' + randomUUID(),
           type: control.action === 'steer' ? 'steer' : 'follow_up',
@@ -1026,16 +1012,9 @@ function main() {
           send(task, { type: 'extension_ui_response', id: event.id, value: JSON.stringify(receipt || {}) });
           return;
         }
-        // The child's own copy of an instruction the transcript already holds
-        // as a control request. Matching by text would also drop a second,
-        // independent instruction with the same words, so the marker and the
-        // bridge tag are the only thing that may suppress it.
         const echoRequestId = controlRequestMarker.takeFromEvent(event);
         if (echoRequestId && state.recordedControlRequests.has(echoRequestId)) return;
         if (event.type === 'queue_update') {
-          // Queue snapshots carry the same instruction text; keep the marker
-          // out of the transcript. The tracker above still sees it, in both the
-          // queue and the message, so its own comparison is unchanged.
           for (const key of ['steering', 'followUp']) {
             if (Array.isArray(event[key])) event[key] = event[key].map(function (text) { return controlRequestMarker.strip(text); });
           }

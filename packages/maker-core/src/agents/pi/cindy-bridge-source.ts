@@ -5173,21 +5173,9 @@ export default async function cindyBridge(piApi: any) {
   });
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
-  // A steer / follow_up reaches the child with a trailing marker carrying its
-  // request id. Take the marker off the finalized user message and report the
-  // id on it, so the runner can tell this echo from an independent input with
-  // the same words.
-  //
-  // The marker never reaches the model: Pi builds the provider payload from
-  // the finalized message, so the marker is gone before the request is built,
-  // and the session stores the message without it as well.
-  //
-  // This handler is registered after the cache recovery on purpose. The cache
-  // key it computes must stay the one the runner's tracker saw on the child
-  // event, so it has to read the message before the marker is taken off.
   pi.on('message_end', (event: any) => {
-    const tagged = controlRequestMarker.tag(event && event.message);
-    return tagged ? { message: tagged } : undefined;
+    const echoMessage = controlRequestMarker.finalizeEchoMessage(event && event.message);
+    return echoMessage ? { message: echoMessage } : undefined;
   });
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,

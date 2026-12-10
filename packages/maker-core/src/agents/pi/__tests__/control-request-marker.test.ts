@@ -7,9 +7,9 @@ const REQUEST_ID = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
 describe('control request marker', () => {
   it('carries the request id on the text and reads it back', () => {
     const marker = createControlRequestMarker();
-    const tagged = marker.append('check the billing totals', REQUEST_ID);
-    expect(tagged.startsWith('check the billing totals')).toBe(true);
-    expect(marker.strip(tagged)).toBe('check the billing totals');
+    const marked = marker.append('check the billing totals', REQUEST_ID);
+    expect(marked.startsWith('check the billing totals')).toBe(true);
+    expect(marker.strip(marked)).toBe('check the billing totals');
   });
 
   it('refuses an id that is not a request id', () => {
@@ -21,9 +21,9 @@ describe('control request marker', () => {
   it('takes the marker off a user message and reports the id on it', () => {
     const marker = createControlRequestMarker();
     const message = { role: 'user', content: marker.append('check the billing totals', REQUEST_ID) };
-    const tagged = marker.tag(message);
-    expect(tagged?.content).toBe('check the billing totals');
-    expect(tagged?.cindyControlRequestId).toBe(REQUEST_ID);
+    const finalized = marker.finalizeEchoMessage(message);
+    expect(finalized?.content).toBe('check the billing totals');
+    expect(finalized?.cindyControlRequestId).toBe(REQUEST_ID);
   });
 
   it('takes the marker off the last text part of a message', () => {
@@ -35,9 +35,9 @@ describe('control request marker', () => {
         { type: 'text', text: marker.append('check the billing totals', REQUEST_ID) },
       ],
     };
-    const tagged = marker.tag(message);
-    expect((tagged?.content as Array<{ text?: string }>)[1]?.text).toBe('check the billing totals');
-    expect(tagged?.cindyControlRequestId).toBe(REQUEST_ID);
+    const finalized = marker.finalizeEchoMessage(message);
+    expect((finalized?.content as Array<{ text?: string }>)[1]?.text).toBe('check the billing totals');
+    expect(finalized?.cindyControlRequestId).toBe(REQUEST_ID);
   });
 
   it('takes a marker off a message that lost the newline in front of it', () => {
@@ -46,22 +46,22 @@ describe('control request marker', () => {
       role: 'user',
       content: marker.append('check the billing totals', REQUEST_ID).replace('\n', ''),
     };
-    const tagged = marker.tag(message);
-    expect(tagged?.content).toBe('check the billing totals');
-    expect(tagged?.cindyControlRequestId).toBe(REQUEST_ID);
+    const finalized = marker.finalizeEchoMessage(message);
+    expect(finalized?.content).toBe('check the billing totals');
+    expect(finalized?.cindyControlRequestId).toBe(REQUEST_ID);
   });
 
   it('leaves a message without a marker alone', () => {
     const marker = createControlRequestMarker();
     const message = { role: 'user', content: 'check the billing totals' };
-    expect(marker.tag(message)).toBeUndefined();
+    expect(marker.finalizeEchoMessage(message)).toBeUndefined();
     expect(message.content).toBe('check the billing totals');
   });
 
   it('reads the id of a child event and leaves no marker in it', () => {
     const marker = createControlRequestMarker();
-    const tagged = marker.tag({ role: 'user', content: marker.append('check the billing totals', REQUEST_ID) });
-    const event = { type: 'message_end', message: tagged };
+    const finalized = marker.finalizeEchoMessage({ role: 'user', content: marker.append('check the billing totals', REQUEST_ID) });
+    const event = { type: 'message_end', message: finalized };
     expect(marker.takeFromEvent(event)).toBe(REQUEST_ID);
     expect(event.message?.cindyControlRequestId).toBeUndefined();
     expect(event.message?.content).toBe('check the billing totals');

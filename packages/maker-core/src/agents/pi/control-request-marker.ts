@@ -53,7 +53,7 @@ export function createControlRequestMarker() {
       const found = read(text);
       return found ? found.text : text;
     },
-    tag(message: MarkerMessage | undefined): MarkerMessage | undefined {
+    finalizeEchoMessage(message: MarkerMessage | undefined): MarkerMessage | undefined {
       const requestId = takeFromMessage(message);
       return requestId ? Object.assign({}, message, { [FIELD]: requestId }) : undefined;
     },
