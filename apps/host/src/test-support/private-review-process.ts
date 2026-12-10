@@ -7,7 +7,7 @@ import { createPrivateReviewRun, reconcilePrivateReview } from '../agent/private
 import { hostSessionRowPorts } from '../assembly/maker-session-lifecycle.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
-import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { openOwnerDatabase, type OpenedOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { writeMessageRow } from '../../../desktop/src/main/localDb/messageWrite.js';
 import { patchMessageAgentMetaWithResultRow, writeMessageContentRow } from '../../../desktop/src/main/localDb/messageMutations.js';
 import { setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -51,6 +51,13 @@ async function main() {
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: owner.dataOwnerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  try {
+    await runParticipant(opened);
+  } finally {
+    opened.db.close();
+  }
+}
+async function runParticipant(opened: OpenedOwnerDatabase) {
   const sqlite = opened.db;
   const db = createDbClientForHandle({ db: sqlite, drizzle: opened.drizzle });
   const write = db.tx.bind(db);
@@ -65,9 +72,13 @@ async function main() {
     if (busyOnce && command.command?.step === 'finish') {
       busyOnce = false;
       const locker = new Database(sqlite.name);
-      locker.exec('BEGIN IMMEDIATE');
-      sqlite.pragma('busy_timeout=30');
-      try { return await write(...args); } finally { locker.close(); }
+      try {
+        locker.exec('BEGIN IMMEDIATE');
+        sqlite.pragma('busy_timeout=30');
+        return await write(...args);
+      } finally {
+        locker.close();
+      }
     }
     if (pause.startsWith('busy-replace') && command.command?.step === 'interrupt' && !replacement) {
       const original = maker.getSession(childId);
