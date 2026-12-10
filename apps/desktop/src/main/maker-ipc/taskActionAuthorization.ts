@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
 import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { DEFAULT_LOCALE, modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 type Call = Parameters<ToolCallAuthorizer>[0];
@@ -122,6 +123,7 @@ export function taskActionCallerKey(): string | undefined {
 export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
 export const LOCAL_TASK_ACTION_DELIVERY_BASELINE = Symbol('local-task-action-delivery-baseline');
 export const LOCAL_TASK_ACTION_INPUT_AUTH = Symbol('local-task-action-input-auth');
+const TASK_ACTION_RAW_DELIVERY_GUARD = Symbol('task-action-raw-delivery-guard');
 
 export interface LocalTaskActionDeliveryBaseline {
   readonly senderSessionId: string;
@@ -150,7 +152,9 @@ type BoundLocalTaskActionAuth = {
   readonly auth: PersistedLocalTaskActionAuth;
 };
 type GuardedInput = AgentInputQueuedMessage & {
-  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks;
+  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks & {
+    [TASK_ACTION_RAW_DELIVERY_GUARD]?: TaskActionDeliveryGuard;
+  };
   [LOCAL_TASK_ACTION_INPUT_AUTH]?: BoundLocalTaskActionAuth;
 };
 
@@ -182,6 +186,15 @@ export function copyLocalTaskActionDeliveryBaseline<T extends TaskActionDelivery
 ): T {
   const baseline = source?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE];
   if (baseline) tagLocalTaskActionDeliveryGuard(target, baseline);
+  return target;
+}
+
+export function copyTaskActionDeliveryCallbacks<T extends TaskActionDeliveryGuard>(
+  target: T,
+  source: TaskActionDeliveryGuard | undefined,
+): T {
+  if (source?.onSettled) target.onSettled = source.onSettled;
+  if (source?.onRecordedDispatchRejected) target.onRecordedDispatchRejected = source.onRecordedDispatchRejected;
   return target;
 }
 
@@ -226,30 +239,33 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
   return ['scheduler', origin.scheduleId, origin.runId ?? null];
 }
 
+function digestChatMessageSummary(chatMessage: AgentInputQueuedMessage['chatMessage']) {
+  if (!chatMessage) return null;
+  return [
+    chatMessage.clientId,
+    chatMessage.role,
+    chatMessage.content,
+    chatMessage.images?.filter((image) => !('base64' in image)) ?? null,
+    chatMessage.files ?? null,
+    chatMessage.quotesEncoded ?? null,
+    chatMessage.agentReferences ?? null,
+    chatMessage.pastedTextRanges ?? null,
+    chatMessage.slashCommandRanges ?? null,
+  ];
+}
+
 export function localTaskActionAuthDigest(
   targetSessionId: string,
-  item: Pick<
-    AgentInputQueuedMessage,
-    | 'clientId'
-    | 'text'
-    | 'origin'
-    | 'files'
-    | 'contextFiles'
-    | 'autoReviewUserText'
-    | 'silent'
-    | 'toolsDisabled'
-    | 'feishuCardReply'
-    | 'feishuGuestScope'
-    | 'sharedTaskAuthor'
-  >,
+  item: AgentInputQueuedMessage,
   baseline: LocalTaskActionDeliveryBaseline,
 ): string {
+  const stable = sanitizeQueuedMessageForPersistence(item);
   return createHash('sha256')
     .update(
       JSON.stringify([
         targetSessionId,
-        item.clientId,
-        item.text,
+        stable.clientId,
+        stable.text,
         [
           baseline.senderSessionId,
           baseline.senderClearedAt,
@@ -257,15 +273,21 @@ export function localTaskActionAuthDigest(
           baseline.senderBotId ?? null,
           baseline.orcaTeam ? [baseline.orcaTeam.teamId, baseline.orcaTeam.workerSessionId] : null,
         ],
-        digestOriginSummary(item.origin),
-        digestFileSummary(item.files),
-        digestFileSummary(item.contextFiles),
-        item.autoReviewUserText ?? null,
-        item.silent === true,
-        item.toolsDisabled === true,
-        item.feishuCardReply ?? null,
-        item.feishuGuestScope ?? null,
-        item.sharedTaskAuthor ?? null,
+        stable.persistedContent,
+        stable.sessionRefs ?? null,
+        stable.sessionRefDevices ?? null,
+        stable.mentions ?? null,
+        stable.agentReferences ?? null,
+        digestChatMessageSummary(stable.chatMessage),
+        digestOriginSummary(stable.origin),
+        digestFileSummary(stable.files),
+        digestFileSummary(stable.contextFiles),
+        stable.autoReviewUserText ?? null,
+        stable.silent === true,
+        stable.toolsDisabled === true,
+        stable.feishuCardReply ?? null,
+        stable.feishuGuestScope ?? null,
+        stable.sharedTaskAuthor ?? null,
       ]),
     )
     .digest('hex');
@@ -612,6 +634,7 @@ export function bindTaskActionInput(
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     await validate();
   };
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]![TASK_ACTION_RAW_DELIVERY_GUARD] = validate as TaskActionDeliveryGuard;
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
   if (baseline && isLocalTaskActionRestorableItem(item)) {
@@ -626,6 +649,15 @@ export function bindTaskActionInput(
   } else {
     Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
   }
+}
+
+export function taskActionInputEditGuard(
+  target: string,
+  item: AgentInputQueuedMessage,
+): TaskActionDeliveryGuard | undefined {
+  const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  const raw = guard?.[TASK_ACTION_RAW_DELIVERY_GUARD];
+  return raw?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE] && isLocalTaskActionRestorableItem(item) ? raw : undefined;
 }
 
 export function notifyRecordedTaskActionDispatchRejected(item: AgentInputQueuedMessage): void {

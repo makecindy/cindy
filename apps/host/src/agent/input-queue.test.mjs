@@ -40,7 +40,7 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
-import { captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
 import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
@@ -2266,6 +2266,51 @@ test('updateText and move modify pending queue entries', async () => {
 
   const proj2 = await h.queue.move('task-6', 'b', 2);
   assert.deepEqual(proj2.pendingQueue.map((item) => item.clientId), ['c', 'b']);
+});
+
+test('editing a local task action preserves the full delivery guard', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  h.queue.orcaCoordinator().setExecutionPaused('edit-auth', true);
+  await h.queue.enqueue('edit-auth', {
+    clientId: 'queued',
+    text: 'Original body',
+    taskActionRequiresAuthorization: true,
+    origin: { kind: 'session', senderSessionId: 'sender', displayText: 'Original body' },
+  });
+  const coordinator = h.queue.orcaCoordinator();
+  const [queued] = coordinator.getQueueControlSnapshot('edit-auth').pendingQueue;
+  let revoked = false;
+  const baseline = { senderSessionId: 'sender', senderClearedAt: null, senderClearBoundaryMs: null };
+  bindTaskActionInput('edit-auth', queued, tagLocalTaskActionDeliveryGuard(async () => {
+    if (revoked) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  }, baseline));
+  const edited = await h.queue.updateText('edit-auth', 'queued', 'Edited body');
+  const updated = coordinator.getQueueControlSnapshot('edit-auth').pendingQueue[0];
+  const rebound = taskActionInputGuard('edit-auth', updated);
+  assert.ok(rebound);
+  await rebound();
+  revoked = true;
+  await assert.rejects(rebound(), /TASK_ACTION_AUTHORIZATION_EXPIRED/);
+});
+
+test('editing a remote task action stays fail-closed', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  h.queue.orcaCoordinator().setExecutionPaused('edit-remote', true);
+  await h.queue.enqueue('edit-remote', {
+    clientId: 'remote-task-action:r1',
+    text: 'Remote body',
+    taskActionRequiresAuthorization: true,
+    origin: { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Remote body' },
+  });
+  const coordinator = h.queue.orcaCoordinator();
+  const [queued] = coordinator.getQueueControlSnapshot('edit-remote').pendingQueue;
+  bindTaskActionInput('edit-remote', queued, async () => {});
+  const edited = await h.queue.updateText('edit-remote', 'remote-task-action:r1', 'Remote edited');
+  const guard = taskActionInputGuard('edit-remote', coordinator.getQueueControlSnapshot('edit-remote').pendingQueue[0]);
+  assert.ok(guard);
+  await assert.rejects(guard(), /TASK_ACTION_AUTHORIZATION_(EXPIRED|REQUIRED)/);
 });
 
 test('SSH text policy accepts ordinary prose and excludes session links from message content', () => {

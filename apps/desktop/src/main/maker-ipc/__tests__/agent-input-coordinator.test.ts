@@ -48,12 +48,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   admitTaskAction,
   bindTaskActionInput,
+  copyLocalTaskActionDeliveryBaseline,
   LOCAL_TASK_ACTION_INPUT_AUTH,
   localTaskActionAuthDigest,
   settleTaskActionInput,
   tagLocalTaskActionDeliveryGuard,
   TaskActionAuthorizationError,
   taskActionInputGuard,
+  taskActionInputEditGuard,
   type PersistedLocalTaskActionAuth,
 } from '../taskActionAuthorization.js';
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
@@ -684,7 +686,8 @@ describe('trusted owner queue edits', () => {
   const end = registerSource.indexOf('  ipcMain.handle(', start);
   const loadFinalizer = new Function('inputCoordinator', 'getDeviceLinkInvokeContext',
     'captureDataOwnerBroadcastScope', 'isDataOwnerBroadcastScopeCurrent',
-    'bindTaskActionInput', 'taskActionInputGuard', 'stampTrustedDeviceLinkQueuedOrigin',
+    'bindTaskActionInput', 'copyLocalTaskActionDeliveryBaseline', 'taskActionInputEditGuard',
+    'stampTrustedDeviceLinkQueuedOrigin',
     'stampTrustedDesktopQueuedOrigin', 'stampMobileClientOrigin',
     transpileModule(registerSource.slice(start, end) + '\nreturn stampQueuedEditProvenance;',
       { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText);
@@ -692,7 +695,8 @@ describe('trusted owner queue edits', () => {
   it.each(['text', 'content', 'guest'] as const)('handles a %s edit without inheriting stale body authorization', async mode => {
     const h = createHarness(), sid = 'edited-target';
     const finalized = loadFinalizer(h.coordinator, () => mode === 'guest' ? { sharedTask: {} } : null,
-      () => 'account', () => true, bindTaskActionInput, taskActionInputGuard,
+      () => 'account', () => true, bindTaskActionInput, copyLocalTaskActionDeliveryBaseline,
+      taskActionInputEditGuard,
       stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin, stampMobileClientOrigin);
     const dispatched = vi.fn();
     h.sendToAgent.mockImplementation(async (_id, message, _opts, sendOpts) => {
@@ -705,7 +709,9 @@ describe('trusted owner queue edits', () => {
     const queued = { ...makeItem('edited', 'Original body'), origin: {
       kind: 'session' as const, senderSessionId: 'sender', senderBotId: 'bot', displayText: 'Original body',
     } };
-    bindTaskActionInput(sid, queued, async () => {});
+    bindTaskActionInput(sid, queued, tagLocalTaskActionDeliveryGuard(async () => {}, {
+      senderSessionId: 'sender', senderClearedAt: null, senderClearBoundaryMs: null,
+    }));
     h.coordinator.enqueue(sid, queued);
     await flush();
     const finalize = (item: AgentInputQueuedMessage) => finalized(sid, item, mode === 'guest', { isMobile: false });

@@ -15,10 +15,13 @@ import {
   admitTaskAction,
   TaskActionAuthorizationError,
   bindTaskActionInput,
+  copyLocalTaskActionDeliveryBaseline,
+  copyTaskActionDeliveryCallbacks,
   createTaskActionAuthorizer,
   localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
   taskActionInputGuard,
+  taskActionInputEditGuard,
   hasTaskActionAuthorization,
   TASK_ACTION_TOOLS,
   ORCA_TASK_ACTION_TOOLS,
@@ -1323,6 +1326,15 @@ describe('restorable local task action delivery authorization', () => {
     expect(localTaskActionAuthDigest('target', queued, { ...auth, senderSessionId: 'sender-b' })).not.toBe(auth.textDigest);
     expect(localTaskActionAuthDigest('target', { ...queued, silent: true }, auth)).not.toBe(auth.textDigest);
     expect(readPersistedLocalTaskActionAuth('target', { ...queued, silent: true })).toBeUndefined();
+    for (const tampered of [
+      { ...queued, persistedContent: 'tampered persisted content' },
+      { ...queued, sessionRefs: [{ sessionId: 'other-task' }] },
+      { ...queued, mentions: [{ type: 'file' as const, name: 'other', path: '/other' }] },
+      { ...queued, chatMessage: { ...queued.chatMessage, content: 'tampered rich content' } },
+    ]) {
+      expect(localTaskActionAuthDigest('target', tampered, auth)).not.toBe(auth.textDigest);
+      expect(readPersistedLocalTaskActionAuth('target', tampered)).toBeUndefined();
+    }
 
     const coordinated: AgentInputQueuedMessage = {
       ...input(),
@@ -1339,6 +1351,58 @@ describe('restorable local task action delivery authorization', () => {
       bindTaskActionInput('target', coordinated);
     });
     expect(readPersistedLocalTaskActionAuth('target', coordinated)).toBeUndefined();
+  });
+
+  it('rebinds an edited local item to the full delivery guard instead of a weaker closure', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.clearBoundaryMs = 1_700_000_000_000;
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-task', displayText: 'Approved body' };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-task' }, async () => {
+      bindTaskActionInput('target-task', queued);
+    });
+    const originalAuth = readPersistedLocalTaskActionAuth('target-task', queued)!;
+    const edited = {
+      ...queued,
+      text: 'Edited body',
+      persistedContent: 'Edited body',
+      chatMessage: { ...queued.chatMessage, content: 'Edited body' },
+    };
+    const rebind = taskActionInputEditGuard('target-task', edited);
+    expect(rebind).toBeDefined();
+    bindTaskActionInput('target-task', edited, copyLocalTaskActionDeliveryBaseline(async () => {
+      await rebind!();
+    }, rebind));
+    const editedAuth = readPersistedLocalTaskActionAuth('target-task', edited)!;
+    expect(editedAuth.textDigest).not.toBe(originalAuth.textDigest);
+    await expect(taskActionInputGuard('target-task', edited)!()).resolves.toBeUndefined();
+    h.activeInput.clearBoundaryMs = 1_700_000_000_001;
+    await expect(taskActionInputGuard('target-task', edited)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it('does not rebind an item without a local delivery baseline', () => {
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' };
+    bindTaskActionInput('target-task', queued, async () => {});
+    expect(taskActionInputEditGuard('target-task', { ...queued, text: 'Edited body' })).toBeUndefined();
+  });
+
+  it('preserves delivery callbacks when wrapping a live guard', async () => {
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const source = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });
+    const wrapped = copyTaskActionDeliveryCallbacks(
+      Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected }),
+      source,
+    );
+    await wrapped.onSettled?.();
+    wrapped.onRecordedDispatchRejected?.();
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
   });
 
   it('preserves local task action baseline across Host controlSession retry only when no external beforeMutation or plugin is present', async () => {

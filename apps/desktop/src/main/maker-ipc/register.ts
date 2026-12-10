@@ -1337,7 +1337,7 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyLocalTaskActionDeliveryBaseline, copyTaskActionDeliveryCallbacks, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -14084,7 +14084,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           resumeWithStoredPermissionMode: true,
           autoReviewUserText: { kind: 'agent-request' },
           authorizationGuard: groupTaskReturn,
-          ...(liveDeliveryGuard ? { taskActionDeliveryGuard: () => liveDeliveryGuard() } : {}),
+          ...(liveDeliveryGuard ? {
+            taskActionDeliveryGuard: copyTaskActionDeliveryCallbacks(() => liveDeliveryGuard(), liveDeliveryGuard),
+          } : {}),
         };
       }
       if (!isShadowedCompanionSession(link, isCompanionShadowed)) return null;
@@ -25486,14 +25488,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     remote: boolean,
     editor: ReturnType<typeof readQueuedEditorProvenance>,
   ): AgentInputQueuedMessage {
-    if (!getDeviceLinkInvokeContext()?.sharedTask && taskActionInputGuard(sessionId, updated)) {
+    const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(sessionId, updated);
+    if (rebind) {
       const owner = captureDataOwnerBroadcastScope();
       const generation = inputCoordinator.getGeneration(sessionId);
-      bindTaskActionInput(sessionId, updated, async () => {
+      bindTaskActionInput(sessionId, updated, copyLocalTaskActionDeliveryBaseline(async () => {
         if (!isDataOwnerBroadcastScopeCurrent(owner)
           || !inputCoordinator.isGenerationCurrent(sessionId, generation))
           throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
-      });
+        await rebind();
+      }, rebind));
     }
     return stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),

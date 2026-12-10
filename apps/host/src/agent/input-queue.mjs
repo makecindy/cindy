@@ -29,7 +29,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { bindTaskActionInput, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, copyLocalTaskActionDeliveryBaseline, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
@@ -1701,13 +1701,15 @@ export function createInputQueue(deps) {
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
             updated => {
-              if (!getDeviceLinkInvokeContext()?.sharedTask && taskActionInputGuard(id, updated)) {
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, updated);
+              if (rebind) {
                 const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, updated, async () => {
+                bindTaskActionInput(id, updated, copyLocalTaskActionDeliveryBaseline(async () => {
                   if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
                     throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
                   }
-                });
+                  await rebind();
+                }, rebind));
               }
               if (!remote) return updated;
               const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
@@ -1738,13 +1740,15 @@ export function createInputQueue(deps) {
           try {
             assertEditAdmitted();
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item, updated => {
-              if (!getDeviceLinkInvokeContext()?.sharedTask && taskActionInputGuard(id, updated)) {
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, updated);
+              if (rebind) {
                 const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, updated, async () => {
+                bindTaskActionInput(id, updated, copyLocalTaskActionDeliveryBaseline(async () => {
                   if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
                     throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
                   }
-                });
+                  await rebind();
+                }, rebind));
               }
               return updated;
             });

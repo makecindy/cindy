@@ -721,6 +721,20 @@ describe('agent input queue snapshot durability boundary', () => {
         ]), sid);
       expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...item, text: 'Tampered body' }]);
 
+      for (const tampered of [
+        { ...item, persistedContent: 'tampered persisted content' },
+        { ...item, sessionRefs: [{ sessionId: 'other-task' }] },
+        { ...item, chatMessage: { ...item.chatMessage, content: 'tampered rich content' } },
+        { ...item, mentions: [{ type: 'file' as const, name: 'other', path: '/other' }] },
+      ]) {
+        sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+          .run(JSON.stringify([
+            tampered,
+            { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth },
+          ]), sid);
+        expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([tampered]);
+      }
+
       sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
         .run(JSON.stringify([
           item,
