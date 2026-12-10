@@ -15,7 +15,7 @@ import { deliverOrcaMemberRead, createOrcaMemberRefresh } from '../../../desktop
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { getTeamByWorkerSession, listWorkersByLeads } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
+import { getTeamByLeadSession, getTeamByWorkerSession, listWorkersByLeads } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -30,13 +30,13 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-const [team, single, batch] = family.replyChannels;
+const [teamByLead, team, single, batch] = family.replyChannels;
 const ownerId = 'member-fixture';
 const token = 'fixture';
 const instanceId = 'orca-fixture';
 const latch = () => Promise.withResolvers<void>();
 
-async function fixture(context: TestContext, hold?: ReturnType<typeof createInputQueue>) {
+async function fixture(context: TestContext, hold?: ReturnType<typeof createInputQueue>, { supportsLeadTeam = true } = {}) {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-member-index-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -66,8 +66,10 @@ async function fixture(context: TestContext, hold?: ReturnType<typeof createInpu
   const bound = family.bind(assembly);
   let entered = () => {};
   let beforeResponse = () => {};
-  const route = createHostIpcRoute({ instanceId, entries: HOST_IPC_FAMILIES[family.family], ...admission,
-    bindings: Object.fromEntries(Object.entries(bound).map(([name, handler]) => [name,
+  const isSupported = (channel: string) => supportsLeadTeam || channel !== teamByLead;
+  const entries = HOST_IPC_FAMILIES[family.family].filter(({ channel }) => isSupported(channel));
+  const route = createHostIpcRoute({ instanceId, entries, ...admission,
+    bindings: Object.fromEntries(Object.entries(bound).filter(([name]) => isSupported(name)).map(([name, handler]) => [name,
       (...args: Parameters<typeof handler>) => { const result = handler(args[0], args[1]); entered(); return result; }])),
     captureReplyScope: () => family.replyScope(),
   });
@@ -111,6 +113,12 @@ test('native member reads match the Desktop store for batches, missing and archi
   assert.deepEqual(await read(team, 'missing'), null);
   db.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'second')).run();
   assert.deepEqual((await read(single, 'lead') as { sessionId: string }[]).map(row => row.sessionId), ['worker']);
+  db.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'worker')).run();
+  assert.deepEqual(await read(single, 'lead'), []);
+  const activeTeam = await getTeamByLeadSession('lead');
+  assert.equal(activeTeam?.status, 'active');
+  assert.deepEqual(await read(teamByLead, 'lead'), activeTeam);
+  assert.equal(await read(teamByLead, 'missing'), null);
   db.update(orcaTeams).set({ status: 'completed' }).where(eq(orcaTeams.id, 'team')).run();
   assert.deepEqual(await read(team, 'worker'), await getTeamByWorkerSession('worker'));
   assert.deepEqual(await read(single, 'lead'), []);
@@ -120,8 +128,21 @@ test('owner database replacement after SELECT and before HTTP delivery rejects t
   const f = await fixture(t);
   f.beforeResponse(f.reopen);
   await assert.rejects(f.windowRead()(single, 'lead'), /OWNER_CHANGED/);
+  await assert.rejects(f.windowRead()(teamByLead, 'lead'), /OWNER_CHANGED/);
   f.beforeResponse(() => {});
   assert.equal((await f.windowRead()(single, 'lead') as unknown[]).length, 2);
+});
+
+test('native read rejects an older Host that does not advertise the lead-team contract', async t => {
+  const f = await fixture(t, undefined, { supportsLeadTeam: false });
+  const paths: string[] = [];
+  const read = f.windowRead((input, init) => {
+    paths.push(new URL(String(input)).pathname);
+    return fetch(input, init);
+  });
+  await assert.rejects(read(teamByLead, 'lead'), /\[UNSUPPORTED_CAPABILITY\]/);
+  assert.deepEqual(paths, [HOST_IPC_MANIFEST_PATH]);
+  assert.equal((await read(single, 'lead') as unknown[]).length, 2);
 });
 
 test('negotiated native events deliver one targeted refresh and an untagged generic event', async t => {

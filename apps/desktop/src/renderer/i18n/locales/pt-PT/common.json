@@ -463,6 +463,8 @@
     "connectionFailed": "Não é possível ligar ao serviço de partilha ou ao computador anfitrião. Verifique a rede e tente novamente.",
     "requestTimedOut": "O pedido excedeu o tempo limite. Verifique a rede e a ligação do computador anfitrião e tente novamente.",
     "retry": "Não foi possível concluir a ação. Tente mais tarde ou reabra a tarefa partilhada se o problema persistir.",
+    "hostRemoteControlOff": "O controlo remoto está desativado no computador do anfitrião, por isso não é possível abrir esta tarefa partilhada agora. Ative o controlo remoto em Definições > Ligação remota nesse computador e tente novamente.",
+    "hostControlOffHere": "O controlo do computador do anfitrião está desativado neste computador. Permita-o novamente em Definições > Ligação remota e tente novamente.",
     "upgrade": "A partilha requer clientes e servidor atualizados.",
     "open": "Iniciar partilha",
     "host": "Anfitrião",
@@ -511,7 +513,11 @@
     "managementIntro": "Faça a gestão das tarefas que partilha e a que adere.",
     "returnToTasks": "Voltar às tarefas",
     "closeAllLabel": "Parar todas as partilhas",
-    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas é mantido."
+    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas é mantido.",
+    "guestDelegation": "Permitir que os convidados deleguem trabalho a outras tarefas",
+    "guestDelegationHint": "Quando ativado, ao processar mensagens enviadas por convidados numa tarefa partilhada, o Agent também pode criar tarefas neste computador ou enviar mensagens para as suas tarefas existentes neste computador e nos seus outros dispositivos. Aplica-se apenas a tarefas partilhadas a partir deste computador. As suas próprias mensagens e as tarefas agendadas não são afetadas.",
+    "guestDelegationSaveError": "Não foi possível guardar. Tente novamente.",
+    "guestDelegationLoadError": "Não foi possível carregar esta definição. Tente novamente."
   },
   "providerShare": {
     "officialRelayNote": "O Agent-Net usa o relay indicado no convite; as partilhas antigas continuam a usar o relay da Cindy.",
@@ -18737,6 +18743,7 @@
       "credentialSwitchBusy": "Ainda está outra tarefa Codex em execução, pelo que ainda não é possível aplicar o fornecedor desta tarefa (o processo Codex partilhado precisa de ser reiniciado). Tente novamente quando essas tarefas terminarem.",
       "accountBoundaryPending": "O Cindy ainda está a alterar o estado da conta, pelo que esta tarefa ainda não pode começar. Aguarde um momento e prima Tentar novamente. Se isto persistir, reinicie o Cindy.",
       "codexThreadStale": "O modo de autenticação do Codex mudou — esta tarefa não pode continuar. Inicie uma nova tarefa para o aplicar.",
+      "codexStartupAuthBlocked": "O Codex não conseguiu iniciar porque a origem do modelo precisa de autorização. A sua mensagem ainda não foi enviada. Restabeleça o acesso no computador ou serviço que fornece o modelo desta tarefa e tente novamente.",
       "codexTaskLoginDisconnected": "O início de sessão do Codex usado nesta tarefa foi desligado. Volte a iniciar sessão no ChatGPT e tente novamente.",
       "codexSharedAuthLinkUnavailable": "Neste computador o Codex já tem um início de sessão ativo, mas esta tarefa não o consegue usar: não é possível criar a ligação a essa conta (com uma conta padrão do Windows, normalmente não é). Verifique se o {{appName}} neste computador tem permissão para criar essa ligação (no Windows, execute-o uma vez como administrador ou ative o modo de programador) e clique em «Tentar novamente». Também pode clicar em «Iniciar sessão novamente no ChatGPT» para que a Cindy use um início de sessão próprio para esta tarefa.",
       "codexResumeNotReady": "O Codex não consegue retomar esta tarefa neste momento. Tente novamente daqui a pouco.",
@@ -22852,6 +22859,9 @@
       "multiPrompt_one": "Investigue esta automatização bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente."
     },
+    "groupRunPending": "Execução concluída. O envio para o grupo aguarda confirmação. Abra a automatização no computador que a executou.",
+    "groupRunHistory": "Um resultado ficou no histórico a aguardar a confirmação de envio para o grupo. A confirmação aplica-se às próximas execuções.",
+    "groupConfirmOnDevice": "Abra esta automatização em {{device}} para verificar o grupo e o remetente.",
     "groupConfirm": "Enviar os próximos resultados para {{name}}",
     "groupUnavailable": "Os resultados ficam neste computador. Verifique a ligação e o acesso ao grupo.",
     "groupConfirmChanged": "A automatização ou a ligação ao grupo mudou. Volte a abrir os detalhes para confirmar o envio.",
@@ -27433,7 +27443,7 @@
       },
       "rotate": {
         "title": "À vez",
-        "hint": "Cada nova tarefa vai para a fonte seguinte, repartindo a carga de forma equilibrada."
+        "hint": "Cada tarefa vai para a fonte seguinte, repartindo a carga de forma equilibrada."
       },
       "cheapest": {
         "title": "O mais barato",
@@ -27449,7 +27459,7 @@
       },
       "weighted": {
         "title": "Distribuir por proporção",
-        "hint": "Distribui novas tarefas de forma intercalada segundo a proporção de cada fonte; as fontes indisponíveis ficam de fora desta vez."
+        "hint": "Distribui tarefas de forma intercalada segundo a proporção de cada fonte; as fontes indisponíveis ficam de fora desta vez."
       }
     },
     "picker": {
@@ -27554,7 +27564,7 @@
       "billingRecovery": "Saldo insuficiente. A distribuição é retomada após um teste de ligação bem-sucedido.",
       "quotaResetOn": "Quota esgotada, reposição: {{time}}",
       "quotaResetTime": "Quota esgotada, será reposta às {{time}}",
-      "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",
+      "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas. 1–1000.",
       "sources": "Fontes que pode usar",
       "sourcesEmpty": "Podem coexistir modelos diferentes · A tarefa indica qual foi usado · Adicione abaixo um modelo ligado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um fornecedor ligado.",
@@ -27568,6 +27578,8 @@
       "notConnected": "Sem ligação",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
+      "sourceOffHint": "Ao desligar, as novas tarefas deixam de a usar. As tarefas que já a usam não são interrompidas e mudam automaticamente para outra fonte a partir da mensagem seguinte.",
+      "sourceOffHintNoAlternative": "De momento, nenhuma outra fonte a pode substituir. Ao desligar, as tarefas que a usam continuam com ela por agora e mudam automaticamente quando outra fonte estiver disponível; as novas tarefas usam o modelo que escolheu originalmente.",
       "try": {
         "title": "Experimentar",
         "hint": "Veja que fonte uma nova tarefa usaria agora. Nada é enviado e não se gasta quota.",
@@ -27589,7 +27601,7 @@
       "exceptions": {
         "title": "Exceções",
         "hint": "Verificadas antes da regra de escolha, de cima para baixo.",
-        "empty": "Ainda não há exceções. Cada nova tarefa segue a regra de escolha acima.",
+        "empty": "Ainda não há exceções. Cada tarefa segue a regra de escolha acima.",
         "imageRule": "Quando a mensagem tiver imagens, usar apenas fontes que as consigam ver",
         "hoursRule": "{{from}}–{{to}}: usar «{{name}}» em vez disso",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: usar «{{name}}» em vez disso",
@@ -27718,6 +27730,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
+      "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     },

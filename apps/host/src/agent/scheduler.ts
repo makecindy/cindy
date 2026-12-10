@@ -683,7 +683,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       broadcast: ports.publish,
       warn: message => ports.logger.warn?.(message),
       onGroupDeliverySaved: enforceHold
-        ? plan => authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted)
+        ? async plan => { await authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted); }
         : undefined,
     });
     const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({

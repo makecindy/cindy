@@ -12,6 +12,7 @@ export interface FeishuScopeOptions {
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
+  shareBaseUrl?: () => string | null | undefined;
 }
 
 export interface FeishuScope {
@@ -22,6 +23,7 @@ export interface FeishuScope {
   guestsFor(chatId: string): boolean;
   readonly shouldAnnounceLifecycle?: () => boolean;
   readonly redactRestErrors?: boolean;
+  readonly shareBaseUrl?: () => string | null | undefined;
   readonly events: FeishuEventBus;
   readonly slots: Map<symbol, unknown>;
 }
@@ -46,6 +48,7 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
     },
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
     redactRestErrors: options.redactRestErrors,
+    shareBaseUrl: options.shareBaseUrl,
     events: new FeishuEventBus(),
     slots: new Map(),
   };
