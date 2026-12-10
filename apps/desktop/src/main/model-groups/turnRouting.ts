@@ -349,13 +349,19 @@ export async function evaluateModelGroupBeforeSend(
         && fitsContext(idx);
       return eligible ? fact : { ...fact, available: false };
     });
+    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) =>
+      !route.candidates[idx].off
+      && fact.available
+      && fact.acceptsImage === true
+      && !isLimitedInTrace(fullPick.trace[idx]),
+    );
     const pickInput: ModelGroupStatefulPickInput = {
       selection,
       groupName: target.groupName,
       via: target.via,
       route,
       facts: eligibleFacts,
-      needsImage: turn.hasImages === true,
+      needsImage: turn.hasImages === true && hasUsableVisionAlternative,
     };
     const stateful = eligibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
       ? (deps.pickWithRouteState

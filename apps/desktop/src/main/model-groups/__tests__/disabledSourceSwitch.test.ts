@@ -197,6 +197,22 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision.target).toMatchObject({ providerId: 'openai', agentDeviceId: 'share:peer' });
   });
 
+  it('moves an image message to a source without image support when the image-capable alternative has no quota left', async () => {
+    const vision: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai-vision', model: 'gpt' };
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, vision, LOCAL_B], { autoSwitch: false }), {
+      facts: (candidate) => candidate.providerId === 'openai-vision'
+        ? { acceptsImage: true, windows: [{ usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 604_800_000 }] }
+        : { acceptsImage: false },
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(
+      deps(modelGroupCandidateKey(LOCAL_A)),
+      's1',
+      CURRENT,
+      { hasImages: true },
+    ));
+    expect(decision).toMatchObject({ cause: 'source-disabled', target: { providerId: 'openai-b' } });
+  });
+
   it.each([
     { name: 'uses a different engine', alternative: OTHER_ENGINE, facts: {} },
     {
