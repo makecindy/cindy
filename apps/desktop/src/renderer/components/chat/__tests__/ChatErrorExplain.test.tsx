@@ -200,7 +200,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     expect(live.errorSourceProviderId).toBe(failedProvider);
     const { rerender } = render(
       <I18nextProvider i18n={i18n}>
-        <ErrorBanner error={live.error!} errorReason={live.errorReason} agentKind="acp" providerId="openai"
+        <ErrorBanner error={live.error!} errorReason={live.errorReason} agentKind="codex" providerId="openai"
           errorSourceProviderId={live.errorSourceProviderId} errorSourceProviderName={failedProvider ? 'Antigravity' : undefined}
           usageLimitRecovery={live.usageLimitRecovery} onRetry={vi.fn()} />
       </I18nextProvider>,
@@ -216,7 +216,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     expect(reopened?.errorProviderId).toBe(failedProvider);
     rerender(
       <I18nextProvider i18n={i18n}>
-        <ErrorTailErrorBanner errorText={reopened!.content} errorReason={reopened!.errorReason} providerId="openai"
+        <ErrorTailErrorBanner errorText={reopened!.content} errorReason={reopened!.errorReason} agentKind="codex" providerId="openai"
           errorSourceProviderId={reopened!.errorProviderId} errorCreatedAt={reopened!.createdAt}
           errorSourceProviderName={failedProvider ? 'Antigravity' : undefined}
           usageResetAt={reopened!.errorUsageResetAt} onContinue={vi.fn()} onDismiss={vi.fn()} />

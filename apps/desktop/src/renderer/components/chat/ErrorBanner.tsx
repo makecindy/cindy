@@ -268,11 +268,12 @@ export function ErrorBanner({
   const isOversizedHistoryError =
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
   const isSshRemoteSession = Boolean(remoteHostId);
+  const isAcpUsageLimit = errorReason === 'acp-usage-limit';
   const normalizedProviderId = providerId?.trim() || null;
-  const authProviderId = errorSourceProviderId?.trim() || normalizedProviderId;
+  const authProviderId = errorSourceProviderId?.trim() || (isAcpUsageLimit ? null : normalizedProviderId);
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
   const isQuotaExhausted =
-    !isProviderSafetyRefusal && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
+    !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
@@ -385,7 +386,7 @@ export function ErrorBanner({
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
   const isCodexUsageLimitError =
-    agentKind === 'codex' && usageLimitRecovery?.isAccountUsageLimit === true
+    !isAcpUsageLimit && agentKind === 'codex' && usageLimitRecovery?.isAccountUsageLimit === true
     && remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
   const codexResetProviderId = authProviderId ?? 'openai';
   const canReadCodexResetCredits =
@@ -413,7 +414,7 @@ export function ErrorBanner({
   })();
   const isAccountUsageLimit =
     !isProviderSafetyRefusal &&
-    (errorReason === 'acp-usage-limit' || isAccountUsageLimitReachedText(error));
+    (isAcpUsageLimit || isAccountUsageLimitReachedText(error));
   const isReconnectStalled = errorReason === 'codex_reconnect_stalled';
   const isSilentStopExhausted = errorReason === 'silent-stop-exhausted';
   const isClaudeGatewayOpusPlanMismatch = errorReason === CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON;
@@ -503,7 +504,7 @@ export function ErrorBanner({
       || isAcpSignInRequiredStartupError(error))
       ? pluginEngineKeyFromProviderId(authProviderId)
       : null;
-  const externalProviderName = errorReason === 'acp-usage-limit'
+  const externalProviderName = isAcpUsageLimit
     ? pluginEngineKeyFromProviderId(errorSourceProviderId)
       ? resolveExternalErrorProviderName({ providerName: errorSourceProviderName })
       : undefined
