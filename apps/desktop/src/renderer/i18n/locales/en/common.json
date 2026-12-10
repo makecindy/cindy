@@ -10768,7 +10768,10 @@
       "modelPicker": {
         "useConfiguration": "Use this configuration",
         "title": "Choose a model for plugin “{{name}}”",
-        "unavailable": "This model configuration is unavailable. Choose again and confirm."
+        "unavailable": "This model configuration is unavailable. Choose again and confirm.",
+        "otherOptions": "Other options",
+        "loadingRemote": "Loading remote & shared providers…",
+        "remoteSearchResults": "Remote & shared providers"
       },
       "workspace": {
         "dialogTitle": "Choose a project folder",

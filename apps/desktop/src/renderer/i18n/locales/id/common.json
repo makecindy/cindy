@@ -10754,7 +10754,10 @@
       "modelPicker": {
         "useConfiguration": "Pakai konfigurasi ini",
         "title": "Pilih model untuk Plugin “{{name}}”",
-        "unavailable": "Konfigurasi model ini sedang tidak tersedia. Pilih lagi lalu konfirmasi."
+        "unavailable": "Konfigurasi model ini sedang tidak tersedia. Pilih lagi lalu konfirmasi.",
+        "otherOptions": "Opsi lainnya",
+        "loadingRemote": "Memuat penyedia jarak jauh & bersama…",
+        "remoteSearchResults": "Penyedia jarak jauh & bersama"
       },
       "workspace": {
         "dialogTitle": "Pilih folder proyek",

@@ -41,16 +41,22 @@ function isValidAgentDeviceId(value: string): boolean {
   return AGENT_DEVICE_ID_RE.test(value) && value !== 'local';
 }
 
-export async function listRemoteDecisionModels(): Promise<RemoteDecisionModel[]> {
+export async function listRemoteDecisionModels(
+  onlyAgentDeviceId?: string,
+): Promise<RemoteDecisionModel[]> {
   const ports = access;
   if (!ports) return [];
   const isCurrent = ports.captureOwner();
   if (!isCurrent()) return [];
+  if (onlyAgentDeviceId !== undefined && !isValidAgentDeviceId(onlyAgentDeviceId)) return [];
   let locations: WorkerAgentLocation[];
   try {
     locations = await ports.listLocations();
   } catch {
     return [];
+  }
+  if (onlyAgentDeviceId !== undefined) {
+    locations = locations.filter((location) => location.agentDeviceId === onlyAgentDeviceId);
   }
   if (!isCurrent() || !locations.length) return [];
   const overrides = ports.readDisableOverrides();

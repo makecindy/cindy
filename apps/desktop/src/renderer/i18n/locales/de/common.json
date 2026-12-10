@@ -10769,7 +10769,10 @@
       "modelPicker": {
         "useConfiguration": "Diese Konfiguration verwenden",
         "title": "Modell für Plugin „{{name}}“ auswählen",
-        "unavailable": "Diese Modellkonfiguration ist nicht verfügbar. Wähle erneut und bestätige."
+        "unavailable": "Diese Modellkonfiguration ist nicht verfügbar. Wähle erneut und bestätige.",
+        "otherOptions": "Weitere Optionen",
+        "loadingRemote": "Remote- & geteilte Anbieter werden geladen…",
+        "remoteSearchResults": "Remote- & geteilte Anbieter"
       },
       "workspace": {
         "dialogTitle": "Projektordner auswählen",

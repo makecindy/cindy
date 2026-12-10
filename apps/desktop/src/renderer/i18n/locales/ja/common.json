@@ -10706,7 +10706,10 @@
       "modelPicker": {
         "useConfiguration": "この設定を使用",
         "title": "プラグイン「{{name}}」のモデルを選択",
-        "unavailable": "このモデル設定は現在利用できません。選択し直して確定してください。"
+        "unavailable": "このモデル設定は現在利用できません。選択し直して確定してください。",
+        "otherOptions": "その他の選択肢",
+        "loadingRemote": "リモートと共有プロバイダーを読み込み中…",
+        "remoteSearchResults": "リモートと共有プロバイダー"
       },
       "workspace": {
         "dialogTitle": "プロジェクトフォルダを選択",
