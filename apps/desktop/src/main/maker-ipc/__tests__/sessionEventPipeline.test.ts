@@ -18,8 +18,11 @@ import { createPiTranslateContext, translatePiEvent } from '../../../../../../pa
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
 import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
 import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
+import * as activeTurnMarkers from '../../localDb/sessionActiveTurn.js';
+import { createAutoResumeTurnEnd } from '../autoResumeTurnEnd.js';
 import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHandle.js';
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -217,7 +220,8 @@ vi.mock('../../subagentObservationRewindFence.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   persistSessionFields: effects.fn('persistSessionFields'),
 }));
-vi.mock('../../localDb/sessionActiveTurn.js', () => ({
+vi.mock('../../localDb/sessionActiveTurn.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../localDb/sessionActiveTurn.js')>(),
   markSessionTurnStarted: effects.fn('markSessionTurnStarted'),
 }));
 vi.mock('../../remote-ssh/index.js', () => ({
@@ -5274,6 +5278,109 @@ it('reports only a top-level product safety refusal to the teammate receipt hand
 });
 
 describe('auto-resume turn-ended marker hold', () => {
+  it.each(['abandon', 'pause', 'idle then abandon', 'close then abandon'] as const)(
+    'settles a silent continuation in SQLite after %s', async (boundary) => {
+      const fixture = harness(undefined, 'claude-code');
+      const { session } = fixture;
+      const id = session.id;
+      const sqlite = new Database(':memory:');
+      sqlite.exec(
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        "INSERT INTO sessions (id) VALUES ('task');",
+      );
+      const readTiming = sqlite.prepare('SELECT active_turn_started_at AS started, last_turn_ended_at AS ended FROM sessions');
+      const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+      effects.fn('getDbClient').mockReturnValue(db);
+      const barrier = Promise.withResolvers<void>();
+      const endAfterDrain = (sessionId: string, terminal: Parameters<typeof activeTurnMarkers.markSessionTurnEndedAfterBarrier>[2]) =>
+        activeTurnMarkers.markSessionTurnEndedAfterBarrier(sessionId, barrier.promise, terminal);
+      const holds = createAutoResumeTurnEnd({
+        getCoordinator: () => coordinator,
+        hasPendingProviderGroupContinuation: () => false,
+        markTurnEndedAfterPersistDrain: endAfterDrain,
+      });
+      const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+        sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+        emitProjection: ({ sessionId }) => holds.reconcileHeldTurnEndForAutoResume(sessionId),
+        isTurnRunning: () => false, hasPendingInteraction: () => false,
+        getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'provider',
+        getTurnSessionIdentity: () => session, getTurnGeneration: () => session.getTurnGeneration(),
+        isResumableTurnErrorCandidate: ({ sdkError }) => sdkError === 'server_error',
+        onResumableTurnError: () => ({ attempt: 1, maxAttempts: 2, sessionTotal: 1 }),
+      });
+      Object.assign(fixture.dependencies, holds, {
+        agentInputCoordinatorHolder: coordinator,
+        markTurnEndedAfterPersistDrain: endAfterDrain,
+      });
+      const lifecycle = createSessionBindingLifecycle<Session, boolean>({
+        log: fixture.deps.log, restoreInteractionListener: vi.fn(), beforeReplace: vi.fn(),
+        onBind: vi.fn(), broadcastStatus: vi.fn(), beforeCloseTeardown: vi.fn(),
+        captureCloseContext: (closing) => coordinator.isAutoResumePending(closing.id),
+        cleanupClosedSession: (closing, preserveAutoResumeIntent) =>
+          coordinator.onSessionClosed(closing.id, { preserveAutoResumeIntent }),
+        finalizeClosedSession: holds.finalizeClosedTurnEnd,
+      });
+      if (boundary === 'close then abandon') lifecycle.attachStatusListener(lifecycle.beginBinding(session)!);
+      const source = 'claude-code';
+      const productStarted = 1_000;
+      const productEnded = 2_000;
+      const continuationStarted = 3_000;
+      const recoveryEnded = 4_000;
+      try {
+        vi.setSystemTime(productStarted);
+        await activeTurnMarkers.markSessionTurnStartedDurable(id);
+        vi.setSystemTime(productEnded);
+        activeTurnMarkers.markSessionTurnEnded(id);
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        vi.setSystemTime(continuationStarted);
+        await session.send('continue');
+        const identity = { sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration() };
+        const warn = vi.fn();
+        await activeTurnMarkers.markSessionSilentContinuationStarted(
+          id, identity.sessionInstanceId, identity.sessionTurnGeneration, () => db, () => true, warn,
+        );
+        expect(warn).not.toHaveBeenCalled();
+        const item: AgentInputQueuedMessage = {
+          clientId: 'continuation', text: 'continue', persistedContent: 'continue', model: 'fixture', effort: '',
+          workingDir: '/unused', permissionMode: 'auto', createOpts: { agentKind: source, model: 'fixture', workingDir: '/unused' },
+          chatMessage: { clientId: 'continuation', role: 'user', content: 'continue', createdAt: new Date().toISOString() },
+        };
+        coordinator.rememberDirectSessionInput(session, identity.sessionTurnGeneration, item,
+          coordinator.getInputAbortSignal(id), { permissionMode: 'auto', planMode: false }, { allowTrustedHostDirect: true });
+        const failure = { message: 'provider unavailable', sdkError: 'server_error', isTerminal: true };
+        if (boundary === 'idle then abandon' || boundary === 'close then abandon') {
+          coordinator.onTurnEvent(id, 'error', failure.message, failure, identity);
+        } else {
+          fixture.emit(event('error', failure, { source, ...identity }));
+        }
+        expect(coordinator.isAutoResumePending(id)).toBe(true);
+        if (boundary === 'pause') fixture.emit(event('status', { isRunning: false }, { source }));
+        if (boundary === 'idle then abandon') fixture.emit(event('status', { isRunning: false }, { source, ...identity }));
+        if (boundary === 'close then abandon') {
+          await session.close();
+          expect(lifecycle.getSession(id)).toBeUndefined();
+        }
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: productEnded });
+
+        vi.setSystemTime(recoveryEnded);
+        if (boundary === 'pause') coordinator.setExecutionPaused(id, true);
+        else coordinator.abandonAutoResume(id, failure.message, 1);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: productEnded });
+        barrier.resolve();
+        await Promise.resolve();
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: recoveryEnded });
+      } finally {
+        barrier.resolve();
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        await fixture.dispose();
+        activeTurnMarkers._resetSessionActiveTurnStateForTests();
+        sqlite.close();
+      }
+    },
+  );
+
   it.each(['pending', 'deferred'] as const)(
     'holds last_turn_ended_at across suppressed error, idle status, and paired done while auto-resume is %s',
     async (mode) => {
@@ -5294,7 +5401,7 @@ describe('auto-resume turn-ended marker hold', () => {
 
         expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
         expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(3);
-        expect(effects.fn('hold-turn-end')).toHaveBeenCalledWith('task');
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledWith('task', expect.objectContaining({ type: 'error' }));
       } finally {
         await h.dispose();
       }

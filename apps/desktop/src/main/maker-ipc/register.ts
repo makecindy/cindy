@@ -1101,11 +1101,9 @@ import {
 import {
   ackSessionTurnEndedDurable,
   clearSilentContinuationMarkers,
-  forgetSilentContinuationProjection,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
   listInterruptedPendingRows,
-  markSessionTurnEnded,
   markSessionTurnEndedAfterBarrier,
 } from '../localDb/sessionActiveTurn.js';
 import {
@@ -2059,6 +2057,7 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { deliverTeammateRefusalReceipt } from './teammateRefusalReceipt.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
+import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
 import { defaultDecisionForPending } from './sessionEventPreparationSteps.js';
 import {
   createDeferredProductTurnFailureGate,
@@ -3625,41 +3624,18 @@ function settleDeferredOrcaWorkerTerminal(sessionId: string, payload: OrcaSuppre
   })();
 }
 
-const heldTurnEndForAutoResumeSessions = new Set<string>();
-
-function hasPendingInMemoryAutoResumeRecovery(sessionId: string): boolean {
-  const coordinator = agentInputCoordinatorHolder;
-  if (!coordinator || coordinator.isExecutionPaused(sessionId)) return false;
-  return (
-    coordinator.isAutoResumePending(sessionId) ||
-    coordinator.isAutoResumeDeferred(sessionId) ||
-    coordinator.hasQueuedInMemoryAutoResume(sessionId) ||
-    coordinator.getProviderGroupSwitchHoldId(sessionId) !== null ||
-    hasPendingProviderGroupContinuation(sessionId)
-  );
-}
-
-function isInMemoryAutoResumeHoldingTurnEnd(sessionId: string): boolean {
-  const coordinator = agentInputCoordinatorHolder;
-  if (!coordinator) return false;
-  if (coordinator.hasActiveDispatchedTurn(sessionId)) return true;
-  return hasPendingInMemoryAutoResumeRecovery(sessionId);
-}
-
-function noteTurnEndHeldForAutoResume(sessionId: string): void {
-  heldTurnEndForAutoResumeSessions.add(sessionId);
-}
-
-function clearHeldTurnEndForAutoResume(sessionId: string): void {
-  heldTurnEndForAutoResumeSessions.delete(sessionId);
-}
-
-function reconcileHeldTurnEndForAutoResume(sessionId: string): void {
-  if (!heldTurnEndForAutoResumeSessions.has(sessionId)) return;
-  if (isInMemoryAutoResumeHoldingTurnEnd(sessionId)) return;
-  heldTurnEndForAutoResumeSessions.delete(sessionId);
-  markTurnEndedAfterPersistDrain(sessionId);
-}
+const {
+  hasPendingInMemoryAutoResumeRecovery,
+  noteTurnEndHeldForAutoResume,
+  clearHeldTurnEndForAutoResume,
+  reconcileHeldTurnEndForAutoResume,
+  finalizeClosedTurnEnd,
+  clearAll: clearAutoResumeTurnEndHolds,
+} = createAutoResumeTurnEnd({
+  getCoordinator: () => agentInputCoordinatorHolder,
+  hasPendingProviderGroupContinuation: (sessionId) => hasPendingProviderGroupContinuation(sessionId),
+  markTurnEndedAfterPersistDrain,
+});
 
 function settleDeferredProductTurnFailure(sessionId: string): void {
   reconcileHeldTurnEndForAutoResume(sessionId);
@@ -7331,15 +7307,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
         orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
-        if (context.holdTurnEndForAutoResume && hasPendingInMemoryAutoResumeRecovery(session.id)) {
-          noteTurnEndHeldForAutoResume(session.id);
-        } else {
-          clearHeldTurnEndForAutoResume(session.id);
-          markSessionTurnEnded(session.id, undefined, {
-            sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration(),
-          });
-        }
-        forgetSilentContinuationProjection(session.id, session.instanceId);
+        finalizeClosedTurnEnd(session, context.holdTurnEndForAutoResume);
       },
       notifyGoalIdle: () => notifyGoalIdleAfterTurnSettled(session.id),
       cancelGoalResume: () => goalDeferredResumeCancelObserver?.(session.id),
@@ -7349,7 +7317,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
 
 export function releaseSessionBindingsForOwnerBoundary(): void {
   sessionBindings.releaseForOwnerBoundary();
-  heldTurnEndForAutoResumeSessions.clear();
+  clearAutoResumeTurnEndHolds();
   clearSilentContinuationMarkers();
   turnNotificationRegistry.clearAll();
 }

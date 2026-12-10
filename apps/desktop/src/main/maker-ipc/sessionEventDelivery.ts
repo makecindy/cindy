@@ -63,7 +63,7 @@ export interface DeliverSessionEventDeps {
   readonly refreshRemoteCodexMcpOnTurnSettledHolder: ((sessionId: string) => void) | null;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
   readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
-  readonly noteTurnEndHeldForAutoResume?: (sessionId: string) => void;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
   readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly gitSnapshotCoordinator: Pick<GitSnapshotCoordinator, 'onTurnEnd' | 'onTurnAbort'> | null;
   readonly reportAgentCindyGatewayKeyRejected?: () => void;
@@ -169,7 +169,7 @@ export function deliverSessionEvent(
           (deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
             deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
     if (holdTurnEndForAutoResume) {
-      deps.noteTurnEndHeldForAutoResume?.(session.id);
+      deps.noteTurnEndHeldForAutoResume?.(session.id, event);
     } else {
       deps.clearHeldTurnEndForAutoResume?.(session.id);
       deps.markTurnEndedAfterPersistDrain(session.id, event);

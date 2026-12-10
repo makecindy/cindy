@@ -139,7 +139,7 @@ export interface FinishSessionTerminalEventDeps {
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
   readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
-  readonly noteTurnEndHeldForAutoResume?: (sessionId: string) => void;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
   readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly workerTurnStartSequencer: Pick<
@@ -428,7 +428,7 @@ export function finishSessionTerminalEvent(
               deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
               deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
       if (holdTurnEndForAutoResume) {
-        deps.noteTurnEndHeldForAutoResume?.(session.id);
+        deps.noteTurnEndHeldForAutoResume?.(session.id, event);
       } else {
         deps.clearHeldTurnEndForAutoResume?.(session.id);
         deps.markTurnEndedAfterPersistDrain(session.id, event);
