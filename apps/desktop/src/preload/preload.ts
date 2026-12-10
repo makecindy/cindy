@@ -5230,10 +5230,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       deadDirNames: string[];
       cleanTmpFiles: boolean;
     }): Promise<{
+      protectionComplete?: boolean;
       zeroRef: { deleted: number; freedBytes: number; skipped: number };
       cacheEvicted: { deleted: number; freedBytes: number; skipped: number };
       deadDirs: { removed: string[]; skipped: string[]; freedBytes: number };
       tmpFilesRemoved: number;
+      tmpFilesSkipped?: number;
       freedBytes: number;
     }> => ipcRenderer.invoke('cindy-media:storage-cleanup', params),
 
@@ -6575,6 +6577,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:bots:search-history', body),
       create: (body: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:bots:create', body),
       update: (body: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:bots:update', body),
+      retryInvitation: (botId: string): Promise<void> => ipcRenderer.invoke('local-db:bots:retry-invitation', botId),
       createCanonicalSession: (body: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:create-canonical-session', body),
       history: (botId: string): Promise<unknown[]> =>

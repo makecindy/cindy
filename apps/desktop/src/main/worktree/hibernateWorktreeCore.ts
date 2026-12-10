@@ -1130,7 +1130,7 @@ export async function preflightHibernateManagedWorktree(
     const { stdout } = await gitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'],
       meta.path,
-      { maxBuffer: GIT_LISTING_MAX_BUFFER },
+      { maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true },
     );
     if (stdout.length > 0) {
       const entries = stdout.split('\0').filter(Boolean);

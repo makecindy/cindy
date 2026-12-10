@@ -4,6 +4,7 @@ import {
   PROVIDER_GROUP_DEFAULT_LIMIT,
   PROVIDER_GROUP_MAX_LIMIT,
   normalizeProviderGroupConfig,
+  providerGroupBindingMatchesLocation,
   providerGroupDeviceCount,
   providerGroupMemberKey,
   providerGroupSummaryForWire,
@@ -194,6 +195,37 @@ describe('providerGroupMemberKey', () => {
     expect(providerGroupMemberKey(null, 'anthropic')).toBe('local');
     expect(providerGroupMemberKey('dev-1', 'anthropic-1a2b3c4d')).toBe('device:dev-1:anthropic-1a2b3c4d');
     expect(providerGroupMemberKey('share:abc', 'anthropic')).toBe('share:abc:anthropic');
+  });
+});
+
+describe('providerGroupBindingMatchesLocation', () => {
+  it('matches owner, delegated remote member, local extra account, and self-as-remote member', () => {
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' },
+      { agentDeviceId: 'mini', providerId: 'anthropic' },
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'device:studio:anthropic', groupDeviceId: 'mini' },
+      { agentDeviceId: 'studio', providerId: 'anthropic' },
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' },
+      { agentDeviceId: 'studio', providerId: 'anthropic' },
+    )).toBe(false);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'local:anthropic-sub' },
+      { agentDeviceId: null, providerId: 'anthropic-sub' },
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'device:laptop:anthropic', groupDeviceId: 'mini' },
+      { agentDeviceId: null, providerId: 'anthropic' },
+      'laptop',
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'device:laptop:anthropic', groupDeviceId: 'mini' },
+      { agentDeviceId: null, providerId: 'anthropic' },
+      null,
+    )).toBe(false);
   });
 });
 
