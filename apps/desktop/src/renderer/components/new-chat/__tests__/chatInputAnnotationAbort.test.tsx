@@ -16,6 +16,7 @@ import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
@@ -582,7 +583,7 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   vi.useFakeTimers();
   try {
     act(() => { h.editor!.commands.insertContent('Newest draft'); });
-    expect(JSON.stringify(getDraft('composer-regression')?.text)).not.toContain('Newest draft');
+    expect(getDraft('composer-regression')?.text ?? null).toBeNull();
     const url = 'cindy-media://blobs/late-composer.png';
     await act(async () => { finishCache({ url }); await pending; });
     expect(h.editor!.getText()).toBe('Newest draft');
@@ -710,6 +711,35 @@ it('releases the native input session on a second lock and on switching drafts',
   expect(editor.isEditable).toBe(true);
   expect(editor.getText()).toBe('');
   expect(getDraft('composer-regression')?.text).toEqual(plainTextToTiptapDoc('Source dictation'));
+});
+
+it('moves typed text and local attachments into the next device draft when the new-task target changes', async () => {
+  const local: AttachedFile = {
+    id: 'local-shot', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png',
+    remoteTargetDeviceId: 'mac-a', remoteStagedPath: '/remote/shot.png', remoteMediaUrl: 'cindy-media://blobs/remote-shot.png',
+  };
+  const onlyOnA: AttachedFile = {
+    id: 'from-phone', name: 'phone.png', path: '/remote/phone.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: rewriteToRemoteMedia('cindy-media://blobs/phone.png', 'mac-a'),
+    remoteTargetDeviceId: 'mac-a', remoteStagedPath: '/remote/phone.png',
+  };
+  saveDraft('composer-regression', { text: null, attachments: [local, onlyOnA] });
+  saveDraft('dictation-destination', { text: plainTextToTiptapDoc('Earlier note'), attachments: [] });
+  const view = renderComposer({ moveDraftOnStorageKeyChange: true });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  act(() => { h.editor!.commands.setContent('<p>Typed before switching</p>'); });
+
+  view.rerender(<ChatInput {...view.props} draftKey="dictation-destination" />);
+
+  expect(h.editor!.getText({ blockSeparator: '\n' })).toBe('Earlier note\nTyped before switching');
+  const moved = getDraft('dictation-destination');
+  expect(moved?.attachments.map(file => file.id)).toEqual(['local-shot']);
+  expect(moved?.attachments[0]).not.toHaveProperty('remoteTargetDeviceId');
+  expect(moved?.attachments[0]).not.toHaveProperty('remoteStagedPath');
+  const left = getDraft('composer-regression');
+  expect(left?.text).toBeNull();
+  expect(left?.attachments.map(file => file.id)).toEqual(['from-phone']);
 });
 
 it('uses the normal Windows editor lock even when EditContext is available', async () => {

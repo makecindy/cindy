@@ -13,11 +13,12 @@ import {
   hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { SESSION_DELETE_STATUS_CHANNEL } from '@cindy/device-link';
+import { readContextBreakdown } from '../../../desktop/src/main/maker-ipc/contextBreakdownReadCore.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
-import { imBindings, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { imBindings, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { projectSessionReadResult, selectImAttachedSessionIds, selectSessionsByIds } from '../../../desktop/src/main/localDb/sessionQueries.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -36,6 +37,7 @@ const ownerId = 'session-read-owner';
 const instanceId = 'batch5g4b3a1-session-reads';
 const token = 'synthetic-session-read-token';
 const getMany = 'local-db:sessions:get-many';
+const awaitingAnswer = 'local-db:sessions:interrupted-awaiting-answer';
 const references = 'local-db:sessions:resolve-references';
 const summary = 'local-db:sessions:startup-auto-resume-summary';
 const ids = ['wide', 'cleared', 'attached', 'archived', 'deleted', 'device', 'relayed', 'missing', 'wide'];
@@ -163,7 +165,12 @@ async function fixture(t: TestContext, options: { declareStartupResume?: () => v
     return found;
   };
   return {
-    db: client.drizzle, requests, published, entry, resume,
+    db: client.drizzle, sqlite: opened.db, client, requests, published, entry, resume,
+    openWriter: () => {
+      const writer = new Database(opened.db.name);
+      cleanup.after(() => writer.close());
+      return writer;
+    },
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args),
     olderHost: (dropped: readonly string[]) => createHostIpcProxy({ ...proxyOptions, fetch: counted(async (url, init) => {
       const response = await fetch(url, init);
@@ -215,7 +222,20 @@ test('a cold client gets full session details, references and the base summary i
   assert.deepEqual(await errorCode(await h.post(references, Array.from({ length: 201 }, (_, i) => `s${i}`))), [400, 'INVALID_PARAMS']);
   assert.deepEqual(await errorCode(await h.post(getMany, [' '])), [400, 'INVALID_PARAMS']);
   assert.equal(findHostIpcEntry(SESSION_DELETE_STATUS_CHANNEL), undefined);
-  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local']]);
+  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local'], ['local']]);
+});
+
+test('a local client reads only interruptions that were waiting for an answer', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  assert.deepEqual(await h.invoke(awaitingAnswer), []);
+  h.db.insert(messages).values({
+    id: 'interrupted-question', clientId: 'interrupted-question', sessionId: 'wide',
+    role: 'ask_user', content: JSON.stringify({ status: 'pending' }), createdAt: 6,
+  }).run();
+  assert.deepEqual(await h.invoke(awaitingAnswer), [{ sessionId: 'wide', askClientId: 'interrupted-question' }]);
+  assert.equal(h.requests.at(-1), hostIpcPath(awaitingAnswer));
+  h.atReply(async () => { h.replaceDb(); });
+  assert.deepEqual(await errorCode(await h.post(awaitingAnswer)), [409, 'owner_scope_changed']);
 });
 
 test('a read reply follows its database: a hold keeps it, a swapped database or owner generation discards it', { timeout: 60_000 }, async t => {
@@ -254,10 +274,67 @@ test('a Host that confirmed startup resume answers none, never disabled, when it
 
 test('an older Host without these contracts keeps the base disabled summary and refuses the session reads', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
-  const older = h.olderHost([getMany, references, summary]);
+  const older = h.olderHost([getMany, references, summary, awaitingAnswer]);
   assert.deepEqual(await older.invoke(h.entry(summary), []), { mode: 'disabled', count: 0 });
   for (const channel of [getMany, references]) {
     await assert.rejects(older.invoke(h.entry(channel), [['wide']]), { code: 'UNSUPPORTED_CAPABILITY' });
   }
+  await assert.rejects(older.invoke(h.entry(awaitingAnswer), []), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.deepEqual(h.requests.filter(at => at.startsWith('/api/ipc/')), []);
+});
+
+test('trusted local inspectors read historical or empty sessions under a hold', async t => {
+  const h = await fixture(t);
+  const channel = 'maker:get-context-breakdown';
+  h.hold(true);
+  assert.equal(h.entry(channel).nativeOnly, true);
+  assert.equal(await h.invoke(channel, 'missing'), null);
+  const empty = await h.invoke(channel, 'archived', { reportedContextTokens: 250 }) as { messageCount: number; totalBasisTokens: number };
+  assert.equal(empty.messageCount, 0);
+  assert.equal(empty.totalBasisTokens, 250);
+  assert.equal((await h.post(channel, 'archived')).ok, false);
+  h.atReply(async () => { h.replaceDb(); });
+  await assert.rejects(h.invoke(channel, 'archived'), { code: 'OWNER_CHANGED' });
+});
+
+
+test('a breakdown reads the token count, clear boundary and messages from one WAL snapshot', async t => {
+  const h = await fixture(t);
+  const writer = h.openWriter();
+  assert.equal(writer.pragma('journal_mode', { simple: true }), 'wal');
+  const insert = writer.prepare(`INSERT INTO messages
+    (id, client_id, session_id, role, content, created_at, rewind_at)
+    VALUES (@id, @id, 'archived', 'user', '{"text":"abcdefgh"}', @time, @rewind)`);
+  writer.prepare("UPDATE sessions SET context_tokens = 80 WHERE id = 'archived'").run();
+  insert.run({ id: 'before', time: 10, rewind: null });
+  insert.run({ id: 'rewound', time: 12, rewind: 14 });
+  let reads = 0;
+  const before = await readContextBreakdown({
+    async query<T>(sql: string, params: unknown[] = []) {
+      reads++;
+      const rows = h.sqlite.prepare<unknown[], T>(sql).iterate(...params);
+      const first = rows.next();
+      assert.equal(first.done, false);
+      writer.transaction(() => {
+        writer.prepare("UPDATE sessions SET context_tokens = 350, cleared_at = 10 WHERE id = 'archived'").run();
+        insert.run({ id: 'after', time: 15, rewind: null });
+      })();
+      return [first.value as T, ...rows];
+    },
+  }, 'archived');
+  assert.equal(reads, 1);
+  assert.equal(before?.reportedContextTokens, 80);
+  assert.deepEqual(before.topItems.map(row => row.clientId), ['before']);
+  const after = await readContextBreakdown(h.client, 'archived');
+  assert.equal(after?.reportedContextTokens, 350);
+  assert.deepEqual(after.topItems.map(row => row.clientId), ['after']);
+  const channel = 'maker:get-context-breakdown';
+  const opts = { reportedContextTokens: 250, reportedContextWindow: 12000 };
+  const projected = await h.invoke(channel, 'archived', opts) as NonNullable<typeof after>;
+  const embedded = await readContextBreakdown(h.client, 'archived', opts);
+  assert.deepEqual({ ...projected, computedAt: 0 }, { ...embedded, computedAt: 0 });
+  assert.equal(projected.categories.find(c => c.key === 'unattributed')?.estimatedTokens, 248);
+  assert.equal(projected.reportedContextWindow, 12000);
+  assert.deepEqual(h.requests.filter(p => p.startsWith('/api/ipc/')), [hostIpcPath(channel)]);
+  assert.deepEqual(h.published, []);
 });

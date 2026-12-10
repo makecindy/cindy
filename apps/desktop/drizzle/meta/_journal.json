@@ -1244,8 +1244,15 @@
     {
       "idx": 177,
       "version": "6",
-      "when": 1796530611598,
-      "tag": "0177_schedule_resident_lifecycle",
+      "when": 1796834918661,
+      "tag": "0177_review_start_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "6",
+      "when": 1796834918662,
+      "tag": "0178_schedule_resident_lifecycle",
       "breakpoints": true
     }
   ]

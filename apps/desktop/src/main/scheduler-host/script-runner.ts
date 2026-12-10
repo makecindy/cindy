@@ -18,7 +18,7 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
-import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, formatSpawnCwdError } from './pre-run-hook';
 import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
@@ -320,7 +320,11 @@ export class ScriptScheduleRunner {
       ctx.signal.throwIfAborted();
       const supervisor = this.deps.residentSupervisor;
       if (!supervisor) throw new Error('resident executor supervisor is not wired');
-      return supervisor.deliver(schedule, ctx);
+      const result = await supervisor.deliver(schedule, ctx);
+      if (!result.quiet && !result.deferred && !result.skipped) {
+        await this.notifySuccess(schedule, ctx, result);
+      }
+      return result;
     }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
@@ -336,7 +340,7 @@ export class ScriptScheduleRunner {
         detached: process.platform !== 'win32',
       });
     } catch (error) {
-      throw new Error(`script spawn failed: ${safeError(error).message}`);
+      throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);
     }
     child.stdin?.on('error', () => {});
 
@@ -503,14 +507,20 @@ export class ScriptScheduleRunner {
         : undefined;
     timer?.unref?.();
 
+    // A spawn failure settles both signals; only the physical one carries the error to diagnose.
+    const diagnosedExit = owner.physicalCompletion.then(async (physical): Promise<ProcessCompletion> => {
+      if (physical.kind === 'spawn-failure') {
+        return {
+          kind: 'error',
+          code: null,
+          spawnError: await formatSpawnCwdError(physical.error, schedule.workingDir, { signal: ctx.signal }),
+        };
+      }
+      return await owner.drain(1_500) ?? { kind: 'close', code: physical.code, signal: physical.signal };
+    });
     const exit = await Promise.race([
-      owner.completion,
-      owner.physicalCompletion.then(async (physical): Promise<ProcessCompletion> => {
-        if (physical.kind === 'spawn-failure') {
-          return { kind: 'error', code: null, spawnError: physical.error.message };
-        }
-        return await owner.drain(1_500) ?? { kind: 'close', code: physical.code, signal: physical.signal };
-      }),
+      owner.completion.then(result => (result.kind === 'error' ? diagnosedExit : result)),
+      diagnosedExit,
     ]);
     if (exit.kind === 'kill-timeout') owner.cleanupStreams();
     child.stdout?.removeListener('data', onStdout);
@@ -620,23 +630,26 @@ export class ScriptScheduleRunner {
       sessionId: primarySessionId,
       resultText: finished.resultText?.slice(0, SCRIPT_RESULT_CAP),
     };
-    if (this.deps.notifier) {
-      const finalRun: ScheduleRun = {
-        id: ctx.runId,
-        scheduleId: schedule.id,
-        sessionId: result.sessionId || undefined,
-        firedAt: ctx.firedAt,
-        finishedAt: Date.now(),
-        status: 'success',
-        resultText: result.resultText,
-      };
-      try {
-        await this.deps.notifier.notify(schedule, finalRun);
-      } catch (err) {
-        this.deps.logger.warn?.('script notifier.notify threw (should not happen)', err);
-      }
-    }
+    await this.notifySuccess(schedule, ctx, result);
     return result;
+  }
+
+  private async notifySuccess(schedule: Schedule, ctx: FireContext, result: FireResult): Promise<void> {
+    if (!this.deps.notifier) return;
+    const finalRun: ScheduleRun = {
+      id: ctx.runId,
+      scheduleId: schedule.id,
+      sessionId: result.sessionId || undefined,
+      firedAt: ctx.firedAt,
+      finishedAt: Date.now(),
+      status: 'success',
+      resultText: result.resultText,
+    };
+    try {
+      await this.deps.notifier.notify(schedule, finalRun);
+    } catch (err) {
+      this.deps.logger.warn?.('script notifier.notify threw (should not happen)', err);
+    }
   }
 
   private async notifyFailure(

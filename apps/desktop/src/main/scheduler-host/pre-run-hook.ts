@@ -6,6 +6,7 @@ import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -293,6 +294,60 @@ export async function assertPreRunHookCommandSyntax(command: string): Promise<vo
   }
 }
 
+const SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS = 2_000;
+
+export async function probeSpawnWorkingDir(
+  cwd: string | undefined,
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    statDir?: (dir: string) => Promise<{ isDirectory(): boolean }>;
+    runBounded?: typeof runBoundedWorkdirOperation;
+  } = {},
+): Promise<string | undefined> {
+  if (!cwd?.trim() || options.signal?.aborted) return undefined;
+  const target = cwd;
+  const budgetMs = options.timeoutMs === undefined
+    ? SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS
+    : Math.min(SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS, Math.max(0, options.timeoutMs));
+  if (budgetMs <= 0) return undefined;
+  const statDir = options.statDir ?? stat;
+  const runBounded = options.runBounded ?? runBoundedWorkdirOperation;
+  const probeKey = `pre-run-hook-spawn-cwd:${target}`;
+  return new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    const finish = (value: string | undefined): void => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => finish(undefined);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    void runBounded(target, probeKey, budgetMs, () => statDir(target)).then(
+      (entry) => finish(entry.isDirectory() ? undefined : `working directory is not a directory: ${target}`),
+      (error: unknown) => {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') finish(`working directory does not exist: ${target}`);
+        else if (code === 'ENOTDIR') finish(`working directory is not a directory: ${target}`);
+        else finish(undefined);
+      },
+    );
+  });
+}
+
+export async function formatSpawnCwdError(
+  err: unknown,
+  cwd: string | undefined,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<string> {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if ((code !== 'ENOENT' && code !== 'ENOTDIR') || !cwd?.trim()) return rawMessage;
+  const cwdError = await probeSpawnWorkingDir(cwd, options);
+  return cwdError ?? rawMessage;
+}
+
 export function resolvePreRunHookTimeoutMs(timeoutMs: number | undefined): number | undefined {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return undefined;
@@ -435,7 +490,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     input.signal?.addEventListener('abort', onAbort, { once: true });
 
     const webhookHealthy = input.stdinPayload.webhookHealthy === true;
-    const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+    const explicitCwd = input.cwd?.trim() ? input.cwd : undefined;
+    const effectiveCwd = explicitCwd ?? os.homedir();
+    const currentRemainingMs = (): number | undefined =>
+      timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (Date.now() - startedAt));
+    let spawnErrorPending = false;
+    const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       let child: ReturnType<typeof spawn>;
       try {
@@ -444,16 +504,22 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
           : input.env;
-        child = nodeScript ? spawnNodeScript(path.resolve(input.cwd || os.homedir(), nodeScript[1]), input.cwd || os.homedir(), nodeScriptEnv) : spawn(resolved, {
-          shell: true,
-          cwd: input.cwd?.trim() ? input.cwd : os.homedir(),
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: resolvedEnv.env,
-          detached: process.platform !== 'win32',
-        });
+        child = nodeScript
+          ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript[1]), effectiveCwd, nodeScriptEnv)
+          : spawn(resolved, {
+              shell: true,
+              cwd: effectiveCwd,
+              windowsHide: true,
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: resolvedEnv.env,
+              detached: process.platform !== 'win32',
+            });
       } catch (err) {
-        settle({ exitCode: null, spawnError: err instanceof Error ? err.message : String(err) });
+        spawnErrorPending = true;
+        void formatSpawnCwdError(err, effectiveCwd, {
+          timeoutMs: currentRemainingMs(),
+          signal: input.signal,
+        }).then((spawnError) => settle({ exitCode: null, spawnError }));
         return;
       }
 
@@ -470,16 +536,30 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       const owner = ownProcess(child);
       killTree = () => owner.boundCompletion(1_000, () => { void owner.terminate(1_000); });
       void owner.physicalCompletion.then(async result => {
-        if (settled || result.kind !== 'exit') return;
+        if (settled) return;
+        if (result.kind === 'spawn-failure') {
+          spawnErrorPending = true;
+          const spawnError = await formatSpawnCwdError(result.error, effectiveCwd, {
+            timeoutMs: currentRemainingMs(), signal: input.signal,
+          });
+          settle({ exitCode: null, spawnError });
+          return;
+        }
         if (nodeScript && process.versions.electron && timer) clearTimeout(timer);
         if (!await owner.drain(1_000)) settle({ exitCode: null });
       });
-      void owner.completion.then(result => {
+      void owner.completion.then(async result => {
+        // spawn 失败由 physicalCompletion 先诊断 cwd，再统一结算
+        if (spawnErrorPending || result.kind === 'error') return;
         if (result.kind === 'kill-timeout') owner.cleanupStreams();
-        settle({
-          exitCode: result.code,
-          ...(result.kind === 'error' ? { spawnError: result.spawnError } : {}),
-        });
+        if (nodeScript && result.code === null && !aborted && !timedOut && explicitCwd) {
+          const spawnError = await probeSpawnWorkingDir(explicitCwd, {
+            timeoutMs: currentRemainingMs(), signal: input.signal,
+          });
+          settle({ exitCode: null, ...(spawnError ? { spawnError } : {}) });
+          return;
+        }
+        settle({ exitCode: result.code });
       });
 
       try {
@@ -488,6 +568,24 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         child.stdin?.end();
       } catch {
       }
+    };
+    const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+      if (settled || aborted || timedOut) return;
+      if (explicitCwd) {
+        void probeSpawnWorkingDir(explicitCwd, {
+          timeoutMs: currentRemainingMs(),
+          signal: input.signal,
+        }).then((cwdError) => {
+          if (settled || aborted || timedOut) return;
+          if (cwdError) {
+            settle({ exitCode: null, spawnError: cwdError });
+            return;
+          }
+          spawnNow(resolvedEnv);
+        });
+        return;
+      }
+      spawnNow(resolvedEnv);
     };
     if (nodeScript) {
       start({ env });

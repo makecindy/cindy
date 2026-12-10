@@ -29,7 +29,7 @@ export function buildPreRunHookPayload(
     scheduleName: schedule.name,
     runId: ctx.runId,
     firedAt: ctx.firedAt,
-    workingDir,
+    ...(workingDir !== undefined ? { workingDir } : {}),
     lastFinishedAt: schedule.lastFinishedAt,
     ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
     ...(ctx.trigger ? { trigger: ctx.trigger } : {}),

@@ -836,12 +836,12 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         active: true,
       };
       running.set(runId, entry);
-      void owner.ownershipReleased.then(endGovernance);
+      void owner.ownershipReleased.then(() => {
+        releaseSlot();
+        endGovernance();
+      });
       void owner.physicalCompletion.then((physical) => {
-        if (physical.kind === 'exit') {
-          releaseSlot();
-          return;
-        }
+        if (physical.kind === 'exit') return;
         deps.logger.warn?.('[background-command] spawn error', { runId, error: physical.error.message });
         closeHostFd();
       });

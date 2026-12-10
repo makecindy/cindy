@@ -430,6 +430,22 @@ it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11
   );
 });
 
+it.skipIf(process.platform === 'win32')('根进程退出后同组后代仍在运行时仍占名额，确认进程组释放后才归还', async () => {
+  const capture = vi.fn();
+  const service = buildService(capture, logDir);
+  const started = await service.start({
+    sessionId: 'sess-descendant-slot',
+    command: `${JSON.stringify(process.execPath)} -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); setTimeout(() => process.exit(0), 500)"`,
+    cwd: logDir,
+  });
+  expect(started).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  expect(firstReport(capture).text).toContain('状态：exit 0');
+  expect(service.runningCount()).toBe(1);
+  await service.dispose();
+  expect(service.runningCount()).toBe(0);
+}, 20_000);
+
 it('natural root completion retires Windows governance without a later tree kill', async () => {
   const warn = vi.fn();
   const capture = vi.fn();

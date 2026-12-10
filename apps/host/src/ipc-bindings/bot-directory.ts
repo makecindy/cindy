@@ -1,6 +1,6 @@
 import type { BotGroupListResult } from '@cindy/maker-shared/botGroupChat';
 import type { createHostGroupEntry } from '../agent/group-entry.js';
-import type { HostIpcBinding, ResultFields } from './index.js';
+import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 
 type ReadGroups = ReturnType<typeof createHostGroupEntry>['listDesktopGroups'];
 type Groups = Extract<Awaited<ReturnType<ReadGroups>>, { ok: true }>;
@@ -15,10 +15,16 @@ type MemberFields = {
 };
 
 export interface BotDirectoryDeps {
+  hiddenChatGroups(input: unknown, ctx: HostIpcHandlerContext): ReturnType<ReturnType<typeof createHostGroupEntry>['hiddenChatGroups']> | undefined;
   readDesktopGroups(): ReturnType<ReadGroups> | undefined;
 }
 
 export const BOT_DIRECTORY_RESULT_FIELDS = {
+  'maker:chat-server:hiddenGroups': {
+    'result|0': { ok: 'required', groups: 'required' },
+    'result|0.groups[]': { id: 'required', name: 'required', revision: 'required' },
+    'result|1': { ok: 'required', errorCode: 'required', retryAt: 'optional' },
+  },
   'maker:bot-group:list': {
     'result|0': { ok: 'required', groups: 'required' } satisfies ResultFields<Groups>,
     'result|1': {
@@ -121,6 +127,8 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
 
 export function botDirectoryIpcBindings(deps: BotDirectoryDeps): Record<string, HostIpcBinding> {
   return {
+    'maker:chat-server:hiddenGroups': async ([action], ctx) => await deps.hiddenChatGroups(action, ctx)
+      ?? { ok: false, errorCode: 'HOST_NOT_READY' },
     'maker:bot-group:list': async (): Promise<BotGroupListResult> => await deps.readDesktopGroups()
       ?? { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' },
   };
