@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话插件",
+    "companionDelegationPayloadTitle": "委派任务插件",
+    "companionDelegationPayloadDescription": "允许选中的插件读取并优化该伙伴委派的任务所发送的模型请求。",
     "companionPayloadDescription": "使用本机支持的模型连接时，允许所选插件读取并改写此伙伴主对话的模型请求正文。",
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
@@ -10704,7 +10706,10 @@
       "modelPicker": {
         "useConfiguration": "使用此配置",
         "title": "为插件「{{name}}」选择模型",
-        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。"
+        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。",
+        "otherOptions": "其他选项",
+        "loadingRemote": "正在读取远程与分享供应商…",
+        "remoteSearchResults": "远程与分享供应商"
       },
       "workspace": {
         "dialogTitle": "选择项目文件夹",
@@ -17469,6 +17474,7 @@
         "openSettings": "去设置"
       },
       "permissionSwitchFailed": "权限模式切换失败，已保留原设置",
+      "permissionSwitched": "权限模式已切换为「{{mode}}」",
       "retryPluginWriteAccess": "重新确认插件写权限",
       "fullAccessConfirmation": {
         "title": "开启 Full access？",
@@ -17884,7 +17890,16 @@
       "enterAnyway": "仍直接进入",
       "enteredExistingToast": "已选定进入 {{branch}} 的已有 worktree",
       "enteredExistingDirtyToast": "已选定进入 {{branch}} 的已有 worktree（含 {{count}} 个未提交改动）",
-      "returnedToMainToast": "已回到主目录（{{branch}}）"
+      "returnedToMainToast": "已回到主目录（{{branch}}）",
+      "sparseScopeLabel": "检出范围",
+      "sparseScopeFastBadge": "轻量",
+      "sparseScopeFullLabel": "完整工作区",
+      "sparseScopeFullDesc": "检出全部文件与本地缓存",
+      "sparsePathCount": "{{count}} 个目录",
+      "sparseScopeLoadFailed": "暂时无法读取这个仓库的检出范围。可以重试，或改用完整工作区。",
+      "sparseScopeRetry": "重试",
+      "tooltipNewSparse": "将新建轻量 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "仅本次任务新建轻量 worktree（{{profile}}），不影响本项目默认开关"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
@@ -19604,6 +19619,8 @@
       "retryIn": "{{seconds}} 秒后自动重试"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型的订阅账号正在冷却。请在冷却结束后重试。",
+      "poolVerification": "请在执行任务的电脑上打开模型供应商设置，完成订阅账号验证后重试。",
       "unreachable": "暂时连不上 Codex 账号服务。",
       "rechecking": "暂时连不上 Codex 账号服务，将于 {{resetAt}} 自动重试。",
       "poolModelLimited": "当前模型的订阅额度已达上限。可以先切换模型。",
@@ -26971,6 +26988,7 @@
       "invalidKey": "密钥失效",
       "temporarilyUnavailable": "暂时不能用",
       "billingRecovery": "余额不足，测试连接成功后恢复",
+      "quotaResetOn": "配额用完，{{time}} 重置",
       "quotaResetTime": "配额用完，{{time}} 重置",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
       "sources": "可以用的来源",
@@ -27059,7 +27077,9 @@
         "paygNote": "按量计费，没有订阅余额",
         "unreadable": "读不到余额",
         "off": "没在用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",

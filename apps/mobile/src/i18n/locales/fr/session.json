@@ -568,6 +568,9 @@
     "removeRecentDirConfirm": "Retirer « {{name}} » de la liste des dossiers récents de cet ordinateur ? Les tâches et fichiers ne seront pas supprimés.",
     "removeRecentDirAction": "Retirer",
     "removeRecentDirFailed": "Impossible de retirer le dossier récent",
+    "projectListIncomplete": "La liste des projets est peut-être incomplète",
+    "projectListRetry": "Réessayer",
+    "projectListRetryLabel": "Recharger la liste des projets",
     "recentDirRemoved": "Retiré des dossiers récents"
   },
   "menu": {

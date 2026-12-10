@@ -568,6 +568,9 @@
     "removeRecentDirConfirm": "Remover “{{name}}” da lista de pastas recentes deste computador? Tarefas e arquivos existentes não serão excluídos.",
     "removeRecentDirAction": "Remover",
     "removeRecentDirFailed": "Falha ao remover pasta recente",
+    "projectListIncomplete": "A lista de projetos pode estar incompleta",
+    "projectListRetry": "Tentar novamente",
+    "projectListRetryLabel": "Recarregar a lista de projetos",
     "recentDirRemoved": "Removida das pastas recentes"
   },
   "menu": {

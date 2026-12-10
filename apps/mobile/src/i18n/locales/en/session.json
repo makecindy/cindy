@@ -565,6 +565,9 @@
     "removeRecentDirConfirm": "Remove “{{name}}” from this computer’s recent folders list? Existing sessions and files on disk will not be deleted.",
     "removeRecentDirAction": "Remove",
     "removeRecentDirFailed": "Failed to remove recent folder",
+    "projectListIncomplete": "The project list may be incomplete",
+    "projectListRetry": "Retry",
+    "projectListRetryLabel": "Reload project list",
     "recentDirRemoved": "Removed from recent folders"
   },
   "menu": {

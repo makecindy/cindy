@@ -565,6 +565,9 @@
     "removeRecentDirConfirm": "欲自此机近录去「{{name}}」乎？既有任务及磁碟档案皆无损。",
     "removeRecentDirAction": "去之",
     "removeRecentDirFailed": "去近录未成",
+    "projectListIncomplete": "案录或有阙遗",
+    "projectListRetry": "再试",
+    "projectListRetryLabel": "复读案录",
     "recentDirRemoved": "已自近录去之"
   },
   "menu": {
