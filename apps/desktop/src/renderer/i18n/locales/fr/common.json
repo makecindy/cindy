@@ -24392,6 +24392,24 @@
         "first-member-uncertain": "Le résultat du premier membre est incertain."
       }
     },
+    "teamChatCard": {
+      "creating": "Création de l’équipe",
+      "finished": "Équipe prête",
+      "partial": "Une partie de l’équipe est prête",
+      "incomplete": "Création de l’équipe inachevée",
+      "count": "{{ready}} / {{total}} prêts",
+      "readyWaiting": "Prêt · En attente",
+      "readyWorking": "Prêt · Travail commencé",
+      "readyQueued": "Prêt · Première tâche en file d’attente",
+      "failed": "Création impossible : {{reason}}",
+      "unconfirmed": "À vérifier : {{reason}}",
+      "notStarted": "Non démarré : {{reason}}",
+      "branchUnavailable": "Branche indisponible",
+      "companionModel": "Modèle de l’ami",
+      "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
+      "viewProgress": "Voir la progression",
+      "retryFailed": "Réessayer pour les membres en échec"
+    },
     "teamView": {
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",

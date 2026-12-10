@@ -23979,6 +23979,24 @@
         "first-member-uncertain": "第一位成員的建立結果待核實。"
       }
     },
+    "teamChatCard": {
+      "creating": "正在建立團隊",
+      "finished": "團隊已全部建好",
+      "partial": "團隊建好了一部分",
+      "incomplete": "團隊尚未建立完成",
+      "count": "{{ready}} / {{total}} 就緒",
+      "readyWaiting": "就緒 · 待命",
+      "readyWorking": "就緒 · 已開始工作",
+      "readyQueued": "就緒 · 首項任務已排隊",
+      "failed": "未建成：{{reason}}",
+      "unconfirmed": "待確認：{{reason}}",
+      "notStarted": "未開始：{{reason}}",
+      "branchUnavailable": "分支無法使用",
+      "companionModel": "夥伴自帶模型",
+      "leadMemberUpdates": "Lead 後續會收到成員異動，也能查看完整名單",
+      "viewProgress": "查看進度",
+      "retryFailed": "重試未建成的成員"
+    },
     "teamView": {
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",

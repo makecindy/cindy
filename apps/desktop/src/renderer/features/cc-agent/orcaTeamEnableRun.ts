@@ -1,12 +1,21 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput } from './orcaMemberCreationQueue';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput, type OrcaQueuedMember } from './orcaMemberCreationQueue';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
-type EnableTeamInput = Extract<OrcaMemberCreationQueueInput, { enableFirst: unknown }>;
+export interface TeamEnableMember extends OrcaQueuedMember {
+  readonly displayName: string;
+  readonly modelLabel?: string;
+  readonly pluginEngineName?: string;
+}
+
+type EnableTeamInput = Extract<OrcaMemberCreationQueueInput, { enableFirst: unknown }> & {
+  readonly members: readonly TeamEnableMember[];
+};
 
 type TeamEndEvent = {
   leadSessionId: string;
@@ -15,11 +24,14 @@ type TeamEndEvent = {
 };
 
 interface TeamEnableRun {
+  readonly id: string;
   readonly sourceSessionId: string;
-  readonly members: EnableTeamInput['members'];
+  readonly members: readonly TeamEnableMember[];
   readonly queue: ReturnType<typeof createOrcaMemberCreationQueue>;
   readonly draft: WorkerTeamDraft;
 }
+
+type TeamChatCard = { leadSessionId: string; clientId: string; createdAt: string };
 
 let snapshot: {
   runs: readonly TeamEnableRun[];
@@ -31,6 +43,7 @@ const runState = new Map<TeamEnableRun, {
   backgrounded: boolean;
   teamEnded: boolean;
   released: boolean;
+  card: TeamChatCard | null;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
 }>();
@@ -42,7 +55,9 @@ function publish(next: typeof snapshot) {
 
 subscribeDataOwnerGeneration(() => {
   for (const run of snapshot.runs) {
-    runState.get(run)?.unsubscribe();
+    const state = runState.get(run);
+    state?.unsubscribe();
+    if (state?.card) makerChatStore.forgetWindowSystemCard(state.card.leadSessionId, state.card.clientId);
     run.queue.stop();
   }
   runState.clear();
@@ -79,8 +94,13 @@ function backgroundView(viewId: string) {
 
 function dismissRun(run: TeamEnableRun, viewId: string) {
   if (!isViewing(run, viewId)) return;
-  if (isTeamEnableRunBlocking(run) || runState.get(run)?.released) backgroundView(viewId);
-  else removeRun(run);
+  const state = runState.get(run);
+  if (!state) return;
+  if (isTeamEnableRunBlocking(run) || state.released || state.card) {
+    backgroundView(viewId);
+  } else {
+    removeRun(run);
+  }
 }
 
 function captureTeamEnd(leadSessionId: string, deviceId?: string) {
@@ -98,6 +118,9 @@ export const orcaTeamEnableRuns = {
     return () => { listeners.delete(listener); };
   },
   getSnapshot: () => snapshot,
+  findChatCardRun(sessionId: string, runId: string) {
+    return snapshot.runs.find(run => run.id === runId && runState.get(run)?.card?.leadSessionId === sessionId);
+  },
   start(input: EnableTeamInput, draft: WorkerTeamDraft, onFirstCreated: (
     result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
     form: CreateWorkerForm,
@@ -114,7 +137,7 @@ export const orcaTeamEnableRuns = {
     const owner = getDataOwnerGeneration();
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const queue = createOrcaMemberCreationQueue(input);
-    const run = { sourceSessionId: input.leadSessionId, members: input.members, queue, draft };
+    const run = { id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, members: input.members, queue, draft };
     let observed = queue.getSnapshot();
     let notifiedFirstCreated = false;
     const earlyCompanionTeamEnds = new Set<string>();
@@ -123,9 +146,16 @@ export const orcaTeamEnableRuns = {
       backgrounded: false,
       teamEnded: false,
       released: false,
+      card: null as TeamChatCard | null,
       noteTeamEnd,
       deviceId,
     };
+    function insertChatCard(leadSessionId: string) {
+      if (state.card || !isDataOwnerGenerationCurrent(owner) || !runState.has(run)) return;
+      const card = { leadSessionId, clientId: run.id, createdAt: new Date().toISOString() };
+      state.card = card;
+      makerChatStore.insertSystemCard(leadSessionId, 'orca-team-enable', { runId: run.id }, card);
+    }
     function stopEndedTeam() {
       state.teamEnded = true;
       queue.stop('team-changed');
@@ -153,6 +183,8 @@ export const orcaTeamEnableRuns = {
       const first = current.members[0]?.progress;
       if ((first?.status === 'created' || first?.status === 'uncertain') && first.leadSessionId
         && earlyCompanionTeamEnds.delete(first.leadSessionId)) stopEndedTeam();
+      if (createsCompanionLead && first?.status === 'created' && current.leadSessionId === first.leadSessionId
+        && first.leadSessionId !== input.leadSessionId) insertChatCard(first.leadSessionId);
       if (changed) publish({ ...snapshot });
       if (notifiedFirstCreated || first?.status !== 'created' || current.leadSessionId !== first.leadSessionId) return;
       notifiedFirstCreated = true;
@@ -164,6 +196,7 @@ export const orcaTeamEnableRuns = {
     }
     runState.set(run, state);
     publish({ runs: [...snapshot.runs, run], viewing: { run, viewId } });
+    if (!createsCompanionLead) insertChatCard(input.leadSessionId);
     void queue.start();
     return run;
   },

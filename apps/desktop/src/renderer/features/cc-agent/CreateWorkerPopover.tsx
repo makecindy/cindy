@@ -138,7 +138,7 @@ import { WorkerTeamView } from './WorkerTeamView';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeamMemberFields';
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
-import type { OrcaQueuedMember } from './orcaMemberCreationQueue';
+import type { TeamEnableMember } from './orcaTeamEnableRun';
 import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
@@ -232,13 +232,14 @@ export interface CreateWorkerPopoverProps {
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
-    onSubmit: (members: readonly OrcaQueuedMember[], draft: WorkerTeamDraft) => boolean;
+    onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft) => boolean;
   };
 }
 
 interface PreparedTeamMember {
   values: WorkerDraftValues;
   modelLabel?: string;
+  pluginEngineName?: string;
   explicitLocalWorkingDir?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
   sharedDefaultPermission?: OrcaWorkerPermissionMode;
@@ -363,7 +364,7 @@ function CreateWorkerPopoverForm({
       const existing = current.get(id);
       if (!next && !existing) return current;
       if (next && existing?.values === next.values && existing.fingerprint === next.fingerprint
-        && existing.modelLabel === next.modelLabel) return current;
+        && existing.modelLabel === next.modelLabel && existing.pluginEngineName === next.pluginEngineName) return current;
       const updated = new Map(current);
       if (next) updated.set(id, next);
       else updated.delete(id);
@@ -1872,6 +1873,7 @@ function CreateWorkerPopoverForm({
     reportTeamMember(preparedMemberId, canCreate ? {
       values: draft,
       modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName ?? (model || undefined),
+      pluginEngineName: activePluginEngine?.engine.name,
       explicitLocalWorkingDir,
       workerPermissionMode: rememberedPermission,
       sharedDefaultPermission,
@@ -2360,7 +2362,7 @@ function CreateWorkerPopoverForm({
           prepareAllMembers
           title={resolvedTitle}
           headerControls={(afterVoice) => <OrcaTeamModeSwitch team onChange={(next) => afterVoice(() => setTeamSelected(next))} />}
-          onSubmit={(members) => {
+          onSubmit={(members, displayNames) => {
             if (!isOrcaTeamModeEnabled() || !isDataOwnerGenerationCurrent(owner) || submittingRef.current) return;
             if (permissionConflicts.size > 0) {
               setShowPermissionConflicts(true);
@@ -2368,15 +2370,16 @@ function CreateWorkerPopoverForm({
             }
             const prepared = members.map(({ id, values }) => ({ id, values, entry: preparedFor(values, id) }));
             if (prepared.some(({ entry }) => !entry)) return;
-            const requests = prepared.flatMap(({ id, values, entry }) => entry ? [{
+            const requests = prepared.flatMap(({ id, values, entry }, index) => entry ? [{
               id, form: entry.makeRequest(values.initialTask), explicitLocalWorkingDir: entry.explicitLocalWorkingDir,
               sharedDefaultPermission: entry.sharedDefaultPermission,
+              displayName: displayNames[index], modelLabel: entry.modelLabel, pluginEngineName: entry.pluginEngineName,
             }] : []);
-            const queued: OrcaQueuedMember[] = requests.map(({ id, form, explicitLocalWorkingDir, sharedDefaultPermission }, index) => {
+            const queued: TeamEnableMember[] = requests.map(({ form, explicitLocalWorkingDir, sharedDefaultPermission, ...display }, index) => {
               const request = index > 0 && companionLaunchContext && !form.workerDialogue && !form.executionDeviceId
                 ? { ...form, workingDir: explicitLocalWorkingDir } : form;
               return {
-                id,
+                ...display,
                 form: needsPermissionSnapshot(sharedDefaultPermission)
                   ? { ...request, workerPermissionMode: sharedDefaultPermission } : request,
               };

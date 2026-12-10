@@ -24115,6 +24115,24 @@
         "first-member-uncertain": "The first member’s result is uncertain."
       }
     },
+    "teamChatCard": {
+      "creating": "Creating the team",
+      "finished": "Team ready",
+      "partial": "Part of the team is ready",
+      "incomplete": "Team creation incomplete",
+      "count": "{{ready}} / {{total}} ready",
+      "readyWaiting": "Ready · Standing by",
+      "readyWorking": "Ready · Work started",
+      "readyQueued": "Ready · First instruction queued",
+      "failed": "Not created: {{reason}}",
+      "unconfirmed": "Unconfirmed: {{reason}}",
+      "notStarted": "Not started: {{reason}}",
+      "branchUnavailable": "Branch unavailable",
+      "companionModel": "Buddy’s own model",
+      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
+      "viewProgress": "View progress",
+      "retryFailed": "Retry failed members"
+    },
     "teamView": {
       "templates": "Templates",
       "developmentReview": "Develop + review",
