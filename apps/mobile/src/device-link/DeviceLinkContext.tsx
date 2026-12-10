@@ -1,3 +1,4 @@
+import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import Constants from 'expo-constants';
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
 import { DirectLinkTransport } from './DirectLinkTransport';
@@ -326,6 +327,12 @@ export interface DeviceLinkInvokeOptions {
   onNotSent?: () => void;
 }
 
+export interface MobileViewPackageLink {
+  assertCurrent(): void;
+  invoke(sessionId: string | null, operation: Record<string, unknown>, timeoutMs: number, signal: AbortSignal): Promise<unknown>;
+  dispose(): void;
+}
+
 export interface DeviceLinkContextValue {
   status: DeviceLinkStatus;
   signalingStatus?: DeviceLinkStatus;
@@ -358,6 +365,7 @@ export interface DeviceLinkContextValue {
   closeLink(deviceId: string): void;
   getUserCloseEpoch?(deviceId: string): number;
   onUserClose?(deviceId: string, listener: () => void): () => void;
+  prepareViewPackageLink?(deviceId: string, preSend: () => void, onClose: () => void): Promise<MobileViewPackageLink | undefined>;
   beginBackgroundTransition?(): () => void;
   holdBackgroundConnection?(): () => void;
   invoke<T = unknown>(
@@ -2635,6 +2643,52 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     peerReconnectWaits.notify(deviceId);
   }, [peerReconnectWaits]);
 
+  const prepareViewPackageLink = useCallback(async (deviceId: string, preSend: () => void, onClose: () => void): Promise<MobileViewPackageLink | undefined> => {
+    if (isScopedPeer(deviceId)) return;
+    const client = requireClient(clientRef.current);
+    await recoverLinkBeforeSend(client, deviceId, preSend);
+    preSend();
+    const connection = client.connectionFor(deviceId);
+    if (client.hasPeerViewPackageSupport?.(deviceId) !== true) return;
+    const generation = client.getPeerLinkGeneration(deviceId);
+    const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+    const assertCurrent = () => {
+      preSend();
+      if (clientRef.current !== client || connection !== client.connectionFor(deviceId) ||
+          revokedDevicesStore.has(deviceId) || revokedDevicesStore.getRevocationToken(deviceId) !== revocation ||
+          generation !== client.getPeerLinkGeneration(deviceId) || client.hasPeerViewPackageSupport?.(deviceId) !== true ||
+          (connection.getStatus() !== 'online' && !connection.hasOfflineDirectPath(deviceId))) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'view package link changed');
+      }
+    };
+    assertCurrent();
+    const check = () => {
+      try { assertCurrent(); } catch { onClose(); }
+    };
+    const disposers = [
+      onUserClose(deviceId, onClose),
+      subscribeMobileAuthOwner(check),
+      revokedDevicesStore.subscribe(check),
+      client.onPeerRouteStateChanged(change => { if (change.deviceId === deviceId) check(); }),
+      connection.onStatusChange(check),
+      connection.onPeerPathChanged(change => { if (change.deviceId === deviceId) check(); }),
+      connection.onPeerTransportReset(change => { if (change.deviceId === deviceId) onClose(); }),
+      connection.onFrame(env => {
+        handlePeerLinkCloseFrame(env, peer => { if (peer === deviceId) onClose(); });
+      }),
+    ];
+    return {
+      assertCurrent,
+      invoke: (sessionId, operation, requestTimeoutMs, cancelBeforeWrite) => {
+        assertCurrent();
+        return sendInvokeWithAccessHandling(client, deviceId, MCP_APPS_INVOKE, [sessionId, operation], {
+          preSend: assertCurrent, noResultCache: true, requestTimeoutMs, cancelBeforeWrite,
+        });
+      },
+      dispose: () => disposers.forEach(dispose => dispose()),
+    };
+  }, [onUserClose, recoverLinkBeforeSend]);
+
   const invoke = useCallback(async <T,>(
     deviceId: string,
     channel: string,
@@ -2848,6 +2902,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     reopenLink,
     getUserCloseEpoch,
     onUserClose,
+    prepareViewPackageLink,
     closeLink,
     invoke,
     subscribe,
@@ -2870,6 +2925,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     reopenLink,
     getUserCloseEpoch,
     onUserClose,
+    prepareViewPackageLink,
     closeLink,
     invoke,
     subscribe,
@@ -3367,6 +3423,8 @@ async function sendOpenLink(
 }
 
 interface SendInvokeOptions {
+  requestTimeoutMs?: number;
+  cancelBeforeWrite?: AbortSignal;
   preSend?: () => void;
   onRequestWritten?: () => void;
   viaTransport?: <R>(run: () => Promise<R>) => Promise<R>;
@@ -3410,8 +3468,8 @@ async function sendInvoke<T>(
     const handOff = () => client.invoke(
       deviceId,
       { channel, args },
-      resolveMobileInvokeTimeoutMs(channel, args),
-      { background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
+      opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args),
+      { cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();
         } catch (err) {
