@@ -4698,9 +4698,11 @@ export function createTurnRunner(
         mode: 'switch-model-group',
         maxAttempts: decision.maxTotalAttempts,
         accountUnavailable: decision.accountUnavailable,
+        excludeCurrentModel: decision.excludeCurrentModel,
         locationUnavailable: decision.locationUnavailable,
         providerGroupExhausted: decision.providerGroupExhausted,
         cause: decision.cause,
+        fallbackReason: decision.fallbackReason,
         allowBotFallback: decision.allowBotFallback,
       });
       return;
@@ -4735,9 +4737,11 @@ export function createTurnRunner(
       mode: 'retry-same-source' | 'switch-model-group';
       maxAttempts: number;
       accountUnavailable?: boolean;
+      excludeCurrentModel?: boolean;
       locationUnavailable?: boolean;
       providerGroupExhausted?: boolean;
       cause?: ModelGroupSwitchCause;
+      fallbackReason?: string;
       allowBotFallback?: boolean;
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
@@ -4763,7 +4767,7 @@ export function createTurnRunner(
     try {
       let retryHandoff: string | undefined;
       let sourceSwitch: { from: string; to: string } | undefined;
-      const useContinuationPrompt = turn.hadOutput || turn.forceContinuationOnRetry;
+      const useContinuationPrompt = !plan.excludeCurrentModel && (turn.hadOutput || turn.forceContinuationOnRetry);
       if (plan.mode === 'switch-model-group') {
         const hasImages =
           item.attachments.some((att) => att.kind === 'image') ||
@@ -4780,9 +4784,14 @@ export function createTurnRunner(
                   ? { retryClientId: item.prePersistedUserMessage.clientId }
                   : {}),
                 ...(plan.accountUnavailable ? { accountUnavailable: true } : {}),
+                ...(plan.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
                 ...(plan.locationUnavailable ? { locationUnavailable: true } : {}),
                 ...(plan.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-                ...(plan.cause && plan.cause !== 'overload' ? { fallbackReason: plan.cause } : {}),
+                ...(plan.fallbackReason
+                  ? { fallbackReason: plan.fallbackReason }
+                  : plan.cause && plan.cause !== 'overload'
+                    ? { fallbackReason: plan.cause }
+                    : {}),
                 ...(plan.allowBotFallback ? { allowBotFallback: true } : {}),
                 isCurrent: isStillCurrent,
               })

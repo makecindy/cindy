@@ -710,7 +710,11 @@ it.each(['live', 'tail', 'history'] as const)(
     expect(screen.getByText(/Output blocked by upstream safety policy/)).toBeTruthy();
     expect(screen.queryByText(/sk-secret-value-12345/)).toBeNull();
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
-    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    if (surface === 'live') {
+      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    }
     expect(screen.queryByText(zhCN.sharedTaskRecovery.choose)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(/safety_violation/)).toBeTruthy();
@@ -724,6 +728,7 @@ it.each(['live', 'tail', 'history'] as const)(
     await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
     const cyberRefusal = 'This request was flagged for possible cybersecurity risk.';
     const retry = vi.fn();
+    const switchModelAndRetry = vi.fn();
     render(
       <I18nextProvider i18n={i18n}>
         {surface === 'live' ? (
@@ -733,6 +738,7 @@ it.each(['live', 'tail', 'history'] as const)(
             agentKind="cc"
             retryText="blocked-prompt"
             onRetry={retry}
+            onSwitchModelAndRetry={switchModelAndRetry}
             modelGroupSwitch={{ label: '换到其他模型继续', onSwitch: async () => true }}
           />
         ) : surface === 'tail' ? (
@@ -742,6 +748,7 @@ it.each(['live', 'tail', 'history'] as const)(
             agentKind="cc"
             onContinue={retry}
             onDismiss={vi.fn()}
+            onSwitchModelAndRetry={switchModelAndRetry}
           />
         ) : (
           <ErrorMessageCard message={cyberRefusal} reason="turn-failed" />
@@ -750,10 +757,41 @@ it.each(['live', 'tail', 'history'] as const)(
     );
     expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
-    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    if (surface === 'live') {
+      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    }
+    if (surface !== 'history') {
+      const switchButton = screen.getByText(zhCN.chat.errorBanner.switchModelAndRetry);
+      fireEvent.click(switchButton);
+      expect(switchModelAndRetry).toHaveBeenCalledOnce();
+    }
     expect(screen.queryByText(cyberRefusal)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(cyberRefusal)).toBeTruthy();
+
+    if (surface === 'live') {
+      cleanup();
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ErrorBanner
+            error={cyberRefusal}
+            errorReason="provider-safety-refusal"
+            agentKind="cc"
+            retryText="blocked-prompt"
+            onRetry={retry}
+            onSwitchModelAndRetry={switchModelAndRetry}
+            modelSwitchedSinceRefusal
+          />
+        </I18nextProvider>,
+      );
+      expect(screen.queryByText(zhCN.chat.errorBanner.switchModelAndRetry)).toBeNull();
+      const unlockedRetry = screen.getByTitle(zhCN.chat.errorBanner.retryTitle);
+      expect(unlockedRetry).toBeTruthy();
+      fireEvent.click(unlockedRetry);
+      expect(retry).toHaveBeenCalledWith('blocked-prompt');
+    }
 
     cleanup();
     const codexOutputBlock = JSON.stringify({

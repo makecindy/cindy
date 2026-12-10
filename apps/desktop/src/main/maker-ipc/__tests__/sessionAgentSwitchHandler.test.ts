@@ -762,18 +762,54 @@ describe('same-harness native relocation', () => {
     expect(handoff).not.toMatch(/private|goal_status|thread_context/);
   });
 
-  it('stops a refused replay before closing, switching, or bootstrapping', async () => {
-    const { deps, calls } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
-      { role: 'user', clientId: 'fruit', content: 'List the fruit.', createdAt: 1 },
-      { role: 'error', content: { reason: 'provider-safety-refusal' }, createdAt: 2 },
+  it('preserves prior normal history and strips refused turn fragments when switching engines to retry a safety refusal', async () => {
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', clientId: 'u1', content: 'Summarize the config.', createdAt: 1 },
+      { role: 'assistant', content: 'Config uses port 8080.', createdAt: 2 },
+      { role: 'user', clientId: 'fruit', content: 'Audit the firewall rules.', createdAt: 3 },
+      { role: 'assistant', content: 'Partial refused answer', createdAt: 4 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'This content was flagged for possible cybersecurity risk.' }, createdAt: 5 },
     ]) });
-    await expect(performSessionAgentSwitch(deps, { ...validParams, retryClientId: 'fruit' }))
-      .rejects.toThrow('refused turn');
-    expect(calls).toEqual([]);
-    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    const result = await performSessionAgentSwitch(deps, { ...validParams, retryClientId: 'fruit' });
+    expect(result.switched).toBe(true);
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Summarize the config.');
+    expect(call[1]).toContain('Config uses port 8080.');
+    expect(call[1]).toContain('Audit the firewall rules.');
+    expect(call[1]).not.toContain('Partial refused answer');
+    expect(call[1]).not.toContain('cybersecurity risk');
+    expect(call[3]?.userClientId).toBe('fruit');
+    expect(call[3]?.text).toContain('Summarize the config.');
+    expect(call[3]?.text).not.toContain('Audit the firewall rules.');
+    expect(call[3]?.text).not.toContain('Partial refused answer');
   });
 
-  it('keeps a refused turn closed in later independent work', async () => {
+  it('rebuilds a clean session on same-engine safety switch and strips refused fragments', async () => {
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', clientId: 'u1', content: 'Earlier normal turn.', createdAt: 1 },
+      { role: 'assistant', content: 'Earlier normal reply.', createdAt: 2 },
+      { role: 'user', clientId: 'u2', content: 'Refused request.', createdAt: 3 },
+      { role: 'assistant', content: 'Partial refused output.', createdAt: 4 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 5 },
+    ]) });
+    const result = await performSessionAgentSwitch(deps, {
+      ...validParams,
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      applyNow: true,
+      cleanSafetyRebuild: true,
+    });
+    expect(result.switched).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Earlier normal turn.');
+    expect(call[1]).toContain('Earlier normal reply.');
+    expect(call[1]).not.toContain('Partial refused output.');
+    expect(call[3]?.userClientId).toBe('u2');
+    expect(call[3]?.text).not.toContain('Refused request.');
+  });
+
+  it('strips refused turn fragments while preserving normal history for later independent work', async () => {
     const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Earlier fixture input', createdAt: 1 },
       { role: 'assistant', content: 'Earlier fixture progress', createdAt: 2 },
@@ -782,9 +818,10 @@ describe('same-harness native relocation', () => {
     ]) });
     await performSessionAgentSwitch(deps, validParams);
     const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
-    expect(handoff).toContain('provider refused');
+    expect(handoff).toContain('Earlier fixture input');
     expect(handoff).toContain('Sort the names.');
-    expect(handoff).not.toMatch(/Earlier fixture|private diagnostic/);
+    expect(handoff).not.toContain('Earlier fixture progress');
+    expect(handoff).not.toContain('private diagnostic');
   });
 
   it.each([null, 'lead'] as const)('keeps early constraints in the cross-harness handoff (role=%s)', async (orcaRole) => {

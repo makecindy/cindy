@@ -164,6 +164,75 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(auto?.accountId).toBeUndefined();
   });
 
+  it('excludes same canonical model across accounts and gateways when excludeCurrentModel is set, while allowing a different model on the same gateway', async () => {
+    const mixedRoute: ModelGroupRoute = {
+      id: 'r1',
+      name: '主力编程',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'pi', providerId: 'xd', model: 'openai/gpt-5.4' },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+        { agentKind: 'codex', providerId: 'openai', model: 'openai-codex/gpt-5.4', accountId: 'sub2' },
+        { agentKind: 'pi', providerId: 'xd', model: 'claude-opus-4-6' },
+      ],
+    };
+    const facts = [
+      fact('GPT-5.4 · XD', used(10)),
+      fact('GPT-5.4 · OpenAI', used(10)),
+      fact('GPT-5.4 · OpenAI sub2', used(10)),
+      fact('Claude Opus 4.6 · XD', used(10)),
+    ];
+    const d = deps({
+      config: { routes: [mixedRoute] },
+      facts,
+      row: { agentKind: 'pi', providerId: 'xd', model: 'openai/gpt-5.4' },
+      pickedKey: modelGroupCandidateKey(mixedRoute.candidates[0]),
+    });
+
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true }))
+      .toMatchObject({ providerId: 'xd', model: 'claude-opus-4-6' });
+
+    const auto = await computeModelGroupSwitchOffer(d, 's1', {
+      current: mixedRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+    });
+    expect(auto).toMatchObject({ providerId: 'xd', model: 'claude-opus-4-6' });
+
+    const visitedBoth = new Set([
+      modelGroupCandidateKey(mixedRoute.candidates[0]),
+      modelGroupCandidateKey(mixedRoute.candidates[3]),
+    ]);
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current: mixedRoute.candidates[3],
+      visited: visitedBoth,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+    })).toBeNull();
+  });
+
+  it('returns null on excludeCurrentModel when the route only contains the same model on multiple accounts', async () => {
+    const sameModelRoute: ModelGroupRoute = {
+      id: 'r1',
+      name: 'GPT-5.4',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', accountId: 'sub1' },
+        { agentKind: 'codex', providerId: 'openai', model: 'openai-codex/gpt-5.4', accountId: 'sub2' },
+      ],
+    };
+    const d = deps({
+      config: { routes: [sameModelRoute] },
+      facts: [fact('Sub 1', used(10)), fact('Sub 2', used(10))],
+      row: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+      pickedKey: modelGroupCandidateKey(sameModelRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true })).toBeNull();
+  });
+
   it('keeps a paused member of an exhausted remote provider group and unrelated own computers eligible in Smart Routing', async () => {
     const groupRoute: ModelGroupRoute = {
       id: 'r1', name: '主力编程', strategy: 'order',

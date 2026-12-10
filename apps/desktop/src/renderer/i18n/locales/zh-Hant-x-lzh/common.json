@@ -18508,7 +18508,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 憑據已失效。請點「再試」。若仍未成，請辭出後重新登入",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 憑據已失效。若此後仍未成，請辭出後重新登入",
       "modelAccessDenied": "今所用模型供方帳號無權用此型。請更他型，或向供方核權",
-      "providerSafetyRefusal": "供方安全規制攔阻此番回覆。若欲再請，請改易所求之辭後再發",
+      "providerSafetyRefusal": "模型供方之安策阻此覆。可修所請，或易他模型復試",
+      "switchModelAndRetry": "易模型復試",
+      "switchModelAndRetryTitle": "擇他模型復試此輪",
       "silentStopContinue": "續",
       "silentStopContinueTitle": "續此差事",
       "piTransportClosed": "遠端 Pi 連線已斷（SSH 通道已闔）。遠端差事仍在行，重連後可續。",
@@ -18518,7 +18520,7 @@
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
-      "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲續，請修所請再發",
+      "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所請，或易他模型復試",
       "overloadRetryingWithProvider": "{{provider}} 暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetryingNoCountWithProvider": "{{provider}} 暫繁，方自重試…",
       "overloadRetryingNoCount": "模型服務繁忙，方自動再試…",
@@ -19698,8 +19700,8 @@
         "summaryWithProvider": "Cindy 已如實發君之請，然 {{provider}} 內置之安策阻此答。非 Cindy 所審，亦非本機插件所截。",
         "cause1": "所問之辭、附件或前文觸及供方安全審查之規。",
         "cause2": "模型方撰答之際，觸輸出安濾而中輟。",
-        "action1": "原辭再試多復見阻，宜先易辭或去觸規之段再發。",
-        "action2": "若前文已觸禁，可另起新事以續，或更用他型。"
+        "action1": "點「易模型復試」換他模型續行（原模型多復見阻），或改辭再發。",
+        "action2": "若用自動切換之智慧路由，遇安策相阻將自易他模型復試，並存前文正錄。"
       },
       "overload": {
         "title": "何以示供方繁忙",

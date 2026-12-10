@@ -717,6 +717,7 @@ export interface ModelSelectorBaseProps {
   shortcut?: string;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
+  onPickerIdleClose?: () => void;
   id?: string;
   'aria-describedby'?: string;
   'aria-invalid'?: boolean;
@@ -4012,6 +4013,7 @@ export function ModelSelector({
   changeCue = 0,
   shortcut,
   onOpenRequestConsumed,
+  onPickerIdleClose,
   pluginModels,
   modelGroups,
   readModelGroupDevices,
@@ -4200,6 +4202,14 @@ export function ModelSelector({
     handleOpenChange(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
+
+  const pickerActive = open || keepOpenForAgentSwitch || switching;
+  const prevPickerActiveRef = useRef(false);
+  useEffect(() => {
+    const wasActive = prevPickerActiveRef.current;
+    prevPickerActiveRef.current = pickerActive;
+    if (wasActive && !pickerActive) onPickerIdleClose?.();
+  }, [pickerActive, onPickerIdleClose]);
 
   const consumedToggleRequest = useRef(0);
   useEffect(() => {

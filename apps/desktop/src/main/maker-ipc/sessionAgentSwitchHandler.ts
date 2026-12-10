@@ -21,7 +21,7 @@ import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
-  isHandoffSafetyRefusal,
+  findTrailingRefusedUserClientId,
   resolvePluginHandoffMaxUtf8Bytes,
   shouldDowngradeParkedToFresh,
   type BuildHandoffOptions,
@@ -945,6 +945,7 @@ export async function performSessionAgentSwitch(
     beforeMutation?: () => Promise<void>;
     onRelocationMutationStart?: () => void;
     forceRelocation?: boolean;
+    cleanSafetyRebuild?: boolean;
     retryClientId?: string;
     nextInputChars?: number;
     providerGroupRelocation?: boolean;
@@ -1159,7 +1160,8 @@ export async function performSessionAgentSwitch(
     !agentDeviceChanges && params.forceRelocation === true && params.applyNow === true && targetAgentDeviceId !== null;
   const relocating = agentDeviceChanges || forcedRelocation;
   const subscriptionAccountChanges = params.applyNow === true && params.localSubscriptionAccount?.changes === true;
-  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges;
+  const cleanSafetyRebuild = params.cleanSafetyRebuild === true && params.applyNow === true;
+  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild;
   const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
   let remoteHandoffWindow: number | null | void = undefined;
   if (builtinTarget && targetAgentDeviceId && (rebuildingRoute || orcaGroupReturnRebuild || fromDbKind !== toDbKind)) {
@@ -1362,12 +1364,7 @@ export async function performSessionAgentSwitch(
   );
   const fullSourceMessages = fullHistoryPage.messages;
   throwIfAgentSwitchAborted(signal);
-  if (params.retryClientId) {
-    const retryIndex = fullSourceMessages.findIndex(message => message.role === 'user' && message.clientId === params.retryClientId);
-    if (retryIndex >= 0 && fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
-      throwIpcError('PRECONDITION_FAILED', 'A refused turn cannot be retried on another engine');
-    }
-  }
+  const effectiveReplayClientId = params.retryClientId ?? findTrailingRefusedUserClientId(fullSourceMessages);
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1429,6 +1426,7 @@ export async function performSessionAgentSwitch(
   let full: ReturnType<typeof buildHandoff> | undefined;
   const buildFullHandoff = () => full ??= buildHandoff(fullSourceMessages, handoffOptsBase);
   let replay: ReturnType<typeof buildHandoff>;
+  let parkedDeltaReplay: UserReplayHandoff | undefined;
   if (parked) {
     const watermark = parked;
     const isAfterWatermark = ({ createdAt, rowid }: { createdAt: number; rowid?: number }) =>
@@ -1437,17 +1435,20 @@ export async function performSessionAgentSwitch(
     const deltaMessages = fullSourceMessages.filter(isAfterWatermark);
     const overflow = fullHistoryPage.overflowCursor;
     const deltaTruncated = fullHistoryPage.truncated && (!overflow || isAfterWatermark(overflow));
-    replay = buildHandoff(deltaMessages, {
+    const deltaOpts: BuildHandoffOptions = {
       ...handoffOptsBase,
       mode: 'delta',
       sqlTruncated: deltaTruncated,
       deltaWatermarkCreatedAt: watermark.watermarkCreatedAt,
       parkedContextTokens: watermark.parkedContextTokens ?? null,
       workStateMessages: fullSourceMessages,
-    });
+    };
+    replay = buildHandoff(deltaMessages, deltaOpts);
     if (replay.parkedDowngradedToFresh) {
       parked = null;
       parkedDowngradedToFresh = true;
+    } else if (effectiveReplayClientId) {
+      parkedDeltaReplay = buildUserReplayHandoff(deltaMessages, deltaOpts, effectiveReplayClientId);
     }
   } else {
     replay = buildFullHandoff();
@@ -1801,8 +1802,11 @@ export async function performSessionAgentSwitch(
         err: err instanceof Error ? err.message : String(err),
       });
     }
-    const retry = !relocatedNativeId && !parked
-      ? buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, params.retryClientId) : undefined;
+    const retry = !relocatedNativeId
+      ? (parked
+        ? parkedDeltaReplay
+        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId))
+      : undefined;
     if (retry) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
     else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
 
@@ -1901,7 +1905,7 @@ export async function performSessionAgentSwitch(
               sessionId,
             });
           }
-          const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, params.retryClientId);
+          const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId);
           if (fallbackRetry) deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration, fallbackRetry);
           else deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
           if (fallbackCommitted && toDbKind !== 'acp') {

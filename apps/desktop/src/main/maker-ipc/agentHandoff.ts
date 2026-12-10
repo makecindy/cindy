@@ -704,10 +704,7 @@ function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: Hand
   const cards = new Map<string, HandoffSourceMessage>();
   const deliveries = new Map<string, string>();
   for (const row of history) {
-    if (isHandoffSafetyRefusal(row)) {
-      cards.clear();
-      deliveries.clear();
-    } else if (row.role === 'ask_user') {
+    if (row.role === 'ask_user') {
       const card = asRecord(parseJsonObjectString(row.content));
       if (card?.status === 'answered' && typeof card.requestId === 'string') cards.set(card.requestId, row);
     } else if (row.role === 'user' && row.clientId) {
@@ -726,7 +723,6 @@ function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: Hand
 function visibleDecisionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[], watermark?: number) {
   const reviews = new Map<string, HandoffSourceMessage>();
   for (const row of history) {
-    if (isHandoffSafetyRefusal(row)) reviews.clear();
     if ((row.role === 'plan_review' || row.role === 'ask_user') && row.clientId) reviews.set(row.clientId, row);
   }
   const updated = new Map<string, HandoffSourceMessage>();
@@ -749,6 +745,57 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
   return isSafetyRefusalStopReason(error?.stopReason) || error?.sdkError === 'content_filter'
     || error?.codexErrorInfo === 'cyberPolicy' || error?.codexErrorInfo === 'misalignmentPolicyViolation'
     || isProviderSafetyRefusalError(text, error?.reason);
+}
+
+function isHandoffTurnStart(row: HandoffSourceMessage): boolean {
+  if (row.role !== 'user') return false;
+  if (isRemoteExecBackgroundWakeupClientId(row.clientId)) return false;
+  return isEditableVisibleUserRow(row) || Boolean(answeredAsyncQuestionRequestId(row.clientId));
+}
+
+function refusedTurnFragmentSet(messages: HandoffSourceMessage[]): Set<HandoffSourceMessage> {
+  const dropped = new Set<HandoffSourceMessage>();
+  for (let i = 0; i < messages.length; i++) {
+    if (!isHandoffSafetyRefusal(messages[i]!)) continue;
+    dropped.add(messages[i]!);
+    for (let j = i - 1; j >= 0; j--) {
+      const row = messages[j]!;
+      if (dropped.has(row)) continue;
+      if (isHandoffTurnStart(row)) break;
+      dropped.add(row);
+    }
+  }
+  return dropped;
+}
+
+export function stripRefusedTurnFragments(messages: HandoffSourceMessage[]): HandoffSourceMessage[] {
+  const dropped = refusedTurnFragmentSet(messages);
+  return dropped.size > 0 ? messages.filter((row) => !dropped.has(row)) : messages;
+}
+
+export function findTrailingRefusedUserClientId(messages: HandoffSourceMessage[]): string | undefined {
+  let refusalIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (isHandoffSafetyRefusal(row)) {
+      refusalIndex = i;
+      break;
+    }
+    if (row.role === 'assistant' && isHostInternalAssistantMeta(asRecord(parseJsonObjectString(row.agentMeta)))) {
+      continue;
+    }
+    return undefined;
+  }
+  if (refusalIndex < 0) return undefined;
+  for (let j = refusalIndex - 1; j >= 0; j--) {
+    const row = messages[j]!;
+    if (isHandoffTurnStart(row)) {
+      return isEditableVisibleUserRow(row) && typeof row.clientId === 'string' && row.clientId.trim().length > 0
+        ? row.clientId
+        : undefined;
+    }
+  }
+  return undefined;
 }
 
 function isHostInternalAssistantMeta(meta: Record<string, unknown> | undefined): boolean {
@@ -1292,12 +1339,23 @@ export function buildHandoff(
     requestedMode === 'delta' &&
     shouldDowngradeParkedToFresh(options.targetContextWindow, options.parkedContextTokens);
   const effectiveMode: 'full' | 'delta' = parkedDowngradedToFresh ? 'full' : requestedMode;
-  const effectiveMessages = parkedDowngradedToFresh && options.workStateMessages
+  const effectiveMessagesRaw = parkedDowngradedToFresh && options.workStateMessages
     ? options.workStateMessages
     : messages;
+  const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
+  const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope);
+  const cleanedWorkStateMessages = options.workStateMessages
+    ? (droppedRefusalFragments.size > 0
+      ? options.workStateMessages.filter((row) => !droppedRefusalFragments.has(row))
+      : options.workStateMessages)
+    : undefined;
+  const effectiveMessages = droppedRefusalFragments.size > 0
+    ? effectiveMessagesRaw.filter((row) => !droppedRefusalFragments.has(row))
+    : effectiveMessagesRaw;
   const opts: BuildHandoffOptions = {
     ...options,
     mode: effectiveMode,
+    ...(cleanedWorkStateMessages ? { workStateMessages: cleanedWorkStateMessages } : {}),
     ...(parkedDowngradedToFresh ? { parkedContextTokens: null } : {}),
   };
 
@@ -1320,14 +1378,6 @@ export function buildHandoff(
     history,
   );
   for (const message of timeline) {
-    if (isHandoffSafetyRefusal(message)) {
-      entries.length = 0;
-      entries.push({
-        role: 'error',
-        record: { label: '[Error]', text: 'The provider refused the earlier turn. It is closed.' },
-      });
-      continue;
-    }
     const record = replayRecord(message, opts.includeToolResults !== false, hasCindyHelper);
     if (record) record.text = formatHistoricalImageMentions(record.text, opts);
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
@@ -1395,11 +1445,22 @@ export function buildUserReplayHandoff(
   source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string,
 ): UserReplayHandoff | undefined {
   if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
+  const dropScope = options.workStateMessages ?? source;
+  const dropped = refusedTurnFragmentSet(dropScope);
+  const cleanedSource = dropped.size > 0 ? source.filter((row) => !dropped.has(row)) : source;
+  const cleanedWorkState = options.workStateMessages
+    ? (dropped.size > 0 ? options.workStateMessages.filter((row) => !dropped.has(row)) : options.workStateMessages)
+    : undefined;
   return {
     userClientId,
     text: buildHandoff(
-      source.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
-      options,
+      cleanedSource.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
+      cleanedWorkState
+        ? {
+            ...options,
+            workStateMessages: cleanedWorkState.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
+          }
+        : options,
     ).handoff,
   };
 }
@@ -1673,7 +1734,7 @@ function assembleHandoffSections(
   }
 
   const workSource = opts.workStateMessages ?? messages;
-  const work = extractWorkState(workSource.slice(workSource.findLastIndex(isHandoffSafetyRefusal) + 1));
+  const work = extractWorkState(stripRefusedTurnFragments(workSource));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];

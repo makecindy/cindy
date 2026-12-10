@@ -20555,14 +20555,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && (offer.accountId ?? null) === (expected.accountId ?? null)
       && offer.selection.type === expected.selection.type && offer.selection.id === expected.selection.id;
     if (!sameOffer(latest)) return 'stale';
+    const recoveryState = hint.excludeCurrentModel
+      ? agentInputCoordinatorHolder?.getProjection(sessionId).recovery
+      : undefined;
+    const retryClientId = recoveryState?.kind === 'active-turn'
+      ? recoveryState.item.retrySourceClientId ?? recoveryState.item.clientId
+      : recoveryState?.kind === 'queue-head'
+        ? recoveryState.clientId
+        : undefined;
     const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
       retrySameSource: false,
-      accountUnavailable: true,
+      accountUnavailable: !hint.excludeCurrentModel,
       hasImages: false,
       manual: true,
       manualOffer: latest!,
       ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
-    }).catch((error: unknown) => {
+      ...(hint.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
+      ...(retryClientId ? { retryClientId } : {}),
+    }, hint.excludeCurrentModel ? 'provider_safety_refusal' : undefined).catch((error: unknown) => {
       log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
       return null;
     });
@@ -20594,7 +20604,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       signals.usageLimit === true ||
       signals.errorKind === 'usage_limit' ||
       signals.errorKind === 'auth';
-    const cause = modelGroupSwitchCause(normalizedSignals, scope);
+    const cause = scope === 'safety-refusal' ? 'provider_safety_refusal' : modelGroupSwitchCause(normalizedSignals, scope);
     const fallback = await maybeApplySessionRuntimeFallback(
       sessionId,
       1,
@@ -20605,6 +20615,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         retrySameSource: false,
         accountUnavailable,
         hasImages: false,
+        ...(scope === 'safety-refusal' ? { excludeCurrentModel: true as const } : {}),
         ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
         ...(isRemoteLocationUnavailableError(normalizedSignals) ? { locationUnavailable: true as const } : {}),
       },

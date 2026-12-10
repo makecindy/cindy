@@ -1,5 +1,6 @@
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
+import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
@@ -399,6 +400,7 @@ import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  canonicalSafetyModelId,
   formatHostModelGroupSwitchOfferModel,
   hostModelGroupUnavailableText,
   isHostModelGroupTaskMissing,
@@ -8907,6 +8909,91 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [maker, sessionId, tailBannerState]);
 
+  const isLiveSafetyRefusal = Boolean(
+    inputProjection.error && isProviderSafetyRefusalError(inputProjection.error, inputProjection.errorReason),
+  );
+  const isTailSafetyRefusal = Boolean(
+    !inputProjection.error
+    && tailBannerState?.kind === 'error-tail'
+    && tailBannerState.continueKind === 'error'
+    && isProviderSafetyRefusalError(tailBannerState.rawError ?? '', tailBannerState.reason ?? undefined),
+  );
+  const isSafetyRefusalShowing = isLiveSafetyRefusal || isTailSafetyRefusal;
+  const activeSafetyRefusalKey = isLiveSafetyRefusal
+    ? `live:${inputProjection.tailRecovery?.id ?? inputProjection.error}`
+    : isTailSafetyRefusal && tailBannerState?.kind === 'error-tail'
+      ? `tail:${tailBannerState.clientId}`
+      : null;
+  const [safetyRefusalSwitchedModel, setSafetyRefusalSwitchedModel] = useState<{
+    sessionId: string;
+    errorKey: string;
+    model: string;
+  } | null>(null);
+  const effectiveSafetyModelId =
+    (safetyRefusalSwitchedModel?.sessionId === sessionId
+      && safetyRefusalSwitchedModel.errorKey === activeSafetyRefusalKey
+      ? safetyRefusalSwitchedModel.model
+      : null)
+    ?? pluginEngineSwitchIntent?.model
+    ?? agentSwitchIntent?.model
+    ?? currentSession?.model
+    ?? null;
+  const currentSafetyCanonicalModel = canonicalSafetyModelId(effectiveSafetyModelId);
+  const currentSafetyCanonicalModelRef = useRef<string | null>(currentSafetyCanonicalModel);
+  currentSafetyCanonicalModelRef.current = currentSafetyCanonicalModel;
+  const activeSafetyRefusalKeyRef = useRef<string | null>(activeSafetyRefusalKey);
+  activeSafetyRefusalKeyRef.current = activeSafetyRefusalKey;
+  const [refusedModelSnapshot, setRefusedModelSnapshot] = useState<{
+    sessionId: string;
+    errorKey: string;
+    canonicalModel: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!sessionId || !activeSafetyRefusalKey) {
+      setRefusedModelSnapshot(null);
+      setSafetyRefusalSwitchedModel(null);
+      return;
+    }
+    setRefusedModelSnapshot((prev) => {
+      if (prev && prev.sessionId === sessionId && prev.errorKey === activeSafetyRefusalKey) {
+        return prev.canonicalModel === null && currentSafetyCanonicalModel !== null
+          ? { ...prev, canonicalModel: currentSafetyCanonicalModel }
+          : prev;
+      }
+      return { sessionId, errorKey: activeSafetyRefusalKey, canonicalModel: currentSafetyCanonicalModel };
+    });
+  }, [sessionId, activeSafetyRefusalKey, currentSafetyCanonicalModel]);
+  const refusedCanonicalModel =
+    refusedModelSnapshot
+    && refusedModelSnapshot.sessionId === sessionId
+    && refusedModelSnapshot.errorKey === activeSafetyRefusalKey
+      ? refusedModelSnapshot.canonicalModel
+      : currentSafetyCanonicalModel;
+  const modelSwitchedSinceRefusal = Boolean(
+    activeSafetyRefusalKey
+    && refusedModelSnapshot
+    && refusedModelSnapshot.sessionId === sessionId
+    && refusedModelSnapshot.errorKey === activeSafetyRefusalKey
+    && refusedModelSnapshot.canonicalModel
+    && currentSafetyCanonicalModel
+    && currentSafetyCanonicalModel !== refusedModelSnapshot.canonicalModel,
+  );
+  const noteSafetyRefusalModelSwitched = useCallback((modelId: string) => {
+    const key = activeSafetyRefusalKeyRef.current;
+    if (!sessionId || !key || !modelId.trim()) return;
+    setSafetyRefusalSwitchedModel({ sessionId, errorKey: key, model: modelId });
+  }, [sessionId]);
+  const safetySwitchInFlightCountRef = useRef(0);
+  const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
+  const pendingSafetySwitchRetryRef = useRef<{
+    sessionId: string;
+    errorKey: string;
+    source: 'queue' | 'tail';
+    refusedCanonicalModel: string | null;
+    capturedRecoveryClientId: string | null;
+    capturedTailRecoveryId?: string;
+  } | null>(null);
+
   const runControlAction = useCallback(async (
     action: () => Promise<void | boolean>,
     optimisticPatch?: Partial<RemoteSession>,
@@ -9365,49 +9452,57 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const atomicSelection = modelSheetCapabilities?.supportsModelWindowSwitchGuard === true
       ? { effort: next.effort || null, fastMode: next.fastMode }
       : undefined;
+    safetySwitchInFlightCountRef.current += 1;
     void (async () => {
-      const location = resolveAgentLocationPick({
-        movable: agentLocationMovable,
-        session: currentSession,
-        catalogDeviceId: null,
-      });
-      if (!location) return;
-      if (modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || location.agentDeviceId !== undefined) {
-        if (!canStageModelWindowSelection(modelSheetAgentKind, row.model.contextWindow,
-          modelSheetCapabilities?.supportsModelWindowSwitchGuard === true,
-          location.agentDeviceId !== undefined)) return;
-        await writeSessionAgentSwitchIntent({
-          targetAgentKind: modelSheetAgentKind,
+      try {
+        const location = resolveAgentLocationPick({
+          movable: agentLocationMovable,
+          session: currentSession,
+          catalogDeviceId: null,
+        });
+        if (!location) return;
+        if (modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || location.agentDeviceId !== undefined) {
+          if (!canStageModelWindowSelection(modelSheetAgentKind, row.model.contextWindow,
+            modelSheetCapabilities?.supportsModelWindowSwitchGuard === true,
+            location.agentDeviceId !== undefined)) return;
+          const staged = await writeSessionAgentSwitchIntent({
+            targetAgentKind: modelSheetAgentKind,
+            model: next.model,
+            providerId: next.providerId,
+            ...(next.effort ? { effort: next.effort } : {}),
+            fastMode: next.fastMode,
+            ...location,
+          });
+          if (staged) noteSafetyRefusalModelSwitched(next.model);
+          return;
+        }
+        const applied = await runControlAction(async () => {
+          const applied = await setComposerModel({
+            model: next.model,
+            providerId: next.providerId,
+            targetContextWindow: row.model.contextWindow,
+            selection: atomicSelection,
+          });
+          if (!applied) return false;
+          if (!atomicSelection && next.effort && next.effort !== modelSheetSelection.effort) {
+            await maker.setEffort(sessionId, next.effort);
+          }
+          if (!atomicSelection && next.fastMode !== modelSheetSelection.fastMode) {
+            await maker.setFastMode(sessionId, next.fastMode);
+          }
+        }, {
           model: next.model,
           providerId: next.providerId,
           ...(next.effort ? { effort: next.effort } : {}),
           fastMode: next.fastMode,
-          ...location,
-        });
-        return;
+          ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
+          ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
+        }, { recover: 'refetch', protectModelSelection: true });
+        if (applied) noteSafetyRefusalModelSwitched(next.model);
+      } finally {
+        safetySwitchInFlightCountRef.current = Math.max(0, safetySwitchInFlightCountRef.current - 1);
+        setSafetySwitchSettledSeq((n) => n + 1);
       }
-      await runControlAction(async () => {
-        const applied = await setComposerModel({
-          model: next.model,
-          providerId: next.providerId,
-          targetContextWindow: row.model.contextWindow,
-          selection: atomicSelection,
-        });
-        if (!applied) return false;
-        if (!atomicSelection && next.effort && next.effort !== modelSheetSelection.effort) {
-          await maker.setEffort(sessionId, next.effort);
-        }
-        if (!atomicSelection && next.fastMode !== modelSheetSelection.fastMode) {
-          await maker.setFastMode(sessionId, next.fastMode);
-        }
-      }, {
-        model: next.model,
-        providerId: next.providerId,
-        ...(next.effort ? { effort: next.effort } : {}),
-        fastMode: next.fastMode,
-        ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
-        ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
-      }, { recover: 'refetch', protectModelSelection: true });
     })();
   }, [
     agentLocationMovable,
@@ -9421,6 +9516,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     modelSelectionUsesWindowIntent,
     orcaModelSelectionUsesIntent,
     canStageModelWindowSelection,
+    noteSafetyRefusalModelSwitched,
     pluginEngineSwitchIntent,
     runControlAction,
     sessionAgentKind,
@@ -9434,143 +9530,170 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     source?: { deviceId: string | null },
   ): Promise<boolean> => {
     if (!canUseRemoteSessionControls || !currentSession || controlBusy) return false;
-    const catalogDeviceId = source?.deviceId ?? null;
-    const catalogProviders = catalogDeviceId
-      ? (remoteAgentCatalogs.find((item) => item.deviceId === catalogDeviceId)?.providers ?? [])
-        : composerDeviceProviders.providers;
-    const capability = resolveAgentCapability(catalogProviders, config.providerId, config.modelId, config.agent);
-    if (!capability) return false;
-    const targetCapabilities = normalizeMobileAgentCapabilities(
-      await loadComposerAgentCapabilities(config.agent, catalogDeviceId));
-    if (!targetCapabilities || deviceIdRef.current !== deviceId) return false;
-    if (config.fast && (!capability.supportsFastMode || !targetCapabilities.hasFastMode)) return false;
-    const location = resolveAgentLocationPick({
-      movable: agentLocationMovable,
-      session: currentSession,
-      catalogDeviceId,
-    });
-    if (!location) return false;
-    const relocates = location.agentDeviceId !== undefined;
-    if (pluginEngineTask) {
-      if (!sessionAgentSwitchSupported) return false;
-      const applied = await writeSessionAgentSwitchIntent({
-        targetAgentKind: config.agent,
-        model: config.modelId,
-        providerId: config.providerId,
-        ...(config.effort ? { effort: config.effort } : {}),
-        fastMode: config.fast,
-        ...location,
+    safetySwitchInFlightCountRef.current += 1;
+    try {
+      const catalogDeviceId = source?.deviceId ?? null;
+      const catalogProviders = catalogDeviceId
+        ? (remoteAgentCatalogs.find((item) => item.deviceId === catalogDeviceId)?.providers ?? [])
+          : composerDeviceProviders.providers;
+      const capability = resolveAgentCapability(catalogProviders, config.providerId, config.modelId, config.agent);
+      if (!capability) return false;
+      const targetCapabilities = normalizeMobileAgentCapabilities(
+        await loadComposerAgentCapabilities(config.agent, catalogDeviceId));
+      if (!targetCapabilities || deviceIdRef.current !== deviceId) return false;
+      if (config.fast && (!capability.supportsFastMode || !targetCapabilities.hasFastMode)) return false;
+      const location = resolveAgentLocationPick({
+        movable: agentLocationMovable,
+        session: currentSession,
+        catalogDeviceId,
       });
-      if (applied) setModelSheetAgentKind(config.agent);
+      if (!location) return false;
+      const relocates = location.agentDeviceId !== undefined;
+      if (pluginEngineTask) {
+        if (!sessionAgentSwitchSupported) return false;
+        const applied = await writeSessionAgentSwitchIntent({
+          targetAgentKind: config.agent,
+          model: config.modelId,
+          providerId: config.providerId,
+          ...(config.effort ? { effort: config.effort } : {}),
+          fastMode: config.fast,
+          ...location,
+        });
+        if (applied) {
+          setModelSheetAgentKind(config.agent);
+          noteSafetyRefusalModelSwitched(config.modelId);
+        }
+        return applied;
+      }
+      if (config.agent !== sessionAgentKind) {
+        if (!sessionAgentSwitchSupported) return false;
+        const applied = await writeSessionAgentSwitchIntent({targetAgentKind:config.agent,model:config.modelId,
+          providerId:config.providerId,effort:config.effort,fastMode:config.fast,...location});
+        if (applied) {
+          setModelSheetAgentKind(config.agent);
+          noteSafetyRefusalModelSwitched(config.modelId);
+        }
+        return applied;
+      }
+      if (relocates || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent) {
+        if (!canStageModelWindowSelection(config.agent, capability.contextWindow,
+          targetCapabilities.supportsModelWindowSwitchGuard === true, relocates)) return false;
+        const applied = await writeSessionAgentSwitchIntent({
+          targetAgentKind: config.agent,
+          model: config.modelId,
+          providerId: config.providerId,
+          ...(config.effort ? { effort: config.effort } : {}),
+          fastMode: config.fast,
+          ...location,
+        });
+        if (applied) {
+          setModelSheetAgentKind(config.agent);
+          noteSafetyRefusalModelSwitched(config.modelId);
+        }
+        return applied;
+      }
+      const hostGuardSupported = targetCapabilities.supportsModelWindowSwitchGuard === true;
+      const selection = hostGuardSupported
+        ? { effort:config.effort || null,fastMode:config.fast } : undefined;
+      const applied = await runControlAction(async () => {
+        const applied = await setComposerModel({model:config.modelId,providerId:config.providerId,
+          targetContextWindow:capability.contextWindow,selection,hostGuardSupported});
+        if (!applied) return false;
+        if (!selection && config.effort && config.effort !== currentSession.effort) await maker.setEffort(sessionId,config.effort);
+        if (!selection && config.fast !== (currentSession.fastMode ?? false)) await maker.setFastMode(sessionId,config.fast);
+        return true;
+      }, {model:config.modelId,providerId:config.providerId,effort:config.effort,fastMode:config.fast,
+        ...(agentSwitchIntent ? {agentSwitchIntent:null} : {}),
+        ...(pluginEngineSwitchIntent ? {pluginEngineSwitchIntent:null} : {})}, { recover: 'refetch', protectModelSelection: true });
+      if (applied) {
+        setModelSheetAgentKind(config.agent);
+        noteSafetyRefusalModelSwitched(config.modelId);
+      }
       return applied;
+    } finally {
+      safetySwitchInFlightCountRef.current = Math.max(0, safetySwitchInFlightCountRef.current - 1);
+      setSafetySwitchSettledSeq((n) => n + 1);
     }
-    if (config.agent !== sessionAgentKind) {
-      if (!sessionAgentSwitchSupported) return false;
-      const applied = await writeSessionAgentSwitchIntent({targetAgentKind:config.agent,model:config.modelId,
-        providerId:config.providerId,effort:config.effort,fastMode:config.fast,...location});
-      if (applied) setModelSheetAgentKind(config.agent);
-      return applied;
-    }
-    if (relocates || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent) {
-      if (!canStageModelWindowSelection(config.agent, capability.contextWindow,
-        targetCapabilities.supportsModelWindowSwitchGuard === true, relocates)) return false;
-      const applied = await writeSessionAgentSwitchIntent({
-        targetAgentKind: config.agent,
-        model: config.modelId,
-        providerId: config.providerId,
-        ...(config.effort ? { effort: config.effort } : {}),
-        fastMode: config.fast,
-        ...location,
-      });
-      if (applied) setModelSheetAgentKind(config.agent);
-      return applied;
-    }
-    const hostGuardSupported = targetCapabilities.supportsModelWindowSwitchGuard === true;
-    const selection = hostGuardSupported
-      ? { effort:config.effort || null,fastMode:config.fast } : undefined;
-    const applied = await runControlAction(async () => {
-      const applied = await setComposerModel({model:config.modelId,providerId:config.providerId,
-        targetContextWindow:capability.contextWindow,selection,hostGuardSupported});
-      if (!applied) return false;
-      if (!selection && config.effort && config.effort !== currentSession.effort) await maker.setEffort(sessionId,config.effort);
-      if (!selection && config.fast !== (currentSession.fastMode ?? false)) await maker.setFastMode(sessionId,config.fast);
-      return true;
-    }, {model:config.modelId,providerId:config.providerId,effort:config.effort,fastMode:config.fast,
-      ...(agentSwitchIntent ? {agentSwitchIntent:null} : {}),
-      ...(pluginEngineSwitchIntent ? {pluginEngineSwitchIntent:null} : {})}, { recover: 'refetch', protectModelSelection: true });
-    if (applied) setModelSheetAgentKind(config.agent);
-    return applied;
   }, [canUseRemoteSessionControls,currentSession,controlBusy,composerDeviceProviders.providers,maker,
     sessionAgentKind,sessionAgentSwitchSupported,agentSwitchIntent,pluginEngineSwitchIntent,writeSessionAgentSwitchIntent,
     runControlAction,setComposerModel,sessionId,deviceId,agentLocationMovable,remoteAgentCatalogs,
-    modelSelectionUsesWindowIntent,
+    modelSelectionUsesWindowIntent,noteSafetyRefusalModelSwitched,
     orcaModelSelectionUsesIntent,canStageModelWindowSelection,loadComposerAgentCapabilities,pluginEngineTask]);
 
   const selectComposerPluginEngine = useCallback(async (
     selection: MobilePluginEngineSelection,
   ): Promise<boolean> => {
     if (!canUseRemoteSessionControls || !currentSession || controlBusy || !deviceId) return false;
-    const targetDeviceId = selection.deviceId ?? null;
-    const currentDeviceId = currentPluginEngineIsRemote ? (currentSession.agentDeviceId ?? null) : null;
-    const sameRunningEngine = pluginEngineTask && isSamePluginEngineChoice(
-      { providerId: selection.providerId, deviceId: targetDeviceId },
-      { providerId: currentSession.providerId ?? '', deviceId: currentDeviceId },
-    );
-    if (sameRunningEngine) {
-      const effort = selection.effort ?? null;
-      return runControlAction(async () => {
-        if (currentSession.agentSwitchIntent || currentSession.pluginEngineSwitchIntent) {
-          await maker.switchSessionAgent(
-            sessionId, 'acp', selection.modelId, selection.providerId, effort ?? '', false,
-            targetDeviceId !== null || currentPluginEngineIsRemote ? { agentDeviceId: targetDeviceId } : undefined,
-          );
-        }
-        await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode: false });
-        return true;
-      }, {
-        model: selection.modelId,
-        ...(effort ? { effort } : {}),
-        agentSwitchIntent: null,
-        pluginEngineSwitchIntent: null,
-      }, { recover: 'refetch' });
-    }
-    if (!pluginEngineSwitchEligible || !sessionAgentSwitchSupported) return false;
-    const seq = ++agentSwitchWriteSeqRef.current;
-    const previous = {
-      agentSwitchIntent: currentSession.agentSwitchIntent ?? null,
-      pluginEngineSwitchIntent: currentSession.pluginEngineSwitchIntent ?? null,
-    };
-    const sendAgentDeviceId = targetDeviceId !== null || currentPluginEngineIsRemote || !!currentSession.agentDeviceId;
-    setControlBusy(true);
-    remoteSessionStore.applySessionPatch(deviceId, sessionId, {
-      agentSwitchIntent: null,
-      pluginEngineSwitchIntent: {
-        providerId: selection.providerId,
-        model: selection.modelId,
-        agentDeviceId: targetDeviceId,
-        ...(selection.effort ? { effort: selection.effort } : {}),
-      },
-    });
+    safetySwitchInFlightCountRef.current += 1;
     try {
-      await maker.switchSessionAgent(
-        sessionId, 'acp', selection.modelId, selection.providerId, selection.effort ?? '', false,
-        sendAgentDeviceId ? { agentDeviceId: targetDeviceId } : undefined);
-      return true;
-    } catch (err) {
-      if (agentSwitchWriteSeqRef.current === seq) {
-        let authoritative = previous;
-        try {
-          authoritative = sessionAgentSwitchIntentPatch(await maker.getSessionAgentSwitchIntent(sessionId));
-        } catch {
-        }
-        remoteSessionStore.applySessionPatch(deviceId, sessionId, authoritative);
-        setError(formatRemoteError(err));
+      const targetDeviceId = selection.deviceId ?? null;
+      const currentDeviceId = currentPluginEngineIsRemote ? (currentSession.agentDeviceId ?? null) : null;
+      const sameRunningEngine = pluginEngineTask && isSamePluginEngineChoice(
+        { providerId: selection.providerId, deviceId: targetDeviceId },
+        { providerId: currentSession.providerId ?? '', deviceId: currentDeviceId },
+      );
+      if (sameRunningEngine) {
+        const effort = selection.effort ?? null;
+        const applied = await runControlAction(async () => {
+          if (currentSession.agentSwitchIntent || currentSession.pluginEngineSwitchIntent) {
+            await maker.switchSessionAgent(
+              sessionId, 'acp', selection.modelId, selection.providerId, effort ?? '', false,
+              targetDeviceId !== null || currentPluginEngineIsRemote ? { agentDeviceId: targetDeviceId } : undefined,
+            );
+          }
+          await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode: false });
+          return true;
+        }, {
+          model: selection.modelId,
+          ...(effort ? { effort } : {}),
+          agentSwitchIntent: null,
+          pluginEngineSwitchIntent: null,
+        }, { recover: 'refetch' });
+        if (applied) noteSafetyRefusalModelSwitched(selection.modelId);
+        return applied;
       }
-      return false;
+      if (!pluginEngineSwitchEligible || !sessionAgentSwitchSupported) return false;
+      const seq = ++agentSwitchWriteSeqRef.current;
+      const previous = {
+        agentSwitchIntent: currentSession.agentSwitchIntent ?? null,
+        pluginEngineSwitchIntent: currentSession.pluginEngineSwitchIntent ?? null,
+      };
+      const sendAgentDeviceId = targetDeviceId !== null || currentPluginEngineIsRemote || !!currentSession.agentDeviceId;
+      setControlBusy(true);
+      remoteSessionStore.applySessionPatch(deviceId, sessionId, {
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: {
+          providerId: selection.providerId,
+          model: selection.modelId,
+          agentDeviceId: targetDeviceId,
+          ...(selection.effort ? { effort: selection.effort } : {}),
+        },
+      });
+      try {
+        await maker.switchSessionAgent(
+          sessionId, 'acp', selection.modelId, selection.providerId, selection.effort ?? '', false,
+          sendAgentDeviceId ? { agentDeviceId: targetDeviceId } : undefined);
+        noteSafetyRefusalModelSwitched(selection.modelId);
+        return true;
+      } catch (err) {
+        if (agentSwitchWriteSeqRef.current === seq) {
+          let authoritative = previous;
+          try {
+            authoritative = sessionAgentSwitchIntentPatch(await maker.getSessionAgentSwitchIntent(sessionId));
+          } catch {
+          }
+          remoteSessionStore.applySessionPatch(deviceId, sessionId, authoritative);
+          setError(formatRemoteError(err));
+        }
+        return false;
+      } finally {
+        if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
+      }
     } finally {
-      if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
+      safetySwitchInFlightCountRef.current = Math.max(0, safetySwitchInFlightCountRef.current - 1);
+      setSafetySwitchSettledSeq((n) => n + 1);
     }
-  }, [canUseRemoteSessionControls, controlBusy, currentSession, deviceId, maker, pluginEngineSwitchEligible,
+  }, [canUseRemoteSessionControls, controlBusy, currentSession, deviceId, maker, noteSafetyRefusalModelSwitched, pluginEngineSwitchEligible,
     currentPluginEngineIsRemote, pluginEngineTask, runControlAction, sessionAgentSwitchSupported, sessionId]);
   const refreshSessionPluginEngines = useCallback(() => {
     pluginEngines.refresh();
@@ -9619,104 +9742,111 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     overrides?: { effort?: string; taskEffort?: true; fast?: boolean | 'ultrafast' },
   ): Promise<boolean> => {
     if (!currentSession || !canUseRemoteSessionControls || controlBusy) return false;
-    const deviceAtStart = deviceId;
-    const group = sessionHostModelGroups?.find((item) => item.id === id);
-    const sshHostId = currentSession.remoteHostId || undefined;
-    const location = sshHostId
-      ? { agentDeviceId: null, sshHostId }
-      : (!agentLocationMovable ? { agentDeviceId: nextAgentDeviceId ?? null } : undefined);
-    const routeName = group?.name || '';
-    const sourceDeviceName = (agentDeviceId: string) =>
-      remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name ?? t('models.modelGroups.anotherDevice');
-    let result: Awaited<ReturnType<typeof resolveHostModelGroup>>;
+    safetySwitchInFlightCountRef.current += 1;
     try {
-      result = await resolveHostModelGroup(
-        maker,
-        id,
-        overrides
-          ? {
-              effort: overrides.effort || undefined,
-              ...(overrides.taskEffort ? { taskEffort: true as const } : {}),
-              fastMode: overrides.fast,
-            }
-          : undefined,
-        location,
-        true,
-        { throwOnError: true },
-      );
-    } catch (err) {
-      if (deviceIdRef.current === deviceAtStart) {
-        showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
-      }
-      return false;
-    }
-    if (deviceIdRef.current !== deviceAtStart) return false;
-    if (!result || result.outcome !== 'routed') {
-      showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
-      return false;
-    }
-    const currentRoute = {
-      agentKind: currentSession.agentKind,
-      providerId: currentSession.providerId,
-      agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
-    };
-    if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
-      const stage = await stageHostSessionModelGroup(maker, sessionId, id, {
-        effort: overrides?.effort,
-        ...(overrides?.taskEffort ? { taskEffort: true as const } : {}),
-        fastMode: overrides?.fast,
-        location,
-      });
-      if (!stage.staged) {
-        showTransientNotice(stage.error !== undefined
-          ? t('models.modelGroups.picker.switchFailedWhy', {
-              name: result.groupName,
-              reason: isHostModelGroupTaskMissing(stage.error)
-                ? t('models.modelGroups.picker.taskGone')
-                : humanizeRemoteError(stage.error),
-            })
-          : t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
-      } else {
-        if (typeof maker.getModelGroupSessionBinding === 'function') {
-          void maker.getModelGroupSessionBinding(sessionId)
-            .then((raw) => {
-              if (deviceIdRef.current !== deviceAtStart) return;
-              const binding = parseHostModelGroupSessionBinding(raw);
-              if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-            })
-            .catch(() => undefined);
-        }
-        showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
-      }
-      return stage.staged;
-    }
-    const { route } = result;
-    const applied = route.agentKind === 'acp'
-      ? await selectComposerPluginEngine({
-          providerId: route.providerId,
-          modelId: route.model,
-          ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
-          ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
-        })
-      : await selectUnifiedComposerModel(
-          {
-            agent: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
-            modelId: route.model,
-            providerId: route.providerId,
-            effort: route.effort ?? overrides?.effort ?? '',
-            fast: route.fastMode ?? overrides?.fast ?? false,
-          },
-          route.agentDeviceId ? { deviceId: route.agentDeviceId } : undefined,
+      const deviceAtStart = deviceId;
+      const group = sessionHostModelGroups?.find((item) => item.id === id);
+      const sshHostId = currentSession.remoteHostId || undefined;
+      const location = sshHostId
+        ? { agentDeviceId: null, sshHostId }
+        : (!agentLocationMovable ? { agentDeviceId: nextAgentDeviceId ?? null } : undefined);
+      const routeName = group?.name || '';
+      const sourceDeviceName = (agentDeviceId: string) =>
+        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name ?? t('models.modelGroups.anotherDevice');
+      let result: Awaited<ReturnType<typeof resolveHostModelGroup>>;
+      try {
+        result = await resolveHostModelGroup(
+          maker,
+          id,
+          overrides
+            ? {
+                effort: overrides.effort || undefined,
+                ...(overrides.taskEffort ? { taskEffort: true as const } : {}),
+                fastMode: overrides.fast,
+              }
+            : undefined,
+          location,
+          true,
+          { throwOnError: true },
         );
-    if (!applied) return false;
-    const bindOptions = overrides?.taskEffort && overrides.effort
-      ? { taskEffort: true as const, taskEffortLevel: overrides.effort }
-      : { taskEffort: false as const };
-    await applyHostModelGroupResult(maker, sessionId, id, result, null, bindOptions);
-    showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
-    return true;
+      } catch (err) {
+        if (deviceIdRef.current === deviceAtStart) {
+          showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
+        }
+        return false;
+      }
+      if (deviceIdRef.current !== deviceAtStart) return false;
+      if (!result || result.outcome !== 'routed') {
+        showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
+        return false;
+      }
+      const currentRoute = {
+        agentKind: currentSession.agentKind,
+        providerId: currentSession.providerId,
+        agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
+      };
+      if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
+        const stage = await stageHostSessionModelGroup(maker, sessionId, id, {
+          effort: overrides?.effort,
+          ...(overrides?.taskEffort ? { taskEffort: true as const } : {}),
+          fastMode: overrides?.fast,
+          location,
+        });
+        if (!stage.staged) {
+          showTransientNotice(stage.error !== undefined
+            ? t('models.modelGroups.picker.switchFailedWhy', {
+                name: result.groupName,
+                reason: isHostModelGroupTaskMissing(stage.error)
+                  ? t('models.modelGroups.picker.taskGone')
+                  : humanizeRemoteError(stage.error),
+              })
+            : t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
+        } else {
+          noteSafetyRefusalModelSwitched(result.route.model);
+          if (typeof maker.getModelGroupSessionBinding === 'function') {
+            void maker.getModelGroupSessionBinding(sessionId)
+              .then((raw) => {
+                if (deviceIdRef.current !== deviceAtStart) return;
+                const binding = parseHostModelGroupSessionBinding(raw);
+                if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+              })
+              .catch(() => undefined);
+          }
+          showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+        }
+        return stage.staged;
+      }
+      const { route } = result;
+      const applied = route.agentKind === 'acp'
+        ? await selectComposerPluginEngine({
+            providerId: route.providerId,
+            modelId: route.model,
+            ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
+            ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+          })
+        : await selectUnifiedComposerModel(
+            {
+              agent: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
+              modelId: route.model,
+              providerId: route.providerId,
+              effort: route.effort ?? overrides?.effort ?? '',
+              fast: route.fastMode ?? overrides?.fast ?? false,
+            },
+            route.agentDeviceId ? { deviceId: route.agentDeviceId } : undefined,
+          );
+      if (!applied) return false;
+      const bindOptions = overrides?.taskEffort && overrides.effort
+        ? { taskEffort: true as const, taskEffortLevel: overrides.effort }
+        : { taskEffort: false as const };
+      await applyHostModelGroupResult(maker, sessionId, id, result, null, bindOptions);
+      showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      return true;
+    } finally {
+      safetySwitchInFlightCountRef.current = Math.max(0, safetySwitchInFlightCountRef.current - 1);
+      setSafetySwitchSettledSeq((n) => n + 1);
+    }
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, nextAgentDeviceId,
-    agentLocationMovable, currentPluginEngineIsRemote, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
+    agentLocationMovable, currentPluginEngineIsRemote, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
     remoteAgentCatalogs]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
@@ -10229,15 +10359,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && (tailBannerState.rawError?.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]')
         || tailBannerState.text.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]'))),
   );
-  const sessionModelGroupSwitchOffer = useHostModelGroupSwitchOffer(
+  const rawSessionModelGroupSwitchOffer = useHostModelGroupSwitchOffer(
     sessionId,
     sessionModelGroupsEligible && canConfigureSessionModel && errorBannerShowing,
     maker,
-    `${inputProjection.error ?? ''}:${tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : ''}:${currentSession?.model ?? ''}:${currentSession?.providerId ?? ''}:${currentSession?.agentDeviceId ?? ''}`,
+    `${inputProjection.error ?? ''}:${tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : ''}:${currentSession?.model ?? ''}:${currentSession?.providerId ?? ''}:${currentSession?.agentDeviceId ?? ''}:${isSafetyRefusalShowing ? 'safety' : 'std'}`,
     providerGroupExhausted,
+    isSafetyRefusalShowing,
   );
+  const sessionModelGroupSwitchOffer = useMemo(() => {
+    if (!rawSessionModelGroupSwitchOffer) return null;
+    if (isSafetyRefusalShowing) {
+      const offerCanonical = canonicalSafetyModelId(rawSessionModelGroupSwitchOffer.model);
+      if (offerCanonical && (offerCanonical === currentSafetyCanonicalModel || offerCanonical === refusedCanonicalModel)) {
+        return null;
+      }
+    }
+    return rawSessionModelGroupSwitchOffer;
+  }, [rawSessionModelGroupSwitchOffer, isSafetyRefusalShowing, currentSafetyCanonicalModel, refusedCanonicalModel]);
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
+    pendingSafetySwitchRetryRef.current = null;
     const capturedRecoveryClientId = readCurrentRecoveryClientId();
     const capturedTailRecoveryId = inputProjection.tailRecovery?.id;
     const applied = offer.agentKind === 'acp'
@@ -10278,6 +10420,84 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
+  const triggerPendingSafetySwitchRetry = useCallback((): boolean => {
+    const pending = pendingSafetySwitchRetryRef.current;
+    if (!pending || !sessionId || pending.sessionId !== sessionId) return false;
+    if (pending.errorKey !== activeSafetyRefusalKeyRef.current) {
+      pendingSafetySwitchRetryRef.current = null;
+      return false;
+    }
+    if (controlBusy || safetySwitchInFlightCountRef.current > 0) return false;
+    const latestModel = currentSafetyCanonicalModelRef.current;
+    const switchedToDifferentModel = Boolean(
+      latestModel && (!pending.refusedCanonicalModel || latestModel !== pending.refusedCanonicalModel),
+    );
+    if (!switchedToDifferentModel) return false;
+    pendingSafetySwitchRetryRef.current = null;
+    setModelSheetOpen(false);
+    if (pending.source === 'tail') {
+      void continueTailBanner();
+    } else if (inputProjection.errorRetryText) {
+      retryQueueErrorWithRecovery(pending.capturedRecoveryClientId, pending.capturedTailRecoveryId);
+    } else if (canContinueError) {
+      continueQueueError();
+    }
+    return true;
+  }, [
+    sessionId,
+    controlBusy,
+    continueTailBanner,
+    inputProjection.errorRetryText,
+    retryQueueErrorWithRecovery,
+    canContinueError,
+    continueQueueError,
+  ]);
+  const prevModelSheetOpenForSafetyRef = useRef(modelSheetOpen);
+  useEffect(() => {
+    if (!activeSafetyRefusalKey) {
+      pendingSafetySwitchRetryRef.current = null;
+      prevModelSheetOpenForSafetyRef.current = modelSheetOpen;
+      return;
+    }
+    if (triggerPendingSafetySwitchRetry()) {
+      prevModelSheetOpenForSafetyRef.current = modelSheetOpen;
+      return;
+    }
+    const wasOpen = prevModelSheetOpenForSafetyRef.current;
+    prevModelSheetOpenForSafetyRef.current = modelSheetOpen;
+    if (wasOpen && !modelSheetOpen && !controlBusy && safetySwitchInFlightCountRef.current === 0) {
+      pendingSafetySwitchRetryRef.current = null;
+    }
+  }, [
+    activeSafetyRefusalKey,
+    currentSafetyCanonicalModel,
+    controlBusy,
+    modelSheetOpen,
+    safetySwitchSettledSeq,
+    triggerPendingSafetySwitchRetry,
+  ]);
+  const openSafetySwitchModelPicker = useCallback((source: 'queue' | 'tail') => {
+    if (!sessionId || !activeSafetyRefusalKey || !canConfigureSessionModel) return;
+    pendingSafetySwitchRetryRef.current = {
+      sessionId,
+      errorKey: activeSafetyRefusalKey,
+      source,
+      refusedCanonicalModel,
+      capturedRecoveryClientId: source === 'queue' ? readCurrentRecoveryClientId() : null,
+      capturedTailRecoveryId: source === 'queue' ? inputProjection.tailRecovery?.id : undefined,
+    };
+    setModelSheetAgentKind(agentSwitchIntent?.targetAgentKind ?? sessionAgentKind);
+    setModelSheetOpen(true);
+  }, [
+    sessionId,
+    activeSafetyRefusalKey,
+    canConfigureSessionModel,
+    refusedCanonicalModel,
+    readCurrentRecoveryClientId,
+    inputProjection.tailRecovery?.id,
+    agentSwitchIntent?.targetAgentKind,
+    sessionAgentKind,
+  ]);
   const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
   const switchOfferKeepDeviceIds = useMemo(
     () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
@@ -10317,43 +10537,51 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const atomicSelection = modelSheetCapabilities?.supportsModelWindowSwitchGuard === true
       ? { effort: next.effort || null, fastMode: next.fastMode }
       : undefined;
+    safetySwitchInFlightCountRef.current += 1;
     void (async () => {
-      const location = resolveAgentLocationPick({
-        movable: agentLocationMovable,
-        session: currentSession,
-        catalogDeviceId: null,
-      });
-      if (!location) return;
-      if (location.agentDeviceId !== undefined || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent) {
-        if (!canStageModelWindowSelection(sessionAgentKind, option.contextWindow,
-          modelSheetCapabilities?.supportsModelWindowSwitchGuard === true,
-          location.agentDeviceId !== undefined)) return;
-        await writeSessionAgentSwitchIntent({
-          targetAgentKind: sessionAgentKind,
-          model: option.id,
-          providerId: null,
-          ...(next.effort ? { effort: next.effort } : {}),
-          fastMode: next.fastMode,
-          ...location,
+      try {
+        const location = resolveAgentLocationPick({
+          movable: agentLocationMovable,
+          session: currentSession,
+          catalogDeviceId: null,
         });
-        return;
+        if (!location) return;
+        if (location.agentDeviceId !== undefined || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent) {
+          if (!canStageModelWindowSelection(sessionAgentKind, option.contextWindow,
+            modelSheetCapabilities?.supportsModelWindowSwitchGuard === true,
+            location.agentDeviceId !== undefined)) return;
+          const staged = await writeSessionAgentSwitchIntent({
+            targetAgentKind: sessionAgentKind,
+            model: option.id,
+            providerId: null,
+            ...(next.effort ? { effort: next.effort } : {}),
+            fastMode: next.fastMode,
+            ...location,
+          });
+          if (staged) noteSafetyRefusalModelSwitched(option.id);
+          return;
+        }
+        const applied = await runControlAction(
+          () => setComposerModel({
+            model: option.id,
+            targetContextWindow: option.contextWindow,
+            selection: atomicSelection,
+          }),
+          {
+            model: option.id,
+            ...(atomicSelection?.effort ? { effort: atomicSelection.effort } : {}),
+            ...(atomicSelection ? { fastMode: atomicSelection.fastMode } : {}),
+            ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
+            ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
+          },
+        );
+        if (applied) noteSafetyRefusalModelSwitched(option.id);
+      } finally {
+        safetySwitchInFlightCountRef.current = Math.max(0, safetySwitchInFlightCountRef.current - 1);
+        setSafetySwitchSettledSeq((n) => n + 1);
       }
-      await runControlAction(
-        () => setComposerModel({
-          model: option.id,
-          targetContextWindow: option.contextWindow,
-          selection: atomicSelection,
-        }),
-        {
-          model: option.id,
-          ...(atomicSelection?.effort ? { effort: atomicSelection.effort } : {}),
-          ...(atomicSelection ? { fastMode: atomicSelection.fastMode } : {}),
-          ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
-          ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
-        },
-      );
     })();
-  }, [agentLocationMovable, agentSwitchIntent, canUseRemoteSessionControls, currentSession, modelSheetAgentKind, modelSheetCapabilities, modelSheetSelection?.effort, modelSheetSelection?.fastMode, modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineSwitchIntent, runControlAction, sessionAgentKind, setComposerModel, writeSessionAgentSwitchIntent, canStageModelWindowSelection]);
+  }, [agentLocationMovable, agentSwitchIntent, canUseRemoteSessionControls, currentSession, modelSheetAgentKind, modelSheetCapabilities, modelSheetSelection?.effort, modelSheetSelection?.fastMode, modelSelectionUsesWindowIntent, noteSafetyRefusalModelSwitched, orcaModelSelectionUsesIntent, pluginEngineSwitchIntent, runControlAction, sessionAgentKind, setComposerModel, writeSessionAgentSwitchIntent, canStageModelWindowSelection]);
   const browseComposerModelAgent = useCallback((next: MobileSessionAgentKind) => {
     if (next === modelSheetAgentKind) return true;
     if (next !== sessionAgentKind && !sessionAgentSwitchSupported) return false;
@@ -12854,6 +13082,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                                   }
                                 : null
                             }
+                            onSwitchModelAndRetry={
+                              canConfigureSessionModel
+                                ? () => openSafetySwitchModelPicker('tail')
+                                : undefined
+                            }
+                            modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                             onRecoverHistory={canRecoverHistory ? () => void recoverReadableHistory() : undefined}
                             onContinue={() => void continueTailBanner()}
                             onDismiss={dismissTailBanner}
@@ -12888,6 +13122,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                                 }
                               : null
                           }
+                          onSwitchModelAndRetry={
+                            canConfigureSessionModel
+                              ? () => openSafetySwitchModelPicker('queue')
+                              : undefined
+                          }
+                          modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                           onRecoverHistory={canRecoverHistory ? () => void recoverReadableHistory() : undefined}
                           sessionSource={currentSession?.source}
                           providerId={currentSession?.providerId}

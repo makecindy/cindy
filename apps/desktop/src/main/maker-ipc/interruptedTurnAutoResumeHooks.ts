@@ -24,7 +24,7 @@ import {
   isRemoteLocationUnavailableError, isStartupTakeoverReason,
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
-import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
@@ -185,7 +185,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
-      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
+      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection' || groupScope === 'safety-refusal';
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
@@ -292,8 +292,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             try {
               if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
-              const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
-                ? PROVIDER_SAFETY_REFUSAL_REASON
+              const fallbackReason = groupScope === 'safety-refusal' || isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
+                ? 'provider_safety_refusal'
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
                   : sanitizeRouteChangeReason(signals.reason) ?? undefined;
@@ -310,6 +310,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
                     accountUnavailable: groupScope === 'connection',
+                    ...(groupScope === 'safety-refusal' ? {
+                      excludeCurrentModel: true as const,
+                      retryClientId: item.retrySourceClientId ?? item.clientId,
+                    } : {}),
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
                     ...(signals.providerGroupMemberBlocked ? { providerGroupMemberBlocked: true as const } : {}),
                     ...(isRemoteLocationUnavailableError(signals) ? { locationUnavailable: true as const } : {}),

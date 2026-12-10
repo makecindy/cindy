@@ -52,8 +52,51 @@ describe('visible handoff decisions and inputs', () => {
       expect(result).not.toContain('private');
     }
     const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
-    expect(closed).toContain('provider refused');
-    expect(closed).not.toContain('layout.png');
+    expect(closed).toContain('layout.png');
+    expect(closed).not.toContain('private');
+  });
+  it('preserves normal history, work ledger, decisions, and plans before a safety refusal while stripping the refused turn', () => {
+    const bash = (id: string, command: string, at: number) => [
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, at), toolUseId: id },
+      { ...msg('tool_result', { fullText: 'ok', exitCode: 0 }, at + 1), toolUseId: id },
+    ];
+    const approvedPlan = msg('plan_review', {
+      status: 'approved',
+      plan: 'Step 1: run unit checks',
+      planFilePath: 'docs/plans/checks.md',
+    }, 5);
+    const full: HandoffSourceMessage[] = [
+      { ...msg('user', 'Run the existing suite first.', 1), clientId: 'u1' },
+      ...bash('b-ok', 'pnpm test --run', 2),
+      { ...card, createdAt: 4 },
+      approvedPlan,
+      msg('assistant', 'The existing test suite passed.', 6),
+      { ...msg('user', 'Audit the firewall rules.', 10), clientId: 'u2' },
+      msg('assistant', 'Starting partial refused output...', 11),
+      ...bash('b-refused', 'nmap -sV target.example', 12),
+      msg('error', { reason: 'provider-safety-refusal', message: 'This content was flagged for possible cybersecurity risk.' }, 14),
+    ];
+    const handoff = buildHandoffText(full, opts);
+    expect(handoff).toContain('Run the existing suite first.');
+    expect(handoff).toContain('The existing test suite passed.');
+    expect(handoff).toContain('pnpm test --run');
+    expect(handoff).toContain('Sort order?');
+    expect(handoff).toContain('Ascending');
+    expect(handoff).toContain('Step 1: run unit checks');
+    expect(handoff).toContain('Audit the firewall rules.');
+    expect(handoff).not.toContain('Starting partial refused output');
+    expect(handoff).not.toContain('nmap -sV target.example');
+    expect(handoff).not.toContain('cybersecurity risk');
+
+    const replay = buildUserReplayHandoff(full, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Run the existing suite first.');
+    expect(replay?.text).toContain('The existing test suite passed.');
+    expect(replay?.text).toContain('pnpm test --run');
+    expect(replay?.text).toContain('Step 1: run unit checks');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Starting partial refused output');
+    expect(replay?.text).not.toContain('nmap -sV target.example');
   });
   it('budgets the human answer ahead of earlier assistant progress', () => {
     const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));

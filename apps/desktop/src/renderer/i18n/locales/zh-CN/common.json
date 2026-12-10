@@ -18517,7 +18517,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点击「重试」。若仍失败，请退出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若后续仍失败，请退出后重新登录",
       "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
-      "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
+      "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
+      "switchModelAndRetry": "换模型重试",
+      "switchModelAndRetryTitle": "选择其他模型并重试本轮",
       "silentStopContinue": "继续",
       "silentStopContinueTitle": "继续当前任务",
       "piTransportClosed": "远端 Pi 连接已中断（SSH 通道关闭）。远端任务仍在运行，重新连接后可以继续。",
@@ -18527,7 +18529,7 @@
       "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
-      "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
+      "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetryingNoCountWithProvider": "{{provider}} 暂时繁忙，正在自动重试…",
       "overloadRetryingNoCount": "模型服务繁忙，正在自动重试…",
@@ -19698,8 +19700,8 @@
         "summaryWithProvider": "Cindy 已原样发送你的请求，但 {{provider}} 内置的安全与内容策略阻止了本次输出。这不是 Cindy 的审核或本地插件拦截。",
         "cause1": "请求内容、附件或前文上下文触发了供应商的安全审查规则。",
         "cause2": "模型在生成中途触发输出安全过滤并中断了返回。",
-        "action1": "原样重试通常会再次被拦，请先调整措辞，或去掉可能触发审查的片段后再发送。",
-        "action2": "如果前文上下文已触发拦截，可新建任务继续，或切换其他可用模型。"
+        "action1": "点击「换模型重试」切换其他模型继续（原模型通常仍会拦截），或调整措辞后再发送。",
+        "action2": "使用开启自动切换的智能路由时，命中安全拦截会自动换到其他模型重试并保留此前正常历史。"
       },
       "overload": {
         "title": "为什么提示服务繁忙",

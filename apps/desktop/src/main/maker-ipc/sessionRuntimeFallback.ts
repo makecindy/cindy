@@ -351,9 +351,11 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           return result;
         });
         const pluginEngineChanges = selected.agentKind === 'acp' && selected.providerId !== currentForFallback.providerId;
+        const cleanSafetyRebuild = groupRecovery?.excludeCurrentModel === true;
         if (selected.agentKind !== currentForFallback.agentKind || pluginEngineChanges
           || (selected.agentDeviceId ?? null) !== (currentForFallback.agentDeviceId ?? null)
-          || step?.localAccount?.changes === true) {
+          || step?.localAccount?.changes === true
+          || cleanSafetyRebuild) {
           let committedGeneration: number | undefined;
           try {
             const result = await withSendToSessionLock(sessionId, async () => {
@@ -373,6 +375,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 configStaged: true,
                 preserveModelGroupBinding: true,
                 routeChangeAttribution,
+                ...(cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
                 ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {

@@ -287,8 +287,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
-        value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
+      const hint = {
+        ...(value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {}),
+        ...(value.excludeCurrentModel === true ? { excludeCurrentModel: true } : {}),
+      };
+      return ports.runtime().readModelGroupRecoveryOffer(
+        sessionIdOf(value),
+        undefined,
+        Object.keys(hint).length > 0 ? hint : undefined,
+      );
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {

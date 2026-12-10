@@ -859,4 +859,38 @@ describe('createChannelModelGroupOverloadFallback', () => {
       unbindDisabled();
     }
   });
+
+  it('switches to a different model immediately on provider safety refusal when Smart Routing auto-switch is enabled', () => {
+    const refusal = {
+      reason: 'provider-safety-refusal',
+      message: 'This content was flagged for possible cybersecurity risk.',
+    };
+    expect(isPreDispatchFallbackCandidateError(refusal)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      allowBotFallback: false,
+      excludeCurrentModel: true,
+      fallbackReason: 'provider_safety_refusal',
+      forceContinuation: false,
+    });
+  });
 });

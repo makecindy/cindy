@@ -162,6 +162,7 @@ import {
 } from '@/lib/agentSwitchCoordinator';
 import { modelGroupSwitchOfferModelLabel } from '../../../shared/modelGroupRouteNoteText';
 import { findModelGroupRoute, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { usageModelSelection } from '../../../shared/usageModelLabel';
 import { CindyMakeComposerMask } from '@/components/cindy-make/CindyMakeComposerMask';
 import {
   getCindyMakeTestRecovery,
@@ -2734,18 +2735,108 @@ function CCAgentSessionContent({
     !!error &&
     (errorReason === PROVIDER_SAFETY_REFUSAL_REASON ||
       isProviderSafetyRefusalError(error, errorReason));
+  const isTailSafetyRefusalCandidate =
+    !error &&
+    errorTailKind === 'error' &&
+    !!errorTailMsg &&
+    (errorTailMsg.errorReason === PROVIDER_SAFETY_REFUSAL_REASON ||
+      isProviderSafetyRefusalError(errorTailText, errorTailMsg.errorReason));
+  const isSafetyRefusalOffer = isLiveSafetyRefusalError || isTailSafetyRefusalCandidate;
+  const activeSafetyRefusalKey = isLiveSafetyRefusalError
+    ? `live:${errorPersistId ?? error}`
+    : isTailSafetyRefusalCandidate && errorTailMsg
+      ? `tail:${errorTailMsg.clientId}`
+      : null;
+  const [safetyRefusalSwitchedModel, setSafetyRefusalSwitchedModel] = useState<{
+    sessionId: string;
+    errorKey: string;
+    model: string;
+  } | null>(null);
+  const effectiveSafetyModelId =
+    (safetyRefusalSwitchedModel &&
+      safetyRefusalSwitchedModel.sessionId === sessionId &&
+      safetyRefusalSwitchedModel.errorKey === activeSafetyRefusalKey
+      ? safetyRefusalSwitchedModel.model
+      : null) ??
+    (pluginUsageKey
+      ? (pluginEngineSwitchIntent?.model ?? session?.model ?? null)
+      : (agentSwitchIntent?.model ?? session?.model ?? null));
+  const currentSafetyCanonicalModel = effectiveSafetyModelId?.trim()
+    ? (usageModelSelection(effectiveSafetyModelId).servingUsageId || effectiveSafetyModelId.trim().toLowerCase())
+    : null;
+  const currentSafetyCanonicalModelRef = useRef<string | null>(currentSafetyCanonicalModel);
+  currentSafetyCanonicalModelRef.current = currentSafetyCanonicalModel;
+  const activeSafetyRefusalKeyRef = useRef<string | null>(activeSafetyRefusalKey);
+  activeSafetyRefusalKeyRef.current = activeSafetyRefusalKey;
+  const [refusedModelSnapshot, setRefusedModelSnapshot] = useState<{
+    sessionId: string;
+    errorKey: string;
+    canonicalModel: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!sessionId || !activeSafetyRefusalKey) {
+      setRefusedModelSnapshot(null);
+      setSafetyRefusalSwitchedModel(null);
+      return;
+    }
+    setRefusedModelSnapshot((prev) => {
+      if (prev && prev.sessionId === sessionId && prev.errorKey === activeSafetyRefusalKey) {
+        return prev.canonicalModel === null && currentSafetyCanonicalModel !== null
+          ? { ...prev, canonicalModel: currentSafetyCanonicalModel }
+          : prev;
+      }
+      return { sessionId, errorKey: activeSafetyRefusalKey, canonicalModel: currentSafetyCanonicalModel };
+    });
+  }, [sessionId, activeSafetyRefusalKey, currentSafetyCanonicalModel]);
+  const refusedCanonicalModel =
+    refusedModelSnapshot &&
+    refusedModelSnapshot.sessionId === sessionId &&
+    refusedModelSnapshot.errorKey === activeSafetyRefusalKey
+      ? refusedModelSnapshot.canonicalModel
+      : currentSafetyCanonicalModel;
+  const modelSwitchedSinceRefusal = Boolean(
+    activeSafetyRefusalKey &&
+      refusedModelSnapshot &&
+      refusedModelSnapshot.sessionId === sessionId &&
+      refusedModelSnapshot.errorKey === activeSafetyRefusalKey &&
+      refusedModelSnapshot.canonicalModel &&
+      currentSafetyCanonicalModel &&
+      currentSafetyCanonicalModel !== refusedModelSnapshot.canonicalModel,
+  );
+  const noteSafetyRefusalModelSwitched = useCallback((modelId: string) => {
+    const key = activeSafetyRefusalKeyRef.current;
+    if (!sessionId || !key || !modelId.trim()) return;
+    setSafetyRefusalSwitchedModel({ sessionId, errorKey: key, model: modelId });
+  }, [sessionId]);
   const modelGroupsTaskDeviceId = remoteDeviceId && !isSharedTaskPeer(remoteDeviceId) ? remoteDeviceId : null;
   const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
-  const modelGroupSwitchOffer = useModelGroupSwitchOffer(
+  const rawModelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
-    !hideRuntimeControls && !readOnly && !!error && !isLiveSafetyRefusalError
-      && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
-      && (!!usageLimitWait || usageLimitRecovery?.isAccountUsageLimit === true || isQuotaExhaustedErrorMessage(error) || isOverloadErrorMessage(error, undefined, errorReason)),
-    errorPersistId ?? error,
+    !hideRuntimeControls && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
+      && (isTailSafetyRefusalCandidate
+        || (!!error && (
+          isLiveSafetyRefusalError
+          || !!usageLimitWait
+          || usageLimitRecovery?.isAccountUsageLimit === true
+          || isQuotaExhaustedErrorMessage(error)
+          || isOverloadErrorMessage(error, undefined, errorReason)
+        ))),
+    isTailSafetyRefusalCandidate ? (errorTailMsg?.clientId ?? null) : (errorPersistId ?? error),
     `${session?.agentKind ?? ''}\u0000${session?.providerId ?? ''}\u0000${session?.model ?? ''}\u0000${session?.agentDeviceId ?? ''}`,
     modelGroupsTaskDeviceId,
     providerGroupExhausted,
+    isSafetyRefusalOffer,
   );
+  const modelGroupSwitchOffer = useMemo(() => {
+    if (!rawModelGroupSwitchOffer) return null;
+    if (isSafetyRefusalOffer && refusedCanonicalModel) {
+      const offerCanonical =
+        usageModelSelection(rawModelGroupSwitchOffer.model).servingUsageId ||
+        rawModelGroupSwitchOffer.model.trim().toLowerCase();
+      if (offerCanonical === refusedCanonicalModel) return null;
+    }
+    return rawModelGroupSwitchOffer;
+  }, [rawModelGroupSwitchOffer, isSafetyRefusalOffer, refusedCanonicalModel]);
   const modelGroupSwitchLocationName = useMemo(
     () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
     [selectableDevices, providerShareDeviceName],
@@ -2756,14 +2847,23 @@ function CCAgentSessionContent({
     const switchToOffer = async (): Promise<boolean> => {
       if (!modelGroupsTaskDeviceId) {
         const result = await window.electronAPI.modelGroups.applySwitchOffer({
-          sessionId, offer, ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+          sessionId,
+          offer,
+          ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+          ...(isSafetyRefusalOffer ? { excludeCurrentModel: true } : {}),
         }).catch((err: unknown) => {
           log.warn('model group switch offer apply unavailable; using the picker path', err);
           return null;
         });
         if (result !== null) return result === 'switched';
       }
-      if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId, providerGroupExhausted)) return false;
+      if (!await isModelGroupSwitchOfferCurrent(
+        sessionId,
+        offer,
+        modelGroupsTaskDeviceId,
+        providerGroupExhausted,
+        isSafetyRefusalOffer,
+      )) return false;
       let applied: boolean;
       if (offer.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
@@ -2800,7 +2900,7 @@ function CCAgentSessionContent({
         return applied;
       },
     };
-  }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, session?.remoteHostId, t]);
+  }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t]);
   const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
@@ -3629,6 +3729,7 @@ function CCAgentSessionContent({
 
   const handleModelDidChange = useCallback(
     (newModelId: string) => {
+      noteSafetyRefusalModelSwitched(newModelId);
       refreshServerSession();
       const m = getModelById(newModelId, remoteDeviceId);
       if (sessionId) {
@@ -3661,6 +3762,7 @@ function CCAgentSessionContent({
       session?.agentKind,
       resetFastMode,
       refreshServerSession,
+      noteSafetyRefusalModelSwitched,
       t,
     ],
   );
@@ -3687,6 +3789,7 @@ function CCAgentSessionContent({
           },
         );
         if (result?.superseded) return false;
+        noteSafetyRefusalModelSwitched(modelId);
         if (!pluginEngineDeviceId) void refreshServerSession();
         return true;
       } catch (err) {
@@ -3696,7 +3799,7 @@ function CCAgentSessionContent({
       }
     },
     [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
-      pluginEngineDeviceId, refreshServerSession, t],
+      pluginEngineDeviceId, refreshServerSession, noteSafetyRefusalModelSwitched, t],
   );
   const handlePluginEngineEffortSelect = useCallback(
     (effort: PluginEngineEffort): Promise<boolean> =>
@@ -3793,6 +3896,7 @@ function CCAgentSessionContent({
         return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision);
       }
       await switchTo();
+      noteSafetyRefusalModelSwitched(selection.modelId);
       if (makerChatStore.getSnapshot(sessionId).agentStatus.isRunning) {
         toast.success(t('newChat.chatInput.agentSwitch.deferred', {
           agent: targetEngine ? pluginEngineChoiceLabel(targetEngine) : t('newChat.pluginEngines.genericName'),
@@ -3811,7 +3915,7 @@ function CCAgentSessionContent({
     }
   }, [sessionId, session, pluginEngineSwitchEligible, remoteWritesBlocked, pluginEngineDeviceId,
     pluginEngineTask, runningSessionPluginEngineChoice, activeSessionPluginEngineChoice, pluginEngineAgentDeviceId, switchablePluginEngines,
-    pluginEngineChoiceLabel, handlePluginEngineModelSelect, t]);
+    pluginEngineChoiceLabel, handlePluginEngineModelSelect, noteSafetyRefusalModelSwitched, t]);
   pluginEngineSwitchSelectRef.current = handlePluginEngineSwitchSelect;
   const hasLocalSessionPluginEnginesRef = useRef(false);
   hasLocalSessionPluginEnginesRef.current = localPluginEngines.length > 0;
@@ -5883,6 +5987,76 @@ function CCAgentSessionContent({
     onContinue: handleErrorTailContinue,
   });
 
+  const pendingSafetySwitchRetryRef = useRef<{
+    sessionId: string;
+    errorKey: string;
+    source: 'live' | 'tail';
+    refusedCanonicalModel: string | null;
+    capturedRecoveryClientId: string | null;
+  } | null>(null);
+  const triggerPendingSafetySwitchRetry = useCallback(() => {
+    const pending = pendingSafetySwitchRetryRef.current;
+    if (!pending || !sessionId || pending.sessionId !== sessionId) return false;
+    if (pending.errorKey !== activeSafetyRefusalKeyRef.current) {
+      pendingSafetySwitchRetryRef.current = null;
+      return false;
+    }
+    if (hasPendingAgentSwitchOperation(sessionId)) return false;
+    const latestModel = currentSafetyCanonicalModelRef.current;
+    const switchedToDifferentModel = Boolean(
+      latestModel && (!pending.refusedCanonicalModel || latestModel !== pending.refusedCanonicalModel),
+    );
+    if (!switchedToDifferentModel) return false;
+    pendingSafetySwitchRetryRef.current = null;
+    if (pending.source === 'live') {
+      if (errorRetryText) {
+        handleRetry(errorRetryText, pending.capturedRecoveryClientId);
+      } else if (canContinueError) {
+        void handleContinueAfterError();
+      }
+    } else {
+      void handleErrorTailContinue();
+    }
+    return true;
+  }, [sessionId, errorRetryText, canContinueError, handleRetry, handleContinueAfterError, handleErrorTailContinue]);
+  useEffect(() => {
+    if (!activeSafetyRefusalKey) {
+      pendingSafetySwitchRetryRef.current = null;
+      return;
+    }
+    if (taskModelGroupSwitchBusy) return;
+    triggerPendingSafetySwitchRetry();
+  }, [activeSafetyRefusalKey, currentSafetyCanonicalModel, taskModelGroupSwitchBusy, triggerPendingSafetySwitchRetry]);
+  const handleModelPickerIdleClose = useCallback(() => {
+    if (triggerPendingSafetySwitchRetry()) return;
+    if (sessionId && hasPendingAgentSwitchOperation(sessionId)) return;
+    pendingSafetySwitchRetryRef.current = null;
+  }, [sessionId, triggerPendingSafetySwitchRetry]);
+  const canSwitchModelForSafetyRefusal =
+    !hideRuntimeControls && !readOnly && !remoteWritesBlocked && session?.source !== 'review';
+  const handleLiveSwitchModelAndRetry = useCallback(() => {
+    if (!sessionId || !activeSafetyRefusalKey || !canSwitchModelForSafetyRefusal) return;
+    pendingSafetySwitchRetryRef.current = {
+      sessionId,
+      errorKey: activeSafetyRefusalKey,
+      source: 'live',
+      refusedCanonicalModel,
+      capturedRecoveryClientId: getCurrentRecoveryClientId(),
+    };
+    sharedTaskRecovery.openModelPicker();
+  }, [sessionId, activeSafetyRefusalKey, canSwitchModelForSafetyRefusal, refusedCanonicalModel, getCurrentRecoveryClientId, sharedTaskRecovery]);
+  const handleTailSwitchModelAndRetry = useCallback(() => {
+    if (!sessionId || !activeSafetyRefusalKey || !canSwitchModelForSafetyRefusal) return;
+    pendingSafetySwitchRetryRef.current = {
+      sessionId,
+      errorKey: activeSafetyRefusalKey,
+      source: 'tail',
+      refusedCanonicalModel,
+      capturedRecoveryClientId: null,
+    };
+    sharedTaskRecovery.openModelPicker();
+  }, [sessionId, activeSafetyRefusalKey, canSwitchModelForSafetyRefusal, refusedCanonicalModel, sharedTaskRecovery]);
+
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) {
     return <Navigate to="/cc-agent" replace />;
   }
@@ -6127,7 +6301,10 @@ function CCAgentSessionContent({
               ) : (
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
+                  onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
+                  modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                   onChooseComputer={sharedTaskRecovery.askAgain}
+                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : undefined}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6207,6 +6384,8 @@ function CCAgentSessionContent({
             {showLiveErrorBanner && (
               <ErrorBanner
                 onReselectFailedModel={reselectFailedModel}
+                onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleLiveSwitchModelAndRetry : undefined}
+                modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6920,6 +7099,7 @@ function CCAgentSessionContent({
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={sharedTaskRecovery.consumeModelPickerRequest}
+                  onModelPickerIdleClose={handleModelPickerIdleClose}
                   topSlot={cindyMakeRecoveryId && session ? (
                     <CindyMakeEditingActions
                       key={`${session.id}:${cindyMakeRecoveryId}`}

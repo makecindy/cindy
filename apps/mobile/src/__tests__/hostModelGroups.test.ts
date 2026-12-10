@@ -1053,6 +1053,12 @@ describe('host model group strategies', () => {
       sessionId: 'sess-acc',
       providerGroupExhausted: true,
     }]);
+
+    await maker.getModelGroupSwitchOffer('sess-acc', { excludeCurrentModel: true });
+    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:switch-offer', [{
+      sessionId: 'sess-acc',
+      excludeCurrentModel: true,
+    }]);
   });
 
   it('merges plugin engine source routes, honors sameModelsOnly/hidden parents, and resolves stored sroute identity', () => {
@@ -1217,6 +1223,9 @@ it.each([
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
+    noteSafetyRefusalModelSwitched: vi.fn(),
+    safetySwitchInFlightCountRef: { current: 0 },
+    setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   expect(await pick('r')).toBe(true);

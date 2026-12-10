@@ -25128,4 +25128,32 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
     coordinator.onTurnEvent(sessionId, 'done');
     expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(false);
   });
+
+  it('re-dispatches the original refused user prompt on retryLastError even when partial assistant progress was recorded', async () => {
+    const h = createHarness();
+    const sid = 'safety-refusal-retry-original';
+    const progressSpy = vi.fn(async () => true);
+    h.setHasAssistantProgressAfter(progressSpy);
+
+    h.coordinator.enqueue(sid, makeItem('u-refused', 'Audit the firewall rules carefully.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'This content was flagged for possible cybersecurity risk.',
+      { reason: 'provider-safety-refusal' },
+    );
+    await flush();
+
+    await h.coordinator.retryLastError(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+
+    const secondMessage = h.sendToAgent.mock.calls[1]![1];
+    const secondOpts = h.sendToAgent.mock.calls[1]![3];
+    expect(progressSpy).not.toHaveBeenCalled();
+    expect(secondMessage).toEqual({ type: 'user', content: 'Audit the firewall rules carefully.' });
+    expect(secondOpts?.retryUserClientId).toBe('u-refused');
+  });
 });

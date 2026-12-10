@@ -882,4 +882,61 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       providerId: 'anthropic',
     });
   });
+
+  it('rebuilds cleanly via performSessionAgentSwitch on same-engine safety-refusal switches', async () => {
+    const id = 'same-engine-safety-rebuild';
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'openai/gpt-5.4', providerId: 'xd', effort: null, fastMode: false,
+    };
+    const next: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'claude-opus-4-6', providerId: 'xd', effort: null, fastMode: false,
+    };
+    const performSwitch = vi.fn(async () => ({ switched: true, engineReady: true })) as unknown as typeof switchImplementation;
+    const apply = vi.fn();
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: next,
+        labels: { from: 'GPT-5.4 · XD', to: 'Claude Opus 4.6 · XD' },
+      }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSwitch as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      retryClientId: 'refused-user-msg',
+      hasImages: false,
+    }, 'provider_safety_refusal');
+
+    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'GPT-5.4 · XD', to: 'Claude Opus 4.6 · XD' } });
+    expect(apply).not.toHaveBeenCalled();
+    expect(performSwitch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: id,
+        targetAgentKind: 'pi',
+        model: 'claude-opus-4-6',
+        applyNow: true,
+        cleanSafetyRebuild: true,
+        retryClientId: 'refused-user-msg',
+        routeChangeAttribution: { by: 'model-group', reason: 'provider_safety_refusal' },
+      }),
+    );
+  });
 });
