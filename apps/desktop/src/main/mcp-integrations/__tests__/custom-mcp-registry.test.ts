@@ -257,7 +257,31 @@ describe('refreshCustomMcpProviders', () => {
 
     registry.noteCustomMcpRemoval('gone');
 
+    expect(providers).toHaveLength(0);
     expect(() => stale.appServerConfig()).toThrow('MCP_APP_SERVER_REMOVED');
+  });
+
+  it('drops a deleted provider from registered arrays when the following refresh fails', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [builtin('builtin_one')];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('dropped'), config('kept')]);
+    await registry.refreshCustomMcpProviders();
+    const dropped = providers.find((item) => item.name === 'dropped') as CustomMcpProvider;
+
+    registry.noteCustomMcpRemoval('dropped');
+    storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('headers could not be decrypted'));
+    await registry.refreshCustomMcpProviders();
+
+    expect(providers.map((item) => item.name)).toEqual(['builtin_one', 'kept']);
+    expect(() => dropped.appServerConfig()).toThrow('MCP_APP_SERVER_REMOVED');
   });
 
   it('rejects an unread registry and retries on the next explicit startup', async () => {
