@@ -362,6 +362,7 @@ async function submit(options: {
   worktree?: {
     enabled: boolean;
     sourceBranch: string;
+    sparseProfile?: string | null;
     confirmedIneligible?: boolean | null;
     branchPreferenceReady?: boolean;
     baseRepo?: string | null;
@@ -647,9 +648,9 @@ async function submit(options: {
     commandsForHelpCard,
     setDraftHelp: vi.fn(),
     wtRef: { current: options.worktree
-      ? { confirmedIneligible: false, baseRepo, name: 'creator', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true, ...options.worktree }
+      ? { confirmedIneligible: false, baseRepo, name: 'creator', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true, sparseProfile: null, ...options.worktree }
       : hasWorktree
-      ? { enabled: options.worktreeEnabled ?? true, confirmedIneligible: false, baseRepo, name: 'creator', sourceBranch: 'other-branch', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true }
+      ? { enabled: options.worktreeEnabled ?? true, confirmedIneligible: false, baseRepo, name: 'creator', sourceBranch: 'other-branch', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true, sparseProfile: null }
       : { enabled: false, confirmedIneligible: true } },
     wtCheckoutBranchViewRef: { current: { cwd: baseRepo, deviceId: options.deviceId ?? null,
       displayedBranch: options.displayedBranch !== undefined ? options.displayedBranch : 'main', refresh: refreshDisplayedBranch } },
@@ -751,7 +752,8 @@ async function submit(options: {
     const worktreeState = {
       wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
       wtUseMainOnce: false, wtName: 'creator', wtBaseRepo: baseRepo,
-      wtSourceBranch: options.sourceBranch ?? '', wtBranchPreferenceReady: true,
+      wtSourceBranch: options.sourceBranch ?? '', wtSparseProfile: null,
+      wtBranchPreferenceReady: true,
       wtBranchPreferenceSaving: false, wtPreferenceSaving: false,
       wtSupportsRecoveryKeyDiscard: true, wtConfirmedIneligible: false,
       effectiveDeviceLinkDeviceId: options.deviceId,
@@ -1363,6 +1365,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
   it.each([
     ['missing repository', undefined, { baseRepo: null }, 'ccAgent.draft.worktreeMissingRepo'],
     ['unready branch', undefined, { branchPreferenceReady: false }, 'ccAgent.draft.deviceStillLoading'],
+    ['pending sparse profile lookup', 'task-computer', { sparseProfile: undefined }, 'ccAgent.draft.deviceStillLoading'],
     ['unavailable remote recovery', 'task-computer', { supportsRecoveryKeyDiscard: false }, 'ccAgent.draft.deviceStillLoading'],
   ] as const)('preserves the draft and does not create a task for an explicit worktree with %s', async (_scenario, deviceId, state, notice) => {
     const result = await submit({ deviceId, worktree: { enabled: true, sourceBranch: 'main', ...state } });

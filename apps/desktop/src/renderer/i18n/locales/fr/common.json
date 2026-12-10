@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins de la conversation principale",
+    "companionDelegationPayloadTitle": "Plugins des tâches déléguées",
+    "companionDelegationPayloadDescription": "Autorisez les plugins sélectionnés à lire et à optimiser les requêtes au modèle dans les tâches déléguées par cet ami.",
     "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
@@ -18149,7 +18151,16 @@
       "enterAnyway": "Ouvrir quand même",
       "enteredExistingToast": "worktree existant sélectionné pour {{branch}}",
       "enteredExistingDirtyToast": "worktree existant sélectionné pour {{branch}} ({{count}} non validées)",
-      "returnedToMainToast": "Retour au dossier principal ({{branch}})"
+      "returnedToMainToast": "Retour au dossier principal ({{branch}})",
+      "sparseScopeLabel": "Périmètre de checkout",
+      "sparseScopeFastBadge": "Léger",
+      "sparseScopeFullLabel": "Espace de travail complet",
+      "sparseScopeFullDesc": "Extraire tous les fichiers et caches locaux",
+      "sparsePathCount": "{{count}} dossiers",
+      "sparseScopeLoadFailed": "Impossible de lire les portées de checkout de ce dépôt. Réessayez ou continuez avec l’espace de travail complet.",
+      "sparseScopeRetry": "Réessayer",
+      "tooltipNewSparse": "Démarre dans un worktree léger ({{profile}})",
+      "tooltipOneOffSparse": "Crée un worktree léger ({{profile}}) pour cette tâche uniquement ; le défaut du projet reste inactif"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Nettoyer worktrees et branches inactifs",
