@@ -48,6 +48,9 @@ describe('prefers-reduced-motion 覆盖面(globals.css)', () => {
       '--motion-base',
       '--motion-enter',
       '--motion-exit',
+      '--motion-spring-fast',
+      '--motion-spring-base',
+      '--motion-spring-slow',
       '--motion-spinner-cycle',
       '--motion-stream-word',
     ]) {

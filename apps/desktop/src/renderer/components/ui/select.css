@@ -1,6 +1,24 @@
 .cindy-select-content {
-  box-shadow: var(--shadow-menu);
+  border-color: var(--glass-panel-border);
+  background: var(--glass-panel-bg);
+  backdrop-filter: var(--glass-panel-backdrop);
+  -webkit-backdrop-filter: var(--glass-panel-backdrop);
+  box-shadow: var(--glass-panel-shadow);
   transform-origin: var(--radix-select-content-transform-origin);
+}
+
+[data-platform='win32'] .cindy-select-content {
+  background: var(--surface-elevated);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.cindy-select-chevron {
+  transition: transform var(--motion-spring-fast) var(--motion-ease-spring-snappy);
+}
+
+.cindy-select-trigger[data-state='open'] .cindy-select-chevron {
+  transform: rotate(180deg);
 }
 
 .cindy-select-trigger[data-pointer-focus]:focus-visible {
@@ -14,5 +32,9 @@
 @media (prefers-reduced-motion: reduce) {
   .cindy-select-content[data-state] {
     animation: none;
+  }
+
+  .cindy-select-chevron {
+    transition: none;
   }
 }

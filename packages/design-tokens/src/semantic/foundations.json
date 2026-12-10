@@ -153,6 +153,18 @@
         "$type": "duration",
         "$value": "{reference.foundations.motion-exit}"
       },
+      "motion-spring-fast": {
+        "$type": "duration",
+        "$value": "{reference.foundations.motion-spring-fast}"
+      },
+      "motion-spring-base": {
+        "$type": "duration",
+        "$value": "{reference.foundations.motion-spring-base}"
+      },
+      "motion-spring-slow": {
+        "$type": "duration",
+        "$value": "{reference.foundations.motion-spring-slow}"
+      },
       "motion-spinner-cycle": {
         "$type": "duration",
         "$value": "{reference.foundations.motion-spinner-cycle}"
@@ -176,6 +188,18 @@
       "motion-ease-move": {
         "$type": "cubicBezier",
         "$value": "{reference.foundations.motion-ease-move}"
+      },
+      "motion-ease-spring-snappy": {
+        "$type": "cubicBezier",
+        "$value": "{reference.foundations.motion-ease-spring-snappy}"
+      },
+      "motion-ease-spring-bouncy": {
+        "$type": "cubicBezier",
+        "$value": "{reference.foundations.motion-ease-spring-bouncy}"
+      },
+      "motion-ease-spring-smooth": {
+        "$type": "cubicBezier",
+        "$value": "{reference.foundations.motion-ease-spring-smooth}"
       },
       "space-0": {
         "$type": "dimension",

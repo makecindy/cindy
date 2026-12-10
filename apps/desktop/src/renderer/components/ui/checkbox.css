@@ -1,0 +1,145 @@
+.cindy-checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform var(--motion-spring-fast) var(--motion-ease-spring-snappy);
+}
+
+.cindy-checkbox:has(> input:enabled):active {
+  transform: scale(0.86);
+  transition: transform var(--motion-instant) var(--motion-ease-out);
+}
+
+.cindy-checkbox-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-default);
+  background: var(--glass-pill-bg);
+  color: var(--accent-pure-cta-fg);
+  box-shadow: var(--glass-track-inset);
+  pointer-events: none;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease-out),
+    border-color var(--motion-fast) var(--motion-ease-out),
+    box-shadow var(--motion-fast) var(--motion-ease-out),
+    transform var(--motion-spring-fast) var(--motion-ease-spring-bouncy);
+}
+
+.cindy-checkbox > input:enabled:hover + .cindy-checkbox-box {
+  border-color: var(--text-secondary);
+  box-shadow: var(--glass-pill-shadow);
+}
+
+.cindy-checkbox > input:focus-visible + .cindy-checkbox-box {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring);
+}
+
+.cindy-checkbox > input:disabled + .cindy-checkbox-box {
+  opacity: 0.55;
+}
+
+.cindy-checkbox > input:checked + .cindy-checkbox-box,
+.cindy-checkbox > input:indeterminate + .cindy-checkbox-box {
+  border-color: var(--accent-cta-bg-pure);
+  background: var(--accent-cta-bg-pure);
+  box-shadow: var(--glass-cta-shadow);
+  animation: cindy-checkbox-pop var(--motion-spring-fast) var(--motion-ease-spring-bouncy);
+}
+
+.cindy-checkbox-glyph {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity var(--motion-instant) var(--motion-ease-out),
+    transform var(--motion-spring-fast) var(--motion-ease-spring-bouncy);
+}
+
+.cindy-checkbox-glyph path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset var(--motion-base) var(--motion-ease-out);
+}
+
+.cindy-checkbox > input:checked:not(:indeterminate) + .cindy-checkbox-box .cindy-checkbox-check,
+.cindy-checkbox > input:indeterminate + .cindy-checkbox-box .cindy-checkbox-minus {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.cindy-checkbox > input:checked:not(:indeterminate) + .cindy-checkbox-box .cindy-checkbox-check path,
+.cindy-checkbox > input:indeterminate + .cindy-checkbox-box .cindy-checkbox-minus path {
+  stroke-dashoffset: 0;
+}
+
+.cindy-check-circle {
+  box-shadow: var(--glass-track-inset);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease-out),
+    border-color var(--motion-fast) var(--motion-ease-out),
+    box-shadow var(--motion-fast) var(--motion-ease-out),
+    transform var(--motion-spring-fast) var(--motion-ease-spring-bouncy);
+}
+
+.cindy-check-circle[data-checked='true'] {
+  box-shadow: var(--glass-cta-shadow);
+  animation: cindy-checkbox-pop var(--motion-spring-fast) var(--motion-ease-spring-bouncy);
+}
+
+.cindy-check-circle-mark {
+  opacity: 0;
+  transform: scale(0.45);
+  transition:
+    opacity var(--motion-instant) var(--motion-ease-out),
+    transform var(--motion-spring-fast) var(--motion-ease-spring-bouncy);
+}
+
+.cindy-check-circle-mark path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset var(--motion-base) var(--motion-ease-out);
+}
+
+.cindy-check-circle[data-checked='true'] .cindy-check-circle-mark {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.cindy-check-circle[data-checked='true'] .cindy-check-circle-mark path {
+  stroke-dashoffset: 0;
+}
+
+@keyframes cindy-checkbox-pop {
+  0% {
+    transform: scale(0.8);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cindy-checkbox,
+  .cindy-checkbox-box,
+  .cindy-checkbox-glyph,
+  .cindy-checkbox-glyph path,
+  .cindy-check-circle,
+  .cindy-check-circle-mark,
+  .cindy-check-circle-mark path {
+    transition: none;
+    animation: none;
+  }
+
+  .cindy-checkbox:has(> input:enabled):active {
+    transform: none;
+  }
+}

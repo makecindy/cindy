@@ -5,9 +5,9 @@ import { cn } from '@/lib/utils';
 import './switch.css';
 
 const THUMB_SIZE = 16;
-const HOVER_WIDTH = 17;
-const PRESS_WIDTH = 18;
-const PRESS_HEIGHT = 14;
+const HOVER_WIDTH = 18;
+const PRESS_WIDTH = 21;
+const PRESS_HEIGHT = 15;
 const DRAG_THRESHOLD = 2;
 
 type Gesture = {
@@ -228,6 +228,7 @@ const Switch = React.forwardRef<
         <SwitchPrimitives.Thumb
           ref={thumbRef}
           style={thumbStyle}
+          data-pressed={pressed && !disabled ? '' : undefined}
           data-dragging={dragX !== null && !disabled ? '' : undefined}
           className={cn(
             'cindy-switch-thumb pointer-events-none block shrink-0 rounded-full ring-0',

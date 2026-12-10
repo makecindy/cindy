@@ -39,12 +39,18 @@
     --motion-base: 200ms;
     --motion-enter: 250ms;
     --motion-exit: 150ms;
+    --motion-spring-fast: 280ms;
+    --motion-spring-base: 360ms;
+    --motion-spring-slow: 300ms;
     --motion-spinner-cycle: 1000ms;
     --motion-stream-word: 500ms;
     --motion-sidebar-title-marquee-per-viewport: 2400ms;
     --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
     --motion-ease-move: cubic-bezier(0.4, 0, 0.2, 1);
+    --motion-ease-spring-snappy: cubic-bezier(0.22, 1.16, 0.36, 1);
+    --motion-ease-spring-bouncy: cubic-bezier(0.22, 1.28, 0.36, 1);
+    --motion-ease-spring-smooth: cubic-bezier(0.22, 1, 0.36, 1);
     --space-0: 0px;
     --space-1: 0.25rem;
     --space-2: 0.5rem;

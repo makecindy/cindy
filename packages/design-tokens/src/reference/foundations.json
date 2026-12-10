@@ -293,6 +293,27 @@
           "unit": "ms"
         }
       },
+      "motion-spring-fast": {
+        "$type": "duration",
+        "$value": {
+          "value": 280,
+          "unit": "ms"
+        }
+      },
+      "motion-spring-base": {
+        "$type": "duration",
+        "$value": {
+          "value": 360,
+          "unit": "ms"
+        }
+      },
+      "motion-spring-slow": {
+        "$type": "duration",
+        "$value": {
+          "value": 300,
+          "unit": "ms"
+        }
+      },
       "motion-spinner-cycle": {
         "$type": "duration",
         "$value": {
@@ -338,6 +359,33 @@
           0.4,
           0,
           0.2,
+          1
+        ]
+      },
+      "motion-ease-spring-snappy": {
+        "$type": "cubicBezier",
+        "$value": [
+          0.22,
+          1.16,
+          0.36,
+          1
+        ]
+      },
+      "motion-ease-spring-bouncy": {
+        "$type": "cubicBezier",
+        "$value": [
+          0.22,
+          1.28,
+          0.36,
+          1
+        ]
+      },
+      "motion-ease-spring-smooth": {
+        "$type": "cubicBezier",
+        "$value": [
+          0.22,
+          1,
+          0.36,
           1
         ]
       },

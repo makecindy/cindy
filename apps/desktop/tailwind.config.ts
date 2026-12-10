@@ -147,12 +147,18 @@ const MOTION_CSS = {
   "base": "var(--motion-base, 200ms)",
   "enter": "var(--motion-enter, 250ms)",
   "exit": "var(--motion-exit, 150ms)",
+  "spring-fast": "var(--motion-spring-fast, 280ms)",
+  "spring-base": "var(--motion-spring-base, 360ms)",
+  "spring-slow": "var(--motion-spring-slow, 300ms)",
   "spinner-cycle": "var(--motion-spinner-cycle, 1000ms)",
   "stream-word": "var(--motion-stream-word, 500ms)",
   "sidebar-title-marquee-per-viewport": "var(--motion-sidebar-title-marquee-per-viewport, 2400ms)",
   "ease-out": "var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1))",
   "ease-in": "var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1))",
-  "ease-move": "var(--motion-ease-move, cubic-bezier(0.4, 0, 0.2, 1))"
+  "ease-move": "var(--motion-ease-move, cubic-bezier(0.4, 0, 0.2, 1))",
+  "ease-spring-snappy": "var(--motion-ease-spring-snappy, cubic-bezier(0.22, 1.16, 0.36, 1))",
+  "ease-spring-bouncy": "var(--motion-ease-spring-bouncy, cubic-bezier(0.22, 1.28, 0.36, 1))",
+  "ease-spring-smooth": "var(--motion-ease-spring-smooth, cubic-bezier(0.22, 1, 0.36, 1))"
 };
 // END GENERATED DS-8: tailwind
 
@@ -234,15 +240,16 @@ const config: Config = {
       },
       keyframes: {
         'float-in': {
-          from: { opacity: '0', transform: 'scale(0.97)' },
-          to: { opacity: '1', transform: 'scale(1)' },
+          from: { opacity: '0', transform: 'translateY(-4px) scale(0.94)' },
+          to: { opacity: '1', transform: 'translateY(0) scale(1)' },
         },
         'float-out': {
-          to: { opacity: '0' },
+          from: { opacity: '1', transform: 'scale(1)' },
+          to: { opacity: '0', transform: 'scale(0.94)' },
         },
         'fade-in': {
-          from: { opacity: '0' },
-          to: { opacity: '1' },
+          from: { opacity: '0', transform: 'scale(0.94)' },
+          to: { opacity: '1', transform: 'scale(1)' },
         },
         'confirm-overlay-in': {
           from: { opacity: '0' },
@@ -253,40 +260,40 @@ const config: Config = {
           to: { opacity: '0' },
         },
         'confirm-content-in': {
-          from: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.95)' },
-          to: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
+          from: { opacity: '0', transform: 'translate(-50%, -50%) translateY(8px) scale(0.92)' },
+          to: { opacity: '1', transform: 'translate(-50%, -50%) translateY(0) scale(1)' },
         },
         'confirm-content-out': {
           from: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
-          to: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.95)' },
+          to: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.94)' },
         },
         'confirm-content-layout-in': {
-          from: { opacity: '0', transform: 'scale(0.95)' },
-          to: { opacity: '1', transform: 'scale(1)' },
+          from: { opacity: '0', transform: 'translateY(8px) scale(0.92)' },
+          to: { opacity: '1', transform: 'translateY(0) scale(1)' },
         },
         'confirm-content-layout-out': {
           from: { opacity: '1', transform: 'scale(1)' },
-          to: { opacity: '0', transform: 'scale(0.95)' },
+          to: { opacity: '0', transform: 'scale(0.94)' },
         },
       },
       animation: {
         spinner: `spin ${MOTION_CSS['spinner-cycle']} linear infinite`,
         'float-in':
-          `float-in ${MOTION_CSS['fast']} ${MOTION_CSS['ease-out']}`,
+          `float-in ${MOTION_CSS['spring-base']} ${MOTION_CSS['ease-spring-bouncy']}`,
         'float-out':
-          `float-out ${MOTION_CSS['instant']} ${MOTION_CSS['ease-in']} forwards`,
+          `float-out ${MOTION_CSS['exit']} ${MOTION_CSS['ease-in']} forwards`,
         'fade-in':
-          `fade-in ${MOTION_CSS['fast']} ${MOTION_CSS['ease-out']}`,
+          `fade-in ${MOTION_CSS['spring-fast']} ${MOTION_CSS['ease-spring-snappy']}`,
         'confirm-overlay-in':
           `confirm-overlay-in ${MOTION_CSS['enter']} cubic-bezier(0, 0, 0.2, 1)`,
         'confirm-overlay-out':
           `confirm-overlay-out ${MOTION_CSS['exit']} cubic-bezier(0.4, 0, 1, 1)`,
         'confirm-content-in':
-          `confirm-content-in ${MOTION_CSS['enter']} cubic-bezier(0, 0, 0.2, 1)`,
+          `confirm-content-in ${MOTION_CSS['spring-base']} ${MOTION_CSS['ease-spring-bouncy']}`,
         'confirm-content-out':
           `confirm-content-out ${MOTION_CSS['exit']} cubic-bezier(0.4, 0, 1, 1)`,
         'confirm-content-layout-in':
-          `confirm-content-layout-in ${MOTION_CSS['enter']} cubic-bezier(0, 0, 0.2, 1)`,
+          `confirm-content-layout-in ${MOTION_CSS['spring-base']} ${MOTION_CSS['ease-spring-bouncy']}`,
         'confirm-content-layout-out':
           `confirm-content-layout-out ${MOTION_CSS['exit']} cubic-bezier(0.4, 0, 1, 1)`,
       },

@@ -92,6 +92,7 @@ import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/win
 import { useAuth } from '@/contexts/AuthContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
 import { useSessionQuickSend } from './SessionQuickSendContext';
@@ -612,8 +613,7 @@ function RichAnswerDocument({
       case 'check':
         return (
           <label className="rich-answer-check">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={Boolean(values[bind])}
               onChange={(event) => change(bind, event.target.checked)}
             />

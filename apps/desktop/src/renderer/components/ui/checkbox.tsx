@@ -3,6 +3,8 @@ import { Check } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
+import './checkbox.css';
+
 export type CheckCircleSize = 16 | 20;
 
 export function CheckCircleMark({
@@ -17,8 +19,9 @@ export function CheckCircleMark({
   return (
     <span
       aria-hidden
+      data-checked={checked ? 'true' : 'false'}
       className={cn(
-        'flex shrink-0 items-center justify-center rounded-full transition-colors',
+        'cindy-check-circle flex shrink-0 items-center justify-center rounded-full',
         size === 20 ? 'size-5' : 'size-4 border',
         checked
           ? cn(
@@ -31,7 +34,12 @@ export function CheckCircleMark({
         className,
       )}
     >
-      {checked ? <Check size={size === 20 ? 12 : 11} strokeWidth={2.5} aria-hidden /> : null}
+      <Check
+        size={size === 20 ? 12 : 11}
+        strokeWidth={2.5}
+        aria-hidden
+        className="cindy-check-circle-mark"
+      />
     </span>
   );
 }
@@ -70,7 +78,7 @@ const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
     }, [forwardedRef]);
     if (shape === 'circle') {
       return (
-        <span className={cn('relative inline-flex shrink-0', className)}>
+        <span className={cn('cindy-checkbox relative inline-flex shrink-0', className)}>
           <input
             ref={setRef}
             type="checkbox"
@@ -94,19 +102,46 @@ const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
       );
     }
     return (
-      <input
-        ref={setRef}
-        type="checkbox"
-        aria-checked={indeterminate ? 'mixed' : undefined}
-        className={cn(
-          'size-4 shrink-0 cursor-pointer accent-[var(--text-primary)]',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1',
-          'disabled:cursor-not-allowed disabled:opacity-60',
-          className,
-        )}
-        {...props}
-        onChange={handleChange}
-      />
+      <span className={cn('cindy-checkbox size-4 shrink-0', className)}>
+        <input
+          ref={setRef}
+          type="checkbox"
+          aria-checked={indeterminate ? 'mixed' : undefined}
+          className={cn(
+            'peer absolute inset-0 m-0 size-full cursor-pointer appearance-none rounded-[5px]',
+            'outline-none disabled:cursor-not-allowed',
+          )}
+          {...props}
+          onChange={handleChange}
+        />
+        <span aria-hidden className="cindy-checkbox-box">
+          <svg
+            viewBox="0 0 12 12"
+            fill="none"
+            className="cindy-checkbox-glyph cindy-checkbox-check"
+          >
+            <path
+              d="M2.5 6.2L5 8.7L9.5 3.4"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <svg
+            viewBox="0 0 12 12"
+            fill="none"
+            className="cindy-checkbox-glyph cindy-checkbox-minus"
+          >
+            <path
+              d="M2.75 6H9.25"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </span>
+      </span>
     );
   },
 );

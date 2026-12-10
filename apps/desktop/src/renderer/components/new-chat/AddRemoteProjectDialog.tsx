@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { Spinner } from '@/components/ui/spinner';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Select } from '@/components/ui/select';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -71,7 +72,7 @@ export function AddRemoteProjectDialog({
 }: Props) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const targetSelectRef = useRef<HTMLSelectElement>(null);
+  const targetSelectRef = useRef<HTMLButtonElement>(null);
 
   const devices = useControllableDevices();
   const [sshHosts, setSshHosts] = useState<RemoteHostSnapshot[]>([]);
@@ -404,54 +405,42 @@ export function AddRemoteProjectDialog({
               </div>
             ) : (
               <>
-                <label className="flex shrink-0 flex-col gap-1">
+                <div className="flex shrink-0 flex-col gap-1">
                   <span
                     className="text-12 font-medium"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     {t('newChat.addRemoteProject.host')}
                   </span>
-                  <select
-                    ref={targetSelectRef}
+                  <Select
+                    triggerRef={targetSelectRef}
+                    label={t('newChat.addRemoteProject.host')}
+                    placeholder={t('newChat.addRemoteProject.selectTargetPlaceholder')}
                     value={selectedKey ?? ''}
-                    onChange={(e) => setSelectedKey(e.target.value || null)}
+                    groups={[
+                      ...(sshTargets.length > 0
+                        ? [{
+                            label: t('newChat.addRemoteProject.sourceGroupSsh'),
+                            options: sshTargets.map((tg) => ({ value: tg.key, label: tg.label })),
+                          }]
+                        : []),
+                      ...(deviceTargets.length > 0
+                        ? [{
+                            label: t('newChat.addRemoteProject.sourceGroupDevice'),
+                            options: deviceTargets.map((tg) => ({ value: tg.key, label: tg.label })),
+                          }]
+                        : []),
+                    ]}
+                    onValueChange={(next) => setSelectedKey(next || null)}
                     disabled={busy}
-                    className="h-9 rounded-lg border bg-transparent px-2 text-13 outline-none"
-                    style={{
-                      borderColor: 'var(--border-default)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {selectedKey === null && (
-                      <option value="" disabled>
-                        {t('newChat.addRemoteProject.selectTargetPlaceholder')}
-                      </option>
-                    )}
-                    {sshTargets.length > 0 && (
-                      <optgroup label={t('newChat.addRemoteProject.sourceGroupSsh')}>
-                        {sshTargets.map((tg) => (
-                          <option key={tg.key} value={tg.key}>
-                            {tg.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {deviceTargets.length > 0 && (
-                      <optgroup label={t('newChat.addRemoteProject.sourceGroupDevice')}>
-                        {deviceTargets.map((tg) => (
-                          <option key={tg.key} value={tg.key}>
-                            {tg.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    width="full"
+                  />
                   {selectedKey === null && requestedDeviceUnavailable && (
                     <span className="text-12" style={{ color: 'var(--text-secondary)' }}>
                       {t('newChat.addRemoteProject.requestedDeviceUnavailable')}
                     </span>
                   )}
-                </label>
+                </div>
 
                 <SegmentedControl
                   className="shrink-0"

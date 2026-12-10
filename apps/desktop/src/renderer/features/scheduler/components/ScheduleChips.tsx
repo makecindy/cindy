@@ -1362,6 +1362,26 @@ export function ThreadPickerInline({
   const hasRealValue = !!value && value !== PENDING_SESSION_ID;
   const referenceUnavailable =
     reference?.state === 'deleted' || reference?.state === 'missing';
+  const emptyThreadSentinel = '__cindy_empty_thread__';
+  const selectOptions = [
+    { value: emptyThreadSentinel, label: t('scheduler.editor.thread.selectPlaceholder') },
+    ...(hasRealValue && !sessions.some((s) => s.id === value)
+      ? [{
+          value,
+          disabled: true,
+          label: referenceUnavailable
+            ? t('scheduler.editor.thread.deletedBinding')
+            : reference?.title?.trim() ||
+              t('scheduler.editor.runSession.card.fallbackTitle', {
+                id: value.slice(0, 8),
+              }),
+        }]
+      : []),
+    ...sessions.map((s) => ({
+      value: s.id,
+      label: `${s.title} · ${s.agentKind === 'cc' ? 'Claude Code' : s.agentKind === 'pi' ? 'Pi' : 'Codex'}`,
+    })),
+  ];
 
   return (
     <div className="flex items-center gap-2">
@@ -1373,32 +1393,22 @@ export function ThreadPickerInline({
         <p className="px-1 text-xs text-[var(--cmd-palette-item-meta)]">{t('scheduler.editor.thread.empty')}</p>
       ) : (
         <>
-          <select
-            aria-label={t('scheduler.editor.thread.label')}
-            value={value === PENDING_SESSION_ID ? '' : value}
-            onChange={(e) => {
-              const picked = sessions.find((s) => s.id === e.target.value) ?? null;
+          <Select
+            label={t('scheduler.editor.thread.label')}
+            placeholder={t('scheduler.editor.thread.selectPlaceholder')}
+            value={value === PENDING_SESSION_ID || !value ? '' : value}
+            options={selectOptions}
+            onValueChange={(next) => {
+              if (next === emptyThreadSentinel) {
+                onSelect(null);
+                return;
+              }
+              const picked = sessions.find((s) => s.id === next) ?? null;
               onSelect(picked);
             }}
-            className={cn(selectClass, 'min-w-0 flex-1')}
-          >
-            <option value="">{t('scheduler.editor.thread.selectPlaceholder')}</option>
-            {hasRealValue && !sessions.some((s) => s.id === value) && (
-              <option value={value} disabled>
-                {referenceUnavailable
-                  ? t('scheduler.editor.thread.deletedBinding')
-                  : reference?.title?.trim() ||
-                    t('scheduler.editor.runSession.card.fallbackTitle', {
-                      id: value.slice(0, 8),
-                    })}
-              </option>
-            )}
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title} · {s.agentKind === 'cc' ? 'Claude Code' : s.agentKind === 'pi' ? 'Pi' : 'Codex'}
-              </option>
-            ))}
-          </select>
+            truncateOptions
+            className="min-w-0 flex-1"
+          />
           {onOpen && hasRealValue && !referenceUnavailable && (
             <Button
               variant="secondary"
@@ -1418,13 +1428,6 @@ export function ThreadPickerInline({
     </div>
   );
 }
-
-const selectClass = cn(
-  'w-full rounded-lg border px-2 py-1.5 text-sm',
-  'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-  'dark:border-[var(--settings-input-border)] dark:bg-[var(--settings-input-bg)] dark:text-[var(--settings-input-text)]',
-  'focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring-soft)] focus:border-transparent',
-);
 
 function pad(n: number): string {
   return String(n).padStart(2, '0');

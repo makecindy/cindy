@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 
 import { useState, useEffect, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -185,50 +186,47 @@ export function MakerExperimentalView(): ReactElement {
         </div>
 
         <label htmlFor="maker-experimental-model">{t('makerExperimental.modelLabel')}</label>
-        <select
+        <Select
           id="maker-experimental-model"
+          label={t('makerExperimental.modelLabel')}
           value={model}
-          onChange={(e) => setModel(e.target.value)}
+          options={models.map((m_) => ({ value: m_, label: m_ }))}
+          onValueChange={setModel}
           disabled={!!m.session}
-          style={{ padding: 'var(--space-1) var(--space-2)', background: 'var(--surface-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-default)' }}
-        >
-          {models.map((m_) => (<option key={m_} value={m_}>{m_}</option>))}
-        </select>
+          width="full"
+        />
 
         <label htmlFor="maker-experimental-effort">{t('makerExperimental.effortLabel')}</label>
-        <select
+        <Select
           id="maker-experimental-effort"
+          label={t('makerExperimental.effortLabel')}
           value={effort}
-          onChange={(e) => setEffort(e.target.value as Effort)}
-          disabled={!!m.session}
-          style={{ padding: 'var(--space-1) var(--space-2)', background: 'var(--surface-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-default)' }}
-        >
-          {[...(capabilities?.effortLevels ?? [
+          options={[...(capabilities?.effortLevels ?? [
             { id: 'low' as Effort, displayName: 'low' },
             { id: 'medium' as Effort, displayName: 'medium' },
             { id: 'high' as Effort, displayName: 'high' },
-          ])].reverse().map((e_) => (
-            <option key={e_.id} value={e_.id}>{e_.displayName}</option>
-          ))}
-        </select>
+          ])].reverse().map((e_) => ({ value: e_.id, label: e_.displayName }))}
+          onValueChange={(next) => setEffort(next as Effort)}
+          disabled={!!m.session}
+          width="full"
+        />
 
         <label htmlFor="maker-experimental-permission">{t('makerExperimental.permissionLabel')}</label>
-        <select
+        <Select
           id="maker-experimental-permission"
+          label={t('makerExperimental.permissionLabel')}
           value={permissionMode}
-          onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
-          disabled={!!m.session}
-          style={{ padding: 'var(--space-1) var(--space-2)', background: 'var(--surface-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-default)' }}
-        >
-          {(capabilities?.permissionModes ?? [
+          options={(capabilities?.permissionModes ?? [
             { id: 'auto' as PermissionMode, displayName: 'auto' },
             { id: 'bypassPermissions' as PermissionMode, displayName: 'bypassPermissions' },
-          ]).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.displayName}{p.id === 'ask' || p.id === 'default' || p.id === 'plan' || p.id === 'acceptEdits' ? ' ⚠' : ''}
-            </option>
-          ))}
-        </select>
+          ]).map((p) => ({
+            value: p.id,
+            label: `${p.displayName}${p.id === 'ask' || p.id === 'default' || p.id === 'plan' || p.id === 'acceptEdits' ? ' ⚠' : ''}`,
+          }))}
+          onValueChange={(next) => setPermissionMode(next as PermissionMode)}
+          disabled={!!m.session}
+          width="full"
+        />
 
         <div></div>
         <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>

@@ -48,7 +48,6 @@ const MOTION_LITERAL_DEBT: Record<string, number> = {
   'components/sidebar/SidebarTopNav.tsx': 1,
   'components/sidebar/UserInfoSection.tsx': 2,
   'components/splash/SplashScreen.tsx': 2,
-  'components/ui/effort-slider.tsx': 2,
   'components/ui/morph-popover.tsx': 2,
   'components/ui/toast/ToastContainer.tsx': 1,
   'contexts/LoginHandoffContext.tsx': 3,

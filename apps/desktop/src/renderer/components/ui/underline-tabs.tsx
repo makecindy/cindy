@@ -1,6 +1,8 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
+
+import './underline-tabs.css';
 
 export interface UnderlineTabItem<T extends string> {
   value: T;
@@ -28,12 +30,32 @@ export function UnderlineTabs<T extends string>({
   disabled = false,
   className,
 }: UnderlineTabsProps<T>) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const buttons = useRef(new Map<T, HTMLButtonElement>());
+  const [indicator, setIndicator] = useState<{ x: number; width: number } | null>(null);
   const selectedIndex = items.findIndex((item) => item.value === value);
   const entry =
     selectedIndex >= 0 && !items[selectedIndex].disabled
       ? selectedIndex
       : items.findIndex((item) => !item.disabled);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const button = buttons.current.get(value);
+      const next =
+        button && button.offsetWidth > 0
+          ? { x: button.offsetLeft, width: button.offsetWidth }
+          : null;
+      setIndicator((previous) =>
+        previous?.x === next?.x && previous?.width === next?.width ? previous : next,
+      );
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    if (rootRef.current) observer?.observe(rootRef.current);
+    buttons.current.forEach((button) => observer?.observe(button));
+    return () => observer?.disconnect();
+  }, [value, items]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: T) => {
     const enabled = items.filter((item) => !item.disabled);
@@ -65,14 +87,26 @@ export function UnderlineTabs<T extends string>({
 
   return (
     <div
+      ref={rootRef}
       role="tablist"
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
       className={cn(
-        'flex flex-wrap items-end gap-x-6 border-b border-[var(--border-default)]',
+        'cindy-underline-tabs flex flex-wrap items-end gap-x-6 border-b border-[var(--border-default)]',
         className,
       )}
     >
+      {indicator && (
+        <span
+          aria-hidden="true"
+          data-underline-tabs-indicator=""
+          className="cindy-underline-tabs-indicator"
+          style={{
+            transform: `translateX(${indicator.x}px)`,
+            width: indicator.width,
+          }}
+        />
+      )}
       {items.map((item, index) => {
         const selected = item.value === value;
         const itemDisabled = disabled || item.disabled;
@@ -93,11 +127,14 @@ export function UnderlineTabs<T extends string>({
             onClick={() => onValueChange(item.value)}
             onKeyDown={(event) => onKeyDown(event, item.value)}
             className={cn(
-              '-mb-px inline-flex min-w-0 select-none items-baseline whitespace-nowrap border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
+              'cindy-underline-tab -mb-px inline-flex min-w-0 select-none items-baseline whitespace-nowrap border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               'disabled:cursor-not-allowed disabled:opacity-50',
               selected
-                ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
+                ? cn(
+                    indicator ? 'border-transparent' : 'border-[var(--text-primary)]',
+                    'text-[var(--text-primary)]',
+                  )
                 : 'border-transparent text-[var(--text-secondary)] enabled:hover:text-[var(--text-primary)]',
             )}
           >

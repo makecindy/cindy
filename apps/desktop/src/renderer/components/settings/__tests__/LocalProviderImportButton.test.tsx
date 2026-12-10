@@ -50,6 +50,17 @@ const maker = {
 };
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Element.prototype.scrollIntoView = vi.fn();
+  Element.prototype.hasPointerCapture = vi.fn(() => false);
+  Element.prototype.releasePointerCapture = vi.fn();
   maker.scanLocalProviderImports.mockImplementation(async () => fixture());
   maker.editLocalProviderImport.mockImplementation(async () => fixture().items[0]);
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker } });
@@ -122,9 +133,10 @@ describe('local configuration import selection', () => {
     fireEvent.change(screen.getByLabelText('settings.providers.import.local.baseUrl'), {
       target: { value: 'https://relay.test/v1' },
     });
-    fireEvent.change(screen.getByLabelText('settings.providers.import.local.protocol'), {
-      target: { value: 'openai-chat' },
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.import.local.protocol' }), {
+      key: 'Enter',
     });
+    fireEvent.click(await screen.findByRole('option', { name: 'openai-chat' }));
     fireEvent.change(screen.getByLabelText('settings.providers.import.local.apiKey'), {
       target: { value: 'FAKE-NEW-KEY' },
     });
@@ -156,15 +168,28 @@ describe('local configuration import selection', () => {
       apiKey: 'FAKE-RETRY-KEY',
     };
     for (const [field, value] of Object.entries(values)) {
-      fireEvent.change(screen.getByLabelText(`settings.providers.import.local.${field}`), {
-        target: { value },
-      });
+      if (field === 'protocol') {
+        fireEvent.keyDown(screen.getByRole('combobox', { name: `settings.providers.import.local.${field}` }), {
+          key: 'Enter',
+        });
+        fireEvent.click(await screen.findByRole('option', { name: value }));
+      } else {
+        fireEvent.change(screen.getByLabelText(`settings.providers.import.local.${field}`), {
+          target: { value },
+        });
+      }
     }
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
     await act(async () => rejectEdit(new Error('save failed')));
     expect(mocks.toast.error).toHaveBeenCalledWith('settings.providers.import.local.editFailed');
     for (const [field, value] of Object.entries(values)) {
-      expect((screen.getByLabelText(`settings.providers.import.local.${field}`) as HTMLInputElement).value).toBe(value);
+      if (field === 'protocol') {
+        expect(
+          screen.getByRole('combobox', { name: `settings.providers.import.local.${field}` }).textContent,
+        ).toContain(value);
+      } else {
+        expect((screen.getByLabelText(`settings.providers.import.local.${field}`) as HTMLInputElement).value).toBe(value);
+      }
     }
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
     await waitFor(() => expect(maker.editLocalProviderImport).toHaveBeenCalledTimes(2));

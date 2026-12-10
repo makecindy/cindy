@@ -55,6 +55,18 @@ export const SCALABLE_APPEARANCE_TOKENS = {
     "value": 150,
     "unit": "ms"
   },
+  "--motion-spring-fast": {
+    "value": 280,
+    "unit": "ms"
+  },
+  "--motion-spring-base": {
+    "value": 360,
+    "unit": "ms"
+  },
+  "--motion-spring-slow": {
+    "value": 300,
+    "unit": "ms"
+  },
   "--motion-spinner-cycle": {
     "value": 1000,
     "unit": "ms"

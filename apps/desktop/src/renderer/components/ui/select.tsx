@@ -2,7 +2,7 @@ import { SelectParts as SelectPrimitive } from './select-parts';
 export { SelectParts } from './select-parts';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { AriaAttributes, ReactNode } from 'react';
+import type { AriaAttributes, ReactNode, Ref } from 'react';
 import { Button } from './button';
 
 export interface SelectOption {
@@ -36,6 +36,7 @@ export interface SelectProps {
   'aria-invalid'?: AriaAttributes['aria-invalid'];
   'aria-required'?: AriaAttributes['aria-required'];
   error?: boolean;
+  triggerRef?: Ref<HTMLButtonElement>;
 }
 
 export const SELECT_WIDTHS = { xs: 'w-[120px]', sm: 'w-[220px]', md: 'w-[320px]', full: 'w-full' } as const;
@@ -70,6 +71,7 @@ export function Select({
   'aria-invalid': invalid,
   'aria-required': required,
   error = false,
+  triggerRef,
 }: SelectProps) {
   const allOptions = groups ? groups.flatMap((group) => group.options) : options ?? [];
   const selected = allOptions.find((option) => option.value === value);
@@ -110,6 +112,7 @@ export function Select({
     >
       <SelectPrimitive.Trigger asChild>
         <Button
+          ref={triggerRef}
           pressFeedback={false}
           id={id}
           data-setting-id={settingId}
@@ -135,7 +138,7 @@ export function Select({
           </span>
           {triggerAdornment}
           <SelectPrimitive.Icon asChild>
-            <ChevronDown size={size === 'inline' ? 12 : 14} className="shrink-0" aria-hidden="true" />
+            <ChevronDown size={size === 'inline' ? 12 : 14} className="cindy-select-chevron shrink-0" aria-hidden="true" />
           </SelectPrimitive.Icon>
         </Button>
       </SelectPrimitive.Trigger>

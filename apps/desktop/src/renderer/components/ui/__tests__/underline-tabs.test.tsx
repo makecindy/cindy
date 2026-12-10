@@ -86,4 +86,31 @@ describe('UnderlineTabs', () => {
     expect(change).not.toHaveBeenCalled();
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
   });
+
+  it('tracks the selected tab position with a gliding indicator when layout is measured', () => {
+    const widthSpy = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.id === 'tab-a') return 64;
+      if (this.id === 'tab-c') return 82;
+      return 0;
+    });
+    const leftSpy = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.id === 'tab-a') return 0;
+      if (this.id === 'tab-c') return 140;
+      return 0;
+    });
+    try {
+      render(<Example />);
+      const indicator = document.querySelector<HTMLElement>('[data-underline-tabs-indicator]');
+      expect(indicator).not.toBeNull();
+      expect(indicator?.style.width).toBe('64px');
+      expect(indicator?.style.transform).toBe('translateX(0px)');
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Gamma' }));
+      expect(indicator?.style.width).toBe('82px');
+      expect(indicator?.style.transform).toBe('translateX(140px)');
+    } finally {
+      widthSpy.mockRestore();
+      leftSpy.mockRestore();
+    }
+  });
 });

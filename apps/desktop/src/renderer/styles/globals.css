@@ -92,6 +92,124 @@
     outline: revert;
   }
 
+  :root {
+    --glass-specular: var(--surface-elevated);
+    --glass-shade: var(--accent-cta-bg-pure);
+    --glass-panel-bg: color-mix(in srgb, var(--surface-elevated) 68%, transparent);
+    --glass-panel-border: color-mix(in srgb, var(--glass-specular) 72%, var(--border-default));
+    --glass-panel-backdrop: blur(26px) saturate(195%) brightness(1.04);
+    --glass-panel-shadow:
+      inset 0 1px 0 0 rgb(from var(--glass-specular) r g b / 0.92),
+      inset 0 -0.5px 0 0 rgb(from var(--glass-specular) r g b / 0.4),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.55),
+      0 1px 2px rgb(from var(--glass-shade) r g b / 0.06),
+      0 12px 30px -6px rgb(from var(--glass-shade) r g b / 0.14),
+      0 24px 48px -12px rgb(from var(--glass-shade) r g b / 0.1);
+    --glass-pill-bg: color-mix(in srgb, var(--surface-elevated) 84%, transparent);
+    --glass-pill-border: color-mix(in srgb, var(--glass-specular) 68%, var(--border-default));
+    --glass-pill-shadow:
+      inset 0 1px 0.5px 0 rgb(from var(--glass-specular) r g b / 0.95),
+      inset 0 -0.5px 0.5px 0 rgb(from var(--glass-shade) r g b / 0.05),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.55),
+      0 1px 2px rgb(from var(--glass-shade) r g b / 0.09),
+      0 4px 12px -2px rgb(from var(--glass-shade) r g b / 0.1);
+    --glass-pill-hover-shadow:
+      inset 0 1px 0.5px 0 rgb(from var(--glass-specular) r g b / 1),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.65),
+      0 2px 4px rgb(from var(--glass-shade) r g b / 0.1),
+      0 8px 18px -4px rgb(from var(--glass-shade) r g b / 0.13);
+    --glass-cta-shadow:
+      inset 0 1px 0.5px 0 rgb(from var(--glass-specular) r g b / 0.34),
+      inset 0 -0.5px 0.5px 0 rgb(from var(--glass-shade) r g b / 0.25),
+      0 2px 6px -1px rgb(from var(--glass-shade) r g b / 0.22),
+      0 6px 14px -4px rgb(from var(--glass-shade) r g b / 0.16);
+    --glass-lens-bg: color-mix(in srgb, var(--glass-specular) 34%, transparent);
+    --glass-lens-fallback-bg: color-mix(in srgb, var(--glass-specular) 72%, transparent);
+    --glass-lens-backdrop: blur(4px) saturate(220%) brightness(1.14);
+    --glass-lens-shadow:
+      inset 0 1.5px 1px 0 rgb(from var(--glass-specular) r g b / 0.98),
+      inset 0 -1.5px 2px 0 rgb(from var(--glass-specular) r g b / 0.52),
+      inset 0 0 0 1px rgb(from var(--glass-specular) r g b / 0.72),
+      0 2px 6px rgb(from var(--glass-shade) r g b / 0.14),
+      0 6px 16px -2px rgb(from var(--glass-shade) r g b / 0.18);
+    --glass-track-inset:
+      inset 0 1px 2px rgb(from var(--glass-shade) r g b / 0.12),
+      inset 0 0 0 0.5px rgb(from var(--glass-shade) r g b / 0.06);
+    --glass-highlight-bg: color-mix(in srgb, var(--surface-hover) 72%, var(--glass-specular) 28%);
+    --glass-highlight-shadow:
+      inset 0 1px 0 0 rgb(from var(--glass-specular) r g b / 0.72),
+      0 1px 3px rgb(from var(--glass-shade) r g b / 0.06);
+  }
+
+  .dark {
+    --glass-specular: var(--text-primary-on-dark);
+    --glass-shade: var(--accent-pure-cta-fg);
+    --glass-panel-bg: color-mix(in srgb, var(--surface-elevated) 64%, transparent);
+    --glass-panel-border: color-mix(in srgb, var(--glass-specular) 20%, var(--border-default));
+    --glass-panel-backdrop: blur(28px) saturate(190%) brightness(1.1);
+    --glass-panel-shadow:
+      inset 0 1px 0 0 rgb(from var(--glass-specular) r g b / 0.28),
+      inset 0 -0.5px 0 0 rgb(from var(--glass-specular) r g b / 0.1),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.14),
+      0 2px 4px rgb(from var(--glass-shade) r g b / 0.36),
+      0 14px 34px -6px rgb(from var(--glass-shade) r g b / 0.52),
+      0 26px 52px -12px rgb(from var(--glass-shade) r g b / 0.4);
+    --glass-pill-bg: color-mix(in srgb, var(--surface-elevated) 82%, var(--glass-specular) 4%);
+    --glass-pill-border: color-mix(in srgb, var(--glass-specular) 22%, var(--border-default));
+    --glass-pill-shadow:
+      inset 0 1px 0.5px 0 rgb(from var(--glass-specular) r g b / 0.3),
+      inset 0 -0.5px 0.5px 0 rgb(from var(--glass-shade) r g b / 0.35),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.14),
+      0 1px 3px rgb(from var(--glass-shade) r g b / 0.42),
+      0 5px 14px -2px rgb(from var(--glass-shade) r g b / 0.36);
+    --glass-pill-hover-shadow:
+      inset 0 1px 0.5px 0 rgb(from var(--glass-specular) r g b / 0.38),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.2),
+      0 2px 6px rgb(from var(--glass-shade) r g b / 0.46),
+      0 8px 20px -4px rgb(from var(--glass-shade) r g b / 0.42);
+    --glass-cta-shadow:
+      inset 0 1px 0.5px 0 rgb(from var(--glass-specular) r g b / 0.85),
+      inset 0 -0.5px 0.5px 0 rgb(from var(--glass-shade) r g b / 0.2),
+      0 2px 6px -1px rgb(from var(--glass-shade) r g b / 0.38),
+      0 6px 16px -4px rgb(from var(--glass-shade) r g b / 0.32);
+    --glass-lens-bg: color-mix(in srgb, var(--glass-specular) 20%, transparent);
+    --glass-lens-fallback-bg: color-mix(in srgb, var(--glass-specular) 56%, transparent);
+    --glass-lens-backdrop: blur(5px) saturate(210%) brightness(1.18);
+    --glass-lens-shadow:
+      inset 0 1.5px 1px 0 rgb(from var(--glass-specular) r g b / 0.55),
+      inset 0 -1.5px 2px 0 rgb(from var(--glass-specular) r g b / 0.2),
+      inset 0 0 0 1px rgb(from var(--glass-specular) r g b / 0.36),
+      0 2px 8px rgb(from var(--glass-shade) r g b / 0.45),
+      0 6px 18px -2px rgb(from var(--glass-shade) r g b / 0.48);
+    --glass-track-inset:
+      inset 0 1px 2.5px rgb(from var(--glass-shade) r g b / 0.45),
+      inset 0 0 0 0.5px rgb(from var(--glass-specular) r g b / 0.08);
+    --glass-highlight-bg: color-mix(in srgb, var(--surface-hover) 78%, var(--glass-specular) 10%);
+    --glass-highlight-shadow:
+      inset 0 1px 0 0 rgb(from var(--glass-specular) r g b / 0.2),
+      0 1px 3px rgb(from var(--glass-shade) r g b / 0.28);
+  }
+
+  @supports (transition-timing-function: linear(0, 1)) {
+    :root {
+      --motion-ease-spring-snappy: linear(
+        0, 0.0277, 0.0978, 0.1938, 0.3028, 0.4153, 0.5243, 0.6252, 0.7152, 0.7928, 0.8578, 0.9106,
+        0.9521, 0.9835, 1.0063, 1.0219, 1.0316, 1.0367, 1.0384, 1.0376, 1.035, 1.0314, 1.0272,
+        1.0229, 1.0187, 1.0148, 1.0113, 1.0083, 1
+      );
+      --motion-ease-spring-bouncy: linear(
+        0, 0.023, 0.083, 0.1681, 0.2684, 0.3756, 0.4834, 0.5868, 0.6824, 0.7681, 0.8424, 0.9051,
+        0.9562, 0.9964, 1.0268, 1.0483, 1.0624, 1.0702, 1.073, 1.0719, 1.0679, 1.0619, 1.0547,
+        1.047, 1.0391, 1.0314, 1.0243, 1.018, 1.0124, 1.0077, 1.0038, 1.0007, 1
+      );
+      --motion-ease-spring-smooth: linear(
+        0, 0.0241, 0.0834, 0.1631, 0.2522, 0.3435, 0.4322, 0.5151, 0.5906, 0.6579, 0.7169, 0.7678,
+        0.8113, 0.8479, 0.8784, 0.9037, 0.9244, 0.9412, 0.9547, 0.9655, 0.9741, 0.9808, 0.986,
+        0.99, 0.993, 0.9953, 0.997, 0.9982, 1
+      );
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     :root {
       --splash-fade-duration: 0ms;
@@ -100,6 +218,12 @@
       --motion-base: 0ms;
       --motion-enter: 0ms;
       --motion-exit: 0ms;
+      --motion-spring-fast: 0ms;
+      --motion-spring-base: 0ms;
+      --motion-spring-slow: 0ms;
+      --motion-ease-spring-snappy: ease-out;
+      --motion-ease-spring-bouncy: ease-out;
+      --motion-ease-spring-smooth: ease-out;
       --motion-spinner-cycle: 0ms;
       --motion-stream-word: 0ms;
       --motion-sidebar-title-marquee-per-viewport: 0ms;
@@ -3350,17 +3474,19 @@ html[data-plugin-ui-hidden~='messages'] [data-plugin-ui-element='messages'],
 html[data-plugin-ui-hidden~='composer'] [data-chat-input-root],
 html[data-plugin-ui-hidden~='tools'] [data-plugin-ui-element='tools'],
 html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowControls'] { display: none !important; }
-[data-theme='cindy-light'] .bg-\[var\(--cmd-palette-bg\)\],
-[data-theme='cindy-dark'] .bg-\[var\(--cmd-palette-bg\)\] {
-  background: var(--surface-translucent-overlay);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+html:not([data-platform='win32']):not([data-gpu-fallback='true']) .bg-\[var\(--cmd-palette-bg\)\] {
+  background: var(--glass-panel-bg);
+  border-color: var(--glass-panel-border);
+  backdrop-filter: var(--glass-panel-backdrop);
+  -webkit-backdrop-filter: var(--glass-panel-backdrop);
+  box-shadow: var(--glass-panel-shadow);
 }
-[data-platform='win32'][data-theme='cindy-light'] .bg-\[var\(--cmd-palette-bg\)\],
-[data-platform='win32'][data-theme='cindy-dark'] .bg-\[var\(--cmd-palette-bg\)\] {
+[data-platform='win32'] .bg-\[var\(--cmd-palette-bg\)\] {
   background: var(--cmd-palette-bg);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  border-color: var(--glass-panel-border);
+  box-shadow: var(--glass-panel-shadow);
 }
 
 @keyframes modal-scrim-in {
@@ -3424,28 +3550,51 @@ body[style*='pointer-events: none'] > [data-toast-container] * {
     border: 1px solid var(--border-default);
     background-color: var(--confirm-bg);
     box-shadow: var(--shadow-menu);
-    animation: modal-panel-in var(--motion-enter) var(--motion-ease-out);
+    animation: modal-panel-in var(--motion-spring-base) var(--motion-ease-spring-bouncy);
+  }
+  html:not([data-platform='win32']):not([data-gpu-fallback='true']) .modal-panel {
+    background-color: var(--glass-panel-bg);
+    border-color: var(--glass-panel-border);
+    backdrop-filter: var(--glass-panel-backdrop);
+    -webkit-backdrop-filter: var(--glass-panel-backdrop);
+    box-shadow: var(--glass-panel-shadow);
+  }
+  [data-platform='win32'] .modal-panel {
+    background-color: var(--confirm-bg);
+    border-color: var(--glass-panel-border);
+    box-shadow: var(--glass-panel-shadow);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .cindy-glass-panel {
+    background: var(--glass-panel-bg);
+    border-color: var(--glass-panel-border);
+    backdrop-filter: var(--glass-panel-backdrop);
+    -webkit-backdrop-filter: var(--glass-panel-backdrop);
+    box-shadow: var(--glass-panel-shadow);
+  }
+  [data-platform='win32'] .cindy-glass-panel {
+    background: var(--surface-elevated);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
 
 :root {
+  --menu-panel-surface: var(--glass-panel-bg);
+}
+[data-platform='win32'] {
   --menu-panel-surface: var(--cmd-palette-bg);
 }
-[data-theme='cindy-light'],
-[data-theme='cindy-dark'] {
-  --menu-panel-surface: var(--surface-translucent-overlay);
+html:not([data-platform='win32']):not([data-gpu-fallback='true']) [data-menu-surface] {
+  border-color: var(--glass-panel-border);
+  backdrop-filter: var(--glass-panel-backdrop);
+  -webkit-backdrop-filter: var(--glass-panel-backdrop);
+  box-shadow: var(--glass-panel-shadow);
 }
-[data-platform='win32'][data-theme='cindy-light'],
-[data-platform='win32'][data-theme='cindy-dark'] {
-  --menu-panel-surface: var(--cmd-palette-bg);
-}
-[data-theme='cindy-light'] [data-menu-surface],
-[data-theme='cindy-dark'] [data-menu-surface] {
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-}
-[data-platform='win32'][data-theme='cindy-light'] [data-menu-surface],
-[data-platform='win32'][data-theme='cindy-dark'] [data-menu-surface] {
+[data-platform='win32'] [data-menu-surface] {
+  border-color: var(--glass-panel-border);
+  box-shadow: var(--glass-panel-shadow);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -3743,6 +3892,13 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
 
 html[data-gpu-fallback='true'] .mcp-app-fullscreen::backdrop,
 html[data-gpu-fallback='true'] .modal-scrim,
+html[data-gpu-fallback='true'] .modal-panel,
+html[data-gpu-fallback='true'] .cindy-glass-panel,
+html[data-gpu-fallback='true'] .cindy-select-content,
+html[data-gpu-fallback='true'] .cindy-segmented,
+html[data-gpu-fallback='true'] .cindy-switch-thumb,
+html[data-gpu-fallback='true'] .cindy-slider-thumb,
+html[data-gpu-fallback='true'] .cindy-effort-slider [data-effort-thumb],
 html[data-gpu-fallback='true'] [data-menu-surface],
 html[data-gpu-fallback='true'] .bg-\[var\(--cmd-palette-bg\)\],
 html[data-gpu-fallback='true'] aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
@@ -3756,6 +3912,14 @@ html[data-gpu-fallback='true'][data-theme='cindy-dark'] {
 html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy-dark'])
   .bg-\[var\(--cmd-palette-bg\)\] {
   background: var(--cmd-palette-bg);
+}
+html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy-dark'])
+  .modal-panel {
+  background-color: var(--confirm-bg);
+}
+html[data-gpu-fallback='true'] .cindy-glass-panel,
+html[data-gpu-fallback='true'] .cindy-select-content {
+  background: var(--surface-elevated);
 }
 html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy-dark'])
   aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {

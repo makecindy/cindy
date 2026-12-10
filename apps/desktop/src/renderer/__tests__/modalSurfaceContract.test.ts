@@ -165,7 +165,7 @@ describe('modal surface contract', () => {
     expect(keyframes('modal-panel-in-centered')).toMatch(/from[\s\S]*translate\(-50%, -50%\)[\s\S]*to[\s\S]*translate\(-50%, -50%\)/);
     expect(css).toMatch(/\.modal-panel\.-translate-x-1\\\/2\s*\{\s*animation-name:\s*modal-panel-in-centered/);
     expect(css).toMatch(/\.modal-scrim\s*\{[^}]*animation:\s*modal-scrim-in var\(--motion-enter\) var\(--motion-ease-out\)/);
-    expect(css).toMatch(/\.modal-panel\s*\{[^}]*animation:\s*modal-panel-in var\(--motion-enter\) var\(--motion-ease-out\)/);
+    expect(css).toMatch(/\.modal-panel\s*\{[^}]*animation:\s*modal-panel-in var\(--motion-spring-base\) var\(--motion-ease-spring-bouncy\)/);
     expect(css).toMatch(/\.modal-scrim\[data-state='closed'\],\s*\.modal-panel\[data-state='closed'\]\s*\{\s*animation:\s*modal-fade-out var\(--motion-exit\) var\(--motion-ease-in\) forwards/);
   });
 });

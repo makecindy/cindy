@@ -173,7 +173,7 @@ export function EffortSlider({
   const live = (dragging && draggingRef.current) || externalActive;
   const transition = live
     ? 'none'
-    : 'left var(--motion-base) var(--motion-ease-out), width var(--motion-fast) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out)';
+    : 'left var(--motion-spring-slow) var(--motion-ease-spring-smooth), width var(--motion-spring-slow) var(--motion-ease-spring-smooth), background-color var(--motion-base) var(--motion-ease-out)';
 
   const bubbleContent = (
     <>
@@ -240,15 +240,19 @@ export function EffortSlider({
           style={{
             left: `${percent}%`,
             backgroundColor: isUnselected ? 'var(--model-dropdown-bg)' : color,
-            boxShadow: isUnselected ? 'none' : `0 0 0 4px color-mix(in srgb, ${color} 22%, transparent)`,
-            transition: `${live ? '' : 'left var(--motion-base) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out), '}width var(--motion-fast) var(--motion-ease-out), height var(--motion-fast) var(--motion-ease-out), box-shadow var(--motion-fast) var(--motion-ease-out)`,
+            boxShadow: isUnselected
+              ? 'var(--glass-pill-shadow)'
+              : effectiveDragging
+                ? `var(--glass-lens-shadow), 0 0 0 4px color-mix(in srgb, ${color} 28%, transparent)`
+                : `var(--glass-pill-shadow), 0 0 0 4px color-mix(in srgb, ${color} 22%, transparent)`,
+            transition: `${live ? '' : 'left var(--motion-spring-slow) var(--motion-ease-spring-smooth), background-color var(--motion-base) var(--motion-ease-out), '}width var(--motion-spring-fast) var(--motion-ease-spring-bouncy), height var(--motion-spring-fast) var(--motion-ease-spring-bouncy), box-shadow var(--motion-fast) var(--motion-ease-out)`,
           }}
         >
           {showBubble && (
             <div
               className={cn(
                 'pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1',
-                'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)] opacity-0 transition-opacity duration-100',
+                'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)] opacity-0 transition-opacity duration-[var(--motion-instant)]',
                 'group-hover/effort:opacity-100',
                 effectiveDragging && 'opacity-100',
               )}
@@ -262,7 +266,7 @@ export function EffortSlider({
         aria-hidden
         className={cn(
           'pointer-events-none absolute inset-x-1 -bottom-0.5 flex justify-between text-10 text-[var(--text-tertiary)]',
-          'transition-opacity duration-150',
+          'transition-opacity duration-[var(--motion-fast)]',
           effectiveDragging || endLabels === 'always' ? 'opacity-100' : 'opacity-0',
         )}
       >

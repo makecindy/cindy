@@ -1,8 +1,8 @@
-import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TemplateParameter } from '@cindy/maker-scheduler';
 
 import { Checkbox } from '@/components/ui/checkbox';
+import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
 interface TemplateParamFormProps {
@@ -70,21 +70,16 @@ function TemplateParamControl({
 
   if (parameter.type === 'select') {
     return (
-      <div className="relative flex h-9 items-center rounded-full border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3">
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="h-full w-full appearance-none bg-transparent pr-6 text-13 text-[var(--settings-input-text)] outline-none"
-        >
-          <option value="">{placeholder}</option>
-          {(parameter.options ?? []).map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-        <ChevronDown size={13} className="pointer-events-none absolute right-3 text-[var(--cmd-palette-item-meta)]" />
-      </div>
+      <Select
+        label={parameter.label}
+        placeholder={placeholder || parameter.label}
+        value={value}
+        options={(parameter.options ?? [])
+          .filter((option) => option.length > 0)
+          .map((option) => ({ value: option, label: option }))}
+        onValueChange={onChange}
+        width="full"
+      />
     );
   }
 

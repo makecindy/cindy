@@ -413,18 +413,15 @@ describe('shared dropdown menu glide highlight', () => {
     expect(menu().className).toContain('bg-[var(--cmd-palette-bg)]');
     expect(menu().className).not.toContain('bg-popover');
     const glass = globals.indexOf(
-      '.bg-\\[var\\(--cmd-palette-bg\\)\\] {\n  background: var(--surface-translucent-overlay);',
+      "html:not([data-platform='win32']):not([data-gpu-fallback='true']) .bg-\\[var\\(--cmd-palette-bg\\)\\] {\n  background: var(--glass-panel-bg);",
     );
     const win = globals.indexOf(
-      "[data-platform='win32'][data-theme='cindy-dark'] .bg-\\[var\\(--cmd-palette-bg\\)\\] {",
+      "[data-platform='win32'] .bg-\\[var\\(--cmd-palette-bg\\)\\] {",
     );
     expect(glass).toBeGreaterThan(0);
     expect(win).toBeGreaterThan(glass);
     expect(globals.slice(win, win + 200)).toMatch(
       /background: var\(--cmd-palette-bg\);\s*backdrop-filter: none;\s*-webkit-backdrop-filter: none;/,
-    );
-    expect(globals).toContain(
-      "[data-platform='win32'][data-theme='cindy-light'] .bg-\\[var\\(--cmd-palette-bg\\)\\],",
     );
   });
 

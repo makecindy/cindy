@@ -1,6 +1,7 @@
 :where(.cindy-button-frame) {
   position: relative;
   isolation: isolate;
+  transition: transform var(--motion-spring-fast) var(--motion-ease-spring-snappy);
 }
 
 .cindy-button-frame::before {
@@ -12,16 +13,54 @@
   border-radius: inherit;
   border: var(--button-face-border-width, 0px) solid var(--button-face-border, transparent);
   background: var(--button-face-bg, transparent);
+  box-shadow: var(--button-face-shadow, none);
   transition:
-    inset var(--motion-instant) var(--motion-ease-out),
-    background-color var(--motion-fast),
-    border-color var(--motion-fast);
+    transform var(--motion-spring-fast) var(--motion-ease-spring-snappy),
+    background-color var(--motion-fast) var(--motion-ease-out),
+    border-color var(--motion-fast) var(--motion-ease-out),
+    box-shadow var(--motion-fast) var(--motion-ease-out);
+}
+
+.cindy-button[data-variant='primary'][data-tone='default'] {
+  --button-face-shadow: var(--glass-highlight-shadow);
+}
+
+.cindy-button[data-variant='secondary'][data-tone='default'] {
+  --button-face-shadow: var(--glass-pill-shadow);
+}
+
+.cindy-button[data-variant='cta'][data-tone='default'] {
+  --button-face-shadow: var(--glass-cta-shadow);
+}
+
+.cindy-button[data-variant='secondary'][data-tone='default']:enabled:not([aria-disabled='true']):hover {
+  --button-face-shadow: var(--glass-pill-hover-shadow);
+}
+
+@media (hover: hover) {
+  .cindy-button-frame:enabled:not([aria-disabled='true']):not(
+      [data-press-feedback='none']
+    ):hover::before {
+    transform: scale(1.012);
+  }
+}
+
+.cindy-button-frame:enabled:not([aria-disabled='true']):not(
+    [data-press-feedback='none']
+  ):active {
+  transform: scale(0.965);
+  transition: transform var(--motion-instant) var(--motion-ease-out);
 }
 
 .cindy-button-frame:enabled:not([aria-disabled='true']):not(
     [data-press-feedback='none']
   ):active::before {
-  inset: calc(var(--space-px) - var(--button-face-outset, 0px));
+  transform: scale(1);
+  transition:
+    transform var(--motion-instant) var(--motion-ease-out),
+    background-color var(--motion-instant) var(--motion-ease-out),
+    border-color var(--motion-instant) var(--motion-ease-out),
+    box-shadow var(--motion-instant) var(--motion-ease-out);
 }
 
 .cindy-button {
@@ -37,7 +76,14 @@
 
   .cindy-button-frame:enabled:not([aria-disabled='true']):not(
       [data-press-feedback='none']
+    ):hover::before,
+  .cindy-button-frame:enabled:not([aria-disabled='true']):not(
+      [data-press-feedback='none']
+    ):active,
+  .cindy-button-frame:enabled:not([aria-disabled='true']):not(
+      [data-press-feedback='none']
     ):active::before {
+    transform: none;
     inset: calc(0px - var(--button-face-outset, 0px));
   }
 }

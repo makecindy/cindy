@@ -22,10 +22,14 @@ const RADIUS = {
 };
 const MOTION = {
   instant: '80ms', fast: '150ms', base: '200ms', enter: '250ms', exit: '150ms',
+  'spring-fast': '280ms', 'spring-base': '360ms', 'spring-slow': '300ms',
   'spinner-cycle': '1000ms', 'stream-word': '500ms', 'sidebar-title-marquee-per-viewport': '2400ms',
   'ease-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
   'ease-in': 'cubic-bezier(0.4, 0, 1, 1)',
   'ease-move': 'cubic-bezier(0.4, 0, 0.2, 1)',
+  'ease-spring-snappy': 'cubic-bezier(0.22, 1.16, 0.36, 1)',
+  'ease-spring-bouncy': 'cubic-bezier(0.22, 1.28, 0.36, 1)',
+  'ease-spring-smooth': 'cubic-bezier(0.22, 1, 0.36, 1)',
 };
 const css = readFileSync(new URL('../styles/generated/tokens.css', import.meta.url), 'utf8');
 const variables = Object.fromEntries(

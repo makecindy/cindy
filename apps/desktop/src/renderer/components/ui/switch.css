@@ -1,5 +1,6 @@
 .cindy-switch {
-  transition-duration: var(--motion-instant);
+  box-shadow: var(--glass-track-inset);
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
 }
 
 .cindy-switch::after {
@@ -12,24 +13,52 @@
 .cindy-switch-thumb {
   width: var(--switch-thumb-width);
   height: var(--switch-thumb-height);
+  box-shadow: var(--glass-pill-shadow);
   transform: translateX(var(--switch-drag-x, 0px));
   transition:
-    transform var(--motion-fast) var(--motion-ease-out),
-    width var(--motion-fast) var(--motion-ease-out),
-    height var(--motion-fast) var(--motion-ease-out);
+    transform var(--motion-spring-slow) var(--motion-ease-spring-smooth),
+    width var(--motion-spring-fast) var(--motion-ease-spring-snappy),
+    height var(--motion-spring-fast) var(--motion-ease-spring-snappy),
+    background-color var(--motion-fast) var(--motion-ease-out),
+    box-shadow var(--motion-fast) var(--motion-ease-out);
 }
 
 .cindy-switch-thumb[data-state='checked'] {
   transform: translateX(var(--switch-drag-x, calc(2rem - var(--switch-thumb-width))));
 }
 
+.cindy-switch-thumb[data-pressed],
 .cindy-switch-thumb[data-dragging] {
-  transition: none;
+  background-color: var(--glass-lens-bg) !important;
+  backdrop-filter: var(--glass-lens-backdrop);
+  -webkit-backdrop-filter: var(--glass-lens-backdrop);
+  box-shadow: var(--glass-lens-shadow);
+}
+
+[data-platform='win32'] .cindy-switch-thumb[data-pressed],
+[data-platform='win32'] .cindy-switch-thumb[data-dragging],
+html[data-gpu-fallback='true'] .cindy-switch-thumb[data-pressed],
+html[data-gpu-fallback='true'] .cindy-switch-thumb[data-dragging] {
+  background-color: var(--glass-lens-fallback-bg) !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.cindy-switch-thumb[data-dragging] {
+  transition:
+    width var(--motion-spring-fast) var(--motion-ease-spring-snappy),
+    height var(--motion-spring-fast) var(--motion-ease-spring-snappy),
+    background-color var(--motion-fast) var(--motion-ease-out),
+    box-shadow var(--motion-fast) var(--motion-ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .cindy-switch,
   .cindy-switch-thumb {
     transition: none;
+  }
+
+  .cindy-switch:enabled:active {
+    transform: none;
   }
 }

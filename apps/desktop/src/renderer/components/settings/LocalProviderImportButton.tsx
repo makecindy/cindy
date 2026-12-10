@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Monitor } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/lib/toast';
 import { providersSettings } from './ProvidersSection.settings-search';
@@ -313,27 +314,23 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
                     }
                   />
                 </label>
-                <label className="flex flex-col gap-2">
-                  {t('settings.providers.import.local.protocol')}
-                  <select
+                <div className="flex flex-col gap-2">
+                  <span>{t('settings.providers.import.local.protocol')}</span>
+                  <Select
                     data-settings-search-action="Choose the wire protocol of a temporary import candidate"
-                    className="h-9 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3"
+                    label={t('settings.providers.import.local.protocol')}
+                    placeholder={t('settings.providers.import.local.chooseProtocol')}
                     value={ep.protocol}
+                    options={WIRES.map((w) => ({ value: w, label: w }))}
                     disabled={busy}
-                    onChange={(e) =>
+                    width="full"
+                    onValueChange={(protocol) =>
                       setEndpoints((v) =>
-                        v.map((r, j) => (j === i ? { ...r, protocol: e.target.value } : r)),
+                        v.map((r, j) => (j === i ? { ...r, protocol } : r)),
                       )
                     }
-                  >
-                    <option value="">{t('settings.providers.import.local.chooseProtocol')}</option>
-                    {WIRES.map((w) => (
-                      <option key={w} value={w}>
-                        {w}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
                 <label className="flex flex-col gap-2">
                   {t('settings.providers.import.local.apiKey')}
                   <Input

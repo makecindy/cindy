@@ -1,0 +1,42 @@
+.cindy-underline-tabs {
+  position: relative;
+}
+
+.cindy-underline-tabs-indicator {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  pointer-events: none;
+  border-radius: var(--radius-full);
+  background: var(--text-primary);
+  box-shadow: 0 0 8px rgb(from var(--text-primary) r g b / 0.2);
+  transition:
+    transform var(--motion-spring-slow) var(--motion-ease-spring-smooth),
+    width var(--motion-spring-slow) var(--motion-ease-spring-smooth),
+    opacity var(--motion-fast) var(--motion-ease-out);
+}
+
+.cindy-underline-tab {
+  transition:
+    color var(--motion-fast) var(--motion-ease-out),
+    transform var(--motion-fast) var(--motion-ease-out);
+}
+
+.cindy-underline-tab:enabled:active {
+  transform: scale(0.98);
+  transition:
+    color var(--motion-instant) var(--motion-ease-out),
+    transform var(--motion-instant) var(--motion-ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cindy-underline-tabs-indicator,
+  .cindy-underline-tab {
+    transition: none;
+  }
+
+  .cindy-underline-tab:enabled:active {
+    transform: none;
+  }
+}

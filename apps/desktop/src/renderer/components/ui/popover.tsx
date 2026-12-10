@@ -21,7 +21,7 @@ const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        'z-dropdown w-72 rounded-xl border bg-popover p-4 text-popover-foreground shadow-[shadow:var(--shadow-menu)] outline-none',
+        'cindy-glass-panel z-dropdown w-72 rounded-xl border p-4 text-popover-foreground outline-none',
         'origin-[var(--radix-popover-content-transform-origin)]',
         'data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
         className,

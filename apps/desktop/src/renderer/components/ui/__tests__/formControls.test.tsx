@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Button } from '../button';
+import { Checkbox } from '../checkbox';
 import { Input } from '../input';
 import { ConfirmDialog } from '../confirm-dialog';
 import { CountBadge } from '../badge';
@@ -102,4 +103,28 @@ it('reads a count badge by its label, caps the visible count and hides it at zer
     </button>,
   );
   expect(screen.getByRole('button').textContent).toBe('Teammates');
+});
+
+it('renders custom square and circle checkboxes with native input semantics and indeterminate state', () => {
+  const onChange = vi.fn();
+  render(<Checkbox aria-label="Select all" indeterminate onChange={onChange} />);
+  const square = screen.getByRole('checkbox', { name: 'Select all' }) as HTMLInputElement;
+  expect(square.indeterminate).toBe(true);
+  expect(square.getAttribute('aria-checked')).toBe('mixed');
+  expect(square.parentElement?.querySelector('.cindy-checkbox-box')).not.toBeNull();
+  fireEvent.click(square);
+  expect(onChange).toHaveBeenCalledOnce();
+
+  const circleView = render(
+    <Checkbox aria-label="Select item" shape="circle" checked={false} onChange={onChange} />,
+  );
+  const circle = screen.getByRole('checkbox', { name: 'Select item' }) as HTMLInputElement;
+  expect(circle.parentElement?.querySelector('.cindy-check-circle')?.getAttribute('data-checked')).toBe('false');
+
+  circleView.rerender(
+    <Checkbox aria-label="Select item" shape="circle" checked onChange={onChange} />,
+  );
+  expect(
+    screen.getByRole('checkbox', { name: 'Select item' }).parentElement?.querySelector('.cindy-check-circle')?.getAttribute('data-checked'),
+  ).toBe('true');
 });

@@ -40,6 +40,14 @@
   padding: calc((var(--segmented-height) - var(--segmented-option-height)) / 2);
   border-radius: var(--radius-full);
   background: var(--segmented-track);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  box-shadow: var(--glass-track-inset);
+}
+
+[data-platform='win32'] .cindy-segmented {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .cindy-segmented-full {
@@ -68,11 +76,16 @@
   border: 1px solid var(--segmented-selected-border);
   border-radius: inherit;
   background: var(--segmented-selected-bg);
-  box-shadow: var(--segmented-selected-shadow);
+  box-shadow: var(--glass-pill-shadow), var(--segmented-selected-shadow);
   transition:
-    transform var(--motion-base) var(--motion-ease-move),
-    width var(--motion-base) var(--motion-ease-move),
-    height var(--motion-base) var(--motion-ease-move);
+    transform var(--motion-spring-slow) var(--motion-ease-spring-smooth),
+    width var(--motion-spring-slow) var(--motion-ease-spring-smooth),
+    height var(--motion-spring-slow) var(--motion-ease-spring-smooth),
+    box-shadow var(--motion-fast) var(--motion-ease-out);
+}
+
+.cindy-segmented:has(.cindy-segmented-option:enabled:active) .cindy-segmented-plate {
+  box-shadow: var(--glass-lens-shadow), var(--segmented-selected-shadow);
 }
 
 .cindy-segmented-option {
@@ -82,9 +95,9 @@
   color: var(--segmented-option-fg);
   white-space: nowrap;
   transition:
-    color var(--motion-fast),
-    background-color var(--motion-fast),
-    transform var(--motion-fast);
+    color var(--motion-fast) var(--motion-ease-out),
+    background-color var(--motion-fast) var(--motion-ease-out),
+    transform var(--motion-fast) var(--motion-ease-out);
 }
 
 .cindy-segmented-option::after {
@@ -104,6 +117,10 @@
 }
 .cindy-segmented-option:enabled:active {
   transform: scale(0.98);
+  transition:
+    color var(--motion-instant) var(--motion-ease-out),
+    background-color var(--motion-instant) var(--motion-ease-out),
+    transform var(--motion-instant) var(--motion-ease-out);
 }
 .cindy-segmented-option:focus-visible {
   outline: 2px solid var(--focus-ring);

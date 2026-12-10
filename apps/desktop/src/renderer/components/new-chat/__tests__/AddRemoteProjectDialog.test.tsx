@@ -49,7 +49,7 @@ describe('remote project mode selection', () => {
     });
     const browse = screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' });
     await waitFor(() =>
-      expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'),
+      expect(screen.getByRole('combobox').textContent).toContain('audit'),
     );
     await act(async () => {});
     expect(mocks.listDir).not.toHaveBeenCalled();
@@ -91,7 +91,7 @@ it('locks the move folder picker to the task host and never falls back to anothe
   });
   const props = { open: true, onOpenChange: vi.fn(), onProjectAdded: vi.fn(), initialDeviceId: 'A', fixedDeviceId: 'A', title: 'Move task', confirmText: 'Move' };
   const view = render(<AddRemoteProjectDialog {...props} />);
-  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:A'));
+  await waitFor(() => expect(screen.getByRole('combobox').textContent).toContain('Source Mac'));
   expect(screen.queryByRole('option', { name: 'Other Mac' })).toBeNull();
   expect(screen.getByRole('heading', { name: 'Move task' })).toBeTruthy();
   mocks.devices = [{ deviceId: 'B', name: 'Other Mac' }];
@@ -111,7 +111,7 @@ it('selects a folder on the pinned Worker device by drive and directory navigati
     entries: [{ name: 'projects', childPath: 'D:\\projects', kind: 'dir' }] });
   mocks.statPath.mockResolvedValueOnce({ kind: 'dir', resolvedPath: 'D:\\projects' });
   render(<AddRemoteProjectDialog open initialDeviceId="B" fixedDeviceId="B" onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
-  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:B'));
+  await waitFor(() => expect(screen.getByRole('combobox').textContent).toContain('Worker PC'));
   fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' }));
   fireEvent.click(await screen.findByRole('button', { name: 'D:' }));
   fireEvent.click(await screen.findByRole('button', { name: 'projects' }));
@@ -128,7 +128,7 @@ it('does not select or close a new presentation after a dismissed stat request f
   mocks.statPath.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   const props = { initialDeviceId: 'B', fixedDeviceId: 'B', onOpenChange: vi.fn(), onProjectAdded: vi.fn() };
   const view = render(<AddRemoteProjectDialog open {...props} />);
-  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:B'));
+  await waitFor(() => expect(screen.getByRole('combobox').textContent).toContain('Worker PC'));
   fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' }));
   await act(async () => {});
   fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
