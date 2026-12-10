@@ -1,4 +1,4 @@
-import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, lt, gte, desc, isNull, or, inArray, notInArray, sql } from 'drizzle-orm';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
@@ -188,9 +188,11 @@ async function readHistoryPage(
     const olderScope = and(scope, olderThan(earliest),
       sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined);
     const hasAnswerDelivery = orderedRows.some(row => row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId));
+    const decisionLimit = 200;
     const earlier = !hasDirectInput || hasAnswerDelivery ? await db.select(selectColumns).from(messages)
       .where(and(olderScope, or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery)))
-      .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(200) : [];
+      .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(decisionLimit) : [];
+    const decisionFloor = earlier.length === decisionLimit ? earlier[decisionLimit - 1] : undefined;
     const acceptedScope = and(olderScope, inArray(messages.role, ['ask_user', 'plan_review']),
       gt(authorityTime, messages.createdAt), gte(authorityTime, earliest.createdAt));
     const [oldestCard] = await db.select({ createdAt: messages.createdAt }).from(messages)
@@ -233,8 +235,21 @@ async function readHistoryPage(
           break;
         }
         if (candidate.role === 'user' && !isAnsweredAsyncQuestionClientId(candidate.clientId) && hasMatchingReplayReceipt(candidate)) {
-          if (!earlier.some(row => row.rowid === candidate.rowid)) earlier.push(candidate);
           searchReceipts = false;
+          if (decisionFloor) {
+            const laterAnswerDelivery = hasAnswerDelivery || earlier.some(row => isAnsweredAsyncQuestionClientId(row.clientId)
+              && (row.createdAt > candidate.createdAt || (row.createdAt === candidate.createdAt && row.rowid > candidate.rowid)));
+            const [missingDecision] = await db.select({ rowid: messageRowid }).from(messages)
+              .where(and(olderScope, olderThan(decisionFloor), notInArray(messageRowid, earlier.map(row => row.rowid)),
+                or(inArray(messages.role, ['ask_user', 'plan_review']), answeredDelivery),
+                or(gt(messages.createdAt, candidate.createdAt),
+                  and(eq(messages.createdAt, candidate.createdAt), gt(messageRowid, candidate.rowid)),
+                  and(gt(authorityTime, messages.createdAt), gte(authorityTime, candidate.createdAt)),
+                  laterAnswerDelivery ? eq(messages.role, 'ask_user') : undefined)))
+              .limit(1);
+            if (missingDecision) break;
+          }
+          earlier.push(candidate);
           break;
         }
       }

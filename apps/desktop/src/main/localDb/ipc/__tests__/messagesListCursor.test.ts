@@ -625,6 +625,52 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each([false, true])('checks for uncovered answers after excluding restored cards (missing answer: %s)', async missingAnswer => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const request = 'Prepare a catalog.';
+      const restriction = 'Use only blue labels.';
+      sqlite.transaction(() => {
+        add.run('request', 'request', 1, 'user', request, JSON.stringify({ delivery: 'turn', autoReviewUserText: request }));
+        add.run('covered', 'covered', 2, 'ask_user', JSON.stringify({ status: 'answered', question: 'Which labels?', reply: restriction }),
+          JSON.stringify({ autoReviewUserText: { text: restriction, acceptedAt: 5 } }));
+        if (missingAnswer) add.run('missing', 'missing', 2, 'ask_user',
+          JSON.stringify({ status: 'answered', question: 'Which shelf?', reply: 'Top shelf only.' }), null);
+        for (let index = 0; index < 200; index++) add.run('timeout-' + index, 'timeout-' + index, 3, 'error', 'network timeout', null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(handoff).toContain('Some records omitted');
+      expect(handoff.split(restriction)).toHaveLength(2);
+      expect(handoff.split(request)).toHaveLength(missingAnswer ? 1 : 2);
+      expect(handoff).not.toContain('Top shelf only.');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([199, 200, 201])('requires complete later decisions before restoring a request with %i newer errors', async errorCount => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', 1, ?, ?, ?)");
+      const request = 'Prepare a catalog.';
+      const restriction = 'Use only the blue labels.';
+      sqlite.transaction(() => {
+        add.run('request', 'request', 'user', request, JSON.stringify({ delivery: 'turn', autoReviewUserText: request }));
+        add.run('answer', 'answer', 'ask_user', JSON.stringify({ status: 'answered', question: 'Which labels?', reply: restriction }), null);
+        for (let index = 0; index < errorCount; index++) add.run('timeout-' + index, 'timeout-' + index, 'error', 'network timeout', null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', null);
+      })();
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(handoff).toContain('Some records omitted');
+      expect(handoff.includes(restriction)).toBe(errorCount < 200);
+      expect(handoff.includes(request)).toBe(errorCount < 200);
+    } finally { sqlite.close(); }
+  });
+
   it.each([1999, 2000, 2001])('preserves direct input across rewind and resume with %i tool rows', async toolCount => {
     const sqlite = createDb();
     try {
