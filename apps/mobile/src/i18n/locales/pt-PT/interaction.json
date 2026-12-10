@@ -42,9 +42,9 @@
     "kind": "Permissão",
     "deny": "Recusar",
     "denyAccessibility": "Recusar pedido de permissão",
-    "alwaysAllow": "Permitir sempre nesta sessão",
-    "alwaysAllowAccessibility": "Permitir sempre pedidos de permissão nesta sessão",
-    "alwaysAllowConfirm": "Confirmar permissão para esta sessão",
+    "alwaysAllow": "Permitir sempre nesta tarefa",
+    "alwaysAllowAccessibility": "Permitir sempre pedidos de permissão nesta tarefa",
+    "alwaysAllowConfirm": "Confirmar permissão para esta tarefa",
     "allowOnce": "Permitir uma vez",
     "allowOnceAccessibility": "Permitir pedido de permissão uma vez",
     "allowOnceConfirm": "Confirmar permissão única",
@@ -188,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "Os nomes das sessões precisam de confirmação",
+      "title": "Os nomes das tarefas precisam de confirmação",
       "label": "Mudar nome"
     },
     "ghost_grant_confirm": {
@@ -326,7 +326,7 @@
       "INLINE_INVALID": "Esta configuração é inválida. Verifique-a e tente novamente.",
       "INLINE_UNAVAILABLE": "Esta versão do Cindy não permite guardar esta configuração na conversa. Atualize o Cindy e tente novamente.",
       "SAVE_FAILED": "Não foi possível guardar esta configuração. Tente novamente.",
-      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à sessão e tente novamente.",
+      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à tarefa e tente novamente.",
       "TARGET_UNAVAILABLE": "Este plugin está desativado, desinstalado ou indisponível. Verifique o plugin e tente novamente.",
       "ASSESSMENT_FAILED": "Não foi possível atualizar o estado da configuração. Tente novamente.",
       "TIMEOUT": "O tempo limite da configuração foi excedido. Tente novamente."
@@ -555,7 +555,7 @@
     "anonymous": "Anónimo",
     "useAnonymous": "Usar atribuição anónima",
     "envLine": "Ambiente do cliente de envio (anexado automaticamente ao enviar): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · Idioma da interface {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta sessão)",
+    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta tarefa)",
     "regionLine": "Região da compilação: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",
