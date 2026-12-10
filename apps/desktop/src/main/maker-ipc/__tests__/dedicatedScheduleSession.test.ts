@@ -115,6 +115,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     const provision = createDedicatedScheduleSessionProvisioner({
       captureOwner: () => () => {},
+      captureBotCreation: async () => null,
       resolveSessionProject: async () => {
         const dir = opts.projectDir === undefined ? '/repo' : opts.projectDir;
         return dir === null ? { ok: true as const, projectDir: null } : { ok: true as const, projectDir: dir };

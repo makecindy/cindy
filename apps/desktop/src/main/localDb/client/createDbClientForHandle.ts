@@ -93,7 +93,7 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
         invalidateSessionGetFlight();
         try {
           preSend?.();
-          return runInprocTx(guard(deps.db), { name, args });
+          return runInprocTx(guard(deps.db), { name, args }, preSend);
         } finally {
           invalidateSessionGetFlight();
         }

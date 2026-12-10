@@ -1,3 +1,4 @@
+import { PluginNavIconVisibilityContext } from '@/cindy-brain/PluginNavIcon';
 import { useHeaderProjectMenu, useProjectSettings } from '@/state/headerProjectMenu';
 
 import { useEffect, useRef, useState } from 'react';
@@ -21,6 +22,7 @@ import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
 import { NativeBuildBanner } from './NativeBuildBanner';
 import { LocalNetworkBanner } from './LocalNetworkBanner';
 import { UserInfoSection } from './UserInfoSection';
+import { SectionErrorBoundary } from '@/components/error/SectionErrorBoundary';
 import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 const RAIL_WIDTH = 78;
@@ -40,6 +42,7 @@ interface SidebarProps {
   onOpenStorage?: () => void;
   peekState?: SidebarPeekState | null;
   peekDrawerProps?: SidebarPeekDrawerProps;
+  contentErrorResetKey?: string;
 }
 
 export function Sidebar({
@@ -55,6 +58,7 @@ export function Sidebar({
   onOpenStorage,
   peekState = null,
   peekDrawerProps,
+  contentErrorResetKey,
   pluginSections,
   pluginSessionId = null,
 }: SidebarProps) {
@@ -170,19 +174,27 @@ export function Sidebar({
         </div>
 
         {shouldMountFeatureContent && (
-          <ConversationSearchProvider isRail={isRail} isHidden={isCollapsed && !isPeek}>
-            {isRail ? (
-              !ownsTopNavScrollableRows && <SidebarTopNav section="rail" />
-            ) : (
-              <SidebarTopNav section={ownsTopNavScrollableRows ? 'pinned' : 'all'} />
-            )}
+          <PluginNavIconVisibilityContext.Provider value={!isCollapsed || isPeek}>
+            <ConversationSearchProvider isRail={isRail} isHidden={isCollapsed && !isPeek}>
+              {isRail ? (
+                !ownsTopNavScrollableRows && <SidebarTopNav section="rail" />
+              ) : (
+                <SidebarTopNav section={ownsTopNavScrollableRows ? 'pinned' : 'all'} />
+              )}
 
-            <div className="flex flex-1 flex-col overflow-hidden">
-              <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
-            </div>
-            {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&
-              <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} />}
-          </ConversationSearchProvider>
+              <div className="flex flex-1 flex-col overflow-hidden">
+                <SectionErrorBoundary
+                  source="sidebar-upper"
+                  resetKey={contentErrorResetKey ?? (isRail ? 'rail' : 'full')}
+                  compact
+                >
+                  <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+                </SectionErrorBoundary>
+              </div>
+              {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&
+                <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} />}
+            </ConversationSearchProvider>
+          </PluginNavIconVisibilityContext.Provider>
         )}
 
         <UpdateBanner

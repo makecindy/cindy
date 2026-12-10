@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import type { JSONContent } from '@tiptap/core';
+import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -18,6 +18,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import {
   calibrateDraftModel,
   filterHealthyDraftProviders,
+  isFallbackOnlyDefaultProvider,
   pickDraftProviderForModel,
   resolveDraftFastProviderId,
   resolveDraftProviderForModel,
@@ -185,10 +186,7 @@ function harness(options: {
     wtBranchSyncRef: { current: null }, wtBranchPreferenceErrorRef: { current: false },
     wtPreferenceWriteSeqRef: { current: 0 }, wtPreferenceSavingRef: { current: false },
     stripProjectRelativeMentions: callback<(deviceChanged?: boolean) => void>('stripProjectRelativeMentions', {
-      getComposerDraft: getDraft, saveComposerDraft: saveDraft, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
-      stripLocalMentionChips: compile<(node: JSONContent | null, deviceChanged?: boolean) => JSONContent | null>(
-        'stripLocalMentionChips', node => ts.isFunctionDeclaration(node)
-          && node.name?.text === 'stripLocalMentionChips' ? node : undefined, {}),
+      stripDraftProjectMentions, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
     }),
     evictDeviceCapabilities: vi.fn(), evictDeviceProviders: vi.fn(), evictDeviceGitSafetySettings: vi.fn(),
     prefetchDeviceCapabilities: vi.fn(), prefetchDeviceProviders: vi.fn(), prefetchDeviceGitSafetySettings: vi.fn(),
@@ -212,6 +210,7 @@ function harness(options: {
       effectiveWorkingDir: bindings.draft.workingDir,
       getLastDeviceTaskWorkspace: () => null,
       resolveDeviceSwitchWorkspace: () => ({ workingDir: null, remoteHostId: null, explicitNoProject: true }),
+      visibleWorkingDir: (workingDir: string | null) => workingDir,
       getDefaultNewTaskWorkingDir: () => null,
     })('target-device', 'Target'),
     current: () => current,
@@ -314,6 +313,7 @@ describe('remote project draft catalog ownership', () => {
         getLastDeviceTaskWorkspace,
         rememberDeviceTaskWorkspace,
         resolveDeviceSwitchWorkspace,
+        visibleWorkingDir: (workingDir: string | null) => workingDir,
         getDefaultNewTaskWorkingDir: () => null,
         applyDraftTarget,
       };
@@ -539,6 +539,7 @@ describe('new task model resolves against the catalog it will use', () => {
       calibrateDraftModel,
       chatEligibleSourcesForModel,
       filterHealthyDraftProviders,
+      isFallbackOnlyDefaultProvider,
       pickDraftProviderForModel,
       isModelEnabled: () => true,
       sshCodexDraftHostId: null,
@@ -578,6 +579,20 @@ describe('new task model resolves against the catalog it will use', () => {
       rememberedModel: 'shared-model',
     });
     expect(result.model).toBe('shared-model');
+  });
+
+  it.each([false, true])('keeps remembered xAI on the target only when chosen by the user (%s)', (rememberedChosenByUser) => {
+    const result = calibrate({
+      targetProviders: [providerWithModel('xai', 'grok-4.6'), providerWithModel('shared-source', 'shared-model')],
+      localProviders: [providerWithModel('local-source', 'local-model')],
+      draftModel: 'local-model',
+      rememberedModel: 'grok-4.6',
+      rememberedProviderId: 'xai',
+      rememberedChosenByUser,
+    });
+    expect(result).toEqual(rememberedChosenByUser
+      ? { model: 'grok-4.6', providerId: 'xai' }
+      : { model: 'shared-model', providerId: 'shared-source' });
   });
 
   it('yields an automatically seeded source that failed discovery to a healthy source', () => {

@@ -85,6 +85,7 @@ export interface SessionRuntimeRouteSource {
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   queueBlock?: SessionQueueBlock;
+  localAppToolPolicy?: import('../../shared/localAgent.js').LocalAppToolPolicy;
   permissionMode?: PermissionMode;
   readonly contextTokens?: number;
   runtimeGeneration: number;
@@ -152,6 +153,7 @@ export type SessionControlRemoteSteerSender =
       senderSessionId: string;
       senderSessionTitle?: string;
       senderMessageClientId?: string;
+      replyUnavailable?: true;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -340,6 +342,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
       remoteCapturedRequest?: AgentRequestReceipt;
+      remoteReplyUnavailable?: boolean;
       taskActionDeliveryGuard?: TaskActionDeliveryGuard;
       message: string;
     }): Promise<SessionQueuedMessageControlResult> {
@@ -388,6 +391,9 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         rebuild: (item, message) => {
           previousItem = item;
           const next = rebuildSessionQueueItem(item, message, captured?.autoReviewUserText);
+          if (next.origin?.kind === 'session' && params.remoteReplyUnavailable !== undefined) {
+            next.origin.replyUnavailable = params.remoteReplyUnavailable ? true : undefined;
+          }
           bindTaskActionInput(params.targetSessionId, next, params.taskActionDeliveryGuard);
           return next;
         },
@@ -700,6 +706,9 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         const { permissionMode, ...runtimePatch } = runtimeParams.patch;
         const hasRuntimePatch = Object.keys(runtimePatch).length > 0;
         let result: SessionRuntimeSetResult<EngineKind>;
+        const details = await deps.getSessionRuntimeDetails(params.targetSessionId);
+        if (details.localAppToolPolicy) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'The local application controls permissions for this task.' };
         if (hasRuntimePatch) {
           const live = deps.getLiveSession(params.targetSessionId);
           if (live && (!live.capabilities.permissionModes?.some(mode => mode.id === permissionMode) ||
@@ -709,7 +718,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           }
           result = await deps.setSessionRuntime({ ...runtimeParams, patch: runtimePatch, beforeMutation });
         } else {
-          const details = await deps.getSessionRuntimeDetails(params.targetSessionId);
           await beforeMutation?.();
           if (params.expectedGeneration !== undefined && details.runtimeGeneration !== params.expectedGeneration)
             return { ok: false, errorCode: 'CONFLICT', message: 'Runtime generation changed; read it again before retrying.' };

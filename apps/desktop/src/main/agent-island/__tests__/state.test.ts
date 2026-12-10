@@ -3,6 +3,9 @@ import type { AgentEvent, InteractionRequest } from '@cindy/maker-core';
 import { DEFAULT_TOOL_ROW_WORDING } from '@cindy/maker-shared/message-presentation';
 import { DEFAULT_AGENT_ISLAND_STRINGS } from '../../../shared/agentIsland.js';
 import { buildMenubarActivities } from '../../menubar/activity.js';
+import { MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
+import { createMenubarTranslate } from '../../menubar/strings.js';
+import { createMainI18n } from '../../i18n.js';
 import { toSessionActivity } from '../sessionActivitySnapshot.js';
 import { resolveMobileSessionRightStatus } from '../../../../../mobile/src/session/sessionRightStatus';
 
@@ -180,7 +183,25 @@ describe('subtle island reminders', () => {
   });
 });
 
-describe('menu bar task ordering', () => {
+describe('menu bar activity rows', () => {
+  const { rawMainString } = createMainI18n(() => ['zh-CN']);
+  const translate = createMenubarTranslate('zh-CN', key => rawMainString(key, 'zh-CN'));
+
+  it.each([
+    ['acp', '插件引擎'], ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['pi', 'Pi'],
+  ] as const)('preserves the %s identity and redacts the running task in privacy mode', (agentKind, name) => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'task', title: 'New Maker', agentKind };
+    applyAgentIslandUserPrompt(state, meta, 'Private request', 1_000);
+    const rows = (privacy: boolean) => buildMenubarActivities(buildAgentIslandTaskOverview(state, 2_000), privacy, translate);
+    expect(rows(false)[0].title).toBe('未命名任务');
+
+    applyAgentIslandMetadata(state, { ...meta, title: 'Private title' }, 1_100);
+    const identity = { sessionId: 'task', phase: 'running', startedAtMs: 1_000, logoSvg: MENUBAR_HARNESS_LOGOS[agentKind] };
+    expect(rows(true)).toMatchObject([{ ...identity, title: `${name} 任务`, preview: '运行中' }]);
+    expect(rows(false)).toMatchObject([{ ...identity, title: 'Private title', preview: 'Private request' }]);
+  });
+
   it('updates previews without reordering output, but promotes new prompts and waiting tasks', () => {
     const state = createAgentIslandState();
     const a = { sessionId: 'a', title: 'A' };

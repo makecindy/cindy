@@ -219,6 +219,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   connectSession(key: string): Promise<boolean> { return this.closed ? Promise.resolve(false) : this.sessions.connect(key); }
   networkChanged(): void {
     if (this.closed) return;
+    this.client.resetMediaRoutes?.();
     for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a network change');
     this.worker.postMessage({ type: 'network-changed' });
   }

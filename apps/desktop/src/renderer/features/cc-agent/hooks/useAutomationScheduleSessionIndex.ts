@@ -37,6 +37,26 @@ const log = createLogger('AutomationScheduleSessionIndex');
 
 let publishedIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
 const publishedIndexListeners = new Set<() => void>();
+const EMPTY_FAILED_SCHEDULE_IDS: ReadonlySet<string> = new Set();
+let failedScheduleSessionIds: ReadonlySet<string> = EMPTY_FAILED_SCHEDULE_IDS;
+const failedScheduleListeners = new Set<() => void>();
+const subscribeNever = () => () => {};
+
+function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function syncFailedScheduleSessionIds(nextIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>): void {
+  const next = new Set<string>();
+  for (const [sessionId, info] of nextIndex) {
+    if (info.hasUnreadFailedRun) next.add(sessionId);
+  }
+  if (sameIdSet(next, failedScheduleSessionIds)) return;
+  failedScheduleSessionIds = next.size === 0 ? EMPTY_FAILED_SCHEDULE_IDS : next;
+  for (const listener of failedScheduleListeners) listener();
+}
 
 type OptimisticUnreadKind = 'success' | 'failed';
 interface OptimisticUnread {
@@ -53,6 +73,7 @@ export function resetAutomationScheduleOptimisticUnreadForTests(): void {
 
 export function resetAutomationSchedulePublishedIndexForTests(): void {
   publishedIndex = new Map();
+  syncFailedScheduleSessionIds(publishedIndex);
   for (const listener of publishedIndexListeners) listener();
 }
 
@@ -99,7 +120,31 @@ function applyOptimisticUnreads(next: Map<string, AutomationScheduleSessionInfo>
 
 function publishIndex(next: ReadonlyMap<string, AutomationScheduleSessionInfo>): void {
   publishedIndex = next;
+  syncFailedScheduleSessionIds(next);
   for (const listener of publishedIndexListeners) listener();
+}
+
+function subscribeFailedScheduleSessionIds(listener: () => void): () => void {
+  failedScheduleListeners.add(listener);
+  return () => {
+    failedScheduleListeners.delete(listener);
+  };
+}
+
+function getFailedScheduleSessionIds(): ReadonlySet<string> {
+  return failedScheduleSessionIds;
+}
+
+function getEmptyFailedScheduleSessionIds(): ReadonlySet<string> {
+  return EMPTY_FAILED_SCHEDULE_IDS;
+}
+
+export function useLocalFailedScheduleSessionIds(enabled = true): ReadonlySet<string> {
+  return useSyncExternalStore(
+    enabled ? subscribeFailedScheduleSessionIds : subscribeNever,
+    enabled ? getFailedScheduleSessionIds : getEmptyFailedScheduleSessionIds,
+    enabled ? getFailedScheduleSessionIds : getEmptyFailedScheduleSessionIds,
+  );
 }
 
 function subscribePublishedIndex(listener: () => void): () => void {

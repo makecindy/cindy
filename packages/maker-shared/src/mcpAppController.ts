@@ -350,7 +350,8 @@ export class McpAppController {
   }
 }
 export function mcpAppFailureKey(error: unknown):
-  'mcpApps.updateRequired' | 'mcpApps.loadFailed' | 'mcpApps.viewLimit' | 'mcpApps.sessionDisabled' | 'mcpApps.sessionUninstalled' {
+  'mcpApps.updateRequired' | 'mcpApps.loadFailed' | 'mcpApps.viewLimit' | 'mcpApps.sessionDisabled' | 'mcpApps.sessionUninstalled' | 'mcpApps.openOnPluginComputer' {
+  if (/\bMCP_APP_PACKAGE_ASSETS_LOCAL_ONLY\b/.test(String(error))) return 'mcpApps.openOnPluginComputer';
   if (/MCP_APP_PLUGIN_DISABLED/.test(String(error))) return 'mcpApps.sessionDisabled';
   if (/MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) return 'mcpApps.sessionUninstalled';
   if (/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) return 'mcpApps.viewLimit';

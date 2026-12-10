@@ -163,7 +163,10 @@ test('a fresh window can attach to retained running and exited PTYs at capacity 
   });
   for (let attempt = 0; attempt < 2; attempt++) {
     const reply = await createNewTab();
-    assert.deepEqual(reply.finalizeReply!(), { status: 409, body: { error: 'TERMINAL_JOB_LIMIT' } });
+    assert.deepEqual(reply.finalizeReply!(), {
+      status: 409,
+      body: { error: 'TERMINAL_JOB_LIMIT', message: 'TERMINAL_JOB_LIMIT' },
+    });
     const jobs = await invoke('/api/terminal/list') as PtySnapshot[];
     assert.equal(jobs.filter(job => job.status !== 'exited').length, 10);
   }

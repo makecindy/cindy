@@ -18,7 +18,14 @@ export interface UserBrowserPageControl {
   pluginName: string;
 }
 
-export interface UserBrowserBackendOptions {
+export interface UserBrowserLauncher {
+  startBrowser?(): Promise<void>;
+  isBrowserRunning?(): Promise<boolean>;
+  inspectBrowserState?(): Promise<{ running: boolean; hasWindow?: boolean }>;
+}
+
+export interface UserBrowserBackendOptions extends UserBrowserLauncher {
+  getLauncher?(control: UserBrowserPageControl): UserBrowserLauncher;
   getPageControl(): UserBrowserPageControl | null;
   getUnavailableReason?(): 'plugin-missing' | 'plugin-updating' | 'plugin-selection-required';
   resolveUploadRoots?(sessionId: string): Promise<string[]>;
@@ -28,9 +35,6 @@ export interface UserBrowserBackendOptions {
   };
   now?(): number;
   reconnectWaitMs?: number;
-  startBrowser?(): Promise<void>;
-  isBrowserRunning?(): Promise<boolean>;
-  inspectBrowserState?(): Promise<{ running: boolean; hasWindow?: boolean }>;
   startupWaitMs?: number;
   launchCooldownMs?: number;
 }
@@ -245,18 +249,18 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  private async checkBrowserState(): Promise<{ running: boolean; hasWindow?: boolean }> {
-    if (this.opts.inspectBrowserState) {
+  private async checkBrowserState(launcher: UserBrowserLauncher): Promise<{ running: boolean; hasWindow?: boolean }> {
+    if (launcher.inspectBrowserState) {
       try {
-        const state = await this.opts.inspectBrowserState();
+        const state = await launcher.inspectBrowserState();
         return { running: Boolean(state?.running), hasWindow: state?.hasWindow };
       } catch {
         return { running: false };
       }
     }
-    if (!this.opts.isBrowserRunning) return { running: false };
+    if (!launcher.isBrowserRunning) return { running: false };
     try {
-      return { running: Boolean(await this.opts.isBrowserRunning()) };
+      return { running: Boolean(await launcher.isBrowserRunning()) };
     } catch {
       return { running: false };
     }
@@ -292,7 +296,8 @@ export class UserBrowserBackend implements BrowserBackend {
         }
 
         const hadConnected = status.hadConnectedClient === true || this.everReady.size > 0;
-        let browserState = await this.checkBrowserState();
+        const launcher = this.opts.getLauncher?.(control) ?? this.opts;
+        let browserState = await this.checkBrowserState(launcher);
         if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
           const reconnectWaitMs = this.opts.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS;
           const reconnectDeadline = now() + reconnectWaitMs;
@@ -316,14 +321,14 @@ export class UserBrowserBackend implements BrowserBackend {
             }
           }
           if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
-          browserState = await this.checkBrowserState();
+          browserState = await this.checkBrowserState(launcher);
         }
 
         if (isRunningWithWindow(browserState)) {
           this.opts.logger.info('user-browser already running while extension disconnected; skipping launch');
           return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
         }
-        if (!this.opts.startBrowser) return undefined;
+        if (!launcher.startBrowser) return undefined;
 
         const cooldownMs = this.opts.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
         if (
@@ -340,7 +345,8 @@ export class UserBrowserBackend implements BrowserBackend {
         let skippedBecauseRunning = false;
         const launchIfWanted = async () => {
           if (!state.wantsLaunch || launched || skippedBecauseRunning) return;
-          const currentState = await this.checkBrowserState();
+          const currentState = await this.checkBrowserState(launcher);
+          if (!stillCurrent() || this.connectedClients(control).length > 0) return;
           if (isRunningWithWindow(currentState)) {
             skippedBecauseRunning = true;
             this.opts.logger.info('user-browser detected running before delayed launch; skipping launch');
@@ -350,7 +356,7 @@ export class UserBrowserBackend implements BrowserBackend {
             this.opts.logger.info('user-browser running with 0 windows; waking browser profile');
           }
           launched = true;
-          await this.opts.startBrowser!();
+          await launcher.startBrowser!();
         };
         await launchIfWanted();
         if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;

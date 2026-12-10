@@ -1,11 +1,13 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
-import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { LIVE_SHARE_CATALOG_REQUEST, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare';
 
 import { useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
+import { providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
 import {
   connectedProvidersForAgent,
   type AgentKind as ProviderAgentKind,
@@ -19,8 +21,51 @@ import {
   parseDeviceProvidersPayload,
 } from '@/hooks/useDeviceProviders';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { getReceivedProviderShare } from '@/features/provider-share/providerShareStore';
 import type { AgentKind } from '@/lib/ccAgent.types';
+import { extractIpcError } from '@/utils/ipcError';
 import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecovery';
+
+const DEFINITIVE_SHARE_ERROR_CODES = new Set([
+  'REMOTE_AGENT_SHARE_PAUSED',
+  'REMOTE_AGENT_SHARE_REMOVED',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+]);
+
+const SHARE_UNAVAILABLE_ERROR_CODES = new Set([
+  'REMOTE_AGENT_SHARE_UNAVAILABLE',
+  'REMOTE_AGENT_DEVICE_UNREACHABLE',
+  'REMOTE_AGENT_OFFLINE',
+  'REMOTE_AGENT_UNAVAILABLE',
+  'DEVICE_LINK_DEVICE_OFFLINE',
+  'DEVICE_LINK_TIMEOUT',
+  'DEVICE_LINK_NOT_CONNECTED',
+  'DEVICE_LINK_DEVICE_UNRESPONSIVE',
+]);
+
+function definitiveShareErrorKey(err: unknown): string | null {
+  const code = extractIpcError(err)?.code;
+  return code && DEFINITIVE_SHARE_ERROR_CODES.has(code) ? `chat.remoteError.${code}` : null;
+}
+
+function shareUnavailableErrorKey(err: unknown): string | null {
+  const code = extractIpcError(err)?.code;
+  return code && SHARE_UNAVAILABLE_ERROR_CODES.has(code)
+    ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
+    : null;
+}
+
+function firstRejectedErrorKey(
+  results: readonly PromiseSettledResult<unknown>[],
+  classify: (err: unknown) => string | null,
+): string | null {
+  for (const result of results) {
+    if (result.status !== 'rejected') continue;
+    const key = classify(result.reason);
+    if (key) return key;
+  }
+  return null;
+}
 
 interface DialogCopy {
   title: string;
@@ -180,16 +225,25 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
 
       const deviceId = options?.deviceId;
       if (deviceId) {
+        const catalogRoute = parseModelCatalogKey(deviceId);
+        const sourceDeviceId = catalogRoute?.agentDeviceId ?? deviceId;
+        const selectedShareId = providerShareIdOfAgentDeviceId(sourceDeviceId);
+        const selectedShare = selectedShareId !== null;
+        const directShare = selectedShare && !catalogRoute
+          ? getReceivedProviderShare(selectedShareId)
+          : null;
+        const shareLocallyOffline = directShare !== null && providerSharePickerState(directShare) === 'offline';
         const providerAgent: ProviderAgentKind =
           vendor === 'codex' ? 'codex' : vendor === 'pi' ? 'pi' : 'claude-code';
         const includeSuspended = options?.existingSessionRoute === true;
         const cachedProviders = getCachedDeviceProviders(deviceId);
         const cachedSourceReady =
           cachedProviders !== null &&
+          (!selectedShare || readProviderMetadataContinuity(cachedProviders)?.stale !== true) &&
           sourceReadyFromProviderList(cachedProviders, providerAgent, { includeSuspended }) ===
             true;
-        const [statusRes, providersRes] = await Promise.allSettled([
-          cachedSourceReady && vendor === 'cc'
+        const [statusRes, initialProvidersRes] = await Promise.allSettled([
+          cachedSourceReady && vendor === 'cc' && !selectedShare
             ? Promise.resolve(null)
             : invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:agent:status', [providerAgent]),
           cachedSourceReady
@@ -200,21 +254,86 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           statusRes.status === 'fulfilled'
             ? (statusRes.value as { binaryReady: boolean; authReady: boolean } | null)
             : null;
-        const providerProbe = resolveRemoteProviderProbe(providersRes, providerAgent, {
-          includeSuspended,
-        });
         const statusUnsupported =
           statusRes.status === 'rejected' &&
           isDeviceProvidersUnsupportedError(statusRes.reason);
+        const statusStale =
+          statusRes.status === 'fulfilled' &&
+          readProviderMetadataContinuity(statusRes.value)?.stale === true;
+        const statusErrorCode = statusRes.status === 'rejected' ? extractIpcError(statusRes.reason)?.code : undefined;
+        const statusAllowsStandby =
+          selectedShare &&
+          (statusStale ||
+            (!statusUnsupported && statusErrorCode !== undefined &&
+              statusErrorCode !== 'REMOTE_AGENT_SHARE_UNAVAILABLE' &&
+              (statusErrorCode === 'DEVICE_LINK_BUSY' || SHARE_UNAVAILABLE_ERROR_CODES.has(statusErrorCode))));
+        const statusFailedOrStale =
+          selectedShare &&
+          ((statusRes.status === 'rejected' && !statusUnsupported) || statusStale);
+
+        let providersRes = initialProvidersRes;
+        let providersFromCache = cachedSourceReady;
+        const earlyDefinitiveKey = selectedShare
+          ? firstRejectedErrorKey([providersRes, statusRes], definitiveShareErrorKey)
+          : null;
+        const mayBeContinuitySnapshot = providersRes.status === 'fulfilled'
+          && readProviderMetadataContinuity(providersRes.value) !== undefined;
+        if (!earlyDefinitiveKey && statusAllowsStandby && (cachedSourceReady || mayBeContinuitySnapshot)) {
+          const [liveProvidersRes] = await Promise.allSettled([
+            invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])
+              .catch((error: unknown) => {
+                const rejection = extractIpcError(error);
+                if (!catalogRoute || rejection?.code !== 'INVALID_PARAMS'
+                  || rejection.message !== 'Invalid model catalog arguments') throw error;
+                return invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', []);
+              }),
+          ]);
+          providersRes = liveProvidersRes;
+          providersFromCache = false;
+        }
+
+        const providerProbe = resolveRemoteProviderProbe(providersRes, providerAgent, {
+          includeSuspended,
+        });
+        const providersStale =
+          providersRes.status === 'fulfilled' &&
+          readProviderMetadataContinuity(providersRes.value)?.stale === true;
+        const providersFreshStandbyReady =
+          statusAllowsStandby &&
+          !providersFromCache &&
+          providerProbe.status === 'ready' &&
+          providerProbe.sourceReady &&
+          providersRes.status === 'fulfilled' &&
+          readProviderMetadataContinuity(providersRes.value) === undefined;
+
+        const hostProvenOnline = statusRes.status === 'fulfilled' && status !== null && !statusStale;
+        const shareDefinitiveKey = selectedShare
+          ? firstRejectedErrorKey([providersRes, statusRes], definitiveShareErrorKey)
+          : null;
+        const shareUnavailableKey = selectedShare
+          ? firstRejectedErrorKey([providersRes, statusRes], shareUnavailableErrorKey) ??
+            (statusStale || providersStale || (shareLocallyOffline && !hostProvenOnline)
+              ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
+              : null)
+          : null;
+
         if (
+          shareDefinitiveKey ||
+          (statusFailedOrStale && !providersFreshStandbyReady) ||
+          (shareLocallyOffline && !hostProvenOnline && !providersFreshStandbyReady) ||
+          (selectedShare && providersStale) ||
           providerProbe.status === 'error' ||
           (providerProbe.status === 'unsupported' &&
             statusRes.status === 'rejected' &&
             !statusUnsupported)
         ) {
           await confirm({
-            title: t('newChat.modelSelector.remoteLoadFailedShort'),
-            description: t('newChat.modelSelector.remoteLoadFailed'),
+            title: t(selectedShare
+              ? 'logic.confirm.remoteModelUnavailableTitle'
+              : 'newChat.modelSelector.remoteLoadFailedShort'),
+            description: t(selectedShare
+              ? (shareDefinitiveKey ?? shareUnavailableKey ?? 'logic.confirm.remoteModelUnavailableDescription')
+              : 'newChat.modelSelector.remoteLoadFailed'),
             confirmText: t('logic.confirm.gotIt'),
             showCancel: false,
             autoFocusConfirm: true,
@@ -224,16 +343,18 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const sourceReady =
           providerProbe.status === 'ready' ? providerProbe.sourceReady : null;
         const remoteReadiness = deriveRemoteReadiness(vendor, {
-          binaryReady: status?.binaryReady ?? null,
+          binaryReady: providersFreshStandbyReady ? null : (status?.binaryReady ?? null),
           sourceReady,
           authReady: status?.authReady ?? null,
         });
         if (remoteReadiness === 'ready') return { proceed: true };
-        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
         const device = deviceDisplayName(sourceDeviceId, remoteProjectsStore.getDeviceName(sourceDeviceId));
         let title: string;
         let description: string;
-        if (remoteReadiness === 'binary-missing') {
+        if (selectedShare && remoteReadiness === 'unauthenticated') {
+          title = t('logic.confirm.remoteModelUnavailableTitle');
+          description = t(shareUnavailableKey ?? 'logic.confirm.remoteModelUnavailableDescription');
+        } else if (remoteReadiness === 'binary-missing') {
           title = t(vendor === 'pi'
             ? 'logic.confirm.remotePiBinaryMissingTitle'
             : vendor === 'cc'
@@ -243,6 +364,9 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         } else if (vendor === 'codex') {
           title = t('logic.confirm.remoteCodexNoSourceTitle');
           description = t('logic.confirm.remoteCodexNoSourceDescription', { device });
+        } else if (vendor === 'pi') {
+          title = t('logic.confirm.remotePiNoSourceTitle');
+          description = t('logic.confirm.remotePiNoSourceDescription', { device });
         } else {
           title = t('logic.confirm.remoteCcNoSourceTitle');
           description = t('logic.confirm.remoteCcNoSourceDescription', { device });

@@ -28,7 +28,7 @@ describe('generated reply image attachments', () => {
     f.materialize.mockResolvedValue({ text: `![First](${url}) ![Again](${url})`, replacements: new Map([['xdt-image:///task/generated.png', url]]), failures: [] });
     const source = '![First](xdt-image:///task/generated.png) ![Again](xdt-image:///task/generated.png)';
     const result = await prepareChatReplyImages(source, 'lane', vi.fn());
-    expect(f.materialize).toHaveBeenCalledExactlyOnceWith('lane', '![](<xdt-image:///task/generated.png>)\n![](<xdt-image:///task/generated.png>)');
+    expect(f.materialize).toHaveBeenCalledExactlyOnceWith('lane', '![](<xdt-image:///task/generated.png>)\n![](<xdt-image:///task/generated.png>)', undefined, { requireWorkingDir: true });
     expect(result.text).toBe('First Again');
     expect(result.attachments).toEqual([expect.objectContaining({ url, path: null, category: 'image', size: 3 })]);
     expect(f.canRead).toHaveBeenCalledExactlyOnceWith('a'.repeat(64), 'lane', f.db);
@@ -343,6 +343,25 @@ describe('generated reply image attachments', () => {
     const result = await prepareChatReplyImages(markdown + '\n' + rich({ kind: 'image', props: { src: url } }), 'lane', vi.fn());
     expect(result.attachments).toHaveLength(20);
     expect(result.unavailableImages).toBe(1);
+  });
+  it.each(['missing', 'empty', 'large'])('removes a %s image referenced by both Markdown and a component regardless of order', async kind => {
+    const markdown = '![Diagram](' + url + ')';
+    const component = rich({ kind: 'image', props: { src: url, alt: 'Diagram' } });
+    for (const source of [markdown + '\n\n' + component, component + '\n\n' + markdown]) {
+      if (kind === 'missing') f.stat.mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT', syscall: 'stat' }));
+      else f.stat.mockResolvedValueOnce({ isFile: () => true, size: kind === 'empty' ? 0 : 100 * 1024 * 1024 + 1 });
+      const reply = await prepareChatReplyImages(source, 'lane', vi.fn());
+      expect(reply).toMatchObject({ attachments: [], unavailableImages: 1 });
+      expect(reply.text).not.toContain(url);
+      expect(reply.text).toContain('Diagram');
+    }
+  });
+  it('does not touch local sources when the session has no local workspace, but preserves readable managed media', async () => {
+    const text = '![Local](/fixture/screenshot.png) ![Managed](' + url + ')';
+    const reply = await prepareChatReplyImages(text, 'lane', vi.fn(), [], undefined, [], true, false);
+    expect(reply).toMatchObject({ text: 'Local Managed', attachments: [expect.objectContaining({ url })], unavailableImages: 1 });
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.materialize).not.toHaveBeenCalled();
   });
   it('stops after an execution changes during authorization', async () => {
     let current = true; f.canRead.mockImplementation(async () => { current = false; return true; });

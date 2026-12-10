@@ -393,6 +393,33 @@ it.each(['agent', 'script'] as const)('lets an event trigger add timed checks fo
   }), true));
 });
 
+it('explains GitHub review and pre-run script limits without blocking save', async () => {
+  const prTrigger = { url: 'https://github.com/example/project/pull/23', change: 'review' as const };
+  const form = mount(schedule({ manual: false, prTrigger, preRunHook: { command: 'node check.mjs' } }));
+  expect(await screen.findByText('scheduler.prTrigger.githubReviewHint')).toBeTruthy();
+  expect(screen.getByText('scheduler.prTrigger.githubHookTimedHint')).toBeTruthy();
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+    prTrigger, preRunHook: expect.objectContaining({ command: 'node check.mjs' }),
+  }), true));
+  fireEvent.click(screen.getByRole('combobox', { name: 'scheduler.prTrigger.condition' }));
+  fireEvent.click(screen.getByRole('option', { name: 'scheduler.prTrigger.any' }));
+  expect(screen.queryByText('scheduler.prTrigger.githubReviewHint')).toBeNull();
+  expect(screen.queryByText('scheduler.prTrigger.githubHookTimedHint')).toBeNull();
+});
+
+it.each([
+  { url: 'https://github.com/example/project/pull/23', change: 'review', manual: true, hook: true, expected: 'scheduler.prTrigger.githubHookEventHint' },
+  { url: 'https://github.com/example/project/pull/23', change: 'review', manual: false, hook: false, expected: null },
+  { url: 'https://git.example.com/group/app/-/merge_requests/23', change: 'review', manual: false, hook: true, expected: null },
+] as const)('shows combination guidance only for a GitHub PR with a hook: $url $manual $hook', async ({ url, change, manual, hook, expected }) => {
+  mount(schedule({ manual, prTrigger: { url, change }, preRunHook: hook ? { command: 'node check.mjs' } : undefined }));
+  await screen.findByRole('combobox', { name: 'scheduler.prTrigger.condition' });
+  if (expected) expect(screen.getByText(expected)).toBeTruthy();
+  else expect(screen.queryByText(/scheduler\.prTrigger\.githubHook/)).toBeNull();
+  if (url.includes('git.example.com')) expect(screen.queryByText('scheduler.prTrigger.githubReviewHint')).toBeNull();
+});
+
 it('saves a single PR with optional timed checks and can remove the rule', async () => {
   const form = mount(schedule({}));
   fireEvent.click(await screen.findByRole('radio', { name: 'scheduler.editor.trigger.event' }));

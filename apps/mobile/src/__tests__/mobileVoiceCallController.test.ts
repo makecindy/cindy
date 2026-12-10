@@ -14,7 +14,7 @@ import type {
 
 type AudioCallbacks = {
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError: (error: Error, recovery?: { canRetry: boolean }) => void;
+  onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
   onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
   onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
 };
@@ -321,6 +321,33 @@ describe('MobileVoiceCallController', () => {
       phase: 'error',
       error: 'microphone',
     });
+  });
+
+  it.each([false, true])('recovers failed playback while muted=%s without retaining the active item', async (muted) => {
+    const h = makeHarness();
+    await h.controller.start();
+    if (muted) await h.controller.toggleMute();
+    const playbackEvent = {
+      type: 'realtime-audio-chunk' as const,
+      itemId: 'item-1',
+      seq: 1,
+      pcmBase64: 'AAAA',
+      sampleRate: 24_000,
+      done: true,
+    };
+    h.emitPush({ callId: 'call-1', event: playbackEvent });
+    expect(h.controller.getSnapshot().phase).toBe('preparing');
+    h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'), { canRetry: true, playbackFailed: true });
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    h.emitPush({ callId: 'call-1', event: playbackEvent });
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.getAudioStartCount()).toBe(2);
+    expect(h.controller.getSnapshot().muted).toBe(muted);
+    if (muted) expect(h.audioHandle.setCaptureMuted).toHaveBeenLastCalledWith(true);
+    h.emitPush({ callId: 'call-1', event: { type: 'realtime-thinking' } });
+    expect(h.controller.getSnapshot().phase).toBe('thinking');
   });
 
   it('handles explicit exit commands, cancellable 5s farewell countdown, and AskUser questions', async () => {

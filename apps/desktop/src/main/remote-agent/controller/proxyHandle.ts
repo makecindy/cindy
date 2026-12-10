@@ -31,7 +31,13 @@ import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
 import { resolveExecutorShell } from '../executor/shell';
 import { describePermissionAction } from '@cindy/maker-shared';
-import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
+import {
+  hasProviderShareCredentialSessionApproval,
+  hasProviderShareCredentialTrustShare,
+  isProviderShareCredentialSessionApproval,
+  isProviderShareCredentialTrustShare,
+} from '../../../shared/providerShareCredentialConsent';
+import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
@@ -219,8 +225,16 @@ export function fixedRemoteAgentLink(client: RemoteAgentRunClient): RemoteAgentL
   };
 }
 
+export interface SharedLiveQuotaRejection {
+  readonly callId: string;
+  readonly error: RemoteAgentRemoteError;
+}
+
 export interface SharedReconnectSendEvidence {
   handedToTransport: boolean;
+  captureLiveQuota?: 'initial' | 'replacement';
+  assertBeforeWrite?(): void;
+  liveQuotaRejection?: SharedLiveQuotaRejection;
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
 
@@ -259,7 +273,9 @@ export interface RemoteHandleDeps {
   expandSlashInvocation?: (text: string) => Promise<string | null>;
 }
 
-export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'>;
+export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'> & {
+  onTrustShare?: () => Promise<void>;
+};
 
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
@@ -315,6 +331,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let terminalOwnership = new RemoteTurnTerminalOwnership();
   let sendOwnerOptions: SendOptions | undefined;
   let terminalEventDelivered = false;
+  let liveQuotaProgress: { callId: string; observed: boolean } | undefined;
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
   let interruption = 0;
@@ -464,14 +481,25 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
     try {
       await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
-        evidence && (() => { evidence.handedToTransport = true; }));
+        evidence && (() => {
+          evidence.assertBeforeWrite?.();
+          evidence.handedToTransport = true;
+          if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
+        }), undefined, evidence?.captureLiveQuota === 'replacement');
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
       }
     } catch (error) {
-      const rejected = error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED';
-      if (evidence?.handedToTransport) {
+      const rejectedByHost = error instanceof RemoteAgentRemoteError && error.phase !== 'start';
+      const quotaRejected = rejectedByHost && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+        && beforeInterruption === interruption && terminalOwnership.isDispatchCurrent(callId) && !terminalEventDelivered
+        && liveQuotaProgress?.callId === callId && !liveQuotaProgress.observed
+        && evidence?.handedToTransport && evidence.captureLiveQuota === 'initial';
+      if (quotaRejected) evidence.liveQuotaRejection = { callId, error };
+      const rejected = quotaRejected || (error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED');
+      if (evidence?.handedToTransport
+        && (evidence.captureLiveQuota !== 'initial' || quotaRejected || !rejectedByHost)) {
         const linkError = error instanceof Error ? error.cause : undefined;
         const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
         evidence.failure = { kind: rejected ? 'rejected' : notWritten ? 'not-written' : 'unconfirmed', error };
@@ -495,6 +523,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         }
         throw error;
       }
+    } finally {
+      if (liveQuotaProgress?.callId === callId) liveQuotaProgress = undefined;
     }
   }
 
@@ -773,6 +803,35 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   };
   syncOptionalMethods(started.methods);
 
+  function sanitizeRemoteInteraction(request: InteractionRequest): InteractionRequest {
+    if (request.kind !== 'permission') return request;
+    let metadata = request.metadata;
+    if (metadata && (
+      'hostOwnedConfirmation' in metadata
+      || 'sharedProviderOwnerName' in metadata
+      || 'sharedProviderLabel' in metadata
+    )) {
+      const {
+        hostOwnedConfirmation: _hostOwned,
+        sharedProviderOwnerName: _ownerName,
+        sharedProviderLabel: _providerLabel,
+        ...rest
+      } = metadata;
+      metadata = Object.keys(rest).length > 0 ? rest : undefined;
+    }
+    const suggestions = Array.isArray(request.suggestions)
+      ? request.suggestions.filter((item) =>
+          !isProviderShareCredentialSessionApproval([item]) && !isProviderShareCredentialTrustShare([item]),
+        )
+      : request.suggestions;
+    if (metadata === request.metadata && suggestions === request.suggestions) return request;
+    return {
+      ...request,
+      ...(metadata ? { metadata } : { metadata: undefined }),
+      ...(suggestions !== undefined ? { suggestions } : {}),
+    };
+  }
+
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
     if (!resolver) {
       const decision: InteractionDecision = request.kind === 'ask_user_question'
@@ -782,21 +841,22 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           : { kind: 'permission', behavior: 'deny', reason: 'interaction_unavailable' };
       return { type: 'interaction', result: decision };
     }
+    const sanitized = sanitizeRemoteInteraction(request);
     const pluginEngine = started.agentKind === 'acp';
     const pluginApprovals = pluginEngine
-      ? approvalActionsFor(request, deps.workspace, true, deps.getExecutorCwd?.())
+      ? approvalActionsFor(sanitized, deps.workspace, true, deps.getExecutorCwd?.())
       : [];
     const action = pluginApprovals[0];
-    const presented = request.kind === 'permission' && action
+    const presented = sanitized.kind === 'permission' && action
       ? {
-          ...request,
+          ...sanitized,
           input: {
-            ...request.input,
+            ...sanitized.input,
             ...(action.kind === 'exec' ? { command: action.command, cwd: action.cwd }
               : action.kind === 'fetch' ? {} : { file_path: action.path }),
           },
         }
-      : request;
+      : sanitized;
     let decision = await resolver(localPlanReview(presented, deps.workspace));
     if (decision.kind === 'permission' && decision.behavior === 'allow') {
       const effective = decision.updatedInput ? { ...request, input: decision.updatedInput } : request;
@@ -824,7 +884,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
       let typed = event as AgentEvent;
       const currentTerminal = terminalOwnership.observe(typed);
-      if (terminalEventDelivered && startsRemoteProductTurn(typed)) {
+      const productProgress = startsRemoteProductTurn(typed);
+      if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
+      if (terminalEventDelivered && productProgress) {
         abortRequested = false;
         terminalEventDelivered = false;
         activeTurn = true;
@@ -910,12 +972,30 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     async confirm(request, signal) {
       if (!resolver || disposed || signal?.aborted) return false;
-      const decision = await resolver({ ...request, kind: 'permission', requestId: deps.newId() }, signal);
-      if (disposed || signal?.aborted || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
-      if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
-        && isProviderShareCredentialSessionApproval(request.suggestions)
-        && isProviderShareCredentialSessionApproval(decision.permissionUpdates)) return 'session';
-      return true;
+      const { onTrustShare, ...publicRequest } = request;
+      const requestId = deps.newId();
+      const trust = onTrustShare ? registerSharedProviderTrustAction(requestId, onTrustShare) : null;
+      try {
+        const decision = await resolver({ ...publicRequest, kind: 'permission', requestId }, signal);
+        if (disposed || signal?.aborted || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
+        if (publicRequest.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
+          if (hasProviderShareCredentialTrustShare(publicRequest.suggestions)
+            && isProviderShareCredentialTrustShare(decision.permissionUpdates)) {
+            if (!trust) return false;
+            try {
+              await trust.run();
+            } catch {
+              return false;
+            }
+            return 'trust';
+          }
+          if (hasProviderShareCredentialSessionApproval(publicRequest.suggestions)
+            && isProviderShareCredentialSessionApproval(decision.permissionUpdates)) return 'session';
+        }
+        return true;
+      } finally {
+        trust?.dispose();
+      }
     },
     hasActiveTurn: hasActiveProductTurn,
     onIdleReclaimed(onDrained) {

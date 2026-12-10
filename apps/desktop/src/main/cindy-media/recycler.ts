@@ -1,6 +1,7 @@
 import { createLogger } from '../logger';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
+import { filterOutboxCandidates } from './outboxProtection.js';
 import type { LedgerDb } from './ledger';
 import { reconcileBlobs, type ReconcileReport } from './storageReadCore';
 export type { ReconcileReport } from './storageReadCore';
@@ -95,26 +96,36 @@ export async function deleteZeroRefBlobs(
   db?: LedgerDb,
 ): Promise<DeleteResult> {
   const cutoff = Date.now() - (params.bufferMs ?? ZERO_REF_BUFFER_MS);
+  return deleteZeroRefBefore(params.hashes, params.live, cutoff, db);
+}
+
+export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise<void> {
+  await deleteZeroRefBefore([hash], new Set(), Date.now() + 1, db);
+}
+
+async function deleteZeroRefBefore(
+  hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb,
+): Promise<DeleteResult> {
   const result: DeleteResult = { deleted: 0, freedBytes: 0, skipped: 0 };
-  for (const hash of params.hashes) {
+  const protectedCount = await filterOutboxCandidates(hashes, async hash => {
     try {
-      if (params.live.has(hash)) {
+      if (live.has(hash)) {
         result.skipped++;
-        continue;
+        return;
       }
       const info = await ledger.getBlobInfo(hash, db);
       if (!info) {
         result.skipped++;
-        continue;
+        return;
       }
       const removed = await ledger.deleteZeroRefBlobRecord(hash, cutoff, db);
       if (!removed) {
         result.skipped++;
-        continue;
+        return;
       }
       if (await ledger.getBlobInfo(hash, db)) {
         result.skipped++;
-        continue;
+        return;
       }
       await blobStore.deleteBlobFile(hash, info.ext);
       result.deleted++;
@@ -126,7 +137,8 @@ export async function deleteZeroRefBlobs(
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  }
+  });
+  result.skipped += protectedCount;
   return result;
 }
 
@@ -170,17 +182,17 @@ export async function evictCacheBlobs(
   db?: LedgerDb,
 ): Promise<DeleteResult> {
   const result: DeleteResult = { deleted: 0, freedBytes: 0, skipped: 0 };
-  for (const hash of params.hashes) {
+  const protectedCount = await filterOutboxCandidates(params.hashes, async hash => {
     try {
       params.assertStillValid?.();
       if (params.live.has(hash)) {
         result.skipped++;
-        continue;
+        return;
       }
       const info = await ledger.getBlobInfo(hash, db);
       if (!info) {
         result.skipped++;
-        continue;
+        return;
       }
       const removed = await ledger.deleteCacheBlobRecord(hash, db, params.integration);
       if (!removed) {
@@ -189,11 +201,11 @@ export async function evictCacheBlobs(
           await ledger.removeIntegrationCacheRefs(hash, params.integration, db);
         }
         result.skipped++;
-        continue;
+        return;
       }
       if (await ledger.getBlobInfo(hash, db)) {
         result.skipped++;
-        continue;
+        return;
       }
       params.assertStillValid?.();
       await blobStore.deleteBlobFile(hash, info.ext);
@@ -206,7 +218,8 @@ export async function evictCacheBlobs(
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  }
+  });
+  result.skipped += protectedCount;
   return result;
 }
 

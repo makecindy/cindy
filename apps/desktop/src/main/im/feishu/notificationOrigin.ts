@@ -1,10 +1,10 @@
+import { readChannelReplyInput } from '../shared/replyInput';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 import { getDbClient } from '../../localDb/client/current';
-import { botProfiles, botSessionLinks, imNotificationOrigins, messages, sessions } from '../../localDb/schema';
+import { botProfiles, botSessionLinks, imNotificationOrigins, sessions } from '../../localDb/schema';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
-import { ChannelReplyUnavailableError } from '../../maker-ipc/channelReplyRequest';
 import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
@@ -33,16 +33,8 @@ export async function hasFeishuOutputAssociation(
 }
 
 export async function readFeishuReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
-  const generation = captureImAccountGeneration();
-  if (generation === null) throw new ImAccountScopeClosedError();
-  const [row] = await getDbClient().drizzle.select({ agentMeta: messages.agentMeta }).from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-      eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
-  if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
-  if (!row) throw new ChannelReplyUnavailableError();
-  if (!row.agentMeta) return null;
-  const meta = JSON.parse(row.agentMeta) as { imSource?: ImMessageSource };
-  return meta.imSource?.im === 'feishu' || meta.imSource?.im === 'lark' ? meta.imSource : null;
+  const input = await readChannelReplyInput(sessionId, clientId);
+  return input?.im === 'feishu' || input?.im === 'lark' ? input : null;
 }
 
 export async function resolveFeishuReplyInput(
