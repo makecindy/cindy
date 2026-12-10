@@ -1212,7 +1212,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
         'docs-only': {
           summary: 'Docs and scripts',
           sparse_mode: 'cone',
-          sparse_paths: ['docs', 'scripts/nested'],
+          sparse_paths: ['DOCS', 'SCRIPTS/nested'],
         },
       },
     }, null, 2));
@@ -1228,6 +1228,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     git(repoDir, 'config', 'user.name', 'Test User');
     git(repoDir, 'config', 'user.email', 'test@example.com');
     git(repoDir, 'config', 'core.autocrlf', 'false');
+    git(repoDir, 'config', 'core.ignoreCase', 'yes');
     git(repoDir, 'add', '.');
     git(repoDir, 'commit', '-m', 'init');
     git(repoDir, 'config', 'extensions.worktreeConfig', 'true');
@@ -1254,6 +1255,14 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       sparseProfile: 'docs-only',
     };
     await store.set(sparseSessionId, sparseMeta, undefined, { syncDb: false });
+    const ancestorFile = path.join(sparsePath, 'scripts', 'check.txt');
+    expect(await fs.readFile(ancestorFile, 'utf8')).toBe('ok\n');
+    await fs.unlink(ancestorFile);
+    git(sparsePath, 'update-index', '--skip-worktree', '--', 'scripts/check.txt');
+    expect(await runHibernate(sparseMeta)).toMatchObject({ ok: false, reason: 'uncovered-files' });
+    expect(await fs.readFile(path.join(sparsePath, 'README.md'), 'utf8')).toBe('# Repo\n');
+    git(sparsePath, 'checkout-index', '--ignore-skip-worktree-bits', '--', 'scripts/check.txt');
+    git(sparsePath, 'update-index', '--no-skip-worktree', '--', 'scripts/check.txt');
     await fs.writeFile(path.join(sparsePath, 'docs', 'guide.md'), 'initial guide\nuncommitted sparse edit\n');
     expect(await fs.access(path.join(sparsePath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(false);
 
