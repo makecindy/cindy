@@ -94,7 +94,7 @@ interface Credentials {
 }
 
 interface PendingReply<T = unknown> {
-  parse(text: string): T | null;
+  parse(text: string, isOwner?: boolean): T | null;
   resolve(value: T): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
@@ -393,7 +393,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   async requestTextReply<T>(
     userId: string,
     prompt: string,
-    parse: (text: string) => T | null,
+    parse: (text: string, isOwner?: boolean) => T | null,
     timeoutMs = INTERACTION_TIMEOUT_MS,
     shared?: { result: Promise<T>; decide(value: T): boolean },
   ): Promise<T> {
@@ -773,7 +773,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     if (!pending) return false;
     const lane = decodeLaneUserId(userId);
     if (lane && senderId !== this.ownerUserId) return true;
-    const value = pending.parse(text);
+    const value = pending.parse(text, this.ownerUserId ? senderId === this.ownerUserId : undefined);
     if (value === null) return true;
     this.pendingReplies.delete(userId);
     clearTimeout(pending.timer);

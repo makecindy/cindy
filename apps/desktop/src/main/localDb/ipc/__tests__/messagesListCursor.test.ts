@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
 import { buildHandoff, buildHandoffText, estimateHandoffTokens } from '../../../maker-ipc/agentHandoff';
-import { defaultDecisionForPending, handleInteractionDismissedEvent, submittedPlanCancellationSource } from '../../../maker-ipc/sessionEventPreparationSteps';
+import { defaultDecisionForPending, handleInteractionDismissedEvent } from '../../../maker-ipc/sessionEventPreparationSteps';
+import { attributeSubmittedCard } from '../../../maker-ipc/interactionResolveOrigin';
 import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
 import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
 import { findImQuestionReply, presentImQuestion } from '../../../im/shared/questionPresentation';
@@ -428,6 +429,42 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each(['local-answer', 'guest-answer', 'local-cancel', 'guest-cancel', 'local-revision', 'guest-revision', 'local-approval', 'guest-approval', 'unknown-revision', 'paired-answer'] as const)('attributes %s before storing and compacting card replies', async scenario => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const guest = scenario.startsWith('guest');
+      const owner = scenario.startsWith('local');
+      const answer = scenario.endsWith('answer');
+      const cancel = scenario.endsWith('cancel');
+      const approve = scenario.endsWith('approval');
+      const role = answer ? 'ask_user' : 'plan_review';
+      const reply = 'Cancel X; do not send the quote. ' + latest;
+      const request = { requestId: scenario, questions: [{ question: 'Next?', options: [] }], plan: approve ? reply : '', planFilePath: '' };
+      insertCostMessage(sqlite, { id: scenario, role, createdAt: 2 });
+      const decision: InteractionDecision = answer ? { kind: 'ask_user_question', answers: { 'Next?': reply }, answeredBy: { kind: 'owner' } }
+        : approve ? { kind: 'plan_review', behavior: 'allow' } : cancel ? buildPlanDenyDecision('cancel') : { kind: 'plan_review', behavior: 'deny', reason: reply };
+      const submit = () => attributeSubmittedCard(decision, () => scenario.startsWith('local'));
+      const submitted = guest || scenario.startsWith('paired') ? runDeviceLinkInvokeContext({ controllerDeviceId: 'paired', channel: 'maker:resolve-interaction',
+        ...(guest ? { sharedTask: { author: { sharedTaskId: 'shared', sessionId: 's1', memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
+          isCurrent: () => true, authorize: () => true } } : {}) }, submit) : submit();
+      onInteractionResolved('s1', scenario, answer ? 'ask_user_question' : 'plan_review', request, submitted.decision, undefined, submitted.planSource);
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(entry => entry.clientId === scenario)!;
+      if (answer && !owner && !guest) expect(row.content).not.toHaveProperty('answeredBy');
+      else if (answer) expect(row.content).toMatchObject({ answeredBy: { kind: owner ? 'owner' : 'shared_member' } });
+      else expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: owner ? 'user' : guest ? 'shared_member' : 'unverified' });
+      const displayed = cancel ? '[Plan review: cancelled;' : reply;
+      expect(buildHandoffText([row], { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(displayed);
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = owner ? displayed : previous;
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(!owner);
+    } finally { sqlite.close(); }
+  });
+
   it.each(['system', 'user', 'legacy'] as const)('replays a %s plan cancellation after persistence', async source => {
     const sqlite = createDb();
     try {
@@ -444,7 +481,8 @@ describe('local-db:messages:list cursor', () => {
         }, { id: 's1' }, { type: 'interaction_dismissed', source: 'codex', data: { requestId: id } });
       } else if (source === 'user') {
         const decision = buildPlanDenyDecision('cancel');
-        onInteractionResolved('s1', id, request.kind, request, decision, undefined, submittedPlanCancellationSource(decision, false));
+        const submitted = attributeSubmittedCard(decision, () => true);
+        onInteractionResolved('s1', id, request.kind, request, submitted.decision, undefined, submitted.planSource);
       } else {
         await updateMessageContent('s1', id, { status: 'cancelled' }, { text: '', acceptedAt: 2 });
       }

@@ -1,4 +1,5 @@
 import { findImQuestionReply } from '../shared/questionPresentation';
+import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -1309,7 +1310,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     clearTimeout(pending.timer);
     this.#pendingInteractions.delete(task.peerId);
-    pending.resolve(decision, this.isOwner(task.peerId) ? 'user' : 'unverified');
+    const respondentIsOwner = this.isOwner(task.peerId);
+    pending.resolve(attributeImQuestion(decision, respondentIsOwner), respondentIsOwner ? 'user' : 'unverified');
     await this.#commitAcceptedReply(task, interactionChoiceReceivedText());
     await this.#flushCurrentOutbox(task.bindingEpoch);
   }
@@ -1325,7 +1327,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (decision) {
       clearTimeout(pending.timer);
       this.#pendingInteractions.delete(message.senderId);
-      pending.resolve(decision, this.isOwner(message.senderId) ? 'user' : 'unverified');
+      const respondentIsOwner = this.isOwner(message.senderId);
+      pending.resolve(attributeImQuestion(decision, respondentIsOwner), respondentIsOwner ? 'user' : 'unverified');
     }
     try {
       await transport.sendMessage(

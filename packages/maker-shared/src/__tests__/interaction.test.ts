@@ -1277,14 +1277,14 @@ describe('interaction shared model', () => {
         answers: { q1: 'A' },
         answeredBy: { kind: 'owner', displayName: 'Spoof' },
       },
-      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' } },
     );
     expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
     expect(stamped.dismissed).toBeUndefined();
 
     const emptyClose = normalizeAndStampAskUserDecision(
       { kind: 'ask_user_question', answers: {} },
-      { isSharedTaskActive: true },
+      { isVerifiedOwner: true },
     );
     expect(emptyClose.dismissed).toBe(true);
     expect(emptyClose.answeredBy).toBeUndefined();

@@ -1510,8 +1510,7 @@ export function createCardActionHandler(
             return;
           }
 
-          const resolved = decision.kind === 'plan_review'
-            ? resolvePending(requestId, decision, event) : resolvePending(requestId, decision);
+          const resolved = resolvePending(requestId, decision, event);
           if (!resolved) {
             log.warn(
               `no pending interaction for requestId=...${requestId.slice(-8)} (already resolved? user double-tapped?)`,

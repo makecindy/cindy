@@ -3,6 +3,7 @@ import type { DingTalkIM } from '@cindy/im';
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
 import type { TextInteractionOptions } from '../shared/textInteractionSettlement';
+import { attributeImQuestion } from '../shared/interactionCardModel';
 import { imText } from '../shared/imText.desktop';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { permissionOutcomeText } from '../shared/permissionPresentation';
@@ -46,14 +47,20 @@ async function answerQuestions(
   request: Extract<InteractionRequest, { kind: 'ask_user_question' }>,
 ): Promise<InteractionDecision> {
   const answers: Record<string, string> = {};
+  const respondents: (boolean | undefined)[] = [];
   for (const [index, question] of request.questions.entries()) {
     answers[question.question] = await im.requestTextReply(
       userId,
       formatQuestionPrompt(question, index, request.questions.length),
-      (text) => parseQuestionAnswer(question, text),
+      (text, isOwner) => {
+        const answer = parseQuestionAnswer(question, text);
+        if (answer !== null) respondents.push(isOwner);
+        return answer;
+      },
     );
   }
-  return { kind: 'ask_user_question', answers };
+  return attributeImQuestion({ kind: 'ask_user_question', answers }, respondents.includes(false) ? false
+    : respondents.length === request.questions.length && respondents.every(value => value === true) ? true : undefined);
 }
 
 function formatInteractionPrompt(request: InteractionRequest, words = localizedReplyWords()): string {

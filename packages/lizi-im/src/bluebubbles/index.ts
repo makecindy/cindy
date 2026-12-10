@@ -152,7 +152,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private readonly pendingInputs = new Map<string, IMMessageEvent>();
   private readonly cancelledEvents = new WeakSet<IMMessageEvent>();
   private readonly eventSentAt = new WeakMap<IMMessageEvent, number>();
-  private readonly pendingReplies = new Map<string, { requestId?: string; ownerOnly: boolean; createdAt: number; accept(text: string): boolean; cancel(): void }>();
+  private readonly pendingReplies = new Map<string, { requestId?: string; ownerOnly: boolean; createdAt: number; accept(text: string, isOwner?: boolean): boolean; cancel(): void }>();
 
   constructor(host: IMHost, private readonly options: BlueBubblesOptions) { super('imessage', host); }
   registerIpc(): void { }
@@ -685,7 +685,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
           && !/^\s*\[?Q[0-9a-f]{8}\]?\s+/i.test(event.text) && receipts.receivedAfter(guid, pending.createdAt)
           && (this.eventSentAt.get(event) ?? 0) > pending.createdAt) {
           receipts.mark(guid, 'dispatching');
-          if (pending.accept(event.text)) {
+          if (pending.accept(event.text, event.speaker?.isOwner)) {
             receipts.mark(guid, 'accepted'); this.pendingInputs.delete(guid); this.retryAt.delete(guid); continue;
           }
           receipts.mark(guid, 'pending');
@@ -1127,7 +1127,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
     return false;
   }
-  async requestTextReply<T>(chatId: string, prompt: string, parse: (text: string) => T | null, timeoutMs = 30 * 60_000,
+  async requestTextReply<T>(chatId: string, prompt: string, parse: (text: string, isOwner?: boolean) => T | null, timeoutMs = 30 * 60_000,
     shared?: { result: Promise<T>; decide(value: T): boolean }, requestId?: string,
     audience: 'owner' | 'chat' = shared ? 'owner' : 'chat'): Promise<T> {
     if (this.pendingReplies.has(chatId)) {
@@ -1143,8 +1143,8 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       clearTimeout(timer);
       if (this.pendingReplies.get(chatId) === pending) this.pendingReplies.delete(chatId);
     };
-    const pending = { requestId, ownerOnly: audience === 'owner', createdAt: this.now(), accept: (text: string) => {
-      const value = parse(text); if (value === null) return false;
+    const pending = { requestId, ownerOnly: audience === 'owner', createdAt: this.now(), accept: (text: string, isOwner?: boolean) => {
+      const value = parse(text, isOwner); if (value === null) return false;
       if (shared) shared.decide(value);
       else { answered = true; retire(); resolve(value); }
       return true;

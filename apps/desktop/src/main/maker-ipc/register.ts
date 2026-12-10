@@ -407,9 +407,6 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
-  normalizeAndStampAskUserDecision,
-} from '@cindy/maker-shared/interaction';
-import {
   isSharedPermissionMode,
   permissionModeOrAsk,
   resolvePermissionModeForOptions,
@@ -1985,6 +1982,7 @@ import {
 } from './uiLanguageErrorNote.js';
 import {
   assertResolveInteractionOrigin,
+  attributeSubmittedCard,
   completeSharedProviderTrustDecision,
   isPluginSetupInteractionDecision,
 } from './interactionResolveOrigin.js';
@@ -2078,7 +2076,7 @@ import { deliverTeammateRefusalReceipt } from './teammateRefusalReceipt.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
 import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
-import { defaultDecisionForPending, submittedPlanCancellationSource } from './sessionEventPreparationSteps.js';
+import { defaultDecisionForPending } from './sessionEventPreparationSteps.js';
 import {
   createDeferredProductTurnFailureGate,
   createProductTurnFailureFinalizer,
@@ -26284,29 +26282,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             normalizedDecision = rest;
           }
         }
-        if (pendingQuestion?.request.kind === 'ask_user_question') {
-          normalizedDecision = normalizeAndStampAskUserDecision(normalizedDecision as InteractionDecision, {
-            sharedTaskAuthor: sharedTask?.author
-              ? {
-                  memberId: sharedTask.author.memberId,
-                  ...(sharedTask.author.displayName ? { displayName: sharedTask.author.displayName } : {}),
-                }
-              : undefined,
-            isSharedTaskActive: isSessionSharedTaskActive(pendingQuestion.sessionId),
-          });
-        }
       }
+      const submitted = attributeSubmittedCard(normalizedDecision as InteractionDecision, () => isTrustedAppRendererEvent(event));
       if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery === 'async') {
         if (agentInputCoordinatorHolder?.isExecutionPaused(pendingQuestion.sessionId)) return { accepted: false };
         const questionSession = maker.getSession(pendingQuestion.sessionId);
-        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, normalizedDecision as InteractionDecision)) return { accepted: false };
+        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, submitted.decision)) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
       if (
         !(await completeSharedProviderTrustDecision({
           requestId,
-          decision: normalizedDecision,
+          decision: submitted.decision,
           sharedTask: Boolean(sharedTask),
           assertTrustedLocalRenderer: () => assertTrustedAppRendererEvent(event),
           getPending: () => pendingInteractionResolvers.get(requestId),
@@ -26315,8 +26303,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ) {
         return { accepted: false };
       }
-      const submittedDecision = normalizedDecision as InteractionDecision;
-      if (resolvePendingInteraction(requestId, submittedDecision, false, submittedPlanCancellationSource(submittedDecision, Boolean(sharedTask)))) {
+      if (resolvePendingInteraction(requestId, submitted.decision, false, submitted.planSource)) {
         return { accepted: true };
       }
       if (isPermissionInteractionDecision(decision)) {

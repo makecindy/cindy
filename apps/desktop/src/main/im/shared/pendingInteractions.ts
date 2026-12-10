@@ -4,7 +4,7 @@ import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionA
 import type { IMCardActionEvent } from '@cindy/im';
 
 import {
-  buildAskNoAnswerDecision,
+  attributeImQuestion, buildAskNoAnswerDecision,
   buildPermissionDenyDecision,
   buildPlanDenyDecision,
   type SessionPermissionRequest,
@@ -96,7 +96,7 @@ export function resolvePending(
   }
   pending.delete(requestId);
   if (entry.kind === 'plan_review' && decision.kind === 'plan_review' && press?.actorIsOwner === true) entry.resolve(decision, 'user');
-  else entry.resolve(decision);
+  else entry.resolve(attributeImQuestion(decision, press?.actorIsOwner));
   return { messageId: entry.messageId, permissionCard: entry.permissionCard };
 }
 

@@ -1665,7 +1665,7 @@ export function normalizeAndStampAskUserDecision<
   decision: T,
   context?: {
     sharedTaskAuthor?: { memberId?: string; displayName?: string };
-    isSharedTaskActive?: boolean;
+    isVerifiedOwner?: boolean;
   },
 ): T & { dismissed?: boolean; answeredBy?: AskQuestionResponder } {
   if (decision.kind !== 'ask_user_question') return decision;
@@ -1688,7 +1688,7 @@ export function normalizeAndStampAskUserDecision<
         ...(memberId ? { memberId } : {}),
         ...(displayName ? { displayName } : {}),
       };
-    } else if (context?.isSharedTaskActive) {
+    } else if (context?.isVerifiedOwner) {
       answeredBy = { kind: 'owner' };
     }
   }
