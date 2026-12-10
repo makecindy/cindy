@@ -4282,7 +4282,7 @@ export class AgentInputCoordinator {
         || updated.persistedContent !== entry.persistedContent
         || updated.sessionRefs !== entry.sessionRefs;
       if (textOrRefsChanged) clearLocalTaskActionInputAuth(updated);
-      const replacement = finalizeUpdatedMessage && newText !== entry.text
+      const replacement = finalizeUpdatedMessage && textOrRefsChanged
         ? finalizeUpdatedMessage(updated, entry)
         : updated;
       this.deps.assertQueuedInputAdmissible?.(replacement);

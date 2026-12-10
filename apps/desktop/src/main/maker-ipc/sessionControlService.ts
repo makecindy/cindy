@@ -15,7 +15,7 @@ import {
   captureTaskActionGuard,
   captureTaskActionDeliveryGuard,
   combineInputGuards,
-  copyLocalTaskActionDeliveryBaseline,
+  preserveLocalTaskActionDeliveryGuard,
   hasTaskActionAuthorization,
   settleTaskActionInput,
   type TaskActionDeliveryGuard,
@@ -330,7 +330,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
                   plugin?.assertCurrent();
                 };
                 if (params.preserveLocalTaskActionBaseline && !plugin) {
-                  copyLocalTaskActionDeliveryBaseline(wrapped, deliveryGuard);
+                  preserveLocalTaskActionDeliveryGuard(wrapped, deliveryGuard);
                 }
                 return wrapped;
               })())

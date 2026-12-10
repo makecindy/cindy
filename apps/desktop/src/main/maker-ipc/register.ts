@@ -1326,7 +1326,7 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyLocalTaskActionDeliveryBaseline, copyTaskActionDeliveryCallbacks, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -25605,7 +25605,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (rebind) {
       const owner = captureDataOwnerBroadcastScope();
       const generation = inputCoordinator.getGeneration(sessionId);
-      bindTaskActionInput(sessionId, stamped, copyLocalTaskActionDeliveryBaseline(async () => {
+      bindTaskActionInput(sessionId, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
         if (!isDataOwnerBroadcastScopeCurrent(owner)
           || !inputCoordinator.isGenerationCurrent(sessionId, generation))
           throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');

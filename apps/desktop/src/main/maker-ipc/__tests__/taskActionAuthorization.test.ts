@@ -17,9 +17,12 @@ import {
   bindTaskActionInput,
   copyLocalTaskActionDeliveryBaseline,
   copyTaskActionDeliveryCallbacks,
+  preserveLocalTaskActionDeliveryGuard,
   createTaskActionAuthorizer,
   localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
+  settleTaskActionInput,
+  notifyRecordedTaskActionDispatchRejected,
   taskActionInputGuard,
   taskActionInputEditGuard,
   hasTaskActionAuthorization,
@@ -1387,16 +1390,22 @@ describe('restorable local task action delivery authorization', () => {
       persistedContent: 'Edited body',
       chatMessage: { ...queued.chatMessage, content: 'Edited body' },
     };
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
     const rebind = taskActionInputEditGuard('target-task', edited);
     expect(rebind).toBeDefined();
-    bindTaskActionInput('target-task', edited, copyLocalTaskActionDeliveryBaseline(async () => {
+    bindTaskActionInput('target-task', edited, preserveLocalTaskActionDeliveryGuard(async () => {
       await rebind!();
-    }, rebind));
+    }, Object.assign(rebind!, { onSettled, onRecordedDispatchRejected })));
     const editedAuth = readPersistedLocalTaskActionAuth('target-task', edited)!;
     expect(editedAuth.textDigest).not.toBe(originalAuth.textDigest);
     await expect(taskActionInputGuard('target-task', edited)!()).resolves.toBeUndefined();
     h.activeInput.clearBoundaryMs = 1_700_000_000_001;
     await expect(taskActionInputGuard('target-task', edited)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    await settleTaskActionInput(edited);
+    expect(onSettled).toHaveBeenCalledOnce();
+    notifyRecordedTaskActionDispatchRejected(edited);
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
   });
 
   it('does not rebind an item without a local delivery baseline', () => {

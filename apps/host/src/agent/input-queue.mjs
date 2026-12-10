@@ -29,7 +29,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { bindTaskActionInput, copyLocalTaskActionDeliveryBaseline, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
@@ -1720,7 +1720,7 @@ export function createInputQueue(deps) {
               const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
               if (rebind) {
                 const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, stamped, copyLocalTaskActionDeliveryBaseline(async () => {
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
                   if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
                     throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
                   }
@@ -1767,7 +1767,7 @@ export function createInputQueue(deps) {
               const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
               if (rebind) {
                 const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, stamped, copyLocalTaskActionDeliveryBaseline(async () => {
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
                   if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
                     throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
                   }

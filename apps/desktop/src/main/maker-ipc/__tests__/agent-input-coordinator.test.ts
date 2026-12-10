@@ -49,6 +49,7 @@ import {
   admitTaskAction,
   bindTaskActionInput,
   copyLocalTaskActionDeliveryBaseline,
+  preserveLocalTaskActionDeliveryGuard,
   LOCAL_TASK_ACTION_INPUT_AUTH,
   localTaskActionAuthDigest,
   settleTaskActionInput,
@@ -686,7 +687,7 @@ describe('trusted owner queue edits', () => {
   const end = registerSource.indexOf('  ipcMain.handle(', start);
   const loadFinalizer = new Function('inputCoordinator', 'getDeviceLinkInvokeContext',
     'captureDataOwnerBroadcastScope', 'isDataOwnerBroadcastScopeCurrent',
-    'bindTaskActionInput', 'copyLocalTaskActionDeliveryBaseline', 'taskActionInputEditGuard',
+    'bindTaskActionInput', 'preserveLocalTaskActionDeliveryGuard', 'taskActionInputEditGuard',
     'stampTrustedDeviceLinkQueuedOrigin',
     'stampTrustedDesktopQueuedOrigin', 'stampMobileClientOrigin',
     transpileModule(registerSource.slice(start, end) + '\nreturn stampQueuedEditProvenance;',
@@ -695,7 +696,7 @@ describe('trusted owner queue edits', () => {
   it.each(['text', 'content', 'guest'] as const)('handles a %s edit without inheriting stale body authorization', async mode => {
     const h = createHarness(), sid = 'edited-target';
     const finalized = loadFinalizer(h.coordinator, () => mode === 'guest' ? { sharedTask: {} } : null,
-      () => 'account', () => true, bindTaskActionInput, copyLocalTaskActionDeliveryBaseline,
+      () => 'account', () => true, bindTaskActionInput, preserveLocalTaskActionDeliveryGuard,
       taskActionInputEditGuard,
       stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin, stampMobileClientOrigin);
     const dispatched = vi.fn();
@@ -732,6 +733,27 @@ describe('trusted owner queue edits', () => {
       expect(JSON.stringify(dispatched.mock.calls)).toContain('Edited body');
       expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
     }
+  });
+
+  it('rebinds a reference-only edit so a restart keeps its authorization', async () => {
+    const h = createHarness(), sid = 'edited-refs';
+    const finalized = loadFinalizer(h.coordinator, () => null, () => 'account', () => true,
+      bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard,
+      stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin, stampMobileClientOrigin);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const queued = { ...makeItem('edited', 'Original body'), autoReviewUserText: 'Original body', origin: {
+      kind: 'session' as const, senderSessionId: 'sender', senderBotId: 'bot', displayText: 'Original body',
+    } };
+    bindTaskActionInput(sid, queued, tagLocalTaskActionDeliveryGuard(async () => {}, {
+      senderSessionId: 'sender', senderClearedAt: null, senderClearBoundaryMs: null,
+    }));
+    h.coordinator.enqueue(sid, queued);
+    await flush();
+    h.coordinator.updateText(sid, 'edited', 'Original body', [{ sessionId: 'ref-added' }], undefined, false,
+      (updated, previous) => finalized(sid, updated, false, { isMobile: false }, previous));
+    const persisted = h.persistQueueSnapshot.mock.calls.at(-1)?.[1].find((item) => item.clientId === 'edited');
+    expect(persisted?.localTaskActionAuth).toMatchObject({ senderSessionId: 'sender' });
   });
 });
 

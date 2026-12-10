@@ -198,6 +198,13 @@ export function copyTaskActionDeliveryCallbacks<T extends TaskActionDeliveryGuar
   return target;
 }
 
+export function preserveLocalTaskActionDeliveryGuard<T extends TaskActionDeliveryGuard>(
+  target: T,
+  source: TaskActionDeliveryGuard | undefined,
+): T {
+  return copyTaskActionDeliveryCallbacks(copyLocalTaskActionDeliveryBaseline(target, source), source);
+}
+
 export function clearLocalTaskActionInputAuth(item: AgentInputQueuedMessage): void {
   Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
 }
@@ -668,7 +675,9 @@ export function taskActionInputEditGuard(
 ): TaskActionDeliveryGuard | undefined {
   const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
   const raw = guard?.[TASK_ACTION_RAW_DELIVERY_GUARD];
-  return raw?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE] && isLocalTaskActionRestorableItem(item) ? raw : undefined;
+  return raw?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE] && isLocalTaskActionRestorableItem(item)
+    ? copyTaskActionDeliveryCallbacks(raw, guard as unknown as TaskActionDeliveryGuard)
+    : undefined;
 }
 
 export function notifyRecordedTaskActionDispatchRejected(item: AgentInputQueuedMessage): void {
