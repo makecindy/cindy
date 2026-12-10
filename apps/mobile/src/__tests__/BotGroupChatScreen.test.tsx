@@ -62,6 +62,7 @@ const h = vi.hoisted(() => ({
   cloudRows: null as any[] | null,
   uuid: 0,
   scroll: null as any,
+  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number },
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
@@ -125,8 +126,15 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
-  useImperativeHandle(ref, () => ({ getState: () => state, scrollToEnd: h.scrollToEnd,
-    scrollToOffset: ({ offset, animated }: any) => h.scrollTo({ y: offset, animated }), scrollToItem: h.scrollToItem, }));
+  useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset } : state,
+    getNativeScrollRef: h.nativeMentionLayout ? () => ({
+      measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
+    }) : undefined,
+    scrollToEnd: h.scrollToEnd,
+    scrollToOffset: ({ offset, animated }: any) => {
+      if (h.nativeMentionLayout) h.nativeMentionLayout.offset = offset;
+      return h.scrollTo({ y: offset, animated });
+    }, scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) ? [] : [el('div',
       { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
@@ -140,7 +148,12 @@ vi.mock('react-native', () => {
       onTouchStart, ref: (node: any) => {
         if (node) {
           node.nativeLayout = onLayout ? (event: any) => { node.mockLayout = event.nativeEvent.layout; h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined;
-          node.measureInWindow = (callback: any) => callback(0, 62, 402, 812);
+          node.measureInWindow = (callback: any) => {
+            const native = h.nativeMentionLayout;
+            if (native && testID === 'botGroup.original.' + native.id) {
+              callback(0, native.viewportY + native.contentY - native.offset, 402, native.height);
+            } else callback(0, 62, 402, 812);
+          };
           node.measureLayout = (_cell: unknown, callback: any) => {
             const layout = node.mockLayout;
             if (layout) callback(layout.x ?? 0, layout.y ?? 0, layout.width ?? 280, layout.height);
@@ -585,7 +598,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 
 beforeEach(() => {
   h.translate = null; h.themeMode = 'light';
-  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false;
+  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false; h.nativeMentionLayout = null;
   h.retainListCells = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
@@ -2740,11 +2753,15 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
 
-  it('waits for the actual original geometry when locating from the unread list, including a short group', async () => {
+  it.each([false, true])('waits for the actual original geometry when locating from the unread list, including a short group (native correction=%s)', async nativeCorrection => {
     vi.useFakeTimers();
     h.chat.server = true; h.chat.verified = true;
     const room = 'personal-mention-short';
     const item = message('qa-single-original', 1, { authorKind: 'user', isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@我 唯一一条' });
+    if (nativeCorrection) {
+      h.platform.OS = 'android';
+      h.nativeMentionLayout = { id: item.id, contentY: 600, height: 60, viewportY: 100, viewportHeight: 400, offset: 0 };
+    }
     const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
     const receipts: string[][] = [];
     h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
@@ -2774,9 +2791,11 @@ describe('group settings', () => {
       (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
       (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
     });
+    if (nativeCorrection) await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
     const offset = h.scrollTo.mock.lastCall?.[0]?.y;
     expect(offset).toBeGreaterThan(100);
+    if (nativeCorrection) expect(offset).toBe(430);
     await act(async () => h.scroll.onScroll({ nativeEvent: {
       contentOffset: { y: offset }, contentSize: { height: 1000 }, layoutMeasurement: { height: 400 },
     } }));

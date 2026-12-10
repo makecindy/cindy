@@ -322,15 +322,19 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const jumpingToBottom = useRef(false);
   const [jumpTarget, setJumpTargetState] = useState(messageId ?? '');
   const pendingLocateTarget = useRef(messageId ?? '');
+  const locateGeneration = useRef(0);
   const setJumpTarget = useCallback((id: string) => {
+    locateGeneration.current++;
     pendingLocateTarget.current = id;
     setJumpTargetState(id);
   }, []);
   const [highlightId, setHighlightId] = useState('');
   const [highlightIsMention, setHighlightIsMention] = useState(false);
   const [mentionReading, setMentionReading] = useState(!mentionLocate);
-  const pauseMentionReading = useCallback(() => setMentionReading(false), []);
+  const mentionReadIntent = useRef(0);
+  const pauseMentionReading = useCallback(() => { mentionReadIntent.current++; setMentionReading(false); }, []);
   const [locateSpace, setLocateSpace] = useState(0);
+  const locatingMention = useRef(false);
   const personalLocate = useRef<string | null>(mentionLocate ? messageId ?? null : null);
   const jumpAttempts = useRef(0);
   const messagePositions = useRef(new Map<string, number>());
@@ -655,14 +659,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       messageLayoutRef.current(id, y, height, contentHeight);
     }
   }, [latestPreviewVisibility]);
-  const originalPositionRef = useRef<(id: string, y: number, height: number, ready: boolean) => void>(() => {});
-  const latestOriginalLayout = useCallback((id: string, y: number, height: number, ready: boolean) => {
+  const originalPositionRef = useRef<GroupOriginalLayout>(() => {});
+  const latestOriginalLayout = useCallback<GroupOriginalLayout>((id, y, height, ready, node) => {
     latestPreviewVisibility.setLayout(personalMentionVisibilityKey(id), { y, height });
-    if (!readingModeRef.current) originalPositionRef.current(id, y, height, ready);
+    if (!readingModeRef.current) originalPositionRef.current(id, y, height, ready, node);
   }, [latestPreviewVisibility]);
-  const readingOriginalLayout = useCallback((id: string, y: number, height: number, ready: boolean) => {
+  const readingOriginalLayout = useCallback<GroupOriginalLayout>((id, y, height, ready, node) => {
     readingPreviewVisibility.setLayout(personalMentionVisibilityKey(id), { y, height });
-    if (readingModeRef.current) originalPositionRef.current(id, y, height, ready);
+    if (readingModeRef.current) originalPositionRef.current(id, y, height, ready, node);
   }, [readingPreviewVisibility]);
   const latestInlineFailureLayout = useCallback((id: string, y: number, height: number) => {
     latestPreviewVisibility.setLayout(inlineFailureVisibilityKey(id), { y, height });
@@ -789,6 +793,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     restoreOffset.current = null;
     returnAnchor.current = null;
     jumpAttempts.current = 0;
+    locatingMention.current = personalLocate.current === id;
     setJumpTarget(id);
     pauseMentionReading();
   }, [pauseMentionReading, setJumpTarget]);
@@ -796,6 +801,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!messageId) return;
     if (mentionLocate) {
       personalLocate.current = messageId;
+      locatingMention.current = true;
       setLocateSpace(Math.max(0, viewport.current.viewportHeight));
     }
     locateMessage(messageId);
@@ -811,10 +817,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return;
     }
     personalLocate.current = mention.messageId;
+    locatingMention.current = true;
     setLocateSpace(Math.max(0, viewport.current.viewportHeight));
     locateMessage(mention.messageId);
   }, [pauseMentionReading, threadRootId, router, groupId, deviceId, deviceName, locateMessage]);
-  const positionAtMessage = useCallback((id: string, y: number) => {
+  const positionAtMessage = useCallback((id: string, y: number, node?: NativeMessageView) => {
     if (pendingLocateTarget.current !== id) return;
     jumpingToBottom.current = false; stickToBottom.current = false;
     const restoring = restoreOffset.current;
@@ -822,24 +829,49 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const isMention = personalLocate.current === id;
     if (isMention && (!original || original.height <= 0 || locateSpace === 0)) return;
     setJumpTarget('');
+    const generation = locateGeneration.current;
+    const intent = mentionReadIntent.current;
     const top = floatingHeader ? headerHeight : 0;
     const centered = isMention && original && original.height > 0
       ? original.y + original.height / 2 - (top + viewport.current.viewportHeight) / 2
       : y - (top + spacing.md);
-    activeScroll()?.scrollToOffset({ offset: Math.max(0, restoring === null ? centered : y - restoring), animated: false });
-    if (restoring === null) {
+    const list = activeScroll();
+    const readingMode = readingModeRef.current;
+    locatingMention.current = isMention;
+    const scrolling = list?.scrollToOffset({ offset: Math.max(0, restoring === null ? centered : y - restoring), animated: false });
+    const complete = () => {
+      if (generation !== locateGeneration.current || restoring !== null) return;
       setHighlightId(id);
       setHighlightIsMention(isMention);
-      setMentionReading(true);
-    }
+      if (intent === mentionReadIntent.current) setMentionReading(true);
+    };
     personalLocate.current = null;
     restoreOffset.current = null;
+    if (isMention && node && list && typeof list.getNativeScrollRef === 'function') {
+      void centerNativeGroupOriginal(list, node, top, scrolling, () => generation === locateGeneration.current
+        && readingModeRef.current === readingMode && intent === mentionReadIntent.current).then(complete, complete);
+    } else complete();
   }, [floatingHeader, headerHeight, previewVisibility, locateSpace, setJumpTarget]);
   useEffect(() => {
     if (!highlightId) return;
-    const timer = setTimeout(() => { setHighlightId(''); setLocateSpace(0); }, 2000);
+    const timer = setTimeout(() => {
+      setHighlightId('');
+      if (!highlightIsMention || !locateSpace) { setLocateSpace(0); locatingMention.current = false; return; }
+      const list = activeScroll();
+      const generation = locateGeneration.current;
+      const readingMode = readingModeRef.current;
+      const offset = list?.getState().scroll ?? viewport.current.offsetY;
+      stickToBottom.current = false;
+      setLocateSpace(0);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (generation !== locateGeneration.current || readingModeRef.current !== readingMode) return;
+        void activeScroll()?.scrollToOffset({ offset: Math.max(0, offset - locateSpace), animated: false });
+        locatingMention.current = false;
+      }));
+    }, 2000);
     return () => clearTimeout(timer);
-  }, [highlightId]);
+  }, [highlightId, highlightIsMention, locateSpace]);
+  useEffect(() => () => { locateGeneration.current++; }, []);
   const modalPresented = useHasActiveNativeModal();
   const timelineCovered = drawerCoveringChat || modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
   useEffect(() => { if (timelineCovered || imageSelectionActive) pauseMentionReading(); }, [timelineCovered, imageSelectionActive, pauseMentionReading]);
@@ -916,6 +948,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   useEffect(() => {
     if (jumpTarget && pendingLocateTarget.current === jumpTarget && mask.mentions.some(mention => mention.messageId === jumpTarget) && personalLocate.current !== jumpTarget) {
       personalLocate.current = jumpTarget;
+      locatingMention.current = true;
       setLocateSpace(Math.max(0, viewport.current.viewportHeight));
     }
   }, [jumpTarget, mask.mentions]);
@@ -927,7 +960,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!jumpTarget || pendingLocateTarget.current !== jumpTarget || !group || loadForJump.current) return;
     if (group.messages.some(message => message.id === jumpTarget && message.deleted)) {
       Alert.alert(t('groupChat.quote.deleted'));
-      personalLocate.current = null; setLocateSpace(0); setJumpTarget('');
+      personalLocate.current = null; locatingMention.current = false; setLocateSpace(0); setJumpTarget('');
       return;
     }
     if (group.messages.some(message => message.id === jumpTarget && !message.deleted)) {
@@ -945,13 +978,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (chat.verified === false) return;
     if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
       if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
-      Alert.alert(t('groupChat.quote.unavailable')); personalLocate.current = null; setLocateSpace(0); setJumpTarget(''); return;
+      Alert.alert(t('groupChat.quote.unavailable')); personalLocate.current = null; locatingMention.current = false; setLocateSpace(0); setJumpTarget(''); return;
     }
     loadForJump.current = true; jumpAttempts.current++;
     void chat.loadOlder().catch(error => {
       if (pendingLocateTarget.current !== jumpTarget) return;
       if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
-      report(error, 'groupChat.loadFailedTitle'); personalLocate.current = null; setLocateSpace(0); setJumpTarget('');
+      report(error, 'groupChat.loadFailedTitle'); personalLocate.current = null; locatingMention.current = false; setLocateSpace(0); setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
   }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget]);
 
@@ -1330,8 +1363,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     setReplyTo(botGroupQuoteFromMessage(original));
     composerRef.current?.replyToAuthor(original.authorBotId);
   }, []);
-  originalPositionRef.current = (id, y, height, ready) => {
-    if (jumpTarget === id && height > 0 && ready && personalLocate.current === id) positionAtMessage(id, y);
+  originalPositionRef.current = (id, y, height, ready, node) => {
+    if (jumpTarget === id && height > 0 && ready && personalLocate.current === id) positionAtMessage(id, y, node);
   };
   const messageLayout = useCallback((id: string, y: number, height: number, contentHeight: number) => {
     previewVisibility.setLayout(id, { y, height: contentHeight });
@@ -1451,7 +1484,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       offsetY: contentOffset.y, viewportHeight: layoutMeasurement.height });
     const atBottom = !separate && distance < STICK_TO_BOTTOM_PX;
     if (atBottom) jumpingToBottom.current = false;
-    if (!visit.awaitingEntryLayout) stickToBottom.current = !processViewport.inspecting.current && (jumpingToBottom.current || atBottom);
+    if (!visit.awaitingEntryLayout && !locatingMention.current) stickToBottom.current = !processViewport.inspecting.current && (jumpingToBottom.current || atBottom);
     updateAwayFromBottom(processViewport.inspecting.current || !atBottom);
     acknowledge();
     if (threadRootId && userScrolled.current && !jumpingToBottom.current && !olderError && contentOffset.y < (messageHeights.current.get(threadRootId) ?? 0) + 160) loadOlderReplies();
@@ -1933,7 +1966,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           dotTestID="botGroup.newMessageDot"
           onPress={() => {
             setJumpTarget('');
-            personalLocate.current = null; setLocateSpace(0); setMentionReading(true);
+            personalLocate.current = null; locatingMention.current = false; setLocateSpace(0); setMentionReading(true);
             restoreOffset.current = null;
             returnAnchor.current = null;
             pagingAnchor.current = null;
@@ -2131,6 +2164,35 @@ function scrollToGroupMessage(list: LegendListRef | null, id: string, viewOffset
   if (item) list?.scrollToItem({ item, animated: false, viewOffset });
 }
 
+function measureGroupWindow(node: unknown): Promise<{ y: number; height: number } | null> {
+  return new Promise(resolve => {
+    const target = node as { measureInWindow?: (callback: (x: number, y: number, width: number, height: number) => void) => void } | null;
+    if (!target?.measureInWindow) { resolve(null); return; }
+    const timeout = setTimeout(() => resolve(null), 400);
+    try {
+      target.measureInWindow((_x, y, width, height) => {
+        clearTimeout(timeout);
+        resolve(Number.isFinite(y) && width > 0 && height > 0 ? { y, height } : null);
+      });
+    } catch { clearTimeout(timeout); resolve(null); }
+  });
+}
+
+async function centerNativeGroupOriginal(list: LegendListRef, node: NativeMessageView, insetTop: number,
+  scrolling: Promise<void> | undefined, active: () => boolean) {
+  const settle = (scroll: Promise<void> | undefined) => Promise.race([Promise.resolve(scroll), new Promise<void>(resolve => setTimeout(resolve, 600))]);
+  await settle(scrolling);
+  for (let attempt = 0; attempt < 3 && active(); attempt++) {
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const [original, viewport] = await Promise.all([measureGroupWindow(node), measureGroupWindow(list.getNativeScrollRef())]);
+    if (!active() || !original || !viewport) return;
+    const delta = original.y + original.height / 2 - (viewport.y + (viewport.height + insetTop) / 2);
+    const offset = list.getState().scroll;
+    if (Math.abs(delta) <= 1 || !Number.isFinite(offset)) return;
+    await settle(list.scrollToOffset({ offset: Math.max(0, offset + delta), animated: false }));
+  }
+}
+
 const FrozenPane = memo(
   function FrozenPane({ children }: { frozen: boolean; children: ReactNode }) { return children; },
   (_prev, next) => next.frozen,
@@ -2158,7 +2220,7 @@ const inlineFailureVisibilityKey = (sourceId: string) => `inline-failure:${sourc
 
 type GroupMessageLayout = (id: string, y: number, height: number, contentHeight: number) => void;
 type GroupInlineFailureLayout = (id: string, y: number, height: number) => void;
-type GroupOriginalLayout = (id: string, y: number, height: number, ready: boolean) => void;
+type GroupOriginalLayout = (id: string, y: number, height: number, ready: boolean, node: NativeMessageView) => void;
 
 type GroupCellGeometry = {
   listRef: RefObject<LegendListRef | null>;
@@ -2177,7 +2239,7 @@ const GroupCellOriginal = createContext<((node: NativeMessageView) => void) | nu
 function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, children }: { id: string; itemKey: string; bottomSpacing?: number; children: ReactNode }) {
   const geometry = useContext(GroupCellLayout);
   const cellRef = useRef<NativeMessageView>(null);
-  const original = useRef<{ y: number; height: number } | null>(null);
+  const original = useRef<{ y: number; height: number; node: NativeMessageView } | null>(null);
   const height = useRef<number | null>(null);
   const inlineFailureMetric = useRef<{ fromContentBottom: number; height: number } | null>(null);
   const latest = useRef(geometry); latest.current = geometry;
@@ -2188,7 +2250,7 @@ function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, childre
     const cellTop = y + current.top;
     const contentHeight = Math.max(0, height.current - bottomSpacing);
     current.layout?.(id, cellTop, height.current, contentHeight);
-    if (original.current) current.originalLayout?.(id, cellTop + original.current.y, original.current.height, current.locateReady);
+    if (original.current) current.originalLayout?.(id, cellTop + original.current.y, original.current.height, current.locateReady, original.current.node);
     const note = inlineFailureMetric.current;
     if (note) {
       current.inlineFailureLayout?.(
@@ -2203,7 +2265,7 @@ function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, childre
     if (!cell) return;
     node.measureLayout(cell, (_x, y, _width, h) => {
       if (cellRef.current !== cell) return;
-      original.current = { y, height: h };
+      original.current = { y, height: h, node };
       report();
     }, () => {});
   }, [report]);
