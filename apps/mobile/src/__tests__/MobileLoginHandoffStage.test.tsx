@@ -75,14 +75,15 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
 let Stage: typeof import('@/components/MobileLoginHandoffStage').MobileLoginHandoffStage;
 const require = createRequire(import.meta.url);
 const oldPng = require.extensions['.png'];
+const oldWebp = require.extensions['.webp'];
 const nodeModule = Module as unknown as { _resolveFilename(request: string, ...args: unknown[]): string };
 const resolveFilename = nodeModule._resolveFilename;
 beforeAll(async () => {
-  require.extensions['.png'] = (module, file) => { module.exports = file; };
+  require.extensions['.png'] = require.extensions['.webp'] = (module, file) => { module.exports = file; };
   nodeModule._resolveFilename = function (request, ...args) {
     return resolveFilename.call(this, request.replace(
-      /^(\.\.\/\.\.\/assets\/login\/login-(?:hero|slogan(?:-dark)?|wordmark(?:-dark)?))\.png$/,
-      '$1@2x.png',
+      /^(\.\.\/\.\.\/assets\/login\/login-(?:hero|slogan(?:-dark)?|wordmark(?:-dark)?))\.(png|webp)$/,
+      '$1@2x.$2',
     ), ...args);
   };
   ({ MobileLoginHandoffStage: Stage } = await import('@/components/MobileLoginHandoffStage'));
@@ -91,6 +92,8 @@ afterAll(() => {
   nodeModule._resolveFilename = resolveFilename;
   if (oldPng) require.extensions['.png'] = oldPng;
   else delete require.extensions['.png'];
+  if (oldWebp) require.extensions['.webp'] = oldWebp;
+  else delete require.extensions['.webp'];
 });
 
 let root: Root;
