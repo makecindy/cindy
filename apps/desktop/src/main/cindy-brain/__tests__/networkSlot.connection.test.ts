@@ -455,7 +455,7 @@ describe('networkSlot Cindy public and debug identity', () => {
     ['PLUGIN_NOT_LISTED', '此插件已下架'],
     ['RELEASE_NOT_APPROVED', '插件版本未通过审核'],
     ['MEMBER_NOT_IN_AUDIENCE', '企业没有把此插件添加给你'],
-    ['PLUGIN_IDENTITY_DEFAULT_INSTALL', '此插件被设为平台默认安装，不能使用 Cindy 身份'],
+    ['HOST_SHARED_HOSTING', '共享托管平台下，不能使用 Cindy 身份'],
     ['HOST_NOT_DECLARED', '不在此插件审核通过版本声明的 Cindy 身份接收域名内'],
     ['DEBUG_AUDIENCE_FORBIDDEN', '此插件 id 的调试身份不对当前账号开放'],
     ['PERMISSION_DENIED', '没有使用 Cindy 身份的权限'],
@@ -485,13 +485,6 @@ describe('networkSlot Cindy public and debug identity', () => {
     h.getToken.mockRejectedValue(new ConnectionTokenError('denied', 'DEBUG_AUDIENCE_FORBIDDEN', 'debug'));
     const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
     expect(JSON.stringify(result)).not.toMatch(/占用|其他作者/);
-  });
-
-  it('does not tell the user to reinstall a plugin that is set as a platform default install', async () => {
-    const h = publicSlot();
-    h.getToken.mockRejectedValue(new ConnectionTokenError('denied', 'PLUGIN_IDENTITY_DEFAULT_INSTALL', 'public'));
-    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
-    expect(JSON.stringify(result)).not.toContain('安装后再使用');
   });
 
   it('replays an idempotent request once with a fresh token after the plugin backend rejects it, then returns its 401', async () => {

@@ -6,10 +6,10 @@ const GENERIC_FAILURE = '暂时无法获取 Cindy 身份，请检查网络后重
 
 const DENIAL_MESSAGES: Readonly<Record<string, string>> = {
   PLUGIN_NOT_LISTED: '此插件已下架，暂时不能使用 Cindy 身份',
-  PLUGIN_IDENTITY_DEFAULT_INSTALL: '此插件被设为平台默认安装，不能使用 Cindy 身份',
   RELEASE_NOT_APPROVED: '已安装的插件版本未通过审核，不能使用 Cindy 身份；请更新插件后重试',
   AUDIENCE_MISMATCH: '插件的 Cindy 身份与当前安装不匹配，请重新安装此插件',
   HOST_NOT_DECLARED: '该服务地址不在此插件审核通过版本声明的 Cindy 身份接收域名内，请更新插件后重试',
+  HOST_SHARED_HOSTING: '该服务地址位于任何人都能注册子域名的共享托管平台下，不能使用 Cindy 身份，请联系插件作者',
   ORG_NOT_ADOPTED: '企业没有添加此插件，企业身份下不能使用 Cindy 身份',
   MEMBER_NOT_IN_AUDIENCE: '企业没有把此插件添加给你，企业身份下不能使用 Cindy 身份',
   DEBUG_AUDIENCE_FORBIDDEN: '此插件 id 的调试身份不对当前账号开放，请换一个插件 id 调试',
