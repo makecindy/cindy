@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AtSign } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
@@ -23,6 +23,7 @@ export function GroupMentionHistoryButton({ mentions = [], onLocate, onOpen, ope
   const { t } = useTranslation();
   const [internalOpen, setOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
+  const locating = useRef(false);
   const title = t('bots.groupChat.mask.catchup.title');
   const changeOpen = (value: boolean) => {
     if (value) onOpen();
@@ -36,14 +37,16 @@ export function GroupMentionHistoryButton({ mentions = [], onLocate, onOpen, ope
         {mentions.length > 0 && <span data-testid="bot-group-mentions-unread-dot" aria-hidden className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />}
       </ChromeIconButton>
     </span></PopoverAnchor>
-    <PopoverContent align="end" aria-label={title} className="max-h-[min(420px,80vh)] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto p-2">
+    <PopoverContent align="end" aria-label={title} onCloseAutoFocus={event => {
+      if (locating.current) { locating.current = false; event.preventDefault(); }
+    }} className="max-h-[min(420px,80vh)] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto p-2">
       {open && <section data-testid="group-mention-list">
         <h3 className="px-2 py-1.5 text-13 font-medium">{title}</h3>
         {retryRead && <ErrorNotice role="alert" className="mx-2 mb-2"
           message={t('bots.groupChat.mask.catchup.markReadFailed')}
           actions={<Button type="button" size="md" variant="secondary" disabled={saving} onClick={retryRead}>{t('commonUi.retry')}</Button>} />}
         {mentions.map(entry => <MentionRow key={entry.messageId} entry={entry}
-          onLocate={() => { changeOpen(false); onLocate(entry); }} />)}
+          onLocate={() => { locating.current = true; changeOpen(false); onLocate(entry); }} />)}
         {!mentions.length && <p className="px-2 py-3 text-13 text-[var(--text-secondary)]">{t('bots.groupChat.mask.catchup.empty')}</p>}
       </section>}
     </PopoverContent>
