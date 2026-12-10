@@ -235,7 +235,164 @@ describe('composerDraftsCore', () => {
     await fs.symlink('absent', path.join(tmpDir, owner, 'composer-drafts.json'), 'file');
     await expect(store.listSnapshot()).rejects.toMatchObject({ code: 'INTERNAL' });
     owner = 'absent-owner';
-    await expect(store.listSnapshot()).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(await store.listSnapshot()).toEqual({ drafts: [], clearedBySessionKey: {}, revision: 0 });
+    await expect(fs.lstat(path.join(tmpDir, owner))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reads a missing owner directory as empty without creating it', async () => {
+    owner = 'fresh-owner';
+    const store = makeStore();
+    const empty = { drafts: [], clearedBySessionKey: {}, revision: 0 };
+    expect(await store.get('task')).toEqual({ sessionKey: 'task', draft: null, revision: 0 });
+    expect(await store.list()).toEqual(empty);
+    expect(await store.listSnapshot()).toEqual(empty);
+    expect(await makeStore().listSnapshot()).toEqual(empty);
+    await expect(fs.lstat(path.join(tmpDir, owner))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    ['setText', false], ['setText', true], ['addAttachment', true],
+  ] as const)('creates a missing owner directory on the first %s (after a read = %s)', async (op, readFirst) => {
+    owner = 'fresh-owner';
+    const dir = path.join(tmpDir, 'nested', owner);
+    const file = path.join(dir, 'composer-drafts.json');
+    const stagedPath = path.join(tmpDir, 'first.pdf');
+    await fs.writeFile(stagedPath, 'attachment');
+    const store = makeStore({ resolveFilePath: () => file });
+    const local = { caller: 'local' } as const;
+    if (readFirst) expect((await store.list()).drafts).toEqual([]);
+    await store.mutate(op === 'setText'
+      ? { op: 'setText', sessionKey: 'task', text: 'first' }
+      : { op: 'addAttachment', sessionKey: 'task', attachment: {
+        id: 'pdf', name: 'first.pdf', stagedPath, mimeType: 'application/pdf', ext: '.pdf', size: 10, category: 'pdf',
+      } }, local);
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(dir)).mode & 0o777).toBe(0o700);
+      expect((await fs.stat(path.dirname(dir))).mode & 0o777).toBe(0o700);
+    }
+    const reread = await makeStore({ resolveFilePath: () => file }).list();
+    if (op === 'setText') expect(reread.drafts.map(row => row.text)).toEqual(['first']);
+    else expect(reread.drafts[0].attachments.map(row => row.id)).toEqual(['pdf']);
+    await store.mutate({ op: 'setText', sessionKey: 'next', text: 'next' }, local);
+    expect((await makeStore({ resolveFilePath: () => file }).list()).drafts.map(row => row.sessionKey).sort()).toEqual(['next', 'task']);
+  });
+
+  it.each(['dangling symlink', 'file', 'unreadable'] as const)('refuses a %s in place of the owner directory path', async (kind) => {
+    if (kind === 'unreadable' && (process.platform === 'win32' || process.getuid?.() === 0)) return;
+    const blocker = path.join(tmpDir, 'blocker');
+    if (kind === 'dangling symlink') await fs.symlink(path.join(tmpDir, 'nowhere'), blocker, 'file');
+    else if (kind === 'file') await fs.writeFile(blocker, 'not a directory');
+    else await fs.mkdir(blocker, { mode: 0o000 });
+    const file = path.join(blocker, owner, 'composer-drafts.json');
+    const store = makeStore({ resolveFilePath: () => file });
+    try {
+      await expect(store.list()).rejects.toMatchObject({ code: 'INTERNAL' });
+      await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'x' }, { caller: 'local' }))
+        .rejects.toMatchObject({ code: 'INTERNAL' });
+    } finally {
+      if (kind === 'unreadable') await fs.chmod(blocker, 0o700);
+    }
+    await expect(fs.lstat(path.join(tmpDir, 'nowhere'))).rejects.toMatchObject({ code: 'ENOENT' });
+    if (kind === 'unreadable') expect(await fs.readdir(blocker)).toEqual([]);
+  });
+
+  it('refuses a cached missing-directory write after another writer creates the draft file', async () => {
+    owner = 'fresh-owner';
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    const store = makeStore();
+    const local = { caller: 'local' } as const;
+    expect((await store.list()).drafts).toEqual([]);
+    await makeStore().mutate({ op: 'setText', sessionKey: 'external', text: 'external' }, local);
+    const bytes = await fs.readFile(file);
+    await expect(store.mutate({ op: 'setText', sessionKey: 'mine', text: 'mine' }, local))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await fs.readFile(file)).toEqual(bytes);
+    await store.mutate({ op: 'setText', sessionKey: 'mine', text: 'mine' }, local);
+    expect((await makeStore().list()).drafts.map(row => row.text).sort()).toEqual(['external', 'mine']);
+  });
+
+  it.each([['0755', 0o755], ['0777', 0o777]] as const)('refuses to adopt an owner directory created concurrently with mode %s', async (_label, mode) => {
+    owner = 'fresh-owner';
+    const dir = path.join(tmpDir, owner);
+    const file = path.join(dir, 'composer-drafts.json');
+    const store = makeStore();
+    const local = { caller: 'local' } as const;
+    expect((await store.list()).drafts).toEqual([]);
+    let initialMode: number | undefined;
+    const realMkdir = fs.mkdir.bind(fs);
+    const mkdir = vi.spyOn(fs, 'mkdir').mockImplementationOnce(async (target, options) => {
+      await realMkdir(dir);
+      await fs.chmod(dir, mode);
+      initialMode = (await fs.stat(dir)).mode & 0o777;
+      return realMkdir(target, options);
+    });
+    try {
+      await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, local))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      mkdir.mockRestore();
+    }
+    expect(await fs.readdir(dir)).toEqual([]);
+    expect((await fs.stat(dir)).mode & 0o777).toBe(initialMode);
+    if (process.platform !== 'win32') expect(initialMode).toBe(mode);
+    await store.mutate({ op: 'setText', sessionKey: 'task', text: 'retried' }, local);
+    expect((await fs.readFile(file, 'utf8'))).toContain('retried');
+  });
+
+  it.each(['its parent is replaced', 'the account boundary starts changing'] as const)('does not create the next level after %s', async (change) => {
+    const ancestor = path.join(tmpDir, 'active');
+    const moved = path.join(tmpDir, 'previous');
+    await fs.mkdir(ancestor);
+    owner = 'fresh-owner';
+    const file = path.join(ancestor, 'nested', owner, 'composer-drafts.json');
+    let boundaryPending = false;
+    const store = makeStore({ resolveFilePath: () => file, isBoundaryPending: () => boundaryPending });
+    const realMkdir = fs.mkdir.bind(fs);
+    const mkdir = vi.spyOn(fs, 'mkdir').mockImplementationOnce(async (target, options) => {
+      const created = await realMkdir(target, options);
+      if (change === 'the account boundary starts changing') {
+        boundaryPending = true;
+      } else {
+        await fs.rename(ancestor, moved);
+        await fs.mkdir(path.join(ancestor, 'nested'), { recursive: true, mode: 0o700 });
+      }
+      return created;
+    });
+    try {
+      await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, { caller: 'local' }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      mkdir.mockRestore();
+    }
+    expect(await fs.readdir(path.join(ancestor, 'nested'))).toEqual([]);
+    if (change === 'its parent is replaced') expect(await fs.readdir(path.join(moved, 'nested'))).toEqual([]);
+  });
+
+  it('refuses the first write when an ancestor is replaced while creating the owner directory', async () => {
+    const ancestor = path.join(tmpDir, 'active');
+    const moved = path.join(tmpDir, 'previous');
+    await fs.mkdir(ancestor);
+    owner = 'fresh-owner';
+    const file = path.join(ancestor, owner, 'composer-drafts.json');
+    const store = makeStore({ resolveFilePath: () => file });
+    const local = { caller: 'local' } as const;
+    const realMkdir = fs.mkdir.bind(fs);
+    const mkdir = vi.spyOn(fs, 'mkdir').mockImplementationOnce(async (target, options) => {
+      const created = await realMkdir(target, options);
+      await fs.rename(ancestor, moved);
+      await fs.mkdir(ancestor);
+      await fs.rename(path.join(moved, owner), path.join(ancestor, owner));
+      return created;
+    });
+    try {
+      await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, local))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      mkdir.mockRestore();
+    }
+    expect(await fs.readdir(path.join(ancestor, owner))).toEqual([]);
+    await store.mutate({ op: 'setText', sessionKey: 'task', text: 'retried' }, local);
+    expect((await makeStore({ resolveFilePath: () => file }).list()).drafts.map(row => row.text)).toEqual(['retried']);
   });
 
   it('projects the latest committed file without publishing or reclaiming any attachment', async () => {

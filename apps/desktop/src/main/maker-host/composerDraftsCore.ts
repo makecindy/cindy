@@ -267,8 +267,16 @@ interface DraftScope {
 
 function directoryIdentity(filePath: string): string {
   try {
-    let dir = fs.realpathSync.native(path.dirname(filePath));
-    const chain = [dir];
+    let existing = path.dirname(filePath);
+    const missing: string[] = [];
+    while (!fs.lstatSync(existing, { bigint: true, throwIfNoEntry: false })) {
+      const parent = path.dirname(existing);
+      if (parent === existing) break;
+      missing.unshift(path.basename(existing));
+      existing = parent;
+    }
+    let dir = fs.realpathSync.native(existing);
+    const chain = [missing.join(path.sep), dir];
     while (true) {
       const stat = fs.statSync(dir, { bigint: true });
       if (!stat.isDirectory() || !stat.ino) break;
@@ -279,6 +287,10 @@ function directoryIdentity(filePath: string): string {
     }
   } catch {}
   throwIpcError('INTERNAL', 'Cannot identify composer drafts directory');
+}
+
+function isDirectoryMissing(identity: string): boolean {
+  return (JSON.parse(identity) as string[])[0] !== '';
 }
 
 function assertDirectoryCurrent(target: DraftScope): void {
@@ -302,7 +314,14 @@ async function readDraftFile(filePath: string, nowMs: number) {
       handle = await fsPromises.open(filePath, 'r');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      const names = await fsPromises.readdir(parent);
+      let names: string[];
+      try {
+        names = await fsPromises.readdir(parent);
+      } catch (dirErr) {
+        if ((dirErr as NodeJS.ErrnoException).code !== 'ENOENT') throw dirErr;
+        if (fs.lstatSync(parent, { bigint: true, throwIfNoEntry: false })) throw dirErr;
+        return { state: emptyFile(), file: null, dirty: false, evictedAttachments: [] };
+      }
       if (names.includes(path.basename(filePath))) throw err;
       return { state: emptyFile(), file: null, dirty: false, evictedAttachments: [] };
     }
@@ -472,10 +491,14 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     }
   }
 
-  function assertScopeCurrent(target: DraftScope): void {
+  function assertBoundaryCurrent(target: DraftScope): void {
     if (deps.isBoundaryPending?.() || deps.resolveOwnerScope() !== target.scope || deps.resolveFilePath() !== target.filePath) {
       throwIpcError('PRECONDITION_FAILED', 'Account boundary changed during draft operation');
     }
+  }
+
+  function assertScopeCurrent(target: DraftScope): void {
+    assertBoundaryCurrent(target);
     assertDirectoryCurrent(target);
   }
 
@@ -499,11 +522,46 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return read.state;
   }
 
+  async function createDraftDirectory(target: DraftScope, read: DraftRead): Promise<void> {
+    const [missing, ancestor, ...ancestorChain] = JSON.parse(target.directoryIdentity) as string[];
+    let dir = ancestor;
+    let chain = ancestorChain;
+    for (const segment of missing.split(path.sep)) {
+      const next = path.join(dir, segment);
+      assertBoundaryCurrent(target);
+      if (directoryIdentity(next) !== JSON.stringify(['', dir, ...chain])) {
+        throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+      }
+      try {
+        await fsPromises.mkdir(next, { mode: 0o700 });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory was created concurrently');
+        }
+        throw err;
+      }
+      const stat = fs.lstatSync(next, { bigint: true });
+      if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n)) {
+        throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+      }
+      dir = next;
+      chain = [`${stat.dev}:${stat.ino}`, ...chain];
+    }
+    const identity = directoryIdentity(target.filePath);
+    if (identity !== JSON.stringify(['', dir, ...chain])) {
+      throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+    }
+    target.directoryIdentity = identity;
+    if (cached && read === cached) cached.directoryIdentity = identity;
+    adoptRead(target, read);
+  }
+
   async function atomicWriteJson(target: DraftScope, read: DraftRead): Promise<void> {
     const tmp = `${target.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
     let created = false;
     try {
       const state = adoptRead(target, read);
+      if (isDirectoryMissing(target.directoryIdentity)) await createDraftDirectory(target, read);
       await fsPromises.writeFile(tmp, JSON.stringify(state), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       created = true;
       const file = fs.statSync(tmp, { bigint: true });
