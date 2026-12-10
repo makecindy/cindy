@@ -420,6 +420,32 @@ describe('svgToRichVector — malformed and edge input', () => {
     expect(positioned.ok && positioned.dropped).not.toContain('text:style');
   });
 
+  it('ranks tag.class selectors above class-only selectors', () => {
+    const result = svgToRichVector(
+      '<svg viewBox="0 0 10 10"><style>rect.node{fill:#ff0000} .node{fill:#0000ff}</style><rect class="node" width="10" height="10"/></svg>',
+    );
+    expect(result.ok && result.shapes[0].fill).toBe('#ff0000');
+    expect(result.ok && result.lossy).toBe(false);
+  });
+
+  it('marks group or use opacity over several shapes as lossy and keeps a single shape exact', () => {
+    const grouped = svgToRichVector(
+      '<svg viewBox="0 0 20 10"><g opacity="0.5"><rect width="10" height="10"/><rect x="5" width="10" height="10"/></g></svg>',
+    );
+    expect(grouped.ok && grouped.lossy).toBe(true);
+    expect(grouped.ok && grouped.dropped).toContain('opacity:group');
+    const single = svgToRichVector('<svg viewBox="0 0 10 10"><g opacity="0.5"><rect width="10" height="10"/></g></svg>');
+    expect(single.ok && single.lossy).toBe(false);
+    const used = svgToRichVector(
+      '<svg viewBox="0 0 20 10"><defs><g id="pair"><rect width="10" height="10"/><rect x="5" width="10" height="10"/></g></defs><use href="#pair" opacity="0.5"/></svg>',
+    );
+    expect(used.ok && used.dropped).toContain('opacity:group');
+    const opaque = svgToRichVector(
+      '<svg viewBox="0 0 20 10"><g><rect width="10" height="10"/><rect x="5" width="10" height="10"/></g></svg>',
+    );
+    expect(opaque.ok && opaque.lossy).toBe(false);
+  });
+
   it('marks text dropped after a segment reaches the limit exactly', () => {
     const result = svgToRichVector(
       `<svg viewBox="0 0 10 10"><text y="5">${'a'.repeat(1000)}<tspan>important suffix</tspan></text></svg>`,

@@ -709,7 +709,7 @@ class Converter {
               : rule.name === id,
       )
       .sort((a, b) => {
-        const weight = (r: CssRule) => (r.kind === 'tag' ? 0 : r.kind === 'id' ? 2 : 1);
+        const weight = (r: CssRule) => (r.kind === 'tag' ? 0 : r.kind === 'class' ? 1 : r.kind === 'tag-class' ? 2 : 3);
         return weight(a) - weight(b) || a.order - b.order;
       });
     for (const rule of matched) for (const [k, v] of rule.decls) out.set(k, v);
@@ -900,11 +900,16 @@ class Converter {
     if (tag === 'svg' && !isRoot) transform = joinTransform(transform, this.nestedViewport(attrs));
     state.transform = transform;
     const nextStack = [...stack, element];
+    const before = this.emitted.length;
     if (isGroup) {
       for (const child of element.childNodes) if (isElement(child)) this.render(child, state, depth + 1, nextStack);
+    } else if (tag === 'use') {
+      this.renderUse(element, attrs, state, depth, nextStack);
+    }
+    if (isGroup || tag === 'use') {
+      if (state.opacity < parent.opacity && this.emitted.length - before > 1) this.drop('opacity:group', true);
       return;
     }
-    if (tag === 'use') return this.renderUse(element, attrs, state, depth, nextStack);
     if (state.hidden) return;
     if (tag === 'text') return this.renderText(element, attrs, state);
     this.renderShape(tag as SvgVectorShapeType, attrs, state);
