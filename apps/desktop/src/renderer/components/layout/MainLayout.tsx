@@ -2026,6 +2026,15 @@ export function MainLayout() {
         rightSidebarActiveTabListeners.current.add(listener);
         return () => { rightSidebarActiveTabListeners.current.delete(listener); };
       },
+      getTabAvailabilityInput: (sessionId) => {
+        if (rightSidebarSessionIdRef.current !== sessionId) return null;
+        const workdir = rightSidebarWorkdirInfoRef.current;
+        return {
+          remoteHostId: workdir.remoteHostId,
+          deviceLinkDeviceId: workdir.deviceLinkDeviceId,
+          subagentsAvailable: rightSidebarSubagentsAvailableRef.current,
+        };
+      },
       setAvailable: setRightSidebarAvailable,
       setSessionId: declareRightSidebarSessionId,
       setWorkdir: setRightSidebarWorkdir,

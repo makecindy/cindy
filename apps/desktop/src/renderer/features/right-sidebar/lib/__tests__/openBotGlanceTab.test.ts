@@ -53,9 +53,13 @@ vi.mock('../../store', () => ({
   subscribe: vi.fn(() => () => undefined),
 }));
 
-vi.mock('../../globalTabs', () => ({
-  setActiveGlobalTabId: (...args: unknown[]) => mocks.setActiveGlobalTabId(...args),
-}));
+vi.mock('../../globalTabs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../globalTabs')>();
+  return {
+    ...actual,
+    setActiveGlobalTabId: (...args: unknown[]) => mocks.setActiveGlobalTabId(...args),
+  };
+});
 
 vi.mock('../sidebarCommands', () => ({
   requestRightSidebarVisibility: (...args: unknown[]) => mocks.requestRightSidebarVisibility(...args),
@@ -68,6 +72,10 @@ import {
   toggleBotGlanceTab,
 } from '../openBotGlanceTab';
 import * as rightSidebarStore from '../../store';
+import {
+  __resetSidebarTabWindowsStateForTest,
+  __setSidebarTabWindowsStateForTest,
+} from '@/lib/sidebarTabWindowState';
 
 const bot = { id: 'bot-1', name: 'Filo' };
 
@@ -75,6 +83,7 @@ describe('openBotGlanceTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.buckets.clear();
+    __resetSidebarTabWindowsStateForTest();
   });
 
   it('resets selectedTaskId to overview without opening a collapsed sidebar', async () => {
@@ -222,6 +231,51 @@ describe('openBotGlanceTab', () => {
     expect(mocks.buckets.get('partner-busy')?.tabs[0]?.state).toMatchObject({
       selectedTaskId: 'task-9',
     });
+  });
+
+  it('seeds an overview tab when all saved partner tabs are popped out or unavailable', async () => {
+    mocks.buckets.set('partner-popped', {
+      hydrated: true,
+      activeTabId: 'term-popped',
+      tabs: [{ id: 'term-popped', kind: 'terminal', state: {} }],
+    });
+    __setSidebarTabWindowsStateForTest({
+      'term-popped': { open: true, windowId: 'win-1', sessionId: 'partner-popped' },
+    });
+
+    const poppedCreated = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-popped',
+      bot,
+      cloudHome: false,
+    });
+    expect(poppedCreated).toBe('bot-glance-partner-popped');
+    expect(
+      mocks.buckets.get('partner-popped')?.tabs.some((tab) => tab.kind === 'bot-glance'),
+    ).toBe(true);
+
+    mocks.buckets.set('partner-unavailable', {
+      hydrated: true,
+      activeTabId: 'subagents-only',
+      tabs: [
+        { id: 'subagents-only', kind: 'subagents', state: {} },
+        { id: 'missing-plugin', kind: 'plugin-task', state: { instanceId: 'gone-plugin' } },
+      ],
+    });
+
+    const unavailableCreated = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-unavailable',
+      bot,
+      cloudHome: false,
+      availabilityInput: {
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        subagentsAvailable: false,
+      },
+    });
+    expect(unavailableCreated).toBe('bot-glance-partner-unavailable');
+    expect(
+      mocks.buckets.get('partner-unavailable')?.tabs.some((tab) => tab.kind === 'bot-glance'),
+    ).toBe(true);
   });
 
   it('passes partnerScope on open and close visibility requests and opens overview from collapsed toggle', async () => {
