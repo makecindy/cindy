@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertLegacyGallery, commitArtifacts, parseCliArgs, resolveBrowserPath } from '../render-companion-portraits.mts';
+import { assertLegacyGallery, commitArtifacts, nodeArtifactFileSystem, parseCliArgs, resolveBrowserPath } from '../render-companion-portraits.mts';
 
 const WINDOWS_ENV = {
   PROGRAMFILES: 'C:\\Program Files',
@@ -30,6 +30,20 @@ async function createWorkspace() {
 
 function browserProbe(installed) {
   return (candidate) => installed.includes(candidate);
+}
+
+function fileSystemWith(overrides) {
+  return { ...nodeArtifactFileSystem(), ...overrides };
+}
+
+function failingRead(readPathSuffix, code) {
+  const real = nodeArtifactFileSystem();
+  return fileSystemWith({
+    readFile: async (target) => {
+      if (target.endsWith(readPathSuffix)) throw Object.assign(new Error(`${code}: cannot read ${target}`), { code });
+      return real.readFile(target);
+    },
+  });
 }
 
 describe('resolveBrowserPath', () => {
@@ -195,20 +209,80 @@ describe('commitArtifacts', () => {
   it('restores already replaced targets when committing fails midway', async () => {
     const root = await createWorkspace();
     await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
-    await mkdir(path.join(root, 'out', 'preset.png'));
-    await writeFile(path.join(root, 'out', 'preset.png', 'keep'), 'keep');
+    const real = nodeArtifactFileSystem();
+    const fileSystem = fileSystemWith({
+      rename: async (from, to) => {
+        if (to.endsWith('fingerprints.json')) throw Object.assign(new Error('EPERM: rename blocked'), { code: 'EPERM' });
+        return real.rename(from, to);
+      },
+    });
     await expect(
       commitArtifacts(
         root,
         [
           { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
-          { path: 'out/preset.png', contents: Buffer.from('new preset') },
+          { path: 'out/fingerprints.json', contents: Buffer.from('{}') },
         ],
-        { dryRun: false },
+        { dryRun: false, fileSystem },
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/EPERM/);
     expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('old gallery');
-    expect(await readFile(path.join(root, 'out', 'preset.png', 'keep'), 'utf8')).toBe('keep');
-    expect((await readdir(path.join(root, 'out'))).sort()).toEqual(['gallery.png', 'preset.png']);
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+  });
+
+  it.each(['EACCES', 'EISDIR', 'EPERM', 'EBUSY'])(
+    'stops before writing anything when an existing output read fails with %s',
+    async (code) => {
+      const root = await createWorkspace();
+      await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
+      await expect(
+        commitArtifacts(
+          root,
+          [
+            { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+            { path: 'out/preset.png', contents: Buffer.from('new preset') },
+          ],
+          { dryRun: false, fileSystem: failingRead('gallery.png', code) },
+        ),
+      ).rejects.toThrow(new RegExp(`gallery\\.png.*${code}`));
+      expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('old gallery');
+      expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+    },
+  );
+
+  it('treats ENOENT as the only absent snapshot', async () => {
+    const root = await createWorkspace();
+    await commitArtifacts(root, [{ path: 'out/gallery.png', contents: Buffer.from('new gallery') }], {
+      dryRun: false,
+      fileSystem: failingRead('gallery.png', 'ENOENT'),
+    });
+    expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('new gallery');
+  });
+
+  it('removes outputs that were absent and restores the rest byte for byte when a rename fails midway', async () => {
+    const root = await createWorkspace();
+    const originalGallery = Buffer.from([0, 255, 1, 254, 66, 0, 128]);
+    await writeFile(path.join(root, 'out', 'gallery.png'), originalGallery);
+    const real = nodeArtifactFileSystem();
+    const fileSystem = fileSystemWith({
+      rename: async (from, to) => {
+        if (to.endsWith('fingerprints.json')) throw Object.assign(new Error('EPERM: rename blocked'), { code: 'EPERM' });
+        return real.rename(from, to);
+      },
+    });
+    await expect(
+      commitArtifacts(
+        root,
+        [
+          { path: 'out/preset.png', contents: Buffer.from('new preset') },
+          { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+          { path: 'out/fingerprints.json', contents: Buffer.from('{}') },
+        ],
+        { dryRun: false, fileSystem },
+      ),
+    ).rejects.toThrow(/EPERM/);
+    expect(await readFile(path.join(root, 'out', 'gallery.png'))).toEqual(originalGallery);
+    await expect(readFile(path.join(root, 'out', 'preset.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
   });
 });

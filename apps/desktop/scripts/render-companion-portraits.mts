@@ -51,6 +51,23 @@ export interface LegacyGalleryGeometry {
   readonly height: number;
 }
 
+export interface ArtifactFileSystem {
+  readonly readFile: (target: string) => Promise<Buffer>;
+  readonly writeFile: (target: string, contents: Buffer) => Promise<void>;
+  readonly rename: (from: string, to: string) => Promise<void>;
+  readonly remove: (target: string) => Promise<void>;
+}
+
+export interface CommitArtifactsOptions {
+  readonly dryRun: boolean;
+  readonly fileSystem?: ArtifactFileSystem;
+}
+
+interface ArtifactSnapshot {
+  readonly target: string;
+  readonly previous: Buffer | null;
+}
+
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(desktopRoot, '../..');
 const SDK_PATH = path.join(desktopRoot, 'src/renderer/vendor/cindy-avatars/cindy-avatars.js');
@@ -205,28 +222,45 @@ export async function validateInputs(): Promise<void> {
   }
 }
 
-async function discardStaged(staged: readonly { readonly temp: string }[]): Promise<void> {
-  await Promise.all(staged.map(({ temp }) => rm(temp, { force: true })));
+export function nodeArtifactFileSystem(): ArtifactFileSystem {
+  return {
+    readFile: (target) => readFile(target),
+    writeFile: (target, contents) => writeFile(target, contents),
+    rename: (from, to) => rename(from, to),
+    remove: (target) => rm(target, { force: true }),
+  };
+}
+
+async function discardStaged(fileSystem: ArtifactFileSystem, staged: readonly { readonly temp: string }[]): Promise<void> {
+  await Promise.all(staged.map(({ temp }) => fileSystem.remove(temp)));
 }
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function readArtifact(target: string): Promise<Buffer | null> {
+function errorCode(error: unknown): string | null {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+async function snapshotArtifact(fileSystem: ArtifactFileSystem, target: string): Promise<ArtifactSnapshot> {
   try {
-    return await readFile(target);
-  } catch {
-    return null;
+    return { target, previous: await fileSystem.readFile(target) };
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { target, previous: null };
+    throw new Error(
+      `无法读取输出路径 ${target} 的原有内容（${errorCode(error) ?? 'unknown'}），已在写盘前停止：${describeError(error)}`,
+    );
   }
 }
 
-async function restoreArtifacts(written: readonly { readonly target: string; readonly previous: Buffer | null }[]): Promise<string[]> {
+async function restoreArtifacts(fileSystem: ArtifactFileSystem, written: readonly ArtifactSnapshot[]): Promise<string[]> {
   const failures: string[] = [];
   for (const { target, previous } of [...written].reverse()) {
     try {
-      if (previous === null) await rm(target, { force: true });
-      else await writeFile(target, previous);
+      if (previous === null) await fileSystem.remove(target);
+      else await fileSystem.writeFile(target, previous);
     } catch (error) {
       failures.push(`${target}: ${describeError(error)}`);
     }
@@ -237,31 +271,31 @@ async function restoreArtifacts(written: readonly { readonly target: string; rea
 export async function commitArtifacts(
   root: string,
   artifacts: readonly PortraitArtifact[],
-  options: { readonly dryRun: boolean },
+  options: CommitArtifactsOptions,
 ): Promise<void> {
   if (options.dryRun) return;
-  const staged: { temp: string; target: string }[] = [];
+  const fileSystem = options.fileSystem ?? nodeArtifactFileSystem();
+  const targets = artifacts.map((artifact) => path.join(root, artifact.path));
+  const snapshots: ArtifactSnapshot[] = [];
+  for (const target of targets) snapshots.push(await snapshotArtifact(fileSystem, target));
+  const staged = targets.map((target) => ({ target, temp: `${target}.staged-${process.pid}` }));
   try {
-    for (const artifact of artifacts) {
-      const target = path.join(root, artifact.path);
-      const temp = `${target}.staged-${process.pid}`;
-      staged.push({ temp, target });
-      await writeFile(temp, artifact.contents);
+    for (let index = 0; index < staged.length; index += 1) {
+      await fileSystem.writeFile(staged[index].temp, artifacts[index].contents);
     }
   } catch (error) {
-    await discardStaged(staged);
+    await discardStaged(fileSystem, staged);
     throw error;
   }
-  const snapshots = await Promise.all(staged.map(async ({ target }) => ({ target, previous: await readArtifact(target) })));
-  const written: { target: string; previous: Buffer | null }[] = [];
+  const written: ArtifactSnapshot[] = [];
   for (let index = 0; index < staged.length; index += 1) {
     const { temp, target } = staged[index];
     try {
-      await rename(temp, target);
+      await fileSystem.rename(temp, target);
       written.push(snapshots[index]);
     } catch (error) {
-      await discardStaged(staged.slice(index));
-      const failures = await restoreArtifacts(written);
+      await discardStaged(fileSystem, staged.slice(index));
+      const failures = await restoreArtifacts(fileSystem, written);
       if (failures.length > 0) throw new Error(`${describeError(error)}\n已写入的产物无法回滚，需人工处理：${failures.join('; ')}`);
       throw error;
     }
