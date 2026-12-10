@@ -5574,6 +5574,20 @@
         "toggleFailed": "No se pudo alternar el canal beta"
       }
     },
+    "sensitivePaths": {
+      "title": "Rutas sensibles",
+      "description": "Cindy ya protege ubicaciones habituales de credenciales, como los archivos .env y las claves SSH. Añade aquí tus propios archivos, carpetas o patrones con comodines para las tareas cuyo Agent se ejecute en otro ordenador o a través de un proveedor compartido en este ordenador; te pedirán confirmación antes de leerlos, escribirlos o usarlos en comandos. Las tareas locales iniciadas directamente en este ordenador siguen usando solo la lista integrada. Las entradas solo añaden protección y nunca relajan la lista integrada.",
+      "placeholder": "Por ejemplo **/secrets/** o ~/.config/my-app-secrets/",
+      "inputAria": "Archivo, carpeta o patrón con comodines que proteger",
+      "add": "Añadir",
+      "empty": "Aún no has añadido rutas",
+      "builtinHint": "Las ubicaciones de credenciales integradas siguen protegidas.",
+      "removeAria": "Quitar {{pattern}}",
+      "loadFailed": "No se pudieron cargar las rutas sensibles",
+      "addFailed": "No se pudo añadir esta ruta. Revisa el formato e inténtalo de nuevo.",
+      "removeFailed": "No se pudo quitar esta ruta",
+      "unreadable": "No se puede leer el archivo de configuración de rutas sensibles, así que sigue vigente la última lista leída. Repara o elimina el archivo para hacer cambios aquí."
+    },
     "gitSafety": {
       "title": "Seguridad Git",
       "autoSnapshotTitle": "Puntos de recuperación de archivos",

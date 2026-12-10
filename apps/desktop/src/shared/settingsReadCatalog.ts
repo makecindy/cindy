@@ -322,6 +322,7 @@ export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'account.profile', tab: 'general', control: 'UserProfileCard', kind: 'external', entry: 'account' },
   { id: 'account.logout', tab: 'general', control: 'LogoutSection', kind: 'action', entry: 'account' },
   { id: 'general.newChatDefaultPermission', tab: 'general', control: 'NewChatDefaultPermissionSection', kind: 'external', entry: 'newTask' },
+  { id: 'general.sensitivePaths', tab: 'general', control: 'SensitivePathsSection', kind: 'authorization', entry: 'executorPermissions' },
   { id: 'general.defaultNewTaskWorkingDir', tab: 'general', control: 'DefaultNewTaskWorkingDirSection', kind: 'external', entry: 'newTask' },
   { id: 'general.setupMigration', tab: 'general', control: 'SetupMigrationSection', kind: 'action', entry: 'setupMigration' },
   { id: 'general.firstRunGuide', tab: 'general', control: 'FirstRunGuideSection', kind: 'action', entry: 'help' },

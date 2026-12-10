@@ -60,6 +60,7 @@ import { ExperimentalSection } from './ExperimentalSection';
 import { GitSafetySection } from './GitSafetySection';
 import { HelpAssistantPanel } from './HelpAssistantPanel';
 import { NewChatDefaultPermissionSection } from './NewChatDefaultPermissionSection';
+import { SensitivePathsSection } from './SensitivePathsSection';
 import { AgentResourceSection } from './AgentResourceSection';
 import { CollaborationSection } from './CollaborationSection';
 import { FirstRunGuideSection } from './FirstRunGuideSection';
@@ -572,6 +573,11 @@ function SettingsViewContent() {
                 <section id={generalSettings.newChatPermission.targetId}
                   aria-label={t(generalSettings.newChatPermission.titleKey)}>
                   <NewChatDefaultPermissionSection />
+                </section>
+
+                <section id={generalSettings.sensitivePaths.targetId}
+                  aria-label={t(generalSettings.sensitivePaths.titleKey)}>
+                  <SensitivePathsSection />
                 </section>
 
                 <section

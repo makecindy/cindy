@@ -60,6 +60,7 @@ import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvir
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
+import { readSensitivePathFilter, readSensitivePathRuntime } from '../../maker-host/sensitive-paths-settings-store.js';
 import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
   trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
@@ -746,7 +747,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       }
     };
     const webFetch = deps.webFetch && shared ? deps.webFetch : undefined;
-    const collect = { skipCredentials: shared };
+    const isSensitivePath = shared || opts.permissionMode !== 'bypassPermissions' ? readSensitivePathFilter() : undefined;
+    const collect = { skipCredentials: shared, ...(isSensitivePath ? { isSensitivePath } : {}) };
     let cancelPreparedHandle: (() => void) | undefined;
     let preparedCleanup: Promise<void> | undefined;
     let restartedHistory = false;
@@ -798,6 +800,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       poller,
       pool: poolFor(target),
       rgPath: deps.rgPath(),
+      userSensitivePaths: readSensitivePathRuntime,
       codexPath: () => deps.codexPath?.(),
       ...(pluginGroupAssigned && target === input.deviceId && !handoffPlacement ? { groupAssigned: true } : {}),
       ...(target !== input.deviceId

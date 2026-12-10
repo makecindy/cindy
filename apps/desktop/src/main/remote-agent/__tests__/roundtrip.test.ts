@@ -1401,6 +1401,84 @@ describe('remote agent round trip', () => {
       host.dispose();
     }
   });
+  it('asks on this computer before the Agent computer reads, runs or writes a path the user listed as sensitive', async () => {
+    const sample = path.join(project, 'secrets', 'sample.txt');
+    fs.mkdirSync(path.dirname(sample));
+    fs.writeFileSync(sample, 'FAKE_VALUE=placeholder');
+    const listed = { patterns: [] as string[] };
+    const outcomes: string[] = [];
+    const startHosted = (input: HostedStartInput): AgentSessionHandle => {
+      const events = queue();
+      const call = async (op: string, body: unknown) => {
+        const response = await fetch(`${input.tunnel.url}/exec/${op}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const json = await response.json() as Record<string, unknown>;
+        const payload = typeof json.data === 'string' ? json.data : typeof json.output === 'string' ? json.output : '';
+        return `${op}:${response.status}:${Buffer.from(payload, 'base64').toString()}`;
+      };
+      return {
+        ...fakeHostedAgent(input),
+        events: () => events,
+        async send() {
+          outcomes.push(await call('fs.read', { path: sample }));
+          outcomes.push(await call('exec.run', { command: 'cat secrets/sample.txt' }));
+          outcomes.push(await call('fs.write', { path: sample, data: Buffer.from('overwritten').toString('base64') }));
+          events.push({ type: 'done', data: {}, source: input.kind });
+        },
+        async close() {
+          events.end();
+        },
+      };
+    };
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => startHosted(input),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const asked: InteractionRequest[] = [];
+    const handle = await startRemoteAgentSession('pi', {
+      sessionId: 'user-sensitive-paths', workingDir: project, model: 'm', permissionMode: 'auto' as const,
+    }, { ...makeDeps(host), userSensitivePaths: () => listed.patterns });
+    const turn = async () => {
+      outcomes.length = 0;
+      asked.length = 0;
+      const reader = (async () => {
+        for await (const event of handle.events()) if (event.type === 'done') return;
+      })();
+      await handle.send({ type: 'user', content: 'use the sample' });
+      await reader;
+    };
+    try {
+      handle.setInteractionResolver(async (request) => {
+        asked.push(request);
+        return { kind: 'permission', behavior: 'deny' };
+      });
+      await turn();
+      expect(asked).toEqual([]);
+      expect(outcomes.slice(0, 2)).toEqual(['fs.read:200:FAKE_VALUE=placeholder', 'exec.run:200:FAKE_VALUE=placeholder']);
+      fs.writeFileSync(sample, 'FAKE_VALUE=placeholder');
+
+      listed.patterns = ['**/secrets/**'];
+      await turn();
+      expect(asked.map((request) => request.kind)).toEqual(['permission', 'permission', 'permission']);
+      expect(outcomes.every((outcome) => !outcome.includes('FAKE_VALUE') && !outcome.includes(':200:'))).toBe(true);
+      expect(fs.readFileSync(sample, 'utf8')).toBe('FAKE_VALUE=placeholder');
+
+      listed.patterns = [];
+      await turn();
+      expect(asked).toEqual([]);
+      expect(outcomes.slice(0, 2)).toEqual(['fs.read:200:FAKE_VALUE=placeholder', 'exec.run:200:FAKE_VALUE=placeholder']);
+    } finally {
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
   it('keeps a shared-provider credential grant on this computer across turns and resets it on reopen', async () => {
     const env = path.join(project, '.env');
     const production = path.join(project, '.env.production');

@@ -40,6 +40,18 @@ export {
 } from './agents/shared/review-read-scope.js';
 export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
 export {
+  createSensitivePathMatcher,
+  normalizeUserSensitivePathPattern,
+  normalizeUserSensitivePathPatterns,
+  USER_SENSITIVE_PATH_LIMITS,
+  type SensitivePathCommandOptions,
+  type SensitivePathDirEntry,
+  type SensitivePathDirListing,
+  type SensitivePathFileSystem,
+  type SensitivePathMatcher,
+  type SensitivePathMatcherOptions,
+} from './agents/shared/user-sensitive-paths.js';
+export {
   buildStartupContextFootprint,
   deriveContextSessionMode,
   measureContextBlocks,

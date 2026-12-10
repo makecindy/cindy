@@ -8,7 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
 import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
-import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
+import {
+  EXECUTOR_APPROVAL_TTL_MS,
+  ExecutorGate,
+  executorGateModeFor,
+  type ExecutorAction,
+  type UserSensitivePathSourceResult,
+} from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
 import { findWindowsGitBash, runOnce, truncateOutput } from '../shell';
@@ -38,10 +44,12 @@ function makeExecutor(
     videoMaxBytes?: number;
     readTaskMedia?: RemoteExecutorOptions['readTaskMedia'];
     compactToolCatalog?: boolean;
+    userSensitivePaths?: () => UserSensitivePathSourceResult;
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
-  const gate = new ExecutorGate(workspace, mode, extra.now);
+  const gate = new ExecutorGate(workspace, mode, extra.now,
+    extra.userSensitivePaths ? { userSensitivePaths: extra.userSensitivePaths } : {});
   const executor = new RemoteExecutor({
     workspace,
     gate,
@@ -1703,5 +1711,324 @@ describe('shared provider credentials', () => {
     await expect(failing.executor.handle('fs.read', { path: lateFile })).rejects.toThrow('worktree checkout failed');
     await executor.close();
     await failing.executor.close();
+  });
+});
+
+describe('user sensitive paths', () => {
+  function fakeSecrets() {
+    const sample = path.join(project, 'secrets', 'sample.txt');
+    fs.mkdirSync(path.dirname(sample));
+    fs.writeFileSync(sample, 'FAKE_VALUE=placeholder');
+    const env = path.join(project, '.env');
+    fs.writeFileSync(env, 'FAKE_TOKEN=placeholder');
+    return { sample, env };
+  }
+
+  it('holds file access to listed paths in normal and auto modes and lets go once the entry is removed', () => {
+    const { sample, env } = fakeSecrets();
+    const listed = { patterns: [] as string[] };
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    for (const permissionMode of ['default', 'auto'] as const) {
+      const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode), Date.now, {
+        userSensitivePaths: () => listed.patterns,
+      });
+      const actions: ExecutorAction[] = [
+        { kind: 'read', path: sample },
+        { kind: 'write', path: sample },
+        { kind: 'exec', command: 'cat secrets/sample.txt', cwd: project },
+      ];
+      listed.patterns = [];
+      for (const action of actions) expect(gate.authorize(action).ok, `${permissionMode} ${action.kind}`).toBe(true);
+      expect(gate.authorize({ kind: 'read', path: env }).ok).toBe(false);
+      listed.patterns = ['**/secrets/**'];
+      for (const action of actions) expect(gate.authorize(action).ok, `${permissionMode} ${action.kind}`).toBe(false);
+      expect(gate.authorize({ kind: 'read', path: env }).ok).toBe(false);
+      expect(gate.authorize({ kind: 'read', path: path.join(project, 'src', 'index.ts') }).ok).toBe(true);
+      listed.patterns = [];
+      for (const action of actions) expect(gate.authorize(action).ok, `${permissionMode} ${action.kind}`).toBe(true);
+      expect(gate.authorize({ kind: 'read', path: env }).ok).toBe(false);
+    }
+    const full = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      userSensitivePaths: () => ['**/secrets/**'],
+    });
+    expect(full.authorize({ kind: 'read', path: sample }).ok).toBe(true);
+  });
+
+  it('asks for the round 3 bypass classes on a real file system once a rule is set', () => {
+    const { sample } = fakeSecrets();
+    const app = path.join(project, 'app');
+    fs.mkdirSync(path.join(app, 'sub'), { recursive: true });
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'normal', Date.now, {
+      userSensitivePaths: () => [path.join(project, 'secrets', '**')],
+      shellDialect: () => 'bash',
+    });
+    const exec = (command: string, cwd = app): boolean => gate.authorize({ kind: 'exec', command, cwd }).ok;
+    for (const command of [
+      'echo x\\ # ; cat ../secrets/sample.txt',
+      `cat /${sample}`,
+      'git --work-tree=. log -p',
+      'cat ../secr(ets|x)/sample.txt',
+      'env -C sub cat ../../secrets/sample.txt',
+      'ln -s ../secrets x && mv x sub/y && cat sub/y/sample.txt',
+      `curl file://127.0.0.1${sample}`,
+    ]) {
+      expect(exec(command), command).toBe(false);
+    }
+    expect(exec('ls sub')).toBe(true);
+  });
+
+  it('decides a 16 KB deep parent path within the time budget, with and without rules', () => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const command = `cat ${'a/'.repeat(8000)}..`;
+    const ruled = new ExecutorGate(workspace, 'normal', Date.now, {
+      userSensitivePaths: () => ['~/Vault/**'],
+      shellDialect: () => 'bash',
+    });
+    const plain = new ExecutorGate(workspace, 'normal', Date.now, { userSensitivePaths: () => [], shellDialect: () => 'bash' });
+    for (const gate of [ruled, plain]) {
+      const started = Date.now();
+      gate.authorize({ kind: 'exec', command, cwd: project });
+      expect(Date.now() - started).toBeLessThan(3000);
+    }
+    expect(ruled.authorize({ kind: 'exec', command, cwd: project }).ok).toBe(false);
+  });
+
+  it('protects the rule file only once the user has at least one rule', () => {
+    const userData = path.join(outside, 'user-data');
+    fs.mkdirSync(userData, { recursive: true });
+    const ruleFile = path.join(userData, 'sensitive-paths-settings.json');
+    const snapshot = path.join(userData, 'sensitive-paths-settings.snapshot.json');
+    fs.writeFileSync(ruleFile, '{"patterns":[]}');
+    fs.writeFileSync(snapshot, '{"patterns":[]}');
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const protectedPatterns = [`${userData.replace(/\\/g, '/')}/sensitive-paths-settings*`];
+    const gateWith = (patterns: string[]): ExecutorGate => new ExecutorGate(workspace, 'normal', Date.now, {
+      userSensitivePaths: () => ({ patterns, unreadable: false, protectedPatterns }),
+      shellDialect: () => 'bash',
+    });
+    const ruleFileCommands = [
+      `echo '{"patterns":[]}' > '${ruleFile}'`,
+      `rm '${snapshot}'`,
+      `mv '${userData}' '${path.join(outside, 'moved')}'`,
+    ];
+    const noRules = gateWith([]);
+    for (const command of ruleFileCommands) {
+      expect(noRules.authorize({ kind: 'exec', command, cwd: project }).ok, command).toBe(true);
+    }
+    const plain = new ExecutorGate(workspace, 'normal', Date.now, {});
+    expect(noRules.authorize({ kind: 'write', path: ruleFile }).ok).toBe(plain.authorize({ kind: 'write', path: ruleFile }).ok);
+    const withRule = gateWith(['~/Vault/**']);
+    for (const command of ruleFileCommands) {
+      expect(withRule.authorize({ kind: 'exec', command, cwd: project }).ok, command).toBe(false);
+    }
+    expect(withRule.authorize({ kind: 'write', path: ruleFile }).ok).toBe(false);
+    expect(withRule.authorize({ kind: 'exec', command: 'echo hi > out.txt', cwd: project }).ok).toBe(true);
+    expect(withRule.authorize({ kind: 'exec', command: 'rm -rf build', cwd: project }).ok).toBe(true);
+    const fullList = gateWith(Array.from({ length: 100 }, (_, index) => `**/rule-${index}/**`));
+    expect(fullList.authorize({ kind: 'exec', command: `rm '${ruleFile}'`, cwd: project }).ok).toBe(false);
+  });
+
+  it('treats listed paths as credentials when a shared provider needs consent', () => {
+    const { sample } = fakeSecrets();
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const listed = { patterns: ['**/secrets/**'] };
+    const gate = new ExecutorGate(workspace, 'full', Date.now, {
+      confirmCredentials: true,
+      userSensitivePaths: () => listed.patterns,
+    });
+    expect(gate.needsCredentialConsent({ kind: 'read', path: sample })).toBe(true);
+    expect(gate.needsCredentialConsent({ kind: 'exec', command: 'cat secrets/sample.txt', cwd: project })).toBe(true);
+    expect(gate.authorize({ kind: 'read', path: sample }).ok).toBe(false);
+    listed.patterns = [];
+    expect(gate.needsCredentialConsent({ kind: 'read', path: sample })).toBe(false);
+  });
+
+  it.runIf(posix)('asks on this computer and returns nothing when the user refuses', async () => {
+    const { sample, env } = fakeSecrets();
+    const listed = { patterns: [] as string[] };
+    const asked: ExecutorAction[] = [];
+    const { executor } = makeExecutor(executorGateModeFor('auto'), {
+      userSensitivePaths: () => listed.patterns,
+      confirm: async (action) => {
+        asked.push(action);
+        return false;
+      },
+    });
+    try {
+      expect(text(await executor.callTool('Read', { file_path: sample }))).toBe('1\tFAKE_VALUE=placeholder');
+      expect(text(await executor.callTool('Bash', { command: 'cat secrets/sample.txt' }))).toBe('FAKE_VALUE=placeholder');
+      expect(asked).toEqual([]);
+      expect(text(await executor.callTool('Read', { file_path: env }))).not.toContain('FAKE_TOKEN');
+      expect(asked).toHaveLength(1);
+
+      listed.patterns = ['**/secrets/**'];
+      asked.length = 0;
+      const read = await executor.callTool('Read', { file_path: sample });
+      expect(read.isError).toBe(true);
+      expect(text(read)).not.toContain('FAKE_VALUE');
+      const bash = await executor.callTool('Bash', { command: 'cat secrets/sample.txt' });
+      expect(bash.isError).toBe(true);
+      expect(text(bash)).not.toContain('FAKE_VALUE');
+      const write = await executor.callTool('Write', { file_path: sample, content: 'overwritten' });
+      expect(write.isError).toBe(true);
+      expect(fs.readFileSync(sample, 'utf8')).toBe('FAKE_VALUE=placeholder');
+      expect(asked.map((action) => action.kind)).toEqual(['read', 'exec', 'write']);
+      expect(text(await executor.callTool('Read', { file_path: env }))).not.toContain('FAKE_TOKEN');
+
+      listed.patterns = [];
+      asked.length = 0;
+      expect(text(await executor.callTool('Read', { file_path: sample }))).toBe('1\tFAKE_VALUE=placeholder');
+      expect(text(await executor.callTool('Bash', { command: 'cat secrets/sample.txt' }))).toBe('FAKE_VALUE=placeholder');
+      expect(asked).toEqual([]);
+      expect(text(await executor.callTool('Read', { file_path: env }))).not.toContain('FAKE_TOKEN');
+      expect(asked).toHaveLength(1);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('keeps main pi.grep results without rules and leaves out only user-listed files once rules exist', async () => {
+    const { sample } = fakeSecrets();
+    fs.writeFileSync(path.join(project, 'visible.txt'), 'FAKE_VALUE=visible\n');
+    const { executor: plain } = makeExecutor('normal');
+    try {
+      const noRules = (await plain.handle('pi.grep', { params: { pattern: 'FAKE_' } })) as { text: string };
+      expect(noRules.text).toContain('.env:1:');
+      expect(noRules.text).toContain('sample.txt:1:');
+      expect(noRules.text).not.toContain('left out');
+    } finally {
+      await plain.close();
+    }
+    for (const confirm of [undefined, async () => false] as const) {
+      const { executor } = makeExecutor('normal', {
+        userSensitivePaths: () => ['**/secrets/**'],
+        confirm,
+      });
+      try {
+        const treeGrep = (await executor.handle('pi.grep', { params: { pattern: 'FAKE_' } })) as { text: string };
+        expect(treeGrep.text).toContain('visible.txt:1:');
+        expect(treeGrep.text).toContain('.env:1:');
+        expect(treeGrep.text).not.toContain('sample.txt');
+        expect(treeGrep.text).not.toContain('FAKE_VALUE=placeholder');
+        expect(treeGrep.text).toContain('credential file(s) left out');
+        await expect(executor.handle('pi.grep', { params: { pattern: 'FAKE_', path: sample } })).rejects.toThrow();
+      } finally {
+        await executor.close();
+      }
+    }
+
+    const { executor: approving } = makeExecutor('normal', {
+      userSensitivePaths: () => ['**/secrets/**'],
+      confirm: async () => true,
+    });
+    try {
+      const directFile = (await approving.handle('pi.grep', { params: { pattern: 'FAKE_', path: sample } })) as { text: string };
+      expect(directFile.text).toContain('placeholder');
+      const directDir = (await approving.handle('pi.grep', { params: { pattern: 'FAKE_', path: 'secrets' } })) as { text: string };
+      expect(directDir.text).toContain('placeholder');
+    } finally {
+      await approving.close();
+    }
+  });
+
+  it.runIf(posix)('guards cd chains, nonexistent writes, globs, symlinks, and unreadable stores in gate', async () => {
+    const { sample } = fakeSecrets();
+    const realTarget = path.join(outside, 'private-target');
+    fs.mkdirSync(realTarget, { recursive: true });
+    fs.writeFileSync(path.join(realTarget, 'key.txt'), 'KEY=placeholder\n');
+    const symlinkVault = path.join(project, 'vault-link');
+    fs.symlinkSync(realTarget, symlinkVault);
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const state = { patterns: ['**/secrets/**', path.join(symlinkVault, '**')], unreadable: false };
+    const gate = new ExecutorGate(workspace, 'normal', Date.now, {
+      userSensitivePaths: () => ({ patterns: state.patterns, unreadable: state.unreadable }),
+    });
+    expect(gate.authorize({ kind: 'exec', command: 'cd secrets && cat sample.txt', cwd: project }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'exec', command: 'echo x > secrets/new.txt', cwd: project }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'exec', command: 'cat **/sample.txt', cwd: project }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'read', path: path.join(realTarget, 'key.txt') }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'read', path: sample }).ok).toBe(false);
+
+    state.patterns = [];
+    state.unreadable = true;
+    expect(gate.authorize({ kind: 'read', path: path.join(project, 'src', 'index.ts') }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'exec', command: 'pwd', cwd: project }).ok).toBe(false);
+
+    const fullGate = new ExecutorGate(workspace, 'full', Date.now, {
+      userSensitivePaths: () => ({ patterns: [], unreadable: true }),
+    });
+    expect(fullGate.authorize({ kind: 'read', path: path.join(project, 'src', 'index.ts') }).ok).toBe(true);
+  });
+
+  it.runIf(posix)('blocks recursive reads, outer redirections, symlink .., $PWD, and failed cd in executor and gate', async () => {
+    const privateDir = path.join(project, 'private-vault');
+    const srcDir = path.join(project, 'src');
+    fs.mkdirSync(privateDir, { recursive: true });
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(privateDir, 'memo.txt'), 'NEEDLE=private-placeholder\n');
+    fs.writeFileSync(path.join(srcDir, 'index.ts'), 'export const ok = true;\n');
+    const rootMemo = path.join(project, 'memo.txt');
+    fs.writeFileSync(rootMemo, 'NEEDLE=root-placeholder\n');
+
+    const externalPrivate = path.join(outside, 'ext-vault');
+    const externalSubdir = path.join(externalPrivate, 'subdir');
+    fs.mkdirSync(externalSubdir, { recursive: true });
+    fs.writeFileSync(path.join(externalPrivate, 'memo.txt'), 'NEEDLE=external-placeholder\n');
+    fs.symlinkSync(externalSubdir, path.join(project, 'link'));
+
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const recursiveGate = new ExecutorGate(workspace, 'normal', Date.now, {
+      confirmCredentials: false,
+      userSensitivePaths: () => ['**/private-vault/**'],
+    });
+    expect(recursiveGate.authorize({ kind: 'exec', command: 'rg NEEDLE .', cwd: project }).ok).toBe(false);
+    expect(recursiveGate.authorize({ kind: 'exec', command: 'rg NEEDLE src', cwd: project }).ok).toBe(false);
+    expect(recursiveGate.authorize({ kind: 'exec', command: 'cat src/index.ts', cwd: project }).ok).toBe(true);
+
+    const asked: string[] = [];
+    const { executor } = makeExecutor(executorGateModeFor('auto'), {
+      userSensitivePaths: () => [
+        '**/private-vault/**',
+        path.join(project, 'memo.txt'),
+        path.join(externalPrivate, 'memo.txt'),
+      ],
+      confirm: async (action) => {
+        if (action.kind === 'exec') asked.push(action.command);
+        return false;
+      },
+    });
+    try {
+      expect(text(await executor.callTool('Bash', { command: 'cat src/index.ts' }))).toBe('export const ok = true;');
+      expect(asked).toEqual([]);
+
+      const blockedCommands = [
+        'grep -r NEEDLE .',
+        'cat link/../memo.txt',
+        'cat "$PWD/private-vault/memo.txt"',
+        'cd missing; cat memo.txt',
+        'env -C private-vault printf overwritten > memo.txt',
+      ];
+      for (const command of blockedCommands) {
+        const res = await executor.callTool('Bash', { command });
+        expect(res.isError, command).toBe(true);
+        expect(text(res), command).not.toContain('placeholder');
+      }
+      expect(asked).toEqual(blockedCommands);
+      expect(fs.readFileSync(rootMemo, 'utf8')).toBe('NEEDLE=root-placeholder\n');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(posix)('preserves cmd.exe backslashes in ExecutorGate relative command paths', () => {
+    const winWorkspace = new ExecutorWorkspace({ workingDir: 'C:\\work\\project' });
+    const cmdGate = new ExecutorGate(winWorkspace, 'normal', Date.now, {
+      confirmCredentials: false,
+      shellDialect: () => 'cmd',
+      userSensitivePaths: () => ['C:/work/project/private/memo.txt'],
+    });
+    expect(cmdGate.authorize({ kind: 'exec', command: 'type private\\memo.txt', cwd: 'C:\\work\\project' }).ok).toBe(false);
+    expect(cmdGate.authorize({ kind: 'exec', command: 'type private\\other.txt', cwd: 'C:\\work\\project' }).ok).toBe(true);
   });
 });

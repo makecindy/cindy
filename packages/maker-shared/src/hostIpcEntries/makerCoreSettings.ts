@@ -33,6 +33,18 @@ const TOGGLE_WRITE_RESULT: HostIpcSchema = {
   },
 };
 
+const SENSITIVE_PATHS_RESULT: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    maxPatternLength: { type: 'number', integer: true },
+    maxPatterns: { type: 'number', integer: true },
+    patterns: { type: 'array', items: { type: 'string' } },
+    unreadable: { type: 'boolean' },
+  },
+};
+
+const SENSITIVE_PATH_PARAM: HostIpcSchema = { type: 'string', nonBlank: true, maxLength: 512 };
+
 export const MAKER_CORE_SETTINGS_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:git-safety:get',
@@ -60,6 +72,33 @@ export const MAKER_CORE_SETTINGS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [{ type: 'string', enum: GIT_SAFETY_MODES }],
     result: GIT_SAFETY_RESULT,
+  },
+  {
+    channel: 'maker:sensitive-paths:add',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [SENSITIVE_PATH_PARAM],
+    result: SENSITIVE_PATHS_RESULT,
+  },
+  {
+    channel: 'maker:sensitive-paths:get',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: SENSITIVE_PATHS_RESULT,
+  },
+  {
+    channel: 'maker:sensitive-paths:remove',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [SENSITIVE_PATH_PARAM],
+    result: SENSITIVE_PATHS_RESULT,
   },
   {
     channel: 'maker:session-runtime-fallback:get',

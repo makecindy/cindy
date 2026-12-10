@@ -1283,6 +1283,9 @@
 | `maker:secondary-window:presentation-ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:renderer-ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:send` | invoke | contract | — | 0 | `maker-ipc/sessionSendHandler.ts` 等 2 个文件 |
+| `maker:sensitive-paths:add` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
+| `maker:sensitive-paths:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
+| `maker:sensitive-paths:remove` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:session-background-activity` | invoke | contract | — | 15 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session-background-activity:list` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session-background-tasks:list` | invoke | contract | — | 28 | `maker-ipc/register.ts` 等 2 个文件 |

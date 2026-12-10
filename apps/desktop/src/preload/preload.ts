@@ -20,6 +20,7 @@ import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-
 import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
 import type { PluginModelSelection } from '@cindy/device-link';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../shared/worktreeRecycle';
+import type { SensitivePathsWire } from '../shared/sensitivePaths';
 import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
 import {
   SETUP_MIGRATION_IPC,
@@ -8295,6 +8296,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     agentResourceSettingsReset: (): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-resource-settings:reset'),
 
+    sensitivePathsGet: (): Promise<SensitivePathsWire> => ipcRenderer.invoke('maker:sensitive-paths:get'),
+    sensitivePathsAdd: (pattern: string): Promise<SensitivePathsWire> =>
+      ipcRenderer.invoke('maker:sensitive-paths:add', pattern),
+    sensitivePathsRemove: (pattern: string): Promise<SensitivePathsWire> =>
+      ipcRenderer.invoke('maker:sensitive-paths:remove', pattern),
     silentEncryptedRetryGet: (): Promise<{
       enabled: boolean;
       isCustomized?: boolean;

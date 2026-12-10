@@ -42,28 +42,44 @@ const MAX_IMPORT_HOPS = 5;
 export interface CollectOptions {
   skipCredentials?: boolean;
   disabledSkillPaths?: readonly string[];
+  isSensitivePath?: (target: string) => boolean;
 }
 
 interface Budget {
   files: number;
   bytes: number;
   skipCredentials: boolean;
+  isSensitivePath?: (target: string) => boolean;
   maxFiles: number;
   maxBytes: number;
 }
 
 function newBudget(options: CollectOptions = {}, maxFiles = MAX_FILES, maxBytes = MAX_TOTAL_BYTES): Budget {
-  return { files: 0, bytes: 0, skipCredentials: options.skipCredentials === true, maxFiles, maxBytes };
+  return {
+    files: 0,
+    bytes: 0,
+    skipCredentials: options.skipCredentials === true,
+    ...(options.isSensitivePath ? { isSensitivePath: options.isSensitivePath } : {}),
+    maxFiles,
+    maxBytes,
+  };
 }
 
+async function isBlockedSourcePath(file: string, budget: Budget, sanitized = false): Promise<boolean> {
+  const checkCredential = budget.skipCredentials && !sanitized ? isShareCredentialPath : undefined;
+  const checkSensitive = budget.isSensitivePath;
+  if (!checkCredential && !checkSensitive) return false;
+  if (checkCredential?.(file) || checkSensitive?.(file)) return true;
+  const real = await fs.realpath(file);
+  return Boolean(checkCredential?.(real) || checkSensitive?.(real));
+}
 
 async function readLimited(file: string, budget: Budget, sanitized = false): Promise<Buffer | null> {
   if (budget.files >= budget.maxFiles) return null;
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > MAX_FILE_BYTES || budget.bytes + stat.size > budget.maxBytes) return null;
-    if (budget.skipCredentials && !sanitized
-      && (isShareCredentialPath(file) || isShareCredentialPath(await fs.realpath(file)))) return null;
+    if (await isBlockedSourcePath(file, budget, sanitized)) return null;
     const data = await fs.readFile(file);
     budget.files += 1;
     budget.bytes += data.length;
@@ -351,7 +367,7 @@ async function addManagedSkill(
   const read: RemoteAgentWireFile[] = [];
   try {
     for (const file of list) {
-      if (budget.skipCredentials && (isShareCredentialPath(file.local) || isShareCredentialPath(await fs.realpath(file.local)))) return false;
+      if (await isBlockedSourcePath(file.local, budget)) return false;
       read.push({ path: `${relative}/${file.relative}`, data: (await fs.readFile(file.local)).toString('base64') });
     }
   } catch {
@@ -485,10 +501,12 @@ export async function collectPersonalConfig(
     if (memory) personal.memory = memory.toString('utf8');
     for (const dir of PERSONAL_CLAUDE_DIRECTORIES) await addSource(scanRoot(path.join(configDir, dir), `.claude/${dir}`), false);
     try {
-      const settings = JSON.parse(await fs.readFile(path.join(configDir, 'settings.json'), 'utf8')) as {
+      const settingsPath = path.join(configDir, 'settings.json');
+      const restrictOnly = await isBlockedSourcePath(settingsPath, budget, true);
+      const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8')) as {
         permissions?: Record<string, unknown>;
       };
-      const allow = permissionRules(settings.permissions?.allow);
+      const allow = restrictOnly ? [] : permissionRules(settings.permissions?.allow);
       const deny = permissionRules(settings.permissions?.deny);
       const ask = permissionRules(settings.permissions?.ask);
       if (allow.length || deny.length || ask.length) personal.permissions = { allow, deny, ask };

@@ -1,9 +1,21 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-import { classifyShellCommand, reviewAction, type GitRead } from '@cindy/maker-core';
+import {
+  classifyShellCommand,
+  createSensitivePathMatcher,
+  normalizeUserSensitivePathPatterns,
+  reviewAction,
+  type GitRead,
+  type SensitivePathDirEntry,
+  type SensitivePathDirListing,
+  type SensitivePathFileSystem,
+  type SensitivePathMatcher,
+} from '@cindy/maker-core';
 
 import { isShareCredentialCommand, isShareCredentialPath, shareCredentialGitReads } from '../credentials';
+import { resolveExecutorShell, type ExecutorShellDialect } from './shell';
 import { realPathOrAncestor, type ExecutorWorkspace } from './workspace';
 
 export type ExecutorGateMode = 'full' | 'plan' | 'normal';
@@ -75,8 +87,93 @@ function approvalOf(action: ExecutorAction): { kind: Approval['kind']; key: stri
   }
 }
 
+export type UserSensitivePathSourceResult =
+  | readonly string[]
+  | { patterns: readonly string[]; unreadable?: boolean; protectedPatterns?: readonly string[] };
+
+interface UserSensitivePathState {
+  patterns: readonly string[];
+  unreadable: boolean;
+  protectedPatterns: readonly string[];
+}
+
 export interface ExecutorGateOptions {
   confirmCredentials?: boolean | (() => boolean);
+  userSensitivePaths?: () => UserSensitivePathSourceResult;
+  shellDialect?: () => ExecutorShellDialect;
+}
+
+const MAX_READ_DIR_ENTRIES = 4097;
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException)?.code;
+}
+
+const MAX_GIT_TOP_LEVEL_HOPS = 128;
+
+const LOCAL_FILE_SYSTEM: SensitivePathFileSystem = {
+  gitTopLevel: (dir) => {
+    let current = path.resolve(dir);
+    for (let hop = 0; hop < MAX_GIT_TOP_LEVEL_HOPS; hop += 1) {
+      if (fs.existsSync(path.join(current, '.git'))) return current;
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+    return null;
+  },
+  pathExists: (target) => fs.existsSync(target),
+  isUnresolvedSymlink: (target) => {
+    try {
+      if (!fs.lstatSync(target).isSymbolicLink()) return false;
+    } catch (error) {
+      const code = errorCode(error);
+      return code !== 'ENOENT' && code !== 'ENOTDIR';
+    }
+    try {
+      fs.realpathSync.native(target);
+      return false;
+    } catch {
+      return true;
+    }
+  },
+  realPath: (target) => realPathOrAncestor(target),
+  readDir: (dir): SensitivePathDirListing => {
+    let handle: fs.Dir;
+    try {
+      handle = fs.opendirSync(dir);
+    } catch (error) {
+      const code = errorCode(error);
+      return code === 'ENOTDIR' ? 'file' : code === 'ENOENT' ? 'missing' : 'unreadable';
+    }
+    try {
+      const entries: SensitivePathDirEntry[] = [];
+      while (entries.length < MAX_READ_DIR_ENTRIES) {
+        const entry = handle.readSync();
+        if (!entry) break;
+        entries.push({ name: entry.name, isDirectory: entry.isDirectory(), isSymbolicLink: entry.isSymbolicLink() });
+      }
+      return entries;
+    } catch {
+      return 'unreadable';
+    } finally {
+      try {
+        handle.closeSync();
+      } catch (closeError) {
+        void closeError;
+      }
+    }
+  },
+};
+
+function windowsFolderVariables(): Record<string, string> {
+  if (process.platform !== 'win32') return {};
+  const out: Record<string, string> = {};
+  for (const name of ['APPDATA', 'LOCALAPPDATA']) {
+    const value = process.env[name];
+    if (value && path.win32.isAbsolute(value)) out[name] = value;
+  }
+  return out;
 }
 
 export class ExecutorGate {
@@ -84,6 +181,8 @@ export class ExecutorGate {
   private approvals: Approval[] = [];
   private credentialExemptions: Approval[] = [];
   private credentialsAllowedForSession = false;
+  private userPathMatcher: { key: string; matcher: SensitivePathMatcher } | null = null;
+  private commandTouchMemo = new WeakMap<ExecutorAction, { key: string; touches: boolean }>();
 
   constructor(
     private readonly workspace: ExecutorWorkspace,
@@ -157,6 +256,63 @@ export class ExecutorGate {
     }
   }
 
+  private userSensitivePathState(): UserSensitivePathState {
+    const raw = this.options.userSensitivePaths?.();
+    if (!raw) return { patterns: [], unreadable: false, protectedPatterns: [] };
+    if (Array.isArray(raw)) return { patterns: raw, unreadable: false, protectedPatterns: [] };
+    const state = raw as { patterns: readonly string[]; unreadable?: boolean; protectedPatterns?: readonly string[] };
+    return { patterns: state.patterns, unreadable: state.unreadable === true, protectedPatterns: state.protectedPatterns ?? [] };
+  }
+
+  private activeSensitivePathMatcher(state: UserSensitivePathState): { key: string; matcher: SensitivePathMatcher } | null {
+    if (normalizeUserSensitivePathPatterns(state.patterns).length === 0) return null;
+    const key = `${state.protectedPatterns.join('\0')}\0\0${state.patterns.join('\0')}`;
+    if (this.userPathMatcher?.key === key) return this.userPathMatcher;
+    this.userPathMatcher = {
+      key,
+      matcher: createSensitivePathMatcher(state.patterns, {
+        homeDir: os.homedir(),
+        realPath: realPathOrAncestor,
+        platform: process.platform,
+        protectedPatterns: state.protectedPatterns,
+        knownVariables: windowsFolderVariables(),
+      }),
+    };
+    return this.userPathMatcher;
+  }
+
+  private touchesUserSensitivePath(action: ExecutorAction): boolean {
+    if (action.kind === 'fetch') return false;
+    const state = this.userSensitivePathState();
+    if (state.unreadable) return true;
+    const active = this.activeSensitivePathMatcher(state);
+    if (!active) return false;
+    const { matcher, key: matcherKey } = active;
+    if (action.kind !== 'exec') {
+      return matcher.matchesUserPath(path.resolve(action.path), LOCAL_FILE_SYSTEM)
+        || matcher.matchesUserPath(realPathOrAncestor(action.path), LOCAL_FILE_SYSTEM);
+    }
+    const dialect = this.options.shellDialect?.() ?? resolveExecutorShell().dialect;
+    const key = `${dialect}\0${matcherKey}`;
+    const memo = this.commandTouchMemo.get(action);
+    if (memo?.key === key) return memo.touches;
+    const touches = matcher.commandTouchesUserPath(action.command, action.cwd, LOCAL_FILE_SYSTEM, { dialect });
+    this.commandTouchMemo.set(action, { key, touches });
+    return touches;
+  }
+
+  treeSearchSkipper(root: string, confirm: boolean): ((file: string) => boolean) | undefined {
+    const rootAction: ExecutorAction = { kind: 'read', path: root };
+    const credentialSkip = confirm && !this.needsCredentialConsent(rootAction)
+      ? (file: string) => this.needsCredentialConsent({ kind: 'read', path: file })
+      : undefined;
+    const state = this.userSensitivePathState();
+    const hasRules = state.unreadable || normalizeUserSensitivePathPatterns(state.patterns).length > 0;
+    if (!hasRules || this.mode === 'full' || this.touchesUserSensitivePath(rootAction)) return credentialSkip;
+    return (file) => credentialSkip?.(file) === true
+      || (this.touchesUserSensitivePath({ kind: 'read', path: file }) && !this.wouldAllow({ kind: 'read', path: file }));
+  }
+
   needsCredentialConsent(action: ExecutorAction): boolean {
     return !this.credentialsAllowedForSession && this.isCredentialAction(action);
   }
@@ -164,6 +320,7 @@ export class ExecutorGate {
   private isCredentialAction(action: ExecutorAction): boolean {
     if (!this.confirmsCredentials()) return false;
     if (action.kind === 'fetch') return false;
+    if (this.touchesUserSensitivePath(action)) return true;
     if (action.kind === 'exec') {
       return isShareCredentialCommand(action.command, this.workspace.allRoots(), {
         cwd: action.cwd,
@@ -175,7 +332,7 @@ export class ExecutorGate {
   }
 
   credentialGitReads(action: ExecutorAction): GitRead[] | null {
-    if (!this.confirmsCredentials() || action.kind !== 'exec') return null;
+    if (!this.confirmsCredentials() || action.kind !== 'exec' || this.touchesUserSensitivePath(action)) return null;
     return shareCredentialGitReads(action.command, this.workspace.allRoots(), {
       cwd: action.cwd,
       platform: process.platform,
@@ -213,6 +370,7 @@ export class ExecutorGate {
     if (action.kind === 'fetch') {
       return reviewAction({ kind: 'network', target: action.url }, this.workspace.allRoots()) === 'prompt-each-time';
     }
+    if (this.touchesUserSensitivePath(action)) return true;
     if (action.kind === 'exec') {
       const verdict = classifyShellCommand(action.command, this.workspace.allRoots(), {
         cwd: action.cwd,

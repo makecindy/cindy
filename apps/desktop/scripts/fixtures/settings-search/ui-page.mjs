@@ -39,6 +39,7 @@ export default {
     'worktree-model-naming': { about: 'Model naming defaults off, can be found in search, and clears its override on reset', data: { tab: 'personalization', worktreeModelNaming: true } },
     'accessories-escape': { about: 'Escape returns from a device through Accessories to keyboard shortcuts', data: { tab: 'shortcuts' } },
     'pi-return': { about: 'Returning from Pi extensions restores the location in General', data: { tab: 'general' } },
+    'sensitive-paths': { about: 'Sensitive paths lists added entries with a remove button each and is findable from search', data: { tab: 'general', sensitivePaths: true } },
     'tab-switch': { about: 'Committed settings tabs paint at full opacity with normal motion enabled', data: { tab: 'personalization', tabSwitch: true } },
     'remote-signed-in': { about: 'Signed-in device controls and relay section with searchable targets', data: { tab: 'remote-control', cloud: true } },
     'voice-input-narrow': { about: 'Speech model and refresh controls fit in a narrow settings window', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input' } },
@@ -353,6 +354,21 @@ export default {
         assert.equal(await classical.count(), 2);
         for (const control of await classical.all()) assert.equal(await control.getAttribute('data-setting-id'), 'general.classicalLanguage');
       }
+    }
+    if (ui.data.sensitivePaths) {
+      const section = panel.locator('#settings-sensitive-paths');
+      for (const pattern of ['**/secrets/**', '~/.config/my-app-secrets']) {
+        const remove = section.getByRole('button', { name: await ui.t('settings.sensitivePaths.removeAria', { pattern }), exact: true });
+        assert.equal(await remove.count(), 1);
+      }
+      assert.equal(await section.getByRole('textbox', { name: await ui.t('settings.sensitivePaths.inputAria') }).count(), 1);
+      await section.scrollIntoViewIfNeeded();
+      await ui.capture('sensitive-paths');
+      const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
+      await search.fill(await ui.t('settings.sensitivePaths.title'));
+      await page.locator('[id="settings-search-result-general.sensitivePaths"]').click();
+      await page.waitForFunction(() => document.getElementById('settings-sensitive-paths')?.classList.contains('settings-search-target-highlight'));
+      await search.fill('');
     }
     if (ui.data.customAuxiliary) {
       for (const slot of ['preferred', 'fallback1', 'fallback2']) {

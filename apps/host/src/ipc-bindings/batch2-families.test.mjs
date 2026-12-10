@@ -254,11 +254,19 @@ test('maker-compaction and maker-core-settings families persist cleanly and enfo
   assert.deepEqual(await h.invoke('maker:silent-encrypted-retry:get'), { enabled: false, isCustomized: true, defaultEnabled: true });
   assert.deepEqual(await h.invoke('maker:silent-encrypted-retry:reset'), { enabled: true, isCustomized: false, defaultEnabled: true, effective: 'immediate' });
 
+  const limits = { maxPatterns: 100, maxPatternLength: 512, unreadable: false };
+  assert.deepEqual(await h.invoke('maker:sensitive-paths:get'), { patterns: [], ...limits });
+  assert.deepEqual(await h.invoke('maker:sensitive-paths:add', ' **/secrets/** '), { patterns: ['**/secrets/**'], ...limits });
+  assert.deepEqual(await h.invoke('maker:sensitive-paths:add', '**/SECRETS/**'), { patterns: ['**/secrets/**'], ...limits });
+  await assert.rejects(h.invoke('maker:sensitive-paths:add', '.'), { code: 'INVALID_PARAMS' });
+  assert.deepEqual(await h.invoke('maker:sensitive-paths:remove', '**/secrets/**'), { patterns: [], ...limits });
+
   h.setHeld(true);
   await assert.rejects(h.invoke('maker:compaction:set-pct', 70, owner), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:git-safety:set', 'off'), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:session-runtime-fallback:set', true), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:silent-encrypted-retry:set', false), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('maker:sensitive-paths:add', '**/secrets/**'), { code: 'PRECONDITION_FAILED' });
   assert.equal(h.events.some(e => e.outcome === 'result_mismatch'), false);
 });
 

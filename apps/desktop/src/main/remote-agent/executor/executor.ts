@@ -415,9 +415,7 @@ export class RemoteExecutor {
           if (typeof params.pattern !== 'string' || !params.pattern) throw new ExecutorRequestError('INVALID', 'pattern is required');
           const root = this.resolvePath(typeof params.path === 'string' && params.path ? params.path : '.');
           await this.authorize({ kind: 'read', path: root, scope: 'tree' }, signal);
-          const skipFile = this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
-            ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
-            : undefined;
+          const skipFile = this.gate.treeSearchSkipper(root, Boolean(this.opts.confirm));
           const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile);
           return { ...result, text: this.workspace.mapTextForAgent(result.text) };
         }

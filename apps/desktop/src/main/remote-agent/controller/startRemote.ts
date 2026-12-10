@@ -46,7 +46,12 @@ import {
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
-import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
+import {
+  ExecutorGate,
+  executorGateModeFor,
+  type ExecutorAction,
+  type UserSensitivePathSourceResult,
+} from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
 import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
@@ -199,6 +204,7 @@ export interface StartRemoteAgentDeps {
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
   webFetch?: GuardedFetch;
+  userSensitivePaths?: () => UserSensitivePathSourceResult;
   credentialConsent?: {
     description: string | ((ownerName?: string) => string);
     grant?: CredentialGrantRecord;
@@ -516,6 +522,7 @@ async function prepareAndStartRemoteAgentSession(
   const credentialConsent = deps.credentialConsent;
   const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
+    ...(deps.userSensitivePaths ? { userSensitivePaths: deps.userSensitivePaths } : {}),
   });
   const grant = credentialConsent?.grant;
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);

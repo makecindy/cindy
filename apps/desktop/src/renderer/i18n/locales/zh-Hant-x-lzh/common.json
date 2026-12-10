@@ -5435,6 +5435,20 @@
         "toggleFailed": "Beta 試行之道切換未成"
       }
     },
+    "sensitivePaths": {
+      "title": "密徑",
+      "description": "Cindy 已護 .env、SSH 鑰等常見憑據之所。可於此增己之檔案、目錄或通配之規：若 Agent 行於他機或由共享供方涉此機，讀、寫或令中用之以前，必先請君允之。此機直啟之差事仍唯循內建之規。此唯增護，不寬內建之規。",
+      "placeholder": "如 **/secrets/** 或 ~/.config/my-app-secrets/",
+      "inputAria": "所護之檔案、目錄或通配之規",
+      "add": "增",
+      "empty": "未增己之徑",
+      "builtinHint": "內建憑據之所恆受護。",
+      "removeAria": "去 {{pattern}}",
+      "loadFailed": "密徑不可讀",
+      "addFailed": "此徑不可增，請察其式而再試",
+      "removeFailed": "此徑不可去",
+      "unreadable": "密徑之設不可讀，暫循前所讀之單。修之或去之，方可改此。"
+    },
     "gitSafety": {
       "title": "Git 安全",
       "autoSnapshotTitle": "卷之復原點",

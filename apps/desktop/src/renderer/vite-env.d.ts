@@ -7851,6 +7851,10 @@ interface ElectronAPI {
     ) => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;
 
+    sensitivePathsGet: () => Promise<import('../shared/sensitivePaths').SensitivePathsWire>;
+    sensitivePathsAdd: (pattern: string) => Promise<import('../shared/sensitivePaths').SensitivePathsWire>;
+    sensitivePathsRemove: (pattern: string) => Promise<import('../shared/sensitivePaths').SensitivePathsWire>;
+
     /** Silent invalid_encrypted_content recovery setting. */
     silentEncryptedRetryGet: () => Promise<{
       enabled: boolean;

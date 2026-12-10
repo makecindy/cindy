@@ -642,6 +642,22 @@ describe('collectPersonalConfig', () => {
       .toHaveLength(MAX_MANAGED_SKILLS);
   });
 
+  it('keeps personal permission rules on a shared provider and drops only allow rules for a matching user rule', async () => {
+    const home = path.join(root, 'home');
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+    write(settingsPath, JSON.stringify({ permissions: { allow: ['Bash(ls)'], deny: ['Read(./.env)'], ask: ['Bash(rm:*)'] } }));
+    const expected = { allow: ['Bash(ls)'], deny: ['Read(./.env)'], ask: ['Bash(rm:*)'] };
+    const unrelated = (target: string) => target.includes('vault');
+    for (const skipCredentials of [false, true]) {
+      expect((await collectPersonalConfig('claude-code', [], { env: {}, home, skipCredentials })).personal.permissions).toEqual(expected);
+      expect((await collectPersonalConfig('claude-code', [], { env: {}, home, skipCredentials, isSensitivePath: unrelated }))
+        .personal.permissions).toEqual(expected);
+      const matching = (target: string) => target === settingsPath || target === fs.realpathSync(settingsPath);
+      expect((await collectPersonalConfig('claude-code', [], { env: {}, home, skipCredentials, isSensitivePath: matching }))
+        .personal.permissions).toEqual({ allow: [], deny: ['Read(./.env)'], ask: ['Bash(rm:*)'] });
+    }
+  });
+
   it('leaves credential files in personal Skills for later on a shared provider', async () => {
     const home = path.join(root, 'home');
     write(path.join(home, '.claude', 'skills', 'deploy', 'SKILL.md'), 'deploy');
@@ -723,6 +739,26 @@ describe('collectInstructionImports', () => {
     write(path.join(project, 'notes.md'), 'notes');
     const input = { workingDir: project, projectFiles: [{ path: 'CLAUDE.md', data: b64('@.env @notes.md') }], ancestorFiles: [], personal: { files: [] } };
     expect((await collectInstructionImports(input, { env: {}, home: root, skipCredentials: true })).map((file) => file.path))
+      .toEqual(['notes.md']);
+  });
+
+  it('skips user sensitive files and imports when configured', async () => {
+    const project = path.join(root, 'proj-sensitive');
+    const vault = path.join(root, 'vault');
+    write(path.join(project, '.claude', 'rules', 'secret.md'), 'secret');
+    write(path.join(project, '.claude', 'rules', 'public.md'), 'public');
+    write(path.join(vault, 'key.txt'), 'KEY=1');
+    write(path.join(project, 'notes.md'), 'notes');
+    const isSensitivePath = (target: string) => target.includes('secret.md') || target.startsWith(vault);
+    expect((await collectProjectInstructionFiles(project, { isSensitivePath })).map((file) => file.path))
+      .toEqual(['.claude/rules/public.md']);
+    const input = {
+      workingDir: project,
+      projectFiles: [{ path: 'CLAUDE.md', data: b64(`@${path.join(vault, 'key.txt')} @notes.md`) }],
+      ancestorFiles: [],
+      personal: { files: [] },
+    };
+    expect((await collectInstructionImports(input, { env: {}, home: root, isSensitivePath })).map((file) => file.path))
       .toEqual(['notes.md']);
   });
 });

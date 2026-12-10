@@ -5574,6 +5574,20 @@
         "toggleFailed": "Falha ao ativar/desativar o canal beta"
       }
     },
+    "sensitivePaths": {
+      "title": "Caminhos sensíveis",
+      "description": "O Cindy já protege locais comuns de credenciais, como arquivos .env e chaves SSH. Adicione aqui seus próprios arquivos, pastas ou padrões curinga para tarefas cujo Agent é executado em outro computador ou por meio de um provedor compartilhado neste computador; elas vão pedir sua confirmação antes de ler, gravar ou usar esses itens em comandos. As tarefas locais iniciadas diretamente neste computador continuam usando apenas a lista integrada. As entradas só adicionam proteção e nunca afrouxam a lista integrada.",
+      "placeholder": "Por exemplo **/secrets/** ou ~/.config/my-app-secrets/",
+      "inputAria": "Arquivo, pasta ou padrão curinga a proteger",
+      "add": "Adicionar",
+      "empty": "Nenhum caminho adicionado ainda",
+      "builtinHint": "Os locais de credenciais integrados continuam protegidos.",
+      "removeAria": "Remover {{pattern}}",
+      "loadFailed": "Não foi possível carregar os caminhos sensíveis",
+      "addFailed": "Não foi possível adicionar este caminho. Verifique o formato e tente de novo.",
+      "removeFailed": "Não foi possível remover este caminho",
+      "unreadable": "Não foi possível ler o arquivo de configuração dos caminhos sensíveis, então a última lista lida continua valendo. Corrija ou remova o arquivo para fazer alterações aqui."
+    },
     "gitSafety": {
       "title": "Segurança do Git",
       "autoSnapshotTitle": "Pontos de recuperação de arquivos",

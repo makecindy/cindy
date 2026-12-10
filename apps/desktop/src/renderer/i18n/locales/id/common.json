@@ -5482,6 +5482,20 @@
         "toggleFailed": "Gagal mengubah saluran beta"
       }
     },
+    "sensitivePaths": {
+      "title": "Jalur sensitif",
+      "description": "Cindy sudah melindungi lokasi kredensial umum seperti file .env dan kunci SSH. Tambahkan file, folder, atau pola wildcard milik Anda di sini untuk tugas yang Agent-nya berjalan di komputer lain atau melalui penyedia bersama di komputer ini; tugas tersebut akan meminta konfirmasi sebelum membaca, menulis, atau memakainya dalam perintah. Tugas lokal yang dijalankan langsung di komputer ini tetap hanya menggunakan daftar bawaan. Entri hanya menambah perlindungan dan tidak pernah melonggarkan daftar bawaan.",
+      "placeholder": "Misalnya **/secrets/** atau ~/.config/my-app-secrets/",
+      "inputAria": "File, folder, atau pola wildcard yang akan dilindungi",
+      "add": "Tambah",
+      "empty": "Belum ada jalur yang ditambahkan",
+      "builtinHint": "Lokasi kredensial bawaan tetap dilindungi.",
+      "removeAria": "Hapus {{pattern}}",
+      "loadFailed": "Tidak dapat memuat jalur sensitif",
+      "addFailed": "Tidak dapat menambahkan jalur ini. Periksa formatnya lalu coba lagi.",
+      "removeFailed": "Tidak dapat menghapus jalur ini",
+      "unreadable": "File pengaturan jalur sensitif tidak dapat dibaca, jadi daftar terakhir yang terbaca tetap berlaku. Perbaiki atau hapus file tersebut untuk mengubah pengaturan ini."
+    },
     "gitSafety": {
       "title": "Keamanan Git",
       "autoSnapshotTitle": "Titik pemulihan berkas",

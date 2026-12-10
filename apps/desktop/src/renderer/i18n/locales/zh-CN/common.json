@@ -5435,6 +5435,20 @@
         "toggleFailed": "切换 Beta 测试渠道失败"
       }
     },
+    "sensitivePaths": {
+      "title": "敏感路径",
+      "description": "Cindy 已内置保护 .env、SSH 密钥等常见凭据位置。你可以在这里补充自己的文件、目录或通配规则；当任务里的 Agent 运行在另一台电脑或来自共享供应商时，在这台电脑上读取、写入或在命令中用到这些路径前会先请你确认。本机直接启动的任务仍只使用内置规则。这里只能增加保护，不会放宽内置规则。",
+      "placeholder": "例如 **/secrets/** 或 ~/.config/my-app-secrets/",
+      "inputAria": "要保护的文件、目录或通配规则",
+      "add": "添加",
+      "empty": "还没有添加自己的路径",
+      "builtinHint": "内置的凭据位置始终受保护。",
+      "removeAria": "移除 {{pattern}}",
+      "loadFailed": "无法读取敏感路径",
+      "addFailed": "无法添加这条路径，请检查格式后重试",
+      "removeFailed": "无法移除这条路径",
+      "unreadable": "敏感路径的设置文件无法读取，暂时沿用上次读到的名单。修复或删除该文件后才能修改这里。"
+    },
     "gitSafety": {
       "title": "Git 安全",
       "autoSnapshotTitle": "文件恢复点",

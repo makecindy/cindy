@@ -5574,6 +5574,20 @@
         "toggleFailed": "Impossible de basculer le canal bêta"
       }
     },
+    "sensitivePaths": {
+      "title": "Chemins sensibles",
+      "description": "Cindy protège déjà les emplacements d’identifiants courants, comme les fichiers .env et les clés SSH. Ajoutez ici vos propres fichiers, dossiers ou motifs génériques pour les tâches dont l’Agent s’exécute sur un autre ordinateur ou via un fournisseur partagé sur cet ordinateur : une confirmation vous sera demandée avant de les lire, de les modifier ou de les utiliser dans des commandes. Les tâches locales lancées directement sur cet ordinateur continuent d’utiliser uniquement la liste intégrée. Les entrées ne font qu’ajouter de la protection et n’assouplissent jamais la liste intégrée.",
+      "placeholder": "Par exemple **/secrets/** ou ~/.config/my-app-secrets/",
+      "inputAria": "Fichier, dossier ou motif générique à protéger",
+      "add": "Ajouter",
+      "empty": "Aucun chemin ajouté pour l’instant",
+      "builtinHint": "Les emplacements d’identifiants intégrés restent protégés.",
+      "removeAria": "Retirer {{pattern}}",
+      "loadFailed": "Impossible de charger les chemins sensibles",
+      "addFailed": "Impossible d’ajouter ce chemin. Vérifiez le format et réessayez.",
+      "removeFailed": "Impossible de retirer ce chemin",
+      "unreadable": "Le fichier de réglages des chemins sensibles est illisible : la dernière liste lue reste appliquée. Réparez ou supprimez le fichier pour modifier ces réglages."
+    },
     "gitSafety": {
       "title": "Sécurité Git",
       "autoSnapshotTitle": "Points de restauration des fichiers",

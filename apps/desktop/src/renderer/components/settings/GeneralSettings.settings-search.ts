@@ -124,6 +124,15 @@ export const generalSettings = defineSettings({
     titleKey: 'settings.newChatDefaults.title',
     sectionKey: 'settings.newChatDefaults.title',
   },
+  sensitivePaths: {
+    id: 'general.sensitivePaths',
+    tab: 'general',
+    targetId: 'settings-sensitive-paths',
+    titleKey: 'settings.sensitivePaths.title',
+    sectionKey: 'settings.sensitivePaths.title',
+    descriptionKey: 'settings.sensitivePaths.description',
+    keywordKeys: ['settings.sensitivePaths.builtinHint'],
+  },
   agentResource: {
     id: 'general.agentResource',
     tab: 'general',

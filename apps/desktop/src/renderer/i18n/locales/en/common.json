@@ -5496,6 +5496,20 @@
         "toggleFailed": "Failed to toggle beta channel"
       }
     },
+    "sensitivePaths": {
+      "title": "Sensitive paths",
+      "description": "Cindy already protects common credential locations such as .env files and SSH keys. Add your own files, folders, or glob patterns here for sessions whose Agent runs on another computer or through a shared provider on this computer; they will ask you before reading, writing, or running commands that use them. Local sessions started directly on this computer still use only the built-in list. Entries only add protection and never relax the built-in list.",
+      "placeholder": "For example **/secrets/** or ~/.config/my-app-secrets/",
+      "inputAria": "File, folder, or glob pattern to protect",
+      "add": "Add",
+      "empty": "No paths added yet",
+      "builtinHint": "Built-in credential locations stay protected.",
+      "removeAria": "Remove {{pattern}}",
+      "loadFailed": "Couldn’t load sensitive paths",
+      "addFailed": "Couldn’t add this path. Check the format and try again.",
+      "removeFailed": "Couldn’t remove this path",
+      "unreadable": "The sensitive paths settings file can’t be read, so the last list that could be read stays in effect. Repair or remove the file to make changes here."
+    },
     "gitSafety": {
       "title": "Git Safety",
       "autoSnapshotTitle": "File recovery points",

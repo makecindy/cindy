@@ -14,6 +14,7 @@ import {
 } from '../../../desktop/src/main/remote-agent/controller/projectFiles.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, remoteAgentInvoker } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
 import { startRemoteAgentSession } from '../../../desktop/src/main/remote-agent/controller/startRemote.js';
+import { createSensitivePathsSettingsStore } from '../../../desktop/src/main/maker-host/sensitivePathsSettingsCore.js';
 import { createAttachmentRecoveryService } from '../../../desktop/src/main/maker-host/oversizedAttachmentRecoveryCore.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange } from '../../../desktop/src/main/turn-change-set/store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -41,6 +42,7 @@ export function createHostScheduleAgentStarter(deps: {
     getUserDataDir,
     media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal },
   });
+  const sensitivePaths = createSensitivePathsSettingsStore({ getUserDataDir: () => getUserDataDir() });
   const peers = new Map<string, ReturnType<typeof connect>>();
   function connect(deviceId: string, link: Link) {
     const assertAccess = link.captureRemoteAgentAccess(deviceId);
@@ -76,6 +78,10 @@ export function createHostScheduleAgentStarter(deps: {
     await prepareRemoteMemorySnapshot(opts, () => deps.makerMemory, assertAccess, log);
     assertAccess();
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
+    const isSensitivePath = opts.permissionMode !== 'bypassPermissions'
+      ? sensitivePaths.readSensitivePathFilter()
+      : undefined;
+    const collect = isSensitivePath ? { isSensitivePath } : undefined;
     return startRemoteAgentSession(agentKind, opts, {
       runtimeSelectionDeviceId: deviceId,
       assertStartupCurrent: assertAccess,
@@ -85,6 +91,7 @@ export function createHostScheduleAgentStarter(deps: {
       poller,
       pool,
       rgPath: deps.rgPath(),
+      userSensitivePaths: () => sensitivePaths.readSensitivePathRuntime(),
       codexPath: () => deps.codexPath,
       nativeHistoryBackup: true,
       fetchMcp: (url, init) => hostOutbound.outboundFetch(url, init),
@@ -114,14 +121,17 @@ export function createHostScheduleAgentStarter(deps: {
           noteOpaqueWrite: () => noteOpaqueTurnChange(capture),
         };
       },
-      collectProjectFiles: collectProjectInstructionFiles,
-      ...(agentKind === 'codex' ? { collectAncestorMarkers } : { collectAncestorFiles: collectAncestorInstructionFiles }),
-      collectImports: collectInstructionImports,
+      collectProjectFiles: (workingDir) => collectProjectInstructionFiles(workingDir, collect),
+      ...(agentKind === 'codex'
+        ? { collectAncestorMarkers }
+        : { collectAncestorFiles: (workingDir) => collectAncestorInstructionFiles(workingDir, collect) }),
+      collectImports: (imports) => collectInstructionImports(imports, collect),
       collectPersonal: async (kind, projectFiles, agent) => {
         const disabledSkillPaths = await deps.disabledSkillPaths();
         const managedSkills = resolveAllowedManagedSkills(await deps.managedSkills?.() ?? [], undefined, disabledSkillPaths)
           .flatMap(skill => skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []);
         return collectPersonalConfig(kind, projectFiles, {
+          ...collect,
           disabledSkillPaths,
           managedSkills,
           ...(agent?.managedSkillDigests ? { agentDigests: agent.managedSkillDigests } : {}),

@@ -5497,6 +5497,20 @@
         "toggleFailed": "Beta-Kanal konnte nicht umgeschaltet werden"
       }
     },
+    "sensitivePaths": {
+      "title": "Sensible Pfade",
+      "description": "Cindy schützt bereits gängige Speicherorte für Zugangsdaten wie .env-Dateien und SSH-Schlüssel. Füge hier eigene Dateien, Ordner oder Platzhaltermuster für Aufgaben hinzu, deren Agent auf einem anderen Computer oder über einen freigegebenen Anbieter auf diesem Computer läuft; vor dem Lesen, Schreiben oder Verwenden in Befehlen wirst du dann um Bestätigung gebeten. Direkt auf diesem Computer gestartete lokale Aufgaben verwenden weiterhin nur die integrierte Liste. Einträge fügen nur Schutz hinzu und lockern die integrierte Liste nie.",
+      "placeholder": "Zum Beispiel **/secrets/** oder ~/.config/my-app-secrets/",
+      "inputAria": "Zu schützende Datei, Ordner oder Platzhaltermuster",
+      "add": "Hinzufügen",
+      "empty": "Noch keine eigenen Pfade",
+      "builtinHint": "Integrierte Speicherorte für Zugangsdaten bleiben geschützt.",
+      "removeAria": "{{pattern}} entfernen",
+      "loadFailed": "Sensible Pfade konnten nicht geladen werden",
+      "addFailed": "Dieser Pfad konnte nicht hinzugefügt werden. Prüfe das Format und versuche es erneut.",
+      "removeFailed": "Dieser Pfad konnte nicht entfernt werden",
+      "unreadable": "Die Einstellungsdatei für sensible Pfade kann nicht gelesen werden, daher gilt weiter die zuletzt gelesene Liste. Repariere oder entferne die Datei, um hier etwas zu ändern."
+    },
     "gitSafety": {
       "title": "Git-Sicherheit",
       "autoSnapshotTitle": "Wiederherstellungspunkte für Dateien",

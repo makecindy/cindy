@@ -59,7 +59,12 @@ export interface OverrideSettingsFile<T> {
   writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    options?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
+    options?: {
+      preserveDefaults?: boolean;
+      assertWritable?: () => void;
+      prepareLockedWrite?: () => void;
+      afterLockedWrite?: (next: T) => void;
+    },
   ): Promise<T>;
   reset(): T;
   resetAtomic(options?: { assertWritable?: () => void }): Promise<T>;
@@ -402,7 +407,12 @@ export function createOverrideSettingsFile<T>(options: {
 
   async function updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
+    writeOptions?: {
+      preserveDefaults?: boolean;
+      assertWritable?: () => void;
+      prepareLockedWrite?: () => void;
+      afterLockedWrite?: (next: T) => void;
+    },
   ): Promise<T> {
     const checkWritable = () => {
       options.assertWritable?.();
@@ -432,7 +442,9 @@ export function createOverrideSettingsFile<T>(options: {
         if (patch === null) return current.value;
         checkWritable();
         writePatch(patch, writeOptions);
-        return readState().value;
+        const updated = readState().value;
+        writeOptions?.afterLockedWrite?.(updated);
+        return updated;
       },
     );
   }

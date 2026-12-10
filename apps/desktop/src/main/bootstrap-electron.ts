@@ -1188,6 +1188,7 @@ import {
   resetSilentEncryptedRetrySettings,
   writeSilentEncryptedRetryEnabled,
 } from './maker-host/silent-encrypted-retry-store.js';
+import { addSensitivePath, readSensitivePathsWire, removeSensitivePath } from './maker-host/sensitive-paths-settings-store.js';
 import {
   readSessionRuntimeFallbackSettingsState,
   resetSessionRuntimeFallbackSettings,
@@ -6271,6 +6272,18 @@ const registerIpcHandlers = () => {
       claudeCodeProviderId: settingsSchema.string().min(1).max(256).nullable().optional(),
       codexSmartSubagentRouting: settingsSchema.boolean().optional() }),
     read: subagentModelSettingsWire, update: updateSubagentSettings, reset: restoreSubagentSettings,
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.SENSITIVE_PATHS_GET, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return readSensitivePathsWire();
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.SENSITIVE_PATHS_ADD, async (event, pattern: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return addSensitivePath(pattern);
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.SENSITIVE_PATHS_REMOVE, async (event, pattern: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return removeSensitivePath(pattern);
   });
   ipcMain.handle(MAKER_IPC_INVOKE.SILENT_ENCRYPTED_RETRY_GET, async () => {
     return silentEncryptedRetryWire();

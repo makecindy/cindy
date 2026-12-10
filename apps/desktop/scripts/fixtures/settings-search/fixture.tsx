@@ -88,6 +88,7 @@ void mountPage({
       memoryGet: read({ enabled: true }), memoryGetSettingsState: read(state({ maker: true })),
       subagentModelSettingsGet: read(state(SUBAGENT_MODEL_SETTINGS_DEFAULTS)),
       auxiliaryModelSettingsGet: read(state({ models: ctx.data.customAuxiliary ? ['cat:openrouter:codex:openai/gpt-5-mini'] : [] })),
+      sensitivePathsGet: read({ patterns: ctx.data.sensitivePaths ? ['**/secrets/**', '~/.config/my-app-secrets'] : [], maxPatterns: 100, maxPatternLength: 512, unreadable: false }),
       silentEncryptedRetryGet: read(state({ enabled: true })),
       codexCompactionGet: read({ enabled: true, isCustomized: false }),
       codexCompactionSet: forbid('codexCompactionSet'),

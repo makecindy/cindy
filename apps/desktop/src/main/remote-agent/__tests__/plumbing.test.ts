@@ -803,9 +803,25 @@ describe('confirmations raised on this computer', () => {
 });
 
 describe('exec-server relay gate', () => {
+  it('reads only a lowercase -c or -lc as the script of a posix shell', () => {
+    expect(execServerCommand(['bash', '-c', 'ls'])).toBe('ls');
+    expect(execServerCommand(['BASH', '-lc', 'ls'])).toBe('ls');
+    expect(execServerCommand(['bash', '-C', 'ls'])).not.toBe('ls');
+    expect(execServerCommand(['sh', '-LC', 'x'])).not.toBe('x');
+    expect(execServerCommand(['BASH', '-C', 'ls'])).not.toBe('ls');
+    expect(execServerCommand(['sh', '-lC', 'x'])).not.toBe('x');
+    expect(execServerCommand(['cmd', '/C', 'dir'])).toBe('dir');
+    expect(execServerCommand(['CMD.EXE', '/d', '/c', 'dir'])).toBe('dir');
+  });
+
   it('maps exec-server requests to the actions checked on this computer', () => {
     expect(execServerCommand(['/bin/zsh', '-lc', 'echo hi'])).toBe('echo hi');
+    expect(execServerCommand(['C:\\Program Files\\Git\\bin\\bash.exe', '-c', 'cat /c/Users/me/Vault/x'])).toBe('cat /c/Users/me/Vault/x');
     expect(execServerCommand(['git', 'status'])).toBe('git status');
+    expect(execServerCommand(['cat', '/Users/alice/My Secrets/key.txt'], 'bash')).toBe("cat '/Users/alice/My Secrets/key.txt'");
+    expect(execServerCommand(['cat', '/Users/alice/My Secrets/key.txt'], 'cmd')).toBe('cat "/Users/alice/My Secrets/key.txt"');
+    expect(execServerCommand(['rg', 'foo|bar', 'src'], 'bash')).toBe("rg 'foo|bar' src");
+    expect(execServerCommand(['rg', 'foo|bar', 'src'], 'cmd')).toBe('rg "foo|bar" src');
     expect(execServerActions('process/start', { argv: ['/bin/bash', '-c', 'rm -rf /x'], cwd: `file://${root}` }, '/w'))
       .toEqual([{ kind: 'exec', command: 'rm -rf /x', cwd: root }]);
     expect(execServerActions('fs/writeFile', { path: `file://${root}/a.txt`, dataBase64: '' }, '/w'))

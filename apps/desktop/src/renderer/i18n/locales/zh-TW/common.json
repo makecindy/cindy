@@ -5435,6 +5435,20 @@
         "toggleFailed": "切換 Beta 測試管道失敗"
       }
     },
+    "sensitivePaths": {
+      "title": "敏感路徑",
+      "description": "Cindy 已內建保護 .env、SSH 金鑰等常見憑證位置。你可以在這裡補充自己的檔案、資料夾或萬用字元規則；當任務裡的 Agent 執行在另一台電腦或來自共享供應商時，在這台電腦上讀取、寫入或在指令中用到這些路徑前會先請你確認。本機直接啟動的任務仍只使用內建規則。這裡只能增加保護，不會放寬內建規則。",
+      "placeholder": "例如 **/secrets/** 或 ~/.config/my-app-secrets/",
+      "inputAria": "要保護的檔案、資料夾或萬用字元規則",
+      "add": "新增",
+      "empty": "還沒有新增自己的路徑",
+      "builtinHint": "內建的憑證位置始終受保護。",
+      "removeAria": "移除 {{pattern}}",
+      "loadFailed": "無法讀取敏感路徑",
+      "addFailed": "無法新增這條路徑，請檢查格式後重試",
+      "removeFailed": "無法移除這條路徑",
+      "unreadable": "敏感路徑的設定檔無法讀取，暫時沿用上次讀到的清單。修復或刪除該檔案後才能修改這裡。"
+    },
     "gitSafety": {
       "title": "Git 安全",
       "autoSnapshotTitle": "檔案恢復點",

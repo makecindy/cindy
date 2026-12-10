@@ -15,7 +15,7 @@ import {
 
 import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
-import { resolveExecutorShell } from '../executor/shell';
+import { resolveExecutorShell, type ExecutorShellDialect } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
@@ -69,13 +69,31 @@ interface Connection {
   overlays: Map<string, ManagedSkillOverlayRequest>;
 }
 
-export function execServerCommand(argv: unknown): string | null {
+function quoteExecServerArg(part: string, dialect: ExecutorShellDialect): string {
+  if (dialect === 'cmd') {
+    if (part.length > 0 && !/[\s"&|<>^()%!]/.test(part)) return part;
+    return `"${part.replace(/"/g, '\\"')}"`;
+  }
+  if (part.length > 0 && !/[\s'"\\$`|&<>(){}[\]*?;!~]/.test(part)) return part;
+  return `'${part.replace(/'/g, `'\\''`)}'`;
+}
+
+export function execServerCommand(
+  argv: unknown,
+  dialect: ExecutorShellDialect = resolveExecutorShell().dialect,
+): string | null {
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
   const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|\/)(ba|z|da|k)?sh$/.test(parts[0])) {
+  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(?:^|[\\/])(?:(?:ba|z|da|k)?sh|ash)(?:\.exe)?$/i.test(parts[0])) {
     return parts[parts.length - 1];
   }
-  return parts.join(' ');
+  if (parts.length >= 3
+    && /^\/c$/i.test(parts[parts.length - 2])
+    && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(parts[0])
+    && parts.slice(1, -2).every((flag) => /^\/[a-z]+$/i.test(flag))) {
+    return parts[parts.length - 1];
+  }
+  return parts.map((part) => quoteExecServerArg(part, dialect)).join(' ');
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
