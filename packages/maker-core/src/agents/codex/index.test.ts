@@ -38403,7 +38403,8 @@ describe('Codex startup memory preparation overlap', () => {
 });
 
 describe('live review app-server transport', () => {
-  it.each(['healthy', 'missing', 'disconnect', 'capacity-empty', 'capacity-history', 'yield', 'ordinary-yield', 'ordinary-missing', 'ordinary-capacity'])(
+  it.each(['healthy', 'missing', 'disconnect', 'capacity-empty', 'capacity-history', 'yield', 'ordinary-yield', 'ordinary-missing', 'ordinary-capacity',
+    '429-empty', '429-history', 'ordinary-429-empty', 'ordinary-429-history'])(
     '%s counts wire starts, native history and actual receipts independently', async fault => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-rpc-'));
       const ledger = path.join(dir, 'receipts');
@@ -38446,9 +38447,10 @@ describe('live review app-server transport', () => {
         }
         const entries = await read();
         expect(entries.length).toBe(ordinary ? 2 : 1);
-        expect(entries[0]).toMatchObject({ threadId: 'thread-1', accepted: !['capacity-empty', 'missing'].includes(behavior) });
+        expect(entries[0]).toMatchObject({ threadId: 'thread-1', accepted: !['capacity-empty', '429-empty', 'missing'].includes(behavior) });
         expect(JSON.stringify(entries[0].input)).toContain('review findings');
-        expect(received.mock.calls).toHaveLength((ordinary || ['missing', 'disconnect', 'capacity-empty'].includes(fault)) ? 0 : 1);
+        expect(received.mock.calls).toHaveLength((ordinary || ['missing', 'disconnect', 'capacity-empty', '429-empty'].includes(fault)) ? 0 : 1);
+        if (ordinary && behavior.startsWith('429')) expect(entries[1].input).toEqual(behavior === '429-history' ? [] : entries[0].input);
         if (fault === 'yield') {
           await session.send('independent user action');
           expect(await read()).toHaveLength(2);

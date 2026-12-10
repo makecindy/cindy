@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const [ledger, fault] = process.argv.slice(2);
 const request = JSON.parse(readFileSync(0, 'utf8'));
 const n = existsSync(ledger) ? readFileSync(ledger, 'utf8').trimEnd().split('\n').length + 1 : 1;
-const accepted = n > 1 || !['missing', 'capacity-empty'].includes(fault);
+const accepted = n > 1 || !['missing', 'capacity-empty', '429-empty'].includes(fault);
 const turnId = 'live-' + n;
 const { threadId, input } = request.params;
 appendFileSync(ledger, JSON.stringify({ n, threadId, input, accepted, history: accepted }) + '\n');
@@ -15,9 +15,9 @@ if (!('error' in response)) {
   replies.push({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
   if (accepted) replies.push({ method: 'item/completed', params: { threadId, turnId,
     item: { id: 'user', type: 'userMessage', content: input } } });
-  if (fault.startsWith('capacity') && n === 1) {
+  if ((fault.startsWith('capacity') || fault.startsWith('429')) && n === 1) {
     replies.push({ method: 'error', params: { threadId, turnId, willRetry: false, error: {
-      message: 'Selected model is at capacity. Please try a different model.',
+      message: fault.startsWith('429') ? 'exceeded retry limit, last status: 429 Too Many Requests' : 'Selected model is at capacity. Please try a different model.',
       codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
     } } });
   } else {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
   deviceHostedEnvironmentNote,
@@ -4346,7 +4347,7 @@ assertRouteCurrent();
     let sendGeneration = 0;
     let reviewGeneration: number | undefined;
     let threadProcess: object | undefined;
-    let reviewEvent: ((thread: string, turn: string, recorded: boolean) => void) | undefined;
+    let reviewEvent: ((thread: string, turn: string, kind: 'end' | 'input' | 'steer', input?: unknown) => void) | undefined;
 
     const beginTurnStart = (
       ownerSendGen: number,
@@ -8090,7 +8091,10 @@ assertRouteCurrent();
           try {
             await withCodexGenerationPaused(requestThreadId, turnId, `${timingPauseId}:feedback`, () =>
               sendCodexApprovalFeedback(
-                (method, params, options) => host.request(method, params, options),
+                (method, params, options) => {
+                  reviewEvent?.(requestThreadId, turnId, 'steer', params.input);
+                  return host.request(method, params, options);
+                },
                 { threadId: requestThreadId, turnId, itemId: opts.itemId!, reason: denialReason },
               ),
             );
@@ -11922,7 +11926,7 @@ assertRouteCurrent();
         publishTurnDiff(threadId, params.turnId, params.cindyOmitted === 'oversized' ? null : params.diff);
       },
       turnCompleted: (params) => {
-        reviewEvent?.(params.threadId, params.turn.id, false);
+        reviewEvent?.(params.threadId, params.turn.id, 'end');
         if (ownsManualCompact(params.turn.id)) {
           const error = params.turn.status === 'completed'
             ? undefined
@@ -12062,7 +12066,7 @@ assertRouteCurrent();
           return;
         }
         if (collabTerminalKey) handledCollabTerminalItemIds.add(collabTerminalKey);
-        if (params.item.type === 'userMessage') reviewEvent?.(params.threadId, params.turnId, true);
+        if (params.item.type === 'userMessage') reviewEvent?.(params.threadId, params.turnId, 'input', params.item.content);
         if (params.item.type === 'userMessage' && params.turnId === currentTurnId && overloadRetry
           && turnOriginByTurnId.get(params.turnId)?.sendGen === overloadRetry.sendGen) {
           overloadRetry.inputAcceptedInNativeHistory = true;
@@ -12279,7 +12283,7 @@ assertRouteCurrent();
           return;
         }
         if (enqueueIfBufferedTurn(params.turnId, () => handlers.error?.(params))) return;
-        if (!params.willRetry) reviewEvent?.(params.threadId, params.turnId, false);
+        if (!params.willRetry) reviewEvent?.(params.threadId, params.turnId, 'end');
         let effectiveParams = params;
         let isTerminalError = params.willRetry !== true;
         const isTransportError = params.scope === 'transport';
@@ -13141,8 +13145,15 @@ assertRouteCurrent();
         let receiptTurn: string | undefined;
         const nativeReceipt = review ? Promise.withResolvers<boolean>() : undefined;
         const earlyReceipts = new Map<string, boolean>();
-        const observeReview = (thread: string, turn: string, recorded: boolean) => {
+        const matchesReviewInput = (input: unknown) => Array.isArray(input) && isDeepStrictEqual(turnParams.input, input.map(part => {
+          if (part?.type !== 'text') return part;
+          const { text_elements, ...rest } = part;
+          return Array.isArray(text_elements) && text_elements.length === 0 ? rest : part;
+        }));
+        const observeReview: NonNullable<typeof reviewEvent> = (thread, turn, kind, input) => {
           if (thread !== review?.threadId || !written || !turn) return;
+          if (kind !== 'end' && !matchesReviewInput(input)) return;
+          const recorded = kind === 'input';
           if (turn === receiptTurn) nativeReceipt?.resolve(recorded);
           else if (!receiptTurn && !earlyReceipts.has(turn)) earlyReceipts.set(turn, recorded);
         };
@@ -13153,11 +13164,11 @@ assertRouteCurrent();
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(Method.TurnStart),
             ...(review && { existingProcess: originalProcess, beforeDispatch: (process: object) => {
-              review.check();
               assertCurrentHost('review turn/start write');
               if (written || mySendGen !== sendGeneration || threadId !== review.threadId ||
                   process !== originalProcess || sendOpts?.signal?.aborted)
                 throw new Error('Live review dispatch expired');
+              review.check();
               written = true;
             } }),
           });
@@ -13368,6 +13379,7 @@ assertRouteCurrent();
         );
         let steerRpc: Promise<unknown>;
         try {
+          reviewEvent?.(threadId, steeredTurnId, 'steer', input);
           steerRpc = host.request(Method.TurnSteer, {
             threadId,
             input,

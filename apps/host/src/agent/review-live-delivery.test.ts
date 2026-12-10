@@ -49,7 +49,7 @@ async function openSource(root: string) {
     async getAuthEnv() { return { CODEX_HOME: root }; }, async logout() {},
   } });
   const handle = await agent.startSession({ sessionId: source, workingDir: root, model: 'gpt-5.4', resumeSessionId: 'source-thread' });
-  const session = new Session({ id: source, agentKind: 'codex', workDir: root, handle, capabilities: {} as never, logger, turnStallMs: 0 });
+  const session = new Session({ id: source, agentKind: 'codex', workDir: root, handle, capabilities: agent.capabilities, logger, turnStallMs: 0 });
   return { agent, session };
 }
 
@@ -247,6 +247,47 @@ test('live review snapshots before the grant and after native receipt add no old
     await replay('unrelated-restore', root, restored.session);
     assert.match(JSON.stringify((await readWire()).at(-1)?.input), /unrelated pending message/);
   } finally { await restored.agent.dispose(); }
+  setCurrentDbClient(client, owner);
+  for (const mode of ['absent', 'late', 'identical', 'locked', 'locked-after-grant', 'locked-before-rpc']) await t.test(mode, async () => {
+    const { agent, session } = await openSource(root);
+    const queue = queueFor(session);
+    try {
+      await queue.ensureQueueRestored(source);
+      if (mode === 'locked-before-rpc') session.setTurnLifecycleObserver({
+        beforeProviderStart() {}, onUndispatched() {}, onTerminal() {},
+        onDispatching: () => queue.setWorktreeProvisioningLock(source, true),
+      });
+      const locked = mode.startsWith('locked');
+      const message = mode === 'identical' ? '/findings-identical' : 'findings:' + mode;
+      const ready = Promise.withResolvers<void>();
+      session.onEvent(event => { if (JSON.stringify(event.data)?.includes('ready for steer')) ready.resolve(); });
+      const starts = (await readWire()).length;
+      let used = 0;
+      const result = deliverLiveReview({ withReviewTurn: (...args) => queue.withReviewTurn(...args),
+        async readAutoReviewHistory() {
+          if (mode === 'locked-after-grant') queue.setWorktreeProvisioningLock(source, true);
+          return [];
+        },
+      }, {
+        ...action, session, message, consume: async () => {
+          used++;
+          if (mode === 'locked') queue.setWorktreeProvisioningLock(source, true);
+          return 'consumed';
+        },
+      });
+      if (!locked) {
+        await ready.promise;
+        await session.steer(mode === 'identical' ? message : 'independent steer text');
+      }
+      assert.equal(await result, locked ? 'not-sent' : mode === 'late' ? 'delivered' : 'unknown');
+      assert.equal(used, 1);
+      assert.equal((await readWire()).length - starts, Number(!locked));
+      const received = (await fs.readFile(native, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+      assert.equal(received.filter(r => r.itemId === 'original' && r.input[0].text === message).length, Number(mode === 'late'));
+      if (mode === 'identical') assert.deepEqual(received.at(-1)?.input, (await readWire()).at(-1)?.input);
+      if (!locked) assert.equal(received.at(mode === 'late' ? -2 : -1)?.itemId, 'steer');
+    } finally { await queue.dispose(); await agent.dispose(); }
+  });
   t.after(() => fs.rm(root, { recursive: true, force: true }));
 });
 

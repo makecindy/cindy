@@ -1,6 +1,6 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
-import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
+import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -836,6 +836,8 @@ export function createInputQueue(deps) {
           refuseWhileHeld();
           assertCurrent();
           assertAuthority();
+          if (expectedSession && (coordinator.hasExternalInputBlock(id) || deps.interactions?.pending(id)?.length))
+            throw new ReviewInputPausedError('Review source input is paused');
           if (expectedSession && (deps.getMaker().getSession(id) !== expectedSession ||
               isSessionSharedTaskActive(id) || deps.readDispatchRoute?.(expectedSession) || deps.hasPendingCredentialSwitch?.(id)))
             throwIpcError('PRECONDITION_FAILED', 'Review source changed');

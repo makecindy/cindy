@@ -3,7 +3,7 @@ import {
   type AgentEvent, type Session,
 } from '@cindy/maker-core';
 import { restoreAutoReviewUserIntent, type AutoReviewHistory } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.js';
-import type { ExclusiveTurnReservation } from './exclusive-turn-dispatch.js';
+import { ReviewInputPausedError, type ExclusiveTurnReservation } from './exclusive-turn-dispatch.js';
 
 type Delivery = 'not-sent' | 'unknown' | 'delivered';
 type LiveSource = Pick<Session, 'id' | 'sdkSessionId' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' |
@@ -51,6 +51,13 @@ export async function deliverLiveReview(input: ReviewInput, action: LiveReview):
   try {
     await withinDeadline(deadline, () => input.withReviewTurn(session, deadline, current, async (live, signal, check, accept, reserve) => {
       if (live !== session) return;
+      const checkBeforeWrite = () => {
+        try { check(); }
+        catch (error) {
+          if (error instanceof ReviewInputPausedError) outcome = 'not-sent';
+          throw error;
+        }
+      };
       check();
       await live.send(action.message, {
         signal,
@@ -75,10 +82,10 @@ export async function deliverLiveReview(input: ReviewInput, action: LiveReview):
         },
         onDispatching() {
           outcome = 'unknown';
-          check();
+          checkBeforeWrite();
         },
         [REVIEW_LIVE_DELIVERY]: {
-          threadId, check,
+          threadId, check: checkBeforeWrite,
           received() {
             outcome = 'delivered';
             accept();
