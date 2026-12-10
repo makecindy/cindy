@@ -189,12 +189,13 @@ export function acknowledgeRemoteSessionActivity(
   const expected = receipt;
   return accepted => {
     if (suppressedByDevice.get(deviceId)?.get(sessionId) !== expected || expected.confirmed) return;
-    if (accepted && expected.completionToken) {
-      expected.confirmed = true;
+    if (accepted && expected.completionToken) expected.confirmed = true;
+    else clearSuppressionEntry(deviceId, sessionId);
+    if (accepted) {
+      const confirmed = activityByDevice.get(deviceId)?.get(sessionId);
+      if (confirmed?.recovered && !confirmed.attention) removeRemoteSessionActivityEntry(sessionId, deviceId);
       return;
     }
-    clearSuppressionEntry(deviceId, sessionId);
-    if (accepted) return;
     const activities = activityByDevice.get(deviceId);
     const hidden = activities?.get(sessionId);
     if (!hidden || hidden.attention) return;
@@ -390,24 +391,26 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       continue;
     }
     const mirrorActive = activity.phase === 'running' || activity.phase === 'needs-interaction';
-    if (!mirrorActive) {
+    const hostTerminal = host.phase === 'completed' || host.phase === 'error';
+    if (!mirrorActive && !activity.recovered) {
       if (!host.attention && activity.attention) removeRemoteSessionActivityEntry(sessionId, deviceId);
       continue;
     }
-    if (host.attention && (host.phase === 'completed' || host.phase === 'error')) {
-      writeRemoteSessionActivityEntry(sessionId, deviceId, {
-        ...activity,
-        phase: host.phase,
-        attention: true,
-        recovered: true,
-        compactDetail: '',
-        workingPhase: undefined,
-        interactionKind: undefined,
-        completionToken: undefined,
-      });
+    if (!host.attention || !hostTerminal) {
+      removeRemoteSessionActivityEntry(sessionId, deviceId);
       continue;
     }
-    removeRemoteSessionActivityEntry(sessionId, deviceId);
+    if (activity.phase === host.phase) continue;
+    writeRemoteSessionActivityEntry(sessionId, deviceId, {
+      ...activity,
+      phase: host.phase,
+      attention: true,
+      recovered: true,
+      compactDetail: '',
+      workingPhase: undefined,
+      interactionKind: undefined,
+      completionToken: undefined,
+    });
   }
 }
 

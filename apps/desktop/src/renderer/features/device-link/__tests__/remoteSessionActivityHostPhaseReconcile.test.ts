@@ -11,9 +11,12 @@ import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemot
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
+  acknowledgeRemoteSessionActivity,
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
   getRemoteSessionActivity,
+  hasRemoteSessionActivityToReconcile,
+  reconcileRemoteSessionActivityWithHostPhase,
   removeRemoteSessionActivityEntry,
   snapshotRemoteSessionActivityPushSeqs,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -542,5 +545,58 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     removeRemoteSessionActivityEntry('other-task', DEVICE);
 
     expect(snapshotRemoteSessionActivityPushSeqs(DEVICE).has('other-task')).toBe(false);
+  });
+
+  it('补出来的 completed 之后被控端报 error 时改判成 error', async () => {
+    let phaseReads = 0;
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('remote-task', phaseReads === 1 ? 'completed' : 'error', true)],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('completed');
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    const activity = getRemoteSessionActivity('remote-task', DEVICE);
+    expect(activity?.phase).toBe('error');
+    expect(activity?.attention).toBe(true);
+    expect(activity?.recovered).toBe(true);
+    expect(remoteRowRightStatus('remote-task')).toBe('error');
+  });
+
+  it('屏幕上已读后补出来的终态不再留着对账', () => {
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+    reconcileRemoteSessionActivityWithHostPhase(
+      DEVICE,
+      new Map([['remote-task', { phase: 'completed', attention: true }]]),
+    );
+    expect(hasRemoteSessionActivityToReconcile(DEVICE)).toBe(true);
+
+    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'active');
+    expect(receipt).toBeDefined();
+    receipt?.(true);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+    expect(hasRemoteSessionActivityToReconcile(DEVICE)).toBe(false);
   });
 });

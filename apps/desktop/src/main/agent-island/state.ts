@@ -153,6 +153,7 @@ interface AgentIslandSessionState {
   completionNotification?: 'silent';
   pendingDeviceCompletionNotification?: boolean;
   recoveredTerminal?: boolean;
+  recoveredFromActive?: boolean;
   sessionId: string;
   title: string | null;
   companion: AgentIslandCompanionSnapshot | null;
@@ -1350,10 +1351,12 @@ function applyDeviceSessionPhase(
         return { changed: mirrorDeviceSessionSummary(session, input, state.strings.done), event: null };
       }
       if (replacesRecovered) {
+        const fromActive = session.recoveredFromActive === true;
         session.recoveredTerminal = undefined;
+        session.recoveredFromActive = undefined;
         session.completionNotification = silent ? 'silent' : undefined;
         mirrorDeviceSessionSummary(session, input, state.strings.done);
-        return { changed: true, event: silent ? null : 'done' };
+        return { changed: true, event: !silent && fromActive ? 'done' : null };
       }
       clearDeviceSessionInteraction(session);
       session.running = false;
@@ -1365,6 +1368,7 @@ function applyDeviceSessionPhase(
         ? { suppressAttention: false, preserveAttention: false }
         : { suppressAttention: true, preserveAttention: true });
       session.recoveredTerminal = authoritative ? undefined : true;
+      session.recoveredFromActive = !authoritative && observed;
       return { changed: true, event: observed && !silent && !input.recovered ? 'done' : null };
     }
     case 'error': {
@@ -1934,6 +1938,7 @@ function markSessionRunning(
   }
   session.completionNotification = undefined;
   session.recoveredTerminal = undefined;
+  session.recoveredFromActive = undefined;
   session.running = true;
   session.completedUntil = null;
   session.completedAt = null;
