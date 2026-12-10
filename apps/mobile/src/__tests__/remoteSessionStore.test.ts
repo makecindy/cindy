@@ -7908,4 +7908,34 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ attention: true, completionToken: 'overlap' });
     }
   });
+
+  it('auto-expires unread error live activity after 4 hours even without a remote clear push', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+      remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s-err-ttl')]);
+      remoteSessionStore.applySessionActivity('dev-1', {
+        sessionId: 's-err-ttl',
+        phase: 'error',
+        attention: true,
+        compactDetail: 'boom',
+      });
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
+        phase: 'error',
+        attention: true,
+      });
+
+      vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS - 1);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
+        phase: 'error',
+        attention: true,
+      });
+
+      vi.advanceTimersByTime(1);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

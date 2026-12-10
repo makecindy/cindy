@@ -244,7 +244,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     }
   };
 
-  const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state).map(toSessionActivity);
+  const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state, now()).map(toSessionActivity);
 
   const buildRelayActivityList = (): AgentIslandSessionActivity[] =>
     silencedRelayHolds
@@ -837,7 +837,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     },
 
     getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
-      return ids ? readSessionActivityFlags(state, ids) : buildActivityMap();
+      return ids ? readSessionActivityFlags(state, ids, now()) : buildActivityMap();
     },
 
     releaseSilentTurnHold(sessionId: string): void {

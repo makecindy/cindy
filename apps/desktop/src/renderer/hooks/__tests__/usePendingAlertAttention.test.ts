@@ -552,4 +552,44 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('waiting', 'error'));
     expect(addMock).not.toHaveBeenCalledWith('resumed', 'error');
   });
+
+  it('页面保持打开期间按周期复核并在错误超期后自动消红点，清空后停止轮询', async () => {
+    vi.useFakeTimers();
+    try {
+      errorTailPendingMock.mockResolvedValueOnce(['s-old-error']);
+      renderHook(() => usePendingAlertAttention());
+      await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('s-old-error', 'error'));
+
+      errorTailPendingMock.mockClear();
+      clearMock.mockClear();
+      errorTailPendingMock.mockResolvedValueOnce([]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(errorTailPendingMock).toHaveBeenCalledTimes(1);
+      expect(clearMock).toHaveBeenCalledWith('s-old-error', { intent: 'explicit' });
+
+      errorTailPendingMock.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180_000);
+      });
+      expect(errorTailPendingMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('窗口重新聚焦时立刻复核已过期的错误尾行并消红点', async () => {
+    errorTailPendingMock.mockResolvedValueOnce(['s-wake-error']);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('s-wake-error', 'error'));
+
+    errorTailPendingMock.mockClear();
+    clearMock.mockClear();
+    errorTailPendingMock.mockResolvedValueOnce([]);
+
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(clearMock).toHaveBeenCalledWith('s-wake-error', { intent: 'explicit' }));
+  });
 });

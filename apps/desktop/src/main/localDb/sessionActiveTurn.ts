@@ -1,4 +1,5 @@
 import type { AgentEvent } from '@cindy/maker-core';
+import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
@@ -579,7 +580,7 @@ export async function listInterruptedPendingSessionIds(): Promise<string[]> {
   return rows.map((r) => r.sessionId);
 }
 
-function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[]) {
+function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[], minCreatedAt?: number) {
   return db.select({ rowid: sql<number>`"messages".rowid`.as('rowid') })
     .from(sessions)
     .innerJoin(messages, sql`${sql.raw('"messages"."rowid"')} = (
@@ -597,15 +598,16 @@ function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[]) {
         isNull(sessions.hiddenAt),
         ids ? inArray(sessions.id, ids) : undefined,
         eq(messages.role, 'error'),
+        minCreatedAt === undefined ? undefined : gt(messages.createdAt, minCreatedAt),
         undismissedSidebarError(),
       ),
     );
 }
 
-export async function listErrorTailPendingRows() {
+export async function listErrorTailPendingRows(nowMs: number = Date.now()) {
   const db = getDbClient().drizzle;
   return db.select({ sessionId: messages.sessionId, clientId: messages.clientId }).from(messages)
-    .where(inArray(sql<number>`"messages".rowid`, pendingErrorTailIds(db))).all();
+    .where(inArray(sql<number>`"messages".rowid`, pendingErrorTailIds(db, undefined, sessionErrorAttentionCutoffMs(nowMs)))).all();
 }
 
 export async function scanPendingErrors(client: DbClient, ids: string[]) {
@@ -631,10 +633,10 @@ export async function dismissObservedError(client: DbClient, observed: Awaited<R
   return row;
 }
 
-export async function listErrorTailPendingSessionIds(): Promise<string[]> {
+export async function listErrorTailPendingSessionIds(nowMs: number = Date.now()): Promise<string[]> {
   const [rows, makeFailures] = await Promise.all([
-    listErrorTailPendingRows(),
-    listCindyMakePendingFailureSessionIds(),
+    listErrorTailPendingRows(nowMs),
+    listCindyMakePendingFailureSessionIds(nowMs),
   ]);
   return [...new Set([...rows.map((r) => r.sessionId), ...makeFailures])];
 }

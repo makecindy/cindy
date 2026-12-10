@@ -47,6 +47,7 @@ import {
   sessionRowMessagePreview,
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
+import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-activity';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -1092,7 +1093,48 @@ function deletePendingInteractionState(sessionId: string): boolean {
   return changed;
 }
 
+const errorLiveActivityExpiresAt = new Map<string, number>();
+const MAX_ERROR_LIVE_ACTIVITY_TIMER_MS = 2_147_483_647;
+let errorLiveActivityExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearErrorLiveActivityExpiryTimer(): void {
+  if (errorLiveActivityExpiryTimer === null) return;
+  clearTimeout(errorLiveActivityExpiryTimer);
+  errorLiveActivityExpiryTimer = null;
+}
+
+function expireStaleErrorLiveActivities(now: number = Date.now()): void {
+  clearErrorLiveActivityExpiryTimer();
+  let changed = false;
+  for (const [sessionId, expiresAt] of [...errorLiveActivityExpiresAt]) {
+    if (expiresAt > now) continue;
+    errorLiveActivityExpiresAt.delete(sessionId);
+    const current = sessionLiveActivity.get(sessionId);
+    if (current?.phase === 'error' && current.attention === true) {
+      if (deleteSessionLiveActivity(sessionId)) changed = true;
+    }
+  }
+  scheduleErrorLiveActivityExpiryTimer();
+  if (changed) emit();
+}
+
+function scheduleErrorLiveActivityExpiryTimer(): void {
+  clearErrorLiveActivityExpiryTimer();
+  if (errorLiveActivityExpiresAt.size === 0) return;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const expiresAt of errorLiveActivityExpiresAt.values()) {
+    if (expiresAt < earliest) earliest = expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  const delay = Math.min(MAX_ERROR_LIVE_ACTIVITY_TIMER_MS, Math.max(0, earliest - Date.now()));
+  errorLiveActivityExpiryTimer = setTimeout(() => {
+    errorLiveActivityExpiryTimer = null;
+    expireStaleErrorLiveActivities();
+  }, delay);
+}
+
 function deleteSessionLiveActivity(sessionId: string): boolean {
+  if (errorLiveActivityExpiresAt.delete(sessionId)) scheduleErrorLiveActivityExpiryTimer();
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -5824,6 +5866,8 @@ export const remoteSessionStore = {
       sessionRunning.clear();
       bumpHomeStatusVersion();
     }
+    errorLiveActivityExpiresAt.clear();
+    clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
     sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
@@ -6107,7 +6151,13 @@ export const remoteSessionStore = {
 
   getSessionLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null {
     if (!sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)) return null;
-    return sessionLiveActivity.get(sessionId) ?? null;
+    const activity = sessionLiveActivity.get(sessionId) ?? null;
+    if (!activity) return null;
+    if (activity.phase === 'error' && activity.attention === true) {
+      const expiresAt = errorLiveActivityExpiresAt.get(sessionId);
+      if (expiresAt !== undefined && expiresAt <= Date.now()) return null;
+    }
+    return activity;
   },
 
   isSessionRunning(sessionId: string, deviceId?: string): boolean {
@@ -6407,6 +6457,12 @@ function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActi
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
+  if (next.phase === 'error' && next.attention === true) {
+    errorLiveActivityExpiresAt.set(sessionId, Date.now() + SESSION_ERROR_ATTENTION_TTL_MS);
+    scheduleErrorLiveActivityExpiryTimer();
+  } else if (errorLiveActivityExpiresAt.delete(sessionId)) {
+    scheduleErrorLiveActivityExpiryTimer();
+  }
   bumpHomeStatusVersion();
   return true;
 }

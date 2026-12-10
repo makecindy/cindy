@@ -18,6 +18,7 @@ import { createLogger } from '../lib/logger';
 const log = createLogger('pending-alert-attention');
 
 const MAX_INITIAL_ATTEMPTS = 5;
+const ERROR_TAIL_EXPIRY_CHECK_INTERVAL_MS = 60_000;
 const awaitingAnswerListeners = new Set<() => void>();
 
 function createPendingAlerts(owner: DataOwnerGeneration) {
@@ -27,6 +28,7 @@ function createPendingAlerts(owner: DataOwnerGeneration) {
     interrupted: new Set<string>(),
     awaitingAnswer: new Map<string, string>(),
     errorTail: new Set<string>(),
+    errorTailRefreshTimer: null as ReturnType<typeof setTimeout> | null,
     refreshInFlight: null as Promise<void> | null,
     refreshDirty: false,
     queryGen: 0,
@@ -39,10 +41,27 @@ function createPendingAlerts(owner: DataOwnerGeneration) {
 type PendingAlerts = ReturnType<typeof createPendingAlerts>;
 let pendingAlerts = createPendingAlerts(getDataOwnerGeneration());
 
+function clearErrorTailRefreshTimer(state: PendingAlerts): void {
+  if (state.errorTailRefreshTimer === null) return;
+  clearTimeout(state.errorTailRefreshTimer);
+  state.errorTailRefreshTimer = null;
+}
+
+function syncErrorTailExpiryTimer(state: PendingAlerts): void {
+  clearErrorTailRefreshTimer(state);
+  if (state.owner !== getDataOwnerGeneration() || state.errorTail.size === 0) return;
+  state.errorTailRefreshTimer = setTimeout(() => {
+    state.errorTailRefreshTimer = null;
+    if (state.owner !== getDataOwnerGeneration() || state.errorTail.size === 0) return;
+    void refreshPendingAlerts();
+  }, ERROR_TAIL_EXPIRY_CHECK_INTERVAL_MS);
+}
+
 function currentPendingAlerts(): PendingAlerts {
   const owner = getDataOwnerGeneration();
   if (pendingAlerts.owner === owner) return pendingAlerts;
   const previous = pendingAlerts;
+  clearErrorTailRefreshTimer(previous);
   pendingAlerts = createPendingAlerts(owner);
   for (const id of previous.awaitingAnswer.keys()) {
     if (getSessionAttentionKind(id) === 'awaiting') applyMainSessionAttentionCleared(id, 'passive');
@@ -54,6 +73,7 @@ function currentPendingAlerts(): PendingAlerts {
 }
 
 export function _resetPendingAlertAttentionForTests(): void {
+  clearErrorTailRefreshTimer(pendingAlerts);
   pendingAlerts = createPendingAlerts(getDataOwnerGeneration());
 }
 
@@ -116,6 +136,7 @@ async function reconcileErrorTail(state: PendingAlerts): Promise<void> {
     if (state.interrupted.has(id)) continue;
     clearAlertIfStillError(id);
   }
+  syncErrorTailExpiryTimer(state);
 }
 
 export function refreshPendingAlerts(): Promise<void> {
@@ -195,6 +216,7 @@ async function initialFetch(state: PendingAlerts): Promise<void> {
     state.errorTail.add(id);
     markAlert(id);
   }
+  syncErrorTailExpiryTimer(state);
   const total = new Set([...interrupted, ...errorTail]).size;
   if (total > 0) log.info(`marked ${total} session(s) with pending alerts`);
 }
@@ -278,5 +300,20 @@ export function usePendingAlertAttention(): void {
         refreshIfErrorTailMayHaveChanged(sessionId);
       }
     });
+  }, []);
+
+  useEffect(() => {
+    const refreshOnWake = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const state = currentPendingAlerts();
+      if (state.errorTail.size > 0) void refreshPendingAlerts();
+    };
+    window.addEventListener('focus', refreshOnWake);
+    document.addEventListener('visibilitychange', refreshOnWake);
+    return () => {
+      window.removeEventListener('focus', refreshOnWake);
+      document.removeEventListener('visibilitychange', refreshOnWake);
+      clearErrorTailRefreshTimer(pendingAlerts);
+    };
   }, []);
 }

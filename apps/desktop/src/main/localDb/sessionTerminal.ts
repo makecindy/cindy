@@ -1,3 +1,4 @@
+import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
 import { and, desc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
 import { getDbClient } from './client/current';
@@ -55,8 +56,10 @@ export function undismissedSidebarError() {
 export async function readSidebarErrorTailIds(
   db: DbClient['drizzle'],
   boundaries: ReadonlyArray<readonly [sessionId: string, clearedAt: number | null]>,
+  nowMs: number = Date.now(),
 ): Promise<Set<string>> {
   if (boundaries.length === 0) return new Set();
+  const cutoff = sessionErrorAttentionCutoffMs(nowMs);
   const requested = sql`json_each(${JSON.stringify(Object.fromEntries(boundaries))}) AS requested`;
   const rows = await db.select({ id: messages.sessionId })
     .from(requested)
@@ -66,6 +69,9 @@ export async function readSidebarErrorTailIds(
         AND tail.created_at > COALESCE(requested.value, 0)
       ORDER BY tail.created_at DESC, tail.rowid DESC LIMIT 1
     )`)
-    .where(sql`CASE WHEN ${messages.role} = 'error' THEN ${undismissedSidebarError()} ELSE 0 END`);
+    .where(and(
+      gt(messages.createdAt, cutoff),
+      sql`CASE WHEN ${messages.role} = 'error' THEN ${undismissedSidebarError()} ELSE 0 END`,
+    ));
   return new Set(rows.map(row => row.id));
 }

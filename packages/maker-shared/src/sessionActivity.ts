@@ -1,5 +1,19 @@
 import type { WorkingPhase } from './workingStatus.js';
 
+export const SESSION_ERROR_ATTENTION_TTL_MS = 4 * 60 * 60 * 1_000;
+
+export function sessionErrorAttentionCutoffMs(nowMs: number = Date.now()): number {
+  return nowMs - SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
+export function isSessionErrorAttentionExpired(
+  occurredAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (typeof occurredAtMs !== 'number' || !Number.isFinite(occurredAtMs)) return false;
+  return nowMs - occurredAtMs >= SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
 export function getSessionListActivityAt<Value>(session: {
   lastActivityAt?: Value | null;
   userSendAt?: Value | null;

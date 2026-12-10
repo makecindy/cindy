@@ -559,3 +559,43 @@ test('Host session activity stays absent after archive until the task is restore
     tracker.dispose();
   }
 });
+
+test('Host session activity expires unread error attention after 4 hours and broadcasts terminal clear', async () => {
+  const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+  const emitted = [];
+  let now = 1_000_000;
+  let scheduled = null;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+    setTimer: (fn, ms) => {
+      scheduled = { fn, at: now + ms };
+      return scheduled;
+    },
+    clearTimer: (timer) => {
+      if (scheduled === timer) scheduled = null;
+    },
+  });
+
+  try {
+    tracker.handleEvent({ sessionId: 's-host-err', event: { type: 'status', data: { isRunning: true } } });
+    now += 100;
+    tracker.handleEvent({ sessionId: 's-host-err', event: { type: 'error', data: { message: 'boom' } } });
+    assert.deepEqual(tracker.getSessionActivity('s-host-err'), { phase: 'error', attention: true });
+    assert.equal(emitted.at(-1)?.phase, 'error');
+    assert.equal(emitted.at(-1)?.attention, true);
+
+    now += SESSION_ERROR_ATTENTION_TTL_MS;
+    assert.equal(tracker.getSessionActivity('s-host-err'), null);
+    assert.ok(scheduled);
+    scheduled.fn();
+
+    assert.equal(tracker.getSessionActivity('s-host-err'), null);
+    assert.equal(emitted.at(-1)?.sessionId, 's-host-err');
+    assert.equal(emitted.at(-1)?.attention, false);
+  } finally {
+    tracker.dispose();
+  }
+});
