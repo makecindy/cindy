@@ -1207,7 +1207,7 @@
       "scrollHint": "於所選範圍內上下捲動，亦可點「自捲」",
       "recordHint": "於先覽上繪標註，標註將現於錄影中。",
       "format": "式",
-      "videoFormat": "影 (WebM)",
+      "videoFormat": "影 (MP4)",
       "prepareHint": "點始之後倒數 3 秒。",
       "countdown": "{{count}} 秒後始錄",
       "systemAudio": "揚聲器",
@@ -5021,7 +5021,14 @@
           "writeFailed": "運處未能存，請再試。"
         },
         "sameAccountConnections": "此帳號已存之連線",
-        "sameAccountConnectionsHint": "同一帳號僅列一項。擇連線則切換所管設定；既有任務仍循原連線。"
+        "sameAccountConnectionsHint": "同一帳號僅列一項。擇連線則切換所管設定；既有任務仍循原連線。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 月度 API 籌",
+          "description": "個人訂閱月可於 AI Studio 領 $10（Pro）或 $40–$100（Ultra）API 籌，餘款可於 Google Cloud Billing 察看。",
+          "viewBilling": "察看帳目與餘款",
+          "openAntigravity": "察看 Antigravity",
+          "connectAntigravity": "通 Antigravity 訂閱"
+        }
       },
       "detect": {
         "groupLabel": "察得此機 CLI",
@@ -5130,7 +5137,48 @@
           "signInWithGoogle": "以 Google 名籍登入",
           "addAnotherAccount": "登入他個 Google 名籍",
           "signingInHint": "請於所啟瀏覽器視窗竟 Google 登入。",
-          "cliSetupHint": "於下安裝本機 Antigravity CLI 後，將自進 Google 登入。"
+          "cliSetupHint": "於下安裝本機 Antigravity CLI 後，將自進 Google 登入。",
+          "planSubtitle": "擇合於君 Google AI Pro / Ultra 訂閱之通途。",
+          "pathGroupLabel": "Google AI 訂閱通途",
+          "recommendedBadge": "薦用",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 法器",
+            "desc": "直用 Google AI 訂閱週限額，兼持多籍調度。",
+            "point1": "週限額更豐 · 免七日復連",
+            "point2": "兼得聯網檢索與繪圖"
+          },
+          "pathApiCredits": {
+            "title": "月度 API 籌",
+            "desc": "領 Pro / Ultra 所附月籌，繫付費 API key 以直通內置引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "無須裝 CLI · 遍通諸內置引擎"
+          },
+          "setupSteps": {
+            "plugin": "安裝官方法器",
+            "cli": "查驗本機 CLI",
+            "signIn": "以 Google 名籍登入"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "赴 Google AI Studio 領月度 API 籌",
+            "claimDesc": "繫以 Cloud Billing 計費之籍（Prepay 至少 $5 啟之，每筆效期十二月且先抵）。",
+            "keyTitle": "立或錄付費 Gemini API key",
+            "keyDesc": "取同一所繫計費工程下之 API key。",
+            "connectTitle": "歸 Cindy 填錄 API key",
+            "connectDesc": "即可於 Pi、Claude Code、Codex 用 Gemini 4，兼行繪圖與檢索。"
+          },
+          "claimCreditsAction": "領取月籌",
+          "continueApiKey": "續填 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 訂閱乎？",
+          "planHintDesc": "個人 Pro 月含 $10、Ultra 月含 $40 / $100 Gemini API 籌（每筆效期十二月）；填付費 API key 即直通諸內置引擎。",
+          "switchToAntigravity": "改用 Antigravity 法器"
         }
       },
       "local": {
@@ -16166,7 +16214,14 @@
           "earlierSteps_one": "… 前此 {{count}} 項未列",
           "earlierSteps_other": "… 前此 {{count}} 項未列",
           "recordTitle_one": "行跡 · {{count}} 項 · {{elapsed}}",
-          "recordTitle_other": "行跡 · {{count}} 項 · {{elapsed}}"
+          "recordTitle_other": "行跡 · {{count}} 項 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 項",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 項",
+          "planOmittedAfter_one": "… 後尚有 {{count}} 項",
+          "planOmittedAfter_other": "… 後尚有 {{count}} 項",
+          "planRecordTitle": "行跡 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行跡 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行跡 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 圖未能附而遣之。",
@@ -20236,6 +20291,7 @@
         "custom": "拖案列"
       },
       "filterCreatorsHeading": "同伴",
+      "showTeammateTasks": "示同伴之務",
       "filterCreatorsAny": "全",
       "hideHeading": "隱",
       "hideOptions": {
@@ -26767,6 +26823,8 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正查餘額…",
+    "usageTimedOut": "查餘額逾時",
     "refreshUsage": "更新餘額",
     "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",

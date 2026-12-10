@@ -2341,7 +2341,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           const patch = event.patch ?? { status: event.status ?? 'deleted' };
           emit('local-db:sessions:patched', { sessionId: id, patch });
           if (id && (patch.status === 'deleted' || event.action === 'delete')) {
-            void clearHostComposerDraftForLifecycle(id, 'deleted');
+            void clearHostComposerDraftForLifecycle(id, 'deleted').catch(() => log.warn('Failed to clear deleted session draft'));
           }
         }
         break;
