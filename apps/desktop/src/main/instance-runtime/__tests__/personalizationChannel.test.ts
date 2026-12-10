@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connectTestMaintenanceGate, disconnectTestMaintenanceGate } from './maintenanceGateFixture';
+import { cloudPersonalizationRequestSchema, cloudPersonalizationStateSchema } from '../../../shared/cloudPersonalization';
 import {
   createPersonalizationChannel,
   type PersonalizationChannelDeps,
@@ -33,7 +34,7 @@ function setup(overrides: Partial<PersonalizationChannelDeps> = {}) {
     ...overrides,
   });
   return {
-    channel,
+    channel: { ...channel, handle: (controller: string, raw: unknown, assertCurrent: () => void = () => {}) => channel.handle(controller, raw, assertCurrent) },
     commit,
     notOwner() {
       isOwner = false;
@@ -42,6 +43,18 @@ function setup(overrides: Partial<PersonalizationChannelDeps> = {}) {
 }
 
 describe('cloud personalization channel', () => {
+  it('requires the caller authorization guard', async () => {
+    const channel = createPersonalizationChannel({ isInstanceOwner: () => true, owner: () => OWNER,
+      inspect: async () => ready('private', 'rev-1'), commit: vi.fn() });
+    await expect(channel.handle('mac', { op: 'read' })).rejects.toThrow('[ACCESS_REVOKED]');
+  });
+  it('accepts a long legacy prompt in reads while preserving the editing limit', async () => {
+    const legacy = 'x'.repeat(9000);
+    const { channel } = setup({ inspect: () => ready(legacy, 'rev-1') });
+    const response = await channel.handle('mac', { op: 'read' });
+    expect(cloudPersonalizationStateSchema.parse(response)).toMatchObject({ status: 'ready', userPrompt: legacy });
+    expect(cloudPersonalizationRequestSchema.safeParse({ op: 'save', ownerGeneration: 5, revision: 'rev-1', userPrompt: legacy }).success).toBe(false);
+  });
   it('reads the full prompt with its revision', async () => {
     const { channel } = setup();
     await expect(channel.handle('mac', { op: 'read' })).resolves.toEqual({
@@ -61,7 +74,14 @@ describe('cloud personalization channel', () => {
     expect(commit).toHaveBeenCalledWith(
       { set: { userPrompt: 'new' } },
       expect.objectContaining({ expectedRevision: 'rev-1', assertCurrent: expect.any(Function) }),
+      undefined,
     );
+  });
+
+  it('captures the device identity and durable authorization epoch for the authority process', async () => {
+    const { channel, commit } = setup({ deviceAccessEpoch: () => 'epoch-at-ingress' });
+    await channel.handle('mac', { op: 'save', ownerGeneration: 5, revision: 'rev-1', userPrompt: 'new' });
+    expect(commit.mock.calls[0][2]).toEqual({ controller: 'mac', epoch: 'epoch-at-ingress' });
   });
 
   it('resets to the default by clearing the field', async () => {
@@ -97,6 +117,32 @@ describe('cloud personalization channel', () => {
     await expect(
       channel.handle('mac', { op: 'save', ownerGeneration: 5, revision: 'old', userPrompt: 'x' }),
     ).rejects.toThrow('[REVISION_CONFLICT]');
+  });
+
+  it('rejects a save when access is revoked and regranted while the commit waits', async () => {
+    let generation = 1;
+    let release!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    let persisted = false;
+    const { channel } = setup({
+      commit: async (_mutation, options) => {
+        entered();
+        await resume;
+        options.assertCurrent?.();
+        persisted = true;
+      },
+    });
+    const captured = generation;
+    const save = channel.handle('mac', { op: 'save', ownerGeneration: 5, revision: 'rev-1', userPrompt: 'new' }, () => {
+      if (generation !== captured) throw new Error('[ACCESS_REVOKED] remote control access revoked');
+    });
+    await waiting;
+    generation += 2;
+    release();
+    await expect(save).rejects.toThrow('[ACCESS_REVOKED]');
+    expect(persisted).toBe(false);
   });
 
   it('refuses another owner generation and non-owners', async () => {

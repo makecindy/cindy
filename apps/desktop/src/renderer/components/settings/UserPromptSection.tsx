@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { useUserPrompt } from '@/hooks/useUserPrompt';
+import { ensureUserPromptReady, keepCurrentUserPrompt } from '@/lib/userPromptStore';
 import { USER_PROMPT_MAX_LENGTH } from '@/lib/userPrompt.constants';
 import { toast } from '@/lib/toast';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -15,17 +16,32 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import appI18n from 'i18next';
 
 export function UserPromptSection() {
-  const { value, setValue } = useUserPrompt();
+  const { value, setValue, ready, unavailable, revision, ownerKey, legacyConflict } = useUserPrompt();
+  const { t } = useTranslation();
   return (
+    <>
     <UserPromptEditor
       value={value}
-      ready
-      unavailable={false}
+      ready={ready}
+      unavailable={unavailable}
       customized={value !== ''}
-      revision="local"
-      ownerKey={`local:${value}`}
+      revision={revision}
+      ownerKey={ownerKey}
       setValue={setValue}
+      retryValue={() => ensureUserPromptReady()}
     />
+    {legacyConflict !== undefined && (
+      <SettingsCard>
+        <SettingsField title={t('settings.personalization.legacyConflictTitle')} hint={t('settings.personalization.legacyConflictDescription')}>
+          <textarea aria-label={t('settings.personalization.legacyConflictTitle')} readOnly value={legacyConflict}
+            className="min-h-[132px] w-full resize-y rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-13 leading-[1.6] text-[var(--settings-input-text)]" />
+          <Button variant="secondary" onClick={() => void keepCurrentUserPrompt().catch(() => toast.error(t('hostSettings.saveFailed')))}>
+            {t('settings.personalization.legacyConflictKeep')}
+          </Button>
+        </SettingsField>
+      </SettingsCard>
+    )}
+    </>
   );
 }
 
@@ -54,6 +70,7 @@ export interface UserPromptEditorProps {
   ownerKey: string;
   setValue(value: string, revision: string): Promise<void> | void;
   resetValue?(revision: string): Promise<void>;
+  retryValue?(): Promise<void>;
   onDirtyChange?(dirty: boolean): void;
 }
 
@@ -66,6 +83,7 @@ export function UserPromptEditor({
   ownerKey,
   setValue,
   resetValue,
+  retryValue,
   onDirtyChange,
 }: UserPromptEditorProps) {
   const { t } = useTranslation();
@@ -209,6 +227,9 @@ export function UserPromptEditor({
             {t(unavailable ? 'hostSettings.loadFailed' : 'hostSettings.changed')}
           </p>
         )}
+        {unavailable && retryValue && <Button variant="secondary" size="sm" onClick={() => { void retryValue().catch(() => {}); }}>
+          {t('commonUi.retry')}
+        </Button>}
         <div className="flex items-center justify-between gap-3">
           <p
             className={cn(

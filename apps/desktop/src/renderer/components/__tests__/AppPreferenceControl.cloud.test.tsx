@@ -7,7 +7,7 @@ vi.mock('@/hooks/useTheme', () => ({
   useTheme: () => ({ theme: 'system', familyId: 'cindy', setTheme: vi.fn(), setFamily: vi.fn() }),
 }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ locale: 'system', setLocale: vi.fn() }) }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ isDataOwnerPushStampCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ isDataOwnerPushStampCurrent: () => true, getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }) }));
 
 import { AppPreferenceControl } from '../AppPreferenceControl';
 
@@ -71,17 +71,15 @@ describe('AppPreferenceControl', () => {
     expect(cleared).toMatchObject({ ok: true, modelEngines: {} });
   });
 
-  it('reads and saves the custom instructions in the same store as the Settings editor', async () => {
-    const { setUserPromptOwner, getUserPrompt } = await import('@/lib/userPromptStore');
+  it('reads legacy instructions for migration and rejects the old renderer write path', async () => {
+    const { setUserPromptOwner } = await import('@/lib/userPromptStore');
+    localStorage.setItem('userPrompt.value.owner', '实例说明');
     setUserPromptOwner('owner');
     render(<AppPreferenceControl />);
-    expect((await send(request('user-prompt'))).userPrompt).toBe('');
-    const saved = await send(request('user-prompt', undefined, { userPrompt: '实例说明' }));
-    expect(saved).toMatchObject({ ok: true, userPrompt: '实例说明' });
-    expect(getUserPrompt()).toBe('实例说明');
+    expect((await send(request('user-prompt'))).userPrompt).toBe('实例说明');
+    const saved = await send(request('user-prompt', undefined, { userPrompt: '新说明' }));
+    expect(saved).toMatchObject({ ok: false });
     expect(localStorage.getItem('userPrompt.value.owner')).toBe('实例说明');
-    const cleared = await send(request('user-prompt', undefined, { userPrompt: '' }));
-    expect(cleared).toMatchObject({ ok: true, userPrompt: '' });
     setUserPromptOwner(null);
   });
 

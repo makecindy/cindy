@@ -11,7 +11,7 @@ import { app } from 'electron';
 import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
-import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration, remoteControlAccessGeneration, deviceAccessGeneration, isControllerAccessAllowed } from './remoteControlAccess.js';
 import { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import { dispatchLocalInvoke } from './invoke-registry';
 import {
@@ -152,6 +152,15 @@ export const {
     dispose: (...args) => remoteCredentialHost.dispose(...args),
   },
   readDeviceLinkSettings,
+  captureCloudPrivateAccess: peer => {
+    const globalGeneration = remoteControlAccessGeneration();
+    const deviceGeneration = deviceAccessGeneration(peer);
+    return () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || !isControllerAccessAllowed(peer)
+        || remoteControlAccessGeneration() !== globalGeneration || deviceAccessGeneration(peer) !== deviceGeneration)
+        throw new Error('[ACCESS_REVOKED] remote control access revoked');
+    };
+  },
   noteControllerAccessAllowed,
   noteControllerAccessDenied,
   syncRemoteControlAccessGeneration,

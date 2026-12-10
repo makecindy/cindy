@@ -87,6 +87,7 @@ import {
 import { clearControllerPlatforms, setControllerPlatform } from '../controllerPlatform';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import { SshAccessTargetError } from '../../ssh-access/sshAccessTargetCore';
+import { noteControllerAccessAllowed, noteControllerAccessDenied } from '../remoteControlAccess';
 
 const CHANNEL = 'cloud:provider-settings:v1';
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
@@ -133,7 +134,7 @@ describe('cloud private invoke channel', () => {
     await expect(
       runInvoke('same-account-mac', { channel: CHANNEL, args: [{ op: 'list' }] }),
     ).resolves.toEqual({ ok: true, result: { version: 1 } });
-    expect(handle).toHaveBeenCalledWith('same-account-mac', { op: 'list' });
+    expect(handle).toHaveBeenCalledWith('same-account-mac', { op: 'list' }, expect.any(Function));
 
     state.access = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
     handle.mockClear();
@@ -192,6 +193,30 @@ describe('cloud private invoke channel', () => {
     await expect(
       runInvoke('same-account-mac', { channel: 'cloud:other', args: [] }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+
+  it('invalidates an in-flight private write after revocation and reauthorization', async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    let persisted = false;
+    setCloudPrivateInvokeHandler({
+      channel: 'cloud:personalization:v1',
+      async handle(_controller, _raw, assertAccessCurrent) {
+        entered();
+        await resume;
+        assertAccessCurrent?.();
+        persisted = true;
+      },
+    });
+    const save = runInvoke('same-account-mac', { channel: 'cloud:personalization:v1', args: [{ op: 'save' }] });
+    await ready;
+    noteControllerAccessDenied('same-account-mac');
+    noteControllerAccessAllowed('same-account-mac');
+    release();
+    await expect(save).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('[ACCESS_REVOKED]') } });
+    expect(persisted).toBe(false);
   });
 });
 

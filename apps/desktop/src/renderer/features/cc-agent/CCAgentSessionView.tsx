@@ -446,6 +446,7 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { getUserPrompt } from '@/lib/userPromptStore';
+import { ensureUserPromptReady } from '@/lib/userPromptGate';
 import { makerApiForSticky } from '@/lib/makerTransport';
 import {
   consumePending,
@@ -3952,6 +3953,9 @@ function CCAgentSessionContent({
   ) => {
     if (!sessionId || !workingDir || !model || !permissionMode
       || (!pendingPiRoute && dbToMakerAgentKind(session?.agentKind) !== 'pi')) return;
+    const promptOwner = getDataOwnerGeneration();
+    await ensureUserPromptReady();
+    if (!isDataOwnerGenerationCurrent(promptOwner)) return;
     const request = {
       ...buildCreateOptsForCurrentSession(sessionId, model, effort ?? '', permissionMode, workingDir),
       purpose: 'pi-skill-dispatch',
@@ -4380,6 +4384,10 @@ function CCAgentSessionContent({
   const maybeShowContextUsage = useCallback(
     async (message: string): Promise<boolean> => {
       if (!/^\/context\s*$/i.test(message.trim())) return false;
+      const promptOwner = getDataOwnerGeneration();
+      try { await ensureUserPromptReady(); }
+      catch { return true; }
+      if (!isDataOwnerGenerationCurrent(promptOwner)) return true;
       if (!sessionId) {
         insertSystemCard('context', { usage: null });
         return true;

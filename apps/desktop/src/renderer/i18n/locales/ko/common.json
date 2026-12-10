@@ -6225,6 +6225,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "현재 지침 유지",
+      "legacyConflictTitle": "이전 지침을 찾았습니다",
+      "legacyConflictDescription": "이 기기에 다른 이전 지침이 있습니다. 현재 지침은 변경되지 않았습니다. 사용하려면 아래 내용을 복사하세요.",
       "title": "개인화",
       "subtitle": "사용자 정의 프롬프트",
       "description": "어시스턴트에 추가 지침과 컨텍스트를 제공합니다.",

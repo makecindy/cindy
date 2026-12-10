@@ -33,6 +33,7 @@ import { makerTitlePromptAssembly } from './maker-title-prompt.js';
 import { mediaPlanAssembly } from './media-plan.js';
 import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
+import { personalizationAssembly } from './personalization.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
@@ -73,6 +74,7 @@ const families = [
   mediaPlanAssembly,
   orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,
+  personalizationAssembly,
   pluginAuthorFamily,
   profileFamily,
   providerCatalogFamily,

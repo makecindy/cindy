@@ -6286,6 +6286,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "Keep current instructions",
+      "legacyConflictTitle": "Previous instructions found",
+      "legacyConflictDescription": "This device has different previous instructions. Your current instructions are unchanged. Copy the text below if you want to use it.",
       "title": "Personalization",
       "subtitle": "Custom Prompts",
       "description": "Give your assistants extra instructions and context.",

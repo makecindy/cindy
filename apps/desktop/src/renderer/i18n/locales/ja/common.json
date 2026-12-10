@@ -6225,6 +6225,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "現在の指示を保持",
+      "legacyConflictTitle": "以前の指示が見つかりました",
+      "legacyConflictDescription": "この端末には異なる以前の指示があります。現在の指示は変更されていません。使う場合は以下をコピーしてください。",
       "title": "パーソナライズ",
       "subtitle": "カスタムプロンプト",
       "description": "アシスタントに追加の指示やコンテキストを与えます。",

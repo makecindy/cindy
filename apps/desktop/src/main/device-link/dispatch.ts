@@ -454,6 +454,7 @@ export interface InboundDispatchPorts {
   invalidatePluginOauth?: typeof invalidatePluginOauth;
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
+  captureCloudPrivateAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -518,7 +519,7 @@ export interface RemoteTerminalDispatchTarget {
 
 export interface CloudPrivateInvokeHandler {
   channel: string;
-  handle(controller: string, raw: unknown): Promise<unknown>;
+  handle(controller: string, raw: unknown, assertAccessCurrent?: () => void): Promise<unknown>;
 }
 
 export function createInboundDispatch(ports: InboundDispatchPorts) {
@@ -6133,11 +6134,21 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
     }
     try {
+      if (payload.channel === 'cloud:personalization:v1' && !ports.captureCloudPrivateAccess)
+        throw new Error('[ACCESS_REVOKED] remote control access unavailable');
+      const capturedAccess = ports.captureCloudPrivateAccess?.(src) ?? (() => {
+        if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) throw new Error('[ACCESS_REVOKED] remote control access revoked');
+      });
+      const assertAccessCurrent = () => {
+        if (!isSameAccountController(src)) throw new Error('[ACCESS_REVOKED] remote control access revoked');
+        capturedAccess();
+      };
+      assertAccessCurrent();
       return {
         ok: true,
         result: await timing.measure('handler', () => runDeviceLinkInvokeContext(
           { controllerDeviceId: src, channel: payload.channel },
-          () => cloudPrivate.handle(src, payload.args?.[0]),
+          () => cloudPrivate.handle(src, payload.args?.[0], assertAccessCurrent),
         )),
       };
     } catch (error) {

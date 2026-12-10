@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["personalization:get", "personalization:migrate", "personalization:save", "personalization:profile-proof", "personalization:device-save"],
+  "nativeOwnerPush": ["personalization:changed"]
+}

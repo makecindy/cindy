@@ -1205,6 +1205,16 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  personalization: {
+    get: owner => ipcRenderer.invoke('personalization:get', owner),
+    migrate: (owner, legacy) => ipcRenderer.invoke('personalization:migrate', owner, legacy),
+    save: (owner, value, revision) => ipcRenderer.invoke('personalization:save', owner, value, revision),
+    onChanged: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, owner: import('../shared/dataOwnerPush.js').DataOwnerPushStamp) => listener(owner);
+      ipcRenderer.on('personalization:changed', receive);
+      return () => ipcRenderer.removeListener('personalization:changed', receive);
+    },
+  } satisfies import('../shared/personalizationStore.js').PersonalizationBridge,
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),

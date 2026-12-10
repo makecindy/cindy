@@ -6345,6 +6345,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "保留目前提示詞",
+      "legacyConflictTitle": "發現舊提示詞",
+      "legacyConflictDescription": "此裝置存有不同的舊提示詞，目前提示詞未變更。如需使用，請複製下方內容。",
       "title": "個性",
       "subtitle": "自訂提示詞",
       "description": "為君之助手添指令與上下文。",

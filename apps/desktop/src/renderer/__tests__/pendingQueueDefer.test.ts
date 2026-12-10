@@ -85,6 +85,7 @@ import {
   type QueuedMessage,
 } from '@/lib/makerChatStore';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { installUserPromptGate } from '@/lib/userPromptGate';
 import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
@@ -1558,6 +1559,47 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(makerChatStore.getSnapshot(sid).messages).toHaveLength(0);
     expect(errorToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not send an annotated message after switching accounts while preparing it', async () => {
+    const sid = `annotated-owner-${crypto.randomUUID()}`;
+    const previousOwner = getDataOwnerGeneration();
+    onTestFinished(() => setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation));
+    setDataOwnerGeneration('owner-a', 120);
+    let finish!: (files: AttachedFile[]) => void;
+    annotationBurnInMocks.materialize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const file: AttachedFile = { id: 'tray-image', name: 'shot.png', path: 'C:\\images\\shot.png', ext: '.png', size: 1,
+      category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/tray.png', annotationStrokes: strokes };
+    const sending = makerChatStore.sendMessage(sid, 'look here', MODEL, EFFORT, PERM, WD, [file]);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    setDataOwnerGeneration('owner-b', 121);
+    finish([file]);
+    expect(await sending).toBe(false);
+    expect(input.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('waits for a prompt update received during image preparation before sending', async () => {
+    const sid = `annotated-refresh-${crypto.randomUUID()}`;
+    let ready = true;
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const waitForPrompt = vi.fn(() => waiting);
+    installUserPromptGate({ isReady: () => ready, ready: waitForPrompt });
+    onTestFinished(() => installUserPromptGate({ isReady: () => true, ready: async () => {} }));
+    let finish!: (files: AttachedFile[]) => void;
+    annotationBurnInMocks.materialize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const file: AttachedFile = { id: 'tray-image', name: 'shot.png', path: 'C:\\images\\shot.png', ext: '.png', size: 1,
+      category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/tray.png', annotationStrokes: strokes };
+    const sending = makerChatStore.sendMessage(sid, 'look here', MODEL, EFFORT, PERM, WD, [file]);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    ready = false;
+    finish([file]);
+    await vi.waitFor(() => expect(waitForPrompt).toHaveBeenCalledOnce());
+    expect(input.enqueue).not.toHaveBeenCalled();
+    ready = true;
+    release();
+    expect(await sending).toBe(true);
+    expect(input.enqueue).toHaveBeenCalledOnce();
   });
 
   it('does not claim "sent without annotations" when the fallback send is not accepted', async () => {

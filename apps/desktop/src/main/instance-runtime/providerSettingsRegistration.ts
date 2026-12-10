@@ -25,6 +25,8 @@ import { getInstanceConfig } from './config.js';
 import { startCloudHandoverSettings } from './handoverSettings.js';
 import { createProviderSettingsChannel } from './providerSettingsChannel.js';
 import { createPersonalizationChannel } from './personalizationChannel.js';
+import { readDeviceAccessEpoch } from '../device-link/deviceAccessFence.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { createImSettingsChannel } from './imSettingsChannel.js';
 import { createStorageUsageChannel } from './storageUsageChannel.js';
 import { createProviderSetup, setProviderSetup } from './providerSetup.js';
@@ -98,6 +100,7 @@ export function registerRemoteDeviceSettings(): () => void {
       owner: currentSettingsOwner,
       inspect: readPersonalization,
       commit: commitPersonalization,
+      deviceAccessEpoch: () => readDeviceAccessEpoch(getUserDataDir()),
     }),
   );
   setCloudPrivateInvokeHandler(

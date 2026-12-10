@@ -6366,6 +6366,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "Manter instruções atuais",
+      "legacyConflictTitle": "Instruções anteriores encontradas",
+      "legacyConflictDescription": "Este dispositivo tem instruções anteriores diferentes. As atuais não foram alteradas. Copie o texto abaixo se o quiser usar.",
       "title": "Personalização",
       "subtitle": "Prompts personalizados",
       "description": "Dê aos seus assistentes instruções e contexto adicionais.",

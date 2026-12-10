@@ -6366,6 +6366,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "Conserver les instructions actuelles",
+      "legacyConflictTitle": "Instructions précédentes trouvées",
+      "legacyConflictDescription": "Cet appareil contient d’autres instructions. Les instructions actuelles restent inchangées. Copiez le texte ci-dessous pour l’utiliser.",
       "title": "Personnalisation",
       "subtitle": "Prompts personnalisés",
       "description": "Donnez à vos assistants des instructions et un contexte supplémentaires.",

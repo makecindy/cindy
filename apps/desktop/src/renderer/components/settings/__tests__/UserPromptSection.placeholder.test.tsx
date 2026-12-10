@@ -7,7 +7,7 @@ const fixture = vi.hoisted(() => ({
   save: vi.fn(), reset: vi.fn(), success: vi.fn(), error: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/hooks/useUserPrompt', () => ({ useUserPrompt: () => ({ value: fixture.state.value, setValue: fixture.save }) }));
+vi.mock('@/hooks/useUserPrompt', () => ({ useUserPrompt: () => ({ ...fixture.state, setValue: fixture.save }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: fixture.success, error: fixture.error } }));
 import appI18n from 'i18next';
 import { getSharedVoiceInputAudio } from '@/voice-input/audioContextPool';
@@ -80,15 +80,16 @@ describe('普通桌面沿用本机提示词', () => {
     render(<UserPromptSection />);
     expect(screen.queryByRole('button', { name: 'hostSettings.reset' })).toBeNull();
     fireEvent.change(editor(), { target: { value: 'draft' } }); fireEvent.click(saveButton());
-    expect(fixture.save).toHaveBeenCalledWith('draft', 'local');
+    expect(fixture.save).toHaveBeenCalledWith('draft', 'r1');
     await waitFor(() => expect(fixture.success).toHaveBeenCalledOnce());
   });
-  it('外部值变化时草稿跟随', () => {
+  it('其他窗口保存后保留草稿并阻止覆盖', () => {
     const view = render(<UserPromptSection />);
     fireEvent.change(editor(), { target: { value: 'draft' } });
-    fixture.state = { ...fixture.state, value: 'other window' };
+    fixture.state = { ...fixture.state, value: 'other window', revision: 'r2' };
     view.rerender(<UserPromptSection />);
-    expect((editor() as HTMLTextAreaElement).value).toBe('other window');
+    expect((editor() as HTMLTextAreaElement).value).toBe('draft');
+    expect(saveButton().disabled).toBe(true);
   });
 });
 

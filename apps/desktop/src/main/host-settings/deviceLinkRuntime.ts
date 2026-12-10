@@ -12,6 +12,8 @@ import type { HostSettingsCaller } from './index.js';
 import { executeDeviceManagement } from './managementRuntime.js';
 import { assertSettingsOwner, currentSettingsOwner } from './personalization.js';
 import { executeHostSettingsCoreCommand } from './webRuntime.js';
+import { readDeviceAccessEpoch } from '../device-link/deviceAccessFence.js';
+import { getUserDataDir } from '../userDataPath.js';
 
 export interface DeviceRemoteSettingsPorts {
   runtimeId: string;
@@ -21,6 +23,7 @@ export interface DeviceRemoteSettingsPorts {
   cpuCores(): number;
   currentOwner(): SettingsOwnerStamp | null;
   assertOwner(owner: SettingsOwnerStamp): void;
+  deviceAccessEpoch?(): string;
   executeCore(
     caller: HostSettingsCaller,
     command: Extract<SettingsWebCommand, { kind: 'read' | 'readBatch' | 'update' | 'receipt' }>,
@@ -96,6 +99,8 @@ export function createDeviceRemoteSettingsHandler(
       const caller: HostSettingsCaller = {
         id: `device-link:${controllerDeviceId}`,
         assertCurrent,
+        ...(ports.deviceAccessEpoch && command.kind === 'update' && command.change.domain === 'personalization'
+          ? { remotePersonalizationAuthority: { controller: controllerDeviceId, epoch: ports.deviceAccessEpoch() } } : {}),
       };
       return ports.executeCore(caller, command, assertCurrent);
     },
@@ -111,6 +116,7 @@ export function createDesktopDeviceRemoteSettingsHandler(): DeviceRemoteSettings
     cpuCores: () => os.cpus().length,
     currentOwner: currentSettingsOwner,
     assertOwner: assertSettingsOwner,
+    deviceAccessEpoch: () => readDeviceAccessEpoch(getUserDataDir()),
     executeCore: executeHostSettingsCoreCommand,
     executeManage: (controllerDeviceId, command, assertCurrent) =>
       executeDeviceManagement(controllerDeviceId, command, assertCurrent),

@@ -6,12 +6,14 @@ import {
 import type { HostSettingState, PersonalizationSettings, SettingsOwnerStamp } from '../../shared/hostSettings.js';
 import type { OverrideSettingsCommitOptions, OverrideSettingsMutation } from '../maker-host/override-settings-file.js';
 import { runReportedRemoteChange } from './maintenance.js';
+import type { RemotePersonalizationAuthority } from '../host-settings/personalization.js';
 
 export interface PersonalizationChannelDeps {
   isInstanceOwner(): boolean;
   owner(): SettingsOwnerStamp | null;
   inspect(): Promise<HostSettingState<PersonalizationSettings>>;
-  commit(mutation: OverrideSettingsMutation<PersonalizationSettings>, options: OverrideSettingsCommitOptions): Promise<unknown>;
+  commit(mutation: OverrideSettingsMutation<PersonalizationSettings>, options: OverrideSettingsCommitOptions, authority?: RemotePersonalizationAuthority): Promise<unknown>;
+  deviceAccessEpoch?(): string;
 }
 
 const fail = (code: string, message: string): never => {
@@ -37,15 +39,28 @@ export function createPersonalizationChannel(deps: PersonalizationChannelDeps) {
   };
   return {
     channel: CLOUD_PERSONALIZATION_CHANNEL,
-    async handle(_controller: string, raw: unknown): Promise<CloudPersonalizationState> {
+    async handle(controller: string, raw: unknown, assertAccessCurrent?: () => void): Promise<CloudPersonalizationState> {
+      const checkAccess = assertAccessCurrent ?? (() => fail('ACCESS_REVOKED', 'remote control authorization is unavailable'));
+      checkAccess();
       const owner = ownerAtIngress();
       const parsed = cloudPersonalizationRequestSchema.safeParse(raw);
       if (!parsed.success) fail('INVALID_PARAMS', 'invalid personalization request');
       const request = parsed.data!;
-      if (request.op === 'read') return state(owner);
+      if (request.op === 'read') {
+        const result = await state(owner);
+        checkAccess();
+        const now = deps.isInstanceOwner() ? deps.owner() : null;
+        if (!now || now.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration)
+          fail('OWNER_CHANGED', 'the instance account changed');
+        return result;
+      }
+      const authority = deps.deviceAccessEpoch ? { controller, epoch: deps.deviceAccessEpoch() } : undefined;
+      if (authority && !controller) fail('ACCESS_REVOKED', 'remote control identity is unavailable');
+      checkAccess();
       return runReportedRemoteChange(async () => {
         if (request.ownerGeneration !== owner.ownerGeneration) fail('OWNER_CHANGED', 'the instance account changed');
         const assertCurrent = () => {
+          checkAccess();
           const now = deps.isInstanceOwner() ? deps.owner() : null;
           if (!now || now.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration)
             fail('OWNER_CHANGED', 'the instance account changed');
@@ -54,6 +69,7 @@ export function createPersonalizationChannel(deps: PersonalizationChannelDeps) {
           await deps.commit(
             request.op === 'save' ? { set: { userPrompt: request.userPrompt } } : { clear: ['userPrompt'] },
             { expectedRevision: request.revision, assertCurrent },
+            authority,
           );
         } catch (error) {
           const code = (error as { code?: unknown })?.code;
@@ -62,7 +78,9 @@ export function createPersonalizationChannel(deps: PersonalizationChannelDeps) {
           fail('PRECONDITION_FAILED', 'the instructions were not saved');
         }
         assertCurrent();
-        return state(owner);
+        const result = await state(owner);
+        assertCurrent();
+        return result;
       });
     },
   };

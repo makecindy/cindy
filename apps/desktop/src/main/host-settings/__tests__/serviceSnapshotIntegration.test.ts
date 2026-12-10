@@ -9,7 +9,8 @@ const isolated = vi.hoisted(() => ({
   forbiddenOwnerLoad: vi.fn(() => { throw new Error('No session loading or owner-scoped getter'); }),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
-vi.mock('electron', () => ({ app: { getPath: () => isolated.root } }));
+vi.mock('electron', () => ({ app: { getPath: () => isolated.root }, BrowserWindow: { getAllWindows: () => [] } }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => isolated.root, userDataPath: (...parts: string[]) => path.join(isolated.root, ...parts) }));
 const appearanceApplied = vi.hoisted(() => vi.fn());
 vi.mock('../../appearance-settings-ipc.js', async () => {
   const store = await vi.importActual<typeof import('../../appearance-settings-store.js')>('../../appearance-settings-store.js');
@@ -33,6 +34,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { chi
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => String(isolated.generation),
   peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: isolated.owner, generation: isolated.generation }),
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }),
   isAppSessionBoundaryPending: () => isolated.pending,
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   getActiveAppSession: isolated.forbiddenOwnerLoad,
@@ -45,13 +47,18 @@ import {
 import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
 import { captureHostPersonalization } from '../startup.js';
-import { readPersonalization } from '../personalization.js';
+import { configureDelegatedPersonalization, readPersonalization } from '../personalization.js';
+import { personalizationService } from '../personalization-ipc.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
 
 const warning = vi.fn();
 const caller = { id: 'fixture-session', assertCurrent: () => {} };
 const disposers: Array<() => void> = [];
 async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdate, 'set' | 'clear'>) {
+  if (domain === 'personalization') {
+    await personalizationService.migrate({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, appWindow.userPrompt, () => {});
+  }
   const current = await getHostSettings(caller, domain);
   if (current.status !== 'ready' || !('operationId' in current)) throw new Error('fixture settings not ready');
   return { domain, expectedRevision: current.revision, operationId: current.operationId, ...values };
@@ -64,12 +71,28 @@ beforeEach(() => {
   configureHostSettingsApplication({ databaseWarning: warning });
 });
 afterEach(() => {
+  configureDelegatedPersonalization(null);
   for (const dispose of disposers.splice(0)) dispose();
   try { expect(isolated.forbiddenOwnerLoad).not.toHaveBeenCalled(); }
   finally { fs.rmSync(isolated.root, { recursive: true, force: true }); }
 });
 
 describe('真实 Host 领域保存到脱敏快照的集成', () => {
+  it('云实例连接 Host 时从 Host 读取任务提示词，并拒绝绕开 Host 的写入', async () => {
+    const inspect = vi.fn(async () => ({ initialized: true, userPrompt: 'Host 权威值', revision: 'host-rev', acceptsLegacy: false }));
+    const migrate = vi.fn();
+    configureDelegatedPersonalization({ inspect, migrate, save: vi.fn() });
+    const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '旧的桌面副本' };
+    await captureHostPersonalization(opts);
+    expect(opts.userPrompt).toBe('Host 权威值');
+    const current = await getHostSettings(caller, 'personalization');
+    if (current.status !== 'ready' || !('operationId' in current)) throw new Error('fixture settings not ready');
+    const result = await updateHostSettings(caller, { domain: 'personalization', expectedRevision: current.revision,
+      operationId: current.operationId, set: { userPrompt: '不可写到桌面副本' } });
+    expect(result).toMatchObject({ saved: false, code: 'UNSUPPORTED_CAPABILITY' });
+    expect(migrate).not.toHaveBeenCalled();
+    expect(fs.existsSync(ownerScopedPath(isolated.root, isolated.owner, 'personalization.json'))).toBe(false);
+  });
   it('新任务默认值留在窗口草稿：Host 不读写文件', async () => {
     const dir = path.join(isolated.root, 'owners', `test-${isolated.owner}`);
     fs.mkdirSync(dir, { recursive: true });
@@ -134,26 +157,26 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     } });
   });
 
-  it('个性化正文保存在窗口里，查询只说是否自定义，Host 不另存文件', async () => {
+  it('个性化正文保存在主进程，查询只说是否自定义', async () => {
     const body = '仅用于隔离测试的个性化说明';
     const receipt = await updateHostSettings(caller, await change('personalization', { set: { userPrompt: body } }));
     expect(receipt).toMatchObject({ saved: true, application: 'next_agent_start' });
-    expect(appWindow.userPrompt).toBe(body);
+    const file = ownerScopedPath(isolated.root, isolated.owner, 'personalization.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).userPrompt).toBe(body);
     const state = await getHostSettings(caller, 'personalization');
     expect(state).toMatchObject({ status: 'ready', value: { isCustomized: true } });
     expect(JSON.stringify(state)).not.toContain(body);
     expect(JSON.stringify(projectSettingsSnapshot(readHostSettings()))).not.toContain(body);
     await updateHostSettings(caller, await change('personalization', { clear: ['userPrompt'] }));
-    expect(appWindow.userPrompt).toBe('');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).userPrompt).toBe('');
     expect(await getHostSettings(caller, 'personalization')).toMatchObject({ status: 'ready', value: { isCustomized: false } });
-    expect(fs.readdirSync(isolated.root)).toEqual([]);
   });
 
-  it('窗口在别处改过正文时，旧版本号的保存被拒绝', async () => {
+  it('其他窗口改过正文时，旧版本号的保存被拒绝', async () => {
     const request = await change('personalization', { set: { userPrompt: '控制端看到的旧版本' } });
-    appWindow.userPrompt = '实例窗口里刚改的';
+    await personalizationService.save({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, '实例窗口里刚改的', request.expectedRevision, () => {});
     expect(await updateHostSettings(caller, request)).toMatchObject({ saved: false, code: 'CONFLICT' });
-    expect(appWindow.userPrompt).toBe('实例窗口里刚改的');
+    expect((await readPersonalization())).toMatchObject({ status: 'ready', value: { userPrompt: '实例窗口里刚改的' } });
   });
 
   it('启动从实例窗口读正文，拒绝控制端副本；生成上下文保持尾部拼接，旧任务不热改', async () => {
@@ -173,17 +196,22 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     expect(next.userPrompt).toBe('Host 第二版');
   });
 
-  it('窗口一直不应答时阻止启动，不偷偷使用默认值或控制端副本', async () => {
-    vi.useFakeTimers();
-    try {
-      appWindow.answers = false;
-      const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '不应启用' };
-      const started = captureHostPersonalization(opts);
-      const settled = expect(started).rejects.toMatchObject({ code: 'UNREADABLE' });
-      await vi.runAllTimersAsync();
-      await settled;
-      expect(opts.hostStartupPreferences).toBeUndefined();
-    } finally { vi.useRealTimers(); }
+  it('窗口未连接时临时使用空值，旧窗口连接后仍可导入', async () => {
+    appWindow.answers = false;
+    const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '控制端副本' };
+    await captureHostPersonalization(opts);
+    expect(opts.userPrompt).toBe('');
+    await personalizationService.migrate({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, '旧提示词', () => {});
+    const next: Parameters<typeof captureHostPersonalization>[0] = {};
+    await captureHostPersonalization(next);
+    expect(next.userPrompt).toBe('旧提示词');
+  });
+
+  it('首次启动优先迁移已连接窗口中的旧提示词', async () => {
+    appWindow.userPrompt = '旧窗口提示词';
+    const opts: Parameters<typeof captureHostPersonalization>[0] = {};
+    await captureHostPersonalization(opts);
+    expect(opts.userPrompt).toBe('旧窗口提示词');
   });
 
   it('字体正文只留 Host，快照只带自定义标志和数值', async () => {

@@ -6272,6 +6272,9 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "Pertahankan instruksi saat ini",
+      "legacyConflictTitle": "Instruksi lama ditemukan",
+      "legacyConflictDescription": "Perangkat ini memiliki instruksi lama yang berbeda. Instruksi saat ini tidak berubah. Salin teks di bawah jika ingin menggunakannya.",
       "title": "Personalisasi",
       "subtitle": "Prompt kustom",
       "description": "Beri asistenmu instruksi dan konteks tambahan.",
