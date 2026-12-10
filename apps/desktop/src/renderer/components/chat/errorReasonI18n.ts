@@ -45,6 +45,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
     'logic.errors.codexCompactionNotConvergingModelSwitch',
   session_event_loop_crashed: 'logic.errors.sessionInterrupted',
   session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
+  orca_worker_archived_mid_turn: 'logic.errors.orcaWorkerArchivedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   bridge_turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   [REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON]: 'chat.errorBanner.remoteCompactEncryptedContent',

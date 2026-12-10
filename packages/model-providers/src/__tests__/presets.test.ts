@@ -525,6 +525,30 @@ describe('parseCatalog presets 容错', () => {
 
 describe('OpenCode bundled recommendations', () => {
   it.each([
+    ['opencode', 'https://opencode.ai/inference/openai/v1'],
+    ['opencode-go', 'https://opencode.ai/inference/go/openai/v1'],
+  ] as const)('%s keeps Muse Ember opt-in on its own Responses route', (id, baseUrl) => {
+    const catalog = mergeWithBundled(minimalCatalog({
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    }));
+    const preset = catalog.presets!.find(candidate => candidate.id === id)!;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = preset.runtimes[agent]!;
+      const model = runtime.models.find(candidate => candidate.id === 'muse-ember-1.1-free');
+      const route = { baseUrl, wireProtocol: 'openai-responses' };
+      expect(model).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_048_576, maxOutputTokens: 270_000,
+        supportsImageInput: true, route,
+      });
+      const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        [agent]: { ...runtime, catalogPresetId: id, models: [{ id: model!.id, name: model!.name }] },
+      } }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(candidate => candidate.id === model!.id))
+        .toMatchObject({ api: 'openai-responses', route });
+    }
+  });
+
+  it.each([
     ['opencode', 'https://opencode.ai/inference/openai/v1', ['amazon-ergo-1.0'], 'tinsel-alpha-free'],
     ['opencode-go', 'https://opencode.ai/inference/go/openai/v1', ['glm-5.4', 'minimax-m4'], 'subq-savant-1.4-free'],
   ] as const)('routes the new recommended and optional models on %s', (id, baseUrl, recommended, preview) => {
@@ -1235,6 +1259,29 @@ describe('官方渠道预设契约', () => {
         modelsUrl: tokenPlanModelsUrl,
         models: codexChatImages(models, ['deepseek-v4.1-flash', 'kimi-k2.7-code', 'kimi-k2.6', 'kimi-k2.5']),
       });
+    }
+  });
+
+  it.each([
+    ['aliyun-bailian-token-plan-cn', ['glm-5.4']],
+    ['aliyun-bailian-token-plan-team-cn', ['glm-5.4', 'kimi-k3.1-pro']],
+    ['aliyun-bailian-coding', []],
+  ] as const)('%s only offers newly supported models for that channel', (id, expectedIds) => {
+    const catalog = mergeWithBundled(minimalCatalog({
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    }));
+    const plan = catalog.presets!.find(candidate => candidate.id === id)!;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = plan.runtimes[agent]!;
+      const offered = runtime.models.filter(model =>
+        ['glm-5.4', 'kimi-k3.1-pro'].includes(model.id));
+      expect(offered.map(model => model.id).sort()).toEqual(expectedIds);
+      for (const model of offered) {
+        expect(model).toMatchObject({ defaultEnabled: false, supportsImageInput: true });
+        expect(model.route?.baseUrl ?? runtime.baseUrl).toBe(agent === 'claude-code'
+          ? 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic'
+          : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+      }
     }
   });
 

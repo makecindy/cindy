@@ -86,9 +86,16 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
   const duplicate = !target && !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const hostClientMode = window.electronAPI?.hostClientMode === true;
+  const modelChain = (modelOverride ?? getEffectiveBotModelChain()).slice(0, 1);
+  const unsupportedModel = hostClientMode && modelChain[0]?.harness === 'acp' && !modelChain[0]?.modelGroup;
   const close = () => { if (onClose) onClose(); else navigate('/bots'); };
   const create = async () => {
     if (!name.trim() || duplicate || unavailable || submitting.current || !portrait) return;
+    if (!target && unsupportedModel) {
+      setError(t('bots.guided.modelRequired'));
+      return;
+    }
     submitting.current = true;
     setCreating(true);
     setError(null);
@@ -195,7 +202,8 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
         {!target && <div className="mt-5">
           <BotModelChainEditor
             label={t('bots.settingsTabs.model')}
-            value={(modelOverride ?? getEffectiveBotModelChain()).slice(0, 1)}
+            value={unsupportedModel ? [] : modelChain}
+            allowPluginEngines={!hostClientMode}
             disabled={creating}
             onChange={(routes) => { setModelOverride(routes.slice(0, 1)); setError(null); }}
             onNavigateToProviders={() => {
@@ -204,7 +212,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
             }}
           />
           <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
-            {t(modelOverride ? 'bots.guided.modelForThisBot' : 'bots.guided.modelFollowsDefault')}
+            {t(unsupportedModel ? 'bots.guided.modelRequired' : modelOverride ? 'bots.guided.modelForThisBot' : 'bots.guided.modelFollowsDefault')}
           </p>
         </div>}
         {(unavailable || error || duplicate) && (

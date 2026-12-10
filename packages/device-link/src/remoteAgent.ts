@@ -149,6 +149,11 @@ export type RemoteAgentRequest =
       relay?: string; reshareKey?: string }
   | { op: 'shared-image'; action: 'read'; requestId: string; offset: number }
   | { op: 'shared-image'; action: 'release'; requestId: string }
+  | { op: 'decisions'; action: 'list'; relay?: string; reshareKey?: string }
+  | { op: 'decisions'; action: 'start'; requestId: string; providerId: string; model: string;
+      questions: Record<string, unknown>; state: unknown; relay?: string; reshareKey?: string }
+  | { op: 'decisions'; action: 'read'; requestId: string; relay?: string }
+  | { op: 'decisions'; action: 'release'; requestId: string; relay?: string }
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
@@ -245,9 +250,11 @@ export interface RemoteAgentCaps {
   imageRecoveryRelay?: boolean;
   sharedImageGeneration?: boolean;
   sharedBuiltinOpenAiImage?: true;
+  decisions?: boolean;
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
   pluginEngineHostedSkills?: true;
+  pluginEngineSkillPolicy?: true;
   pluginEngineGroupAssigned?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
@@ -629,6 +636,54 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (result.reshareKey && !result.relay) invalid();
       return result;
     }
+    case 'decisions': {
+      const action = oneOf(v.action, ['list', 'start', 'read', 'release'] as const);
+      if (action === 'list') {
+        const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'list' }> = { op: 'decisions', action };
+        for (const field of ['relay', 'reshareKey'] as const) {
+          if (v[field] === undefined) continue;
+          const key = text(v[field], 64);
+          if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+          result[field] = key;
+        }
+        if (result.reshareKey && !result.relay) invalid();
+        return result;
+      }
+      const requestId = id(v.requestId);
+      if (action === 'read' || action === 'release') {
+        const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'read' | 'release' }> = { op: 'decisions', action, requestId };
+        if (v.relay !== undefined) {
+          const key = text(v.relay, 64);
+          if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+          result.relay = key;
+        }
+        return result;
+      }
+      const questions = record(v.questions);
+      const questionKeys = Object.keys(questions);
+      if (!questionKeys.length || questionKeys.length > 40) invalid();
+      if (JSON.stringify(questions).length > 65_536) invalid();
+      if (v.state === null || (typeof v.state !== 'string' && typeof v.state !== 'object')) invalid();
+      let stateChars = 0;
+      try {
+        stateChars = typeof v.state === 'string' ? v.state.length : JSON.stringify(v.state).length;
+      } catch {
+        invalid();
+      }
+      if (stateChars > 98_304) invalid();
+      const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'start' }> = {
+        op: 'decisions', action, requestId, providerId: text(v.providerId, 512),
+        model: text(v.model, 512), questions, state: v.state,
+      };
+      for (const field of ['relay', 'reshareKey'] as const) {
+        if (v[field] === undefined) continue;
+        const key = text(v[field], 64);
+        if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+        result[field] = key;
+      }
+      if (result.reshareKey && !result.relay) invalid();
+      return result;
+    }
     case 'images': {
       const sessionId = v.sessionId;
       if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) invalid();
@@ -832,9 +887,11 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
+    ...(v.decisions === true ? { decisions: true } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),
+    ...(v.pluginEngineSkillPolicy === true ? { pluginEngineSkillPolicy: true as const } : {}),
     ...(v.pluginEngineGroupAssigned === true ? { pluginEngineGroupAssigned: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),

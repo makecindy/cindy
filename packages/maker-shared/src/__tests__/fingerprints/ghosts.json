@@ -1,5 +1,6 @@
 {
   "ghosts:activate-browser": "f8be79cd6846c1c3",
+  "ghosts:background-tasks:list": "542bd23c52e29f7e",
   "ghosts:card:report-height": "b66329a720923625",
   "ghosts:clear-unread": "5fcd99158eddcf86",
   "ghosts:control-points:candidates": "42f301988bcd279f",
@@ -13,6 +14,7 @@
   "ghosts:models:list": "11da63386aff74db",
   "ghosts:readme": "b7b4f5d705569c2c",
   "ghosts:reload": "fa63b046f174a013",
+  "ghosts:reusable-accounts": "6da438dea03b12e3",
   "ghosts:session-focused": "89e6237be35236bd",
   "ghosts:setup-status": "a274cdb645d141e2",
   "ghosts:ui-prompts": "252a06943c4b29dd",

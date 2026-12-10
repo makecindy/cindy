@@ -19,7 +19,8 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed'].includes(node.name?.text ?? ''));
+    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
+    'notifyRemoteLinkClosed'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -566,7 +567,7 @@ it.each([
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -686,7 +687,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -872,7 +873,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -1014,7 +1015,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),

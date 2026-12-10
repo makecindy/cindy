@@ -1201,6 +1201,14 @@ export class LibraryStagingStore {
     });
   }
 
+  async disposeStrict(): Promise<void> {
+    await this.runSerialized(async () => {
+      await this.vault.invalidateStrict();
+      this.uploads.clear();
+      this.byTask.clear();
+    });
+  }
+
   async dispose(): Promise<void> {
     await this.runSerialized(async () => {
       for (const upload of [...this.uploads.values()]) {
