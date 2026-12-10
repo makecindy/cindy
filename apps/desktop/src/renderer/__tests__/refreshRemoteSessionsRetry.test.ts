@@ -1281,6 +1281,22 @@ describe('remote schedule mirror', () => {
     }
   });
 
+  it('keeps the foreground timeout cap when it joins an existing schedule refresh', async () => {
+    const device = did();
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms'));
+
+    const backgroundRefresh = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      maxAttempts: 1,
+      sleep: noSleep,
+    });
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+
+    await expect(backgroundRefresh).resolves.toBe('gave-up');
+    await expect(foregroundRead).rejects.toThrow('DEVICE_LINK_TIMEOUT');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(2);
+  });
+
   it('retries DEVICE_LINK_BUSY during session refresh while capping slow queue expirations', async () => {
     const device = did();
     invoke

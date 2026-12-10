@@ -454,10 +454,10 @@ async function refreshRemoteDeviceSchedule(
     }
 
     existing.rerun = true;
-    existing.opts = {
+    Object.assign(existing.opts, {
       sleep: opts.sleep ?? existing.opts.sleep,
       maxAttempts: Math.max(prevAttempts, nextAttempts),
-      maxTimeoutAttempts: Math.max(
+      maxTimeoutAttempts: Math.min(
         existing.opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS,
         opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS,
       ),
@@ -470,7 +470,7 @@ async function refreshRemoteDeviceSchedule(
       includeBindings: Boolean(
         (existing.opts.includeBindings ?? true) || (opts.includeBindings ?? true),
       ),
-    };
+    });
     existing.rerunEpoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
     return existing.promise;
   }
@@ -678,7 +678,6 @@ async function runRefreshRemoteDeviceSchedule(
 ): Promise<ScheduleRefreshOutcome> {
   const sleep = opts.sleep ?? realSleep;
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-  const maxTimeoutAttempts = opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS;
   const epoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
   let timeoutAttempts = 0;
 
@@ -762,7 +761,7 @@ async function runRefreshRemoteDeviceSchedule(
       if (isSlowTransientError(message)) timeoutAttempts++;
       const canRetry =
         attempt < maxAttempts - 1 &&
-        timeoutAttempts < maxTimeoutAttempts &&
+        timeoutAttempts < (opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS) &&
         isTransientRemoteError(message);
       if (!canRetry) {
         log.debug(`refreshRemoteDeviceSchedule gave up for ${deviceId.slice(0, 8)}`, err);
