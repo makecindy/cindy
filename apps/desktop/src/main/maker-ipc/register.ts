@@ -164,6 +164,7 @@ import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
 import {
   showMobilePluginTaskPermission,
+  presentMobilePluginTask,
   setPluginTaskHandler,
   setPluginTargetAdapter,
   setPluginObserveAdapter,
@@ -17860,6 +17861,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       case 'create': return service.create(pluginId, request);
       case 'get': return service.get(pluginId, request.taskId);
       case 'setHidden': return service.setHidden(pluginId, request);
+      case 'open': {
+        const snapshot = getCurrentDbClientSnapshot();
+        const task = await service.get(pluginId, request.taskId);
+        assertCallerCurrent();
+        if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+        if (request.mobilePageId) {
+          if (!presentMobilePluginTask(pluginId, request.mobilePageId, task.taskId)) {
+            throw new PluginTaskError('HOST_NOT_READY', 'Mobile plugin page is unavailable', true);
+          }
+          return { opened: true, taskId: task.taskId };
+        }
+        if (!getDeepLinkMainWindow()) throw new PluginTaskError('HOST_NOT_READY', 'Main window is unavailable', true);
+        openMainWindowSession(task.taskId, { focus: 'if-active' });
+        return { opened: true, taskId: task.taskId };
+      }
       case 'archive': return service.archive(pluginId, request);
       case 'list': return service.list(pluginId, request.after, request.limit);
       case 'send': return service.send(pluginId, request);

@@ -102,6 +102,12 @@ export async function showMobilePluginTaskPermission(pluginId: string, pageId: s
   });
 }
 
+export function presentMobilePluginTask(pluginId: string, pageId: string, taskId: string): boolean {
+  const ghost = findGhostForPhysicalStoragePart(pluginId);
+  if (!mobilePluginPages || !ghost?.enabled) return false;
+  return mobilePluginPages.present(pageId, pluginId, { kind: 'task', taskId });
+}
+
 function notifyMobilePluginsChanged(): void {
   mobilePluginPages?.invalidate();
   remotePluginManagement?.invalidate();
