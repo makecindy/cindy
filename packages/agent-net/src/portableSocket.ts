@@ -755,6 +755,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   networkChanged(): void {
     if (this.closed) return;
+    this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.();
     if (!this.uplink) this.reconnectRelayNow(false);
     else this.uplink.probeRelay?.();
@@ -778,6 +779,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   replaceRelayConnection(): void {
     if (this.closed) return;
     this.retryMs = 500;
+    this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.();
     const old = this.uplink;
     if (old) {

@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "원격 미디어 가져오기를 취소했습니다",
     "fileMenu": {
       "openBrowser": "파일 브라우저 열기",
-      "sendToSession": "세션으로 보내기",
+      "sendToSession": "작업으로 보내기",
       "copyPath": "경로 복사",
       "quickPreview": "빠른 미리보기",
       "revealInBrowser": "파일 브라우저에서 보기",

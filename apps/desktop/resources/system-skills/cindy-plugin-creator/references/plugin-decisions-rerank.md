@@ -47,3 +47,5 @@ const ranked = await cindy.send({
 `BAD_MODEL_OUTPUT`，凭证或登录不可用返回 `CONNECTION_UNAVAILABLE`；超时、断网或 HTTP 5xx 返回
 `SUBMISSION_OUTCOME_UNKNOWN`（`outcomeKnown: false`），请求可能已消耗用户的供应商额度，不得自动重提。
 旧客户端的清单没有 `source`，其中都是 Cindy AI 的模型。
+
+`list_models` 请求 `api: 'decisions'` 时若额外传入 `includeRemote: true`，还会列出同账号其他在线电脑和已加入的分享供应商中支持远程决策的模型：每项带 `source: 'remote'`、`agentDeviceId`、`deviceName`、`shared`（是否来自他人分享）和 `subscription`。未传 `includeRemote: true` 时仅列本机与 Cindy AI 模型，以兼容不认识 `agentDeviceId` 的旧插件。调用 `remote` 模型须原样传 `model`、`providerId` 与 `agentDeviceId`，题型、字符数与故障语义同 `own` 模型，成功返回带 `agentDeviceId` 与 `source: 'remote'`，不使用 Cindy AI 额度。目标电脑须为支持远程决策的 Cindy 版本。
