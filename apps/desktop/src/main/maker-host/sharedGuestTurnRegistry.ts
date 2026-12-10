@@ -47,13 +47,19 @@ function composeSend(outer: Partial<SessionSendOptions>, inner: Partial<SessionS
 
 export function createSharedGuestTurnRegistry() {
   const turns = new Map<string, GuestTurn>();
+  const endedTurns = new WeakMap<SharedGuestTurnSession, number>();
+
+  function settle(entry: GuestTurn) {
+    if (currentGeneration(entry.session) === entry.generation) endedTurns.set(entry.session, entry.generation);
+    entry.release();
+  }
 
   function isActive(sessionId: string | undefined): boolean {
     if (!sessionId) return false;
     const entry = turns.get(sessionId);
     if (!entry) return false;
     if (isTurnStale(entry)) {
-      entry.release();
+      settle(entry);
       return false;
     }
     return true;
@@ -90,7 +96,7 @@ export function createSharedGuestTurnRegistry() {
           && !event.agentMeta?.parentUuid
           && (isProductTurnDoneEvent(event) || isTerminalAgentErrorEvent(event))
         ) {
-          entry.release();
+          settle(entry);
         }
       });
     }
@@ -118,7 +124,17 @@ export function createSharedGuestTurnRegistry() {
     }
   }
 
-  return { isActive, mark, track };
+  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+    const active = turns.get(session.id);
+    const wasGuest = (active?.session === session && active.generation === endedGeneration)
+      || endedTurns.get(session) === endedGeneration;
+    if (!wasGuest) return undefined;
+    return () => {
+      mark(session);
+    };
+  }
+
+  return { isActive, mark, track, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
@@ -129,6 +145,10 @@ export function isSharedGuestTurnActive(sessionId: string | undefined): boolean 
 
 export function withSharedGuestTurn(session: SharedGuestTurnSession, send: SharedGuestTurnSend): SharedGuestTurnSend {
   return (outer) => guestTurns.track(session, (inner) => send(composeSend(outer, inner)));
+}
+
+export function continueSharedGuestTurn(session: SharedGuestTurnSession, endedGeneration: number) {
+  return guestTurns.continuation(session, endedGeneration);
 }
 
 export function markSharedGuestSteer(session: SharedGuestTurnSession): () => void {
