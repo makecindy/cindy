@@ -1010,6 +1010,28 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     ));
   });
 
+  it('keeps a plan-only final on a non-Feishu streaming handle', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'telegram' }, fakeRepo, fakeCards);
+    const handle = { messageId: 'tg-plan', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'update_plan',
+        toolUseId: 'plan:tg',
+        input: { plan: [{ step: '继续核对', status: 'in_progress' }] },
+      },
+    });
+    await flushMicrotasks();
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalled());
+    const text = String(handle.finalize.mock.calls.at(-1)?.[0] ?? '');
+    expect(text).toContain('继续核对');
+    expect(text).toContain('◉');
+  });
+
   it.each(['stream', 'start-failed', 'storage-failed'] as const)('commits terminal text to the channel sink before terminal delivery: %s', async mode => {
     const previous = fakeAdapter.output;
     const handle = { messageId: 'progress', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };

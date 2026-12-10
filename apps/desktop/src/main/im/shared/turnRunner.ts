@@ -3756,7 +3756,7 @@ export function createTurnRunner(
     state: SessionState,
     t: ScheduledTranspond,
     final: boolean,
-    options?: { includePlan?: boolean },
+    options?: { includePlan?: boolean; planMarkdown?: string | null },
   ): string {
     const header = t.header;
     const publicBody = composeOutboundBody(t.buffer, final);
@@ -3764,7 +3764,7 @@ export function createTurnRunner(
       ? transformXdtRefs(publicBody, { image: (ref) => ref.alt, file: (ref) => ref.alt })
       : publicBody;
     if (final) {
-      return [header, body].filter(Boolean).join('\n\n');
+      return [header, options?.planMarkdown, body].filter(Boolean).join('\n\n');
     }
     const act = renderActivity(t.activity, Date.now(), options);
     const parts: string[] = header ? [header] : [];
@@ -4010,16 +4010,22 @@ export function createTurnRunner(
           .catch(() => projectedBody);
       }
       if (sessionStates.get(state.makerSession.id) !== state) return;
-      const base = composeTranspondView(state, t, true);
+      const fallbackPlan =
+        errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
+      const structuredTranspondPlan =
+        fallbackPlan && channel === 'feishu' ? fallbackPlan : null;
+      const planMarkdown =
+        fallbackPlan && !structuredTranspondPlan ? renderPlanMarkdown(fallbackPlan) : null;
+      const base = composeTranspondView(
+        state,
+        t,
+        true,
+        planMarkdown ? { planMarkdown } : undefined,
+      );
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
       if (output.kind === 'chunked-text') {
-        const chunkedPlan =
-          errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
-        const chunkedBody = chunkedPlan
-          ? [renderPlanMarkdown(chunkedPlan), body].filter(Boolean).join('\n\n')
-          : body;
-        if (chunkedBody) {
-          await im.sendMarkdownText(state.userId, chunkedBody, { threadTs: state.scopeKey });
+        if (body) {
+          await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
         }
         for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
           if (sessionStates.get(state.makerSession.id) !== state) return;
@@ -4035,17 +4041,9 @@ export function createTurnRunner(
         !errMsg && !aborted && channel === 'feishu' && t.activity.plan.length > 0
           ? buildActivityRecord(t.activity, Date.now())
           : null;
-      const transpondExpandedPlan =
-        errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
-      const structuredTranspondPlan =
-        transpondExpandedPlan && channel === 'feishu' ? transpondExpandedPlan : null;
-      const finalBody =
-        transpondExpandedPlan && !structuredTranspondPlan
-          ? [renderPlanMarkdown(transpondExpandedPlan), body].filter(Boolean).join('\n\n')
-          : body;
-      if (transpondProcess) await handle.finalize(finalBody, { process: transpondProcess });
-      else if (structuredTranspondPlan) await handle.finalize(finalBody, { plan: structuredTranspondPlan });
-      else await handle.finalize(finalBody);
+      if (transpondProcess) await handle.finalize(body, { process: transpondProcess });
+      else if (structuredTranspondPlan) await handle.finalize(body, { plan: structuredTranspondPlan });
+      else await handle.finalize(body);
     } catch (err) {
       if (deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
           sessionStates.get(state.makerSession.id) === state) {
@@ -5270,13 +5268,12 @@ export function createTurnRunner(
     const structuredAbortedPlan = abortedPlan && usesStructuredPlanPanel(turn) ? abortedPlan : null;
     const rawFinalView = composeStreamingView(turn);
     const planSnapshot = turn.presenter.planSnapshot();
+    const structuredPlan = planSnapshot && usesStructuredPlanPanel(turn) ? planSnapshot : null;
     const planOnly = planSnapshot !== null && !rawFinalView.trim();
     const planMarkdownFallback =
-      !turn.streamingHandle && (planOnly || aborted)
+      planSnapshot && (planOnly || aborted) && (!structuredPlan || !turn.streamingHandle)
         ? planSnapshot
-        : abortedPlan && !structuredAbortedPlan
-          ? abortedPlan
-          : null;
+        : null;
     const finalView =
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')

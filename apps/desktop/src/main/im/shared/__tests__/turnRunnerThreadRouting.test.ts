@@ -1603,6 +1603,8 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
       await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
         'U1', expect.stringContaining('计划步骤'), { threadTs: '300.3' },
       ));
+      const sent = String(mocks.slackIm.sendMarkdownText.mock.calls.at(-1)?.[1] ?? '');
+      expect(sent.indexOf('🤖 自动任务')).toBeLessThan(sent.indexOf('计划步骤'));
     } finally {
       await runner.disposeAllSessions();
       fakeAdapter.output = previousOutput;
