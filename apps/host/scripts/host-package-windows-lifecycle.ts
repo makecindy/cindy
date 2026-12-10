@@ -9,6 +9,13 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  HOST_INSTANCE_HEADER,
+  HOST_IPC_CONTRACT_HEADER,
+  findHostIpcEntry,
+  hostIpcFingerprint,
+  hostIpcPath,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint } from '../src/control.mjs';
 import { releaseCommand, holdPackagedPair, verifyPackagedHost } from './host-package-launch.ts';
 import { lifecycleAccount } from './host-package-lifecycle-fixture.ts';
@@ -21,6 +28,133 @@ const worker = fileURLToPath(new URL('./host-package-lifecycle-worker.ts', impor
 type Endpoint = { pid: number; instanceId: string; baseUrl: string };
 type WorkerReceipt = { role: string; pid: number; port: number; nonce: string };
 type Status = Endpoint & { running: boolean; runtime?: { state: string; owner: string } };
+type OwnerStamp = { dataOwnerId: string; ownerGeneration: number };
+
+const KNOWN_API_ERROR_CODES: ReadonlySet<string> = new Set([
+  'internal_error',
+  'unauthorized',
+  'not_found',
+  'origin_not_allowed',
+  'host_stopping',
+  'host_instance_required',
+  'host_instance_changed',
+  'owner_scope_changed',
+  'owner_runtime_unavailable',
+  'channel_unknown',
+  'channel_unsupported',
+  'audience_denied',
+  'contract_mismatch',
+  'ABORTED',
+  'ALREADY_EXISTS',
+  'INTERNAL',
+  'INVALID_PARAMS',
+  'PERMISSION_DENIED',
+  'NOT_FOUND',
+  'PRECONDITION_FAILED',
+  'OWNER_CHANGED',
+  'UNSUPPORTED_CAPABILITY',
+  'HOST_PROFILE_IN_USE_BY_DESKTOP',
+  'HOST_OWNER_WRITE_DRAINING',
+  'HOST_PROFILE_RELEASE_FAILED',
+  'HOST_TERMINAL_UNAVAILABLE',
+  'TERMINAL_JOB_LIMIT',
+  'TERMINAL_NOT_FOUND',
+  'PROVIDER_ROUTE_UNAVAILABLE',
+  'INVALID_ARGS',
+]);
+
+export const LIFECYCLE_PROVIDER_ID = 'cprov-win-lifecycle';
+export const LIFECYCLE_MODEL_ID = 'fixture-model';
+export const LIFECYCLE_AGENT_KIND = 'codex';
+
+function safeApiErrorCodeFromValue(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'unknown';
+  const errorField = Object.hasOwn(value, 'error') ? Reflect.get(value, 'error') : undefined;
+  const candidate = typeof errorField === 'string'
+    ? errorField
+    : errorField && typeof errorField === 'object' && !Array.isArray(errorField) && Object.hasOwn(errorField, 'code')
+      ? Reflect.get(errorField, 'code')
+      : undefined;
+  return typeof candidate === 'string' && KNOWN_API_ERROR_CODES.has(candidate) ? candidate : 'unknown';
+}
+
+export function extractSafeApiErrorCode(bodyText: string): string {
+  try {
+    return safeApiErrorCodeFromValue(JSON.parse(bodyText));
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function createLifecycleHostApi(baseUrl: string, token: string, instanceId: string) {
+  const post = async (pathname: string, label: string, body: unknown, extraHeaders: Record<string, string> = {}) => {
+    const res = await fetch(baseUrl + pathname, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        authorization: 'Bearer ' + token,
+        [HOST_INSTANCE_HEADER]: instanceId,
+        'content-type': 'application/json',
+        ...extraHeaders,
+      },
+      body: JSON.stringify(body),
+    });
+    let text: string;
+    try {
+      text = await res.text();
+    } catch {
+      assert.fail(`${label} returned ${res.status} (${res.ok ? 'body_read_failed' : 'unknown'})`);
+    }
+    if (!res.ok) {
+      assert.fail(`${label} returned ${res.status} (${extractSafeApiErrorCode(text)})`);
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      assert.fail(`${label} returned ${res.status} (invalid_json)`);
+    }
+  };
+  return {
+    api: (route: string, body: unknown) => post('/api/' + route, route, body),
+    ipc: async (channel: string, args: readonly unknown[], owner: OwnerStamp) => {
+      const entry = findHostIpcEntry(channel);
+      assert.ok(entry, `Host IPC entry missing for ${channel}`);
+      const reply = await post(hostIpcPath(channel), channel, { args, owner }, {
+        [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+      });
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply) || Reflect.get(reply, 'ok') !== true) {
+        assert.fail(`${channel} returned non-ok reply (${safeApiErrorCodeFromValue(reply)})`);
+      }
+      return Reflect.get(reply, 'result');
+    },
+  };
+}
+
+export async function registerLifecycleProvider(
+  host: ReturnType<typeof createLifecycleHostApi>,
+  owner: OwnerStamp,
+) {
+  const result = await host.ipc('maker:provider:custom:create', [
+    {
+      id: LIFECYCLE_PROVIDER_ID,
+      name: 'Windows lifecycle fixture',
+      auth: { method: 'none' },
+      runtimes: {
+        [LIFECYCLE_AGENT_KIND]: {
+          baseUrl: 'http://127.0.0.1:9/v1',
+          wireProtocol: 'openai-responses',
+          models: [{ id: LIFECYCLE_MODEL_ID, name: 'Fixture model' }],
+        },
+      },
+    },
+    {},
+  ], owner);
+  if (!result || typeof result !== 'object' || Array.isArray(result) || Reflect.get(result, 'ok') !== true) {
+    assert.fail(`maker:provider:custom:create did not confirm ok (${safeApiErrorCodeFromValue(result)})`);
+  }
+  return result;
+}
 
 async function until<T>(name: string, read: () => Promise<T | undefined>) {
   const limit = performance.now() + 45_000;
@@ -92,16 +226,11 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', own
       if (s.runtime?.state === 'ready') { assert.equal(s.runtime.owner, owner); return true; }
     });
     const token = (await readFile(path.join(profile, 'host-api-token'), 'utf8')).trim();
-    const api = async (route: string, body: unknown) => {
-      const res = await fetch(endpoint.baseUrl + '/api/' + route, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-        headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': h.instanceId, 'content-type': 'application/json' }, body: JSON.stringify(body) });
-      assert.ok(res.ok, `${route} returned ${res.status}`);
-      return res.json();
-    };
-    const auth = await api('auth/state', {});
+    const client = createLifecycleHostApi(endpoint.baseUrl, token, h.instanceId);
+    const auth = await client.api('auth/state', {});
     assert.equal(auth.dataOwnerId, owner); assert.equal(auth.canEnterApp, true);
     assert.ok(Number.isSafeInteger(auth.ownerGeneration));
-    return { ...endpoint, ...pair, launcherPid: h.launcherPid, api, stamp: { dataOwnerId: owner, ownerGeneration: auth.ownerGeneration } };
+    return { ...endpoint, ...pair, launcherPid: h.launcherPid, ...client, stamp: { dataOwnerId: owner, ownerGeneration: auth.ownerGeneration } };
   };
   const stop = async (h: Endpoint) => {
     const before = await status();
@@ -145,8 +274,15 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', own
     const attached = await supervisor();
     assert.equal(attached.started, false); assert.equal(attached.pid, h.pid); assert.equal(attached.instanceId, h.instanceId);
     record('persist-session');
+    await registerLifecycleProvider(h, h.stamp);
     const title = 'Managed stop ' + randomUUID();
-    const { id } = await h.api('sessions/create', { title, workingDir: cwd, agentKind: 'pi' });
+    const { id } = await h.api('sessions/create', {
+      title,
+      workingDir: cwd,
+      agentKind: LIFECYCLE_AGENT_KIND,
+      model: LIFECYCLE_MODEL_ID,
+      providerId: LIFECYCLE_PROVIDER_ID,
+    });
     assert.ok(typeof id === 'string' && id);
     const readSeed = async (instance: typeof h) => {
       const result = await instance.api('sessions/get', { sessionId: id, owner: instance.stamp });
