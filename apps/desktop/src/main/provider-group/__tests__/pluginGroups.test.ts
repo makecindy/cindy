@@ -3,6 +3,10 @@ import type { RemoteAgentCaps } from '@cindy/device-link';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { normalizeLocalProviderGroupConfig, normalizeProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup.js';
+import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../pluginGroupSessionRouting.js';
+import { pluginGroupExcludedSession, type PluginGroupSessionRow } from '../pluginGroupSessionEligibility.js';
+import type { ProviderGroupBinding } from '../bindings.js';
+import { PluginGroupStartNotDispatchedError } from '../pluginGroupStartFailure.js';
 import { createProviderGroupDirectory } from '../directory.js';
 import { createProviderGroupRouter } from '../router.js';
 import type { PluginGroupQuotaFacts } from '../pluginGroupRoutingFacts.js';
@@ -156,5 +160,197 @@ describe('local plugin engine computer groups', () => {
     f.readQuota.mockResolvedValue(null);
     f.setRunning();
     expect(await f.pick()).toMatchObject({ kind: 'member', member: { key: remoteKey } });
+  });
+});
+
+describe('plugin engine group start preflight', () => {
+  it('keeps a plugin start eligible to proceed without a group when clearing a stale ordinary binding fails', async () => {
+    const readProviderGroupBinding = vi.fn(() => ({ providerId: 'anthropic', memberKey: 'local', at: 1 }));
+    const writeProviderGroupBinding = vi.fn(async () => { throw new Error('disk unavailable'); });
+    const log = { warn: vi.fn() };
+    const assignPluginGroup = vi.fn(async () => { throw new Error('must not attempt another group write'); });
+    const result = await applyPluginGroupAssignmentBeforeStart(
+      { id: 'task-without-model' }, { readProviderGroupBinding, writeProviderGroupBinding, log }, assignPluginGroup,
+    );
+    expect(result).toBeNull();
+    expect(writeProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('task-without-model', null);
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith('provider group: failed to clear stale binding before plugin engine start', {
+      sessionId: 'task-without-model', error: 'disk unavailable',
+    });
+    expect(assignPluginGroup).not.toHaveBeenCalled();
+  });
+
+  it('retains SSH bindings and sends only plugin group bindings through new assignment', async () => {
+    const readProviderGroupBinding = vi.fn(() => ({ providerId: 'anthropic', memberKey: 'local', at: 1 }));
+    const writeProviderGroupBinding = vi.fn(async () => {});
+    const log = { warn: vi.fn() };
+    const assignPluginGroup = vi.fn(async () => 'assigned');
+    const deps = { readProviderGroupBinding, writeProviderGroupBinding, log };
+    expect(await applyPluginGroupAssignmentBeforeStart({ id: 'ssh-task', remoteHostId: 'ssh' }, deps, assignPluginGroup)).toBeNull();
+    expect(readProviderGroupBinding).not.toHaveBeenCalled();
+    expect(writeProviderGroupBinding).not.toHaveBeenCalled();
+    expect(await applyPluginGroupAssignmentBeforeStart({ id: 'stale-task' }, deps, assignPluginGroup)).toBeNull();
+    expect(writeProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('stale-task', null);
+    expect(assignPluginGroup).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
+    readProviderGroupBinding.mockReturnValue({ providerId: rootId, memberKey: 'local', at: 1 });
+    expect(await applyPluginGroupAssignmentBeforeStart({ id: 'plugin-task' }, deps, assignPluginGroup)).toBe('assigned');
+    expect(writeProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(assignPluginGroup).toHaveBeenCalledOnce();
+  });
+});
+
+describe('plugin engine group task routes', () => {
+  function sessionFixture(signals: { reason?: string; usageLimit?: boolean } = { reason: 'acp-auth-required' }) {
+    const f = setup();
+    let row: PluginGroupSessionRow = {
+      agentKind: 'acp', providerId: rootId, agentDeviceId: null, sdkSessionId: null, remoteHostId: null, model,
+    };
+    let binding: ProviderGroupBinding | null = null;
+    let history = false, owner = 'owner', accountAvailable = false, error = true;
+    const writeBinding = vi.fn(async (_id: string, next: { providerId: string; memberKey: string } | null) => {
+      binding = next ? { ...next, at: f.now() } : null;
+    });
+    const persistRoute = vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string }) => {
+      row = { ...row, ...route };
+    });
+    const switchRoute = vi.fn(async (id: string, route: { agentDeviceId: string | null; providerId: string }, _model: string, assertCurrent: () => void) => {
+      assertCurrent();
+      await persistRoute(id, route);
+      row.sdkSessionId = null;
+      error = false;
+    });
+    const hasHistory = vi.fn(async (_id: string) => history);
+    const routing = createPluginGroupSessionRouting({
+      ...f, readGroup: () => config, readBinding: () => binding, writeBinding, readRow: async () => ({ ...row }),
+      persistRoute, hasHistory, isReleased: () => false,
+      canSwitchAccount: async () => accountAvailable, hasExplicitRemoteAccountExhaustion: async () => false,
+      readStopError: async () => error ? { id: 'error-1', providerId: row.providerId, signals } : null,
+      isRunning: () => false, switchRoute, ownerScope: () => owner,
+    });
+    const input = { sessionId: 'new-task', providerId: rootId, model, excluded: false };
+    return { ...f, routing, input, writeBinding, persistRoute, switchRoute, hasHistory,
+      row: () => row, binding: () => binding,
+      setRow: (patch: Partial<PluginGroupSessionRow>) => { row = { ...row, ...patch }; },
+      setHistory: () => { history = true; }, swapSessionOwner: () => { owner = 'next'; },
+      setAccountAvailable: () => { accountAvailable = true; },
+      assignExisting: (key: string) => writeBinding('new-task', { providerId: rootId, memberKey: key }),
+    };
+  }
+
+  it('routes explicitly selected new tasks to the local or remote base engine and persists the group separately', async () => {
+    const local = sessionFixture();
+    expect(await local.routing.beforeStart(local.input)).toMatchObject({ agentKind: 'acp', route: { agentDeviceId: null, providerId: rootId } });
+    expect(local.binding()).toMatchObject({ providerId: rootId, memberKey: 'local' });
+    const remote = sessionFixture();
+    remote.setRunning();
+    expect(await remote.routing.beforeStart(remote.input)).toMatchObject({ agentKind: 'acp', route: { agentDeviceId: 'mini', providerId: remoteId } });
+    expect(remote.row()).toMatchObject({ agentDeviceId: 'mini', providerId: remoteId });
+    expect(remote.binding()).toMatchObject({ providerId: rootId, memberKey: remoteKey });
+  });
+
+  it('does not move a task with native history and reconciles a conflicting binding to the persisted route', async () => {
+    const f = sessionFixture();
+    f.setRow({ sdkSessionId: 'native' });
+    expect(await f.routing.beforeStart(f.input)).toBeNull();
+    expect(f.persistRoute).not.toHaveBeenCalled();
+    await f.assignExisting(remoteKey);
+    expect(await f.routing.beforeStart(f.input)).toMatchObject({ member: { key: 'local' }, retryable: false });
+    expect(f.binding()?.memberKey).toBe('local');
+    expect(f.persistRoute).not.toHaveBeenCalled();
+    f.setRow({ providerId: 'acp-plugin:other:ag' });
+    expect(await f.routing.beforeStart({ ...f.input, providerId: 'acp-plugin:other:ag' })).toBeNull();
+    expect(f.binding()).toBeNull();
+  });
+
+  it('only changes members for an explicitly undelivered first start failure and does not retry ambiguous opens', async () => {
+    const f = sessionFixture();
+    const ctx = (await f.routing.beforeStart(f.input))!;
+    expect(await f.routing.nextAfterStartFailure(ctx, new Error('[REMOTE_AGENT_TIMEOUT] unknown delivery'))).toBeNull();
+    expect(f.binding()?.memberKey).toBe('local');
+    const next = await f.routing.nextAfterStartFailure(ctx, new PluginGroupStartNotDispatchedError(new Error('[REMOTE_AGENT_PEER_TOO_OLD] update')));
+    expect(next).toMatchObject({ route: { agentDeviceId: 'mini', providerId: remoteId } });
+    expect(f.binding()?.memberKey).toBe(remoteKey);
+    f.setRow({ sdkSessionId: 'native' });
+    expect(await f.routing.nextAfterStartFailure(next!, new PluginGroupStartNotDispatchedError(new Error('[REMOTE_AGENT_PEER_TOO_OLD] update')))).toBeNull();
+    expect(f.binding()?.memberKey).toBe(remoteKey);
+  });
+
+  it('does not assign a task with local history even when its native session ID is missing', async () => {
+    const f = sessionFixture();
+    f.setHistory();
+    expect(await f.routing.beforeStart(f.input)).toBeNull();
+    expect(f.writeBinding).not.toHaveBeenCalled();
+    expect(f.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('does not save a group binding into the next account when it switches during the last history check', async () => {
+    const f = sessionFixture();
+    f.hasHistory.mockImplementation(async () => {
+      if (f.hasHistory.mock.calls.length === 3) f.swapSessionOwner();
+      return false;
+    });
+    await expect(f.routing.beforeStart(f.input)).rejects.toThrow('superseded');
+    expect(f.writeBinding).not.toHaveBeenCalled();
+    expect(f.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('does not silently fall back to another computer when saving a route fails', async () => {
+    const f = sessionFixture();
+    f.setRunning();
+    f.persistRoute.mockRejectedValueOnce(new Error('write failed'));
+    await expect(f.routing.beforeStart(f.input)).rejects.toThrow('write failed');
+    expect(f.binding()).toBeNull();
+    expect(f.row()).toMatchObject({ agentDeviceId: null, providerId: rootId });
+  });
+
+  it.each([
+    { providerId: undefined }, { providerId: rootId + '~account' }, { providerId: rootId + '@openai' },
+    { agentDeviceId: 'mini' }, { resumeSessionId: 'native' }, { excluded: true },
+  ])('declines an ineligible new task %j', async patch => {
+    const f = sessionFixture();
+    expect(await f.routing.beforeStart({ ...f.input, ...patch })).toBeNull();
+    expect(f.writeBinding).not.toHaveBeenCalled();
+  });
+
+  it.each([{ reason: 'acp-auth-required' }, { usageLimit: true }])('requires a current account error, preserves same-computer account recovery, and changes route only after explicit selection (%j)', async signals => {
+    const f = sessionFixture(signals);
+    await f.routing.beforeStart(f.input);
+    f.setRow({ sdkSessionId: 'native' });
+    const account = (remainingPercent: number) => ({ eligible: true, usage: { updatedAt: f.now(),
+      windows: [{ label: 'quota', remainingPercent, models: [model], resetsAt: f.now() + 60_000, windowMinutes: 60 }] } });
+    f.readQuota.mockImplementation(async member => [account(member.kind === 'local' ? 0 : 60)]);
+    f.directory.invalidate();
+    const offer = await f.routing.suggestSwitch(f.input.sessionId);
+    expect(offer).toMatchObject({ kind: 'plugin-switch', memberKey: remoteKey });
+    expect(f.switchRoute).not.toHaveBeenCalled();
+    expect(f.binding()?.memberKey).toBe('local');
+    expect(await f.routing.switchTo(f.input.sessionId, remoteKey)).toBe(true);
+    expect(f.switchRoute).toHaveBeenCalledTimes(1);
+    expect(f.row()).toMatchObject({ providerId: remoteId, agentDeviceId: 'mini', sdkSessionId: null });
+    expect(f.binding()?.memberKey).toBe(remoteKey);
+    const blocked = sessionFixture(signals);
+    await blocked.routing.beforeStart(blocked.input);
+    blocked.setAccountAvailable();
+    expect(await blocked.routing.suggestSwitch(blocked.input.sessionId)).toBeNull();
+    expect(await blocked.routing.switchTo(blocked.input.sessionId, remoteKey)).toBe(false);
+    expect(blocked.switchRoute).not.toHaveBeenCalled();
+  });
+
+  it('rejects old peers at the router instead of assigning a first task to them', async () => {
+    const f = sessionFixture();
+    f.setRunning();
+    f.readCaps.mockResolvedValue({ ...caps, pluginEngineGroupAssigned: undefined });
+    await expect(f.routing.beforeStart(f.input)).rejects.toThrow('REMOTE_AGENT_GROUP_FULL');
+    expect(f.binding()).toBeNull();
+  });
+
+  it.each(['ssh', 'externalApplication', 'deviceHosted', 'controlledShare', 'modelGroup', 'bot', 'review', 'historyRecovery'] as const)('excludes %s at the start boundary', field => {
+    const input = { row: { status: 'active', source: 'desktop' }, ssh: false, externalApplication: false, deviceHosted: false,
+      controlledShare: false, modelGroup: false, bot: false, review: false, historyRecovery: false };
+    expect(pluginGroupExcludedSession(input)).toBe(false);
+    expect(pluginGroupExcludedSession({ ...input, [field]: true })).toBe(true);
+    expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRole: 'worker' } })).toBe(true);
+    expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRemoteLead: 'remote-worker' } })).toBe(true);
   });
 });

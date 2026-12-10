@@ -6,7 +6,9 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話法器",
-    "companionPayloadDescription": "使用本機支援的模型連線時，允許所選法器讀取並改寫此夥伴主對話的模型請求正文。",
+    "companionDelegationPayloadTitle": "所委之事法器",
+    "companionDelegationPayloadDescription": "允所選法器閱優化此同伴所委之事之模型請求。",
+    "companionPayloadDescription": "使用本機支援的模型連線時，允許所選法器讀取並改寫此同伴主對話的模型請求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
     "nativeHooksUnsupported": "工具掛鉤惟本機 Claude Code、Pi 可用。",
@@ -114,6 +116,9 @@
     },
     "openDashboard": "啟 DeepSeek 耗用頁",
     "deepSeek": {
+      "refresh": "更新餘款",
+      "lastSuccessfulRead": "前次查得：{{time}}",
+      "refreshFailed": "更新未果，今示前次所查餘款。",
       "balanceLine": "餘資 {{total}}（儲值 {{toppedUp}} / 贈送 {{granted}}）",
       "chipBalance": "餘資 {{balance}}",
       "unavailable": "此 DeepSeek 帳戶今不可用於儲值消耗，請啟耗用頁察帳戶之狀。"
@@ -157,7 +162,7 @@
   "localAgent": {
     "nativePermissions": "本機應用 · 全權存取",
     "clientPermissions": "本機應用 · 惟應用工具",
-    "permissionsManaged": "此任務之權限由本機應用掌管。",
+    "permissionsManaged": "此差事之權限由本機應用掌管。",
     "createVisibleSessions": "於 Cindy 中立可見之差事",
     "createVisibleSessionsHint": "僅及此應用程式此後所開之差事。訊存於 Cindy 中；關閉之後，既有差事仍留。",
     "saveFailed": "此設未能存，請再試。",
@@ -260,7 +265,8 @@
     "uploaded": "日誌已上呈，上傳編號：{{code}}。回報時請附此編號。",
     "close": "闔",
     "uploadDescription": "上呈之後，請於回報中附上傳編號。",
-    "uploadDetails": "察上呈之內容"
+    "uploadDetails": "察上呈之內容",
+    "openOfficialGroup": "赴議事群陳言"
   },
   "taskMove": {
     "sourceProjects": "差事所在之機上之案",
@@ -443,7 +449,7 @@
     "title": "共事",
     "hostLimit": "所開共事已達今之上限，請闔共事至低於上限，而後再試。",
     "joinLimit": "所入共事已達今之上限，請退共事至低於上限，而後再試。",
-    "guestLimit": "此共事已有賓 2 名，暫不能入。",
+    "guestLimit": "此共事之賓已達今之上限，暫不能入。",
     "invitationUnavailable": "邀請連結無效或已失效，請向東道取新邀請連結",
     "invitationRenew": "舊邀請連結不可再入，請向東道取新邀請連結",
     "unavailable": "共享已終，或君已無權存取，請向東道取新邀請連結",
@@ -464,7 +470,7 @@
     "offlineAutoClose": "東道之機久離線，共享將自終。",
     "inviteBoxHint": "遣連結予同僚，彼點之即可入；亦可於 Cindy 中點「入共事」貼此連結。",
     "invitationMessage": "邀君入「{{title}}」\n{{link}}\n點連結即入；若 Cindy 未啟，可於 Cindy 中點「入共事」並貼此連結。",
-    "membersWithLimit": "成員 · {{count}} 人（賓至多 2 位）",
+    "members": "成員 · {{count}} 人",
     "me": "吾",
     "thisDevice": "此機",
     "roleHost": "東道",
@@ -877,6 +883,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "移至組中 {{label}} 續行",
+    "pluginSwitchUnavailable": "此機暫不可用，請復試。",
     "management": {
       "note": "方理 {{device}} 上之機組。所改將存於彼機，請保其在線。",
       "unsupported": "立組之機上之 Cindy 版本，暫不支援遠端管理。請先更新彼機之 Cindy。"
@@ -1493,6 +1501,7 @@
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "舊版停用之設尚無所屬帳號。請斷開與 Cindy 背景服務之連線，以原帳號於獨用此配置之桌面端復其預設。",
     "TERMINAL_JOB_LIMIT": "並行終端數已滿。請關閉其一，再試。",
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
@@ -1577,7 +1586,19 @@
     "description": "繪此介面時遇阻。君可重載一試；若屢見之，請將錯誤詳情回報開發團隊。",
     "reload": "重載",
     "backHome": "歸主介面",
-    "details": "謬誤詳情"
+    "details": "謬誤詳情",
+    "diagnostics": {
+      "autoSending": "方自送錯誤診斷…",
+      "autoSent": "錯誤診斷已自送 #{{batchId}}",
+      "autoQueued": "錯誤診斷已錄，連網則自送",
+      "summarySending": "方送錯誤摘要…",
+      "summarySent": "錯誤摘要已送，編號 {{code}}",
+      "summaryConsentRequired": "須先於設定中允《隱私政策》，方可送之",
+      "summaryUnavailable": "今不能送錯誤摘要，請稍後再試",
+      "summaryFailed": "錯誤摘要送之未成",
+      "sendSummaryHint": "可將脫敏之錯誤摘要送予吾等，以助速修",
+      "sendSummary": "送錯誤摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -2781,10 +2802,10 @@
       "macRestartNote": "macOS 上須重啟應用方生效。",
       "awayGuard": {
         "label": "以隱私畫面代鎖屏",
-        "hint": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以 Touch ID 或密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
+        "hint": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permission": "須於「系統設定 → 隱私權與安全性 → 輔助使用」許 Cindy，方能於有人觸機時即鎖屏。未許之前，屏照常熄而鎖。",
         "preview": "即試之",
-        "previewStarting": "正在準備隱私畫面。請放開滑鼠和鍵盤，等畫面遮住後再按鍵測試鎖定。",
+        "previewStarting": "正啟隱私畫面。既蔽，按任意鍵，即可試鎖屏。",
         "previewUnavailable": "未能啟隱私畫面，機屏或仍可見。",
         "delay": {
           "30": "30 秒",
@@ -2793,13 +2814,22 @@
           "300": "5 分",
           "label": "離座幾時啟隱私畫面",
           "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
-          "system": "隨系統"
+          "system": "從系統熄屏之時"
         },
-        "hintWindows": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以 Windows Hello 或密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
-        "hintLinux": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
+        "hintWindows": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
+        "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
-        "saveFailed": "無法儲存隱私畫面設定。"
+        "saveFailed": "無法儲存隱私畫面設定。",
+        "shortcut": {
+          "label": "隱私畫面捷鍵",
+          "hint": "Touch ID 鍵與 ⌃⌘Q 亦先啟隱私畫面；再按方鎖屏。",
+          "change": "更易",
+          "set": "設捷鍵",
+          "permissionMissing": "隱私畫面須輔助使用之權。",
+          "grant": "往授之",
+          "inactive": "啟「以隱私畫面代鎖屏」後方生效。"
+        }
       }
     },
     "agentIsland": {
@@ -3096,7 +3126,10 @@
       "panelAriaLabel": "求助問答面板",
       "newSession": "新差事",
       "threadEmptyTitle": "有疑但問吾",
-      "threadEmptyHint": "君欲何為，但告吾知；未明之處，盡可追問。"
+      "threadEmptyHint": "君欲何為，但告吾知；未明之處，盡可追問。",
+      "communityTitle": "Cindy 議事群",
+      "communityDescription": "於 Cindy 中入官群，與同道商榷得失、陳言獻策、共論妙用。",
+      "joinCommunity": "入群論道"
     },
     "about": {
       "title": "關於",
@@ -3125,10 +3158,11 @@
       "openLogsDir": "啟",
       "openLogsDirTooltip": "於系統檔案管理器中啟日誌目錄",
       "logUpload": {
-        "crashAutoLabel": "崩潰則自上日誌",
-        "crashAutoDescription": "啟之，則 Cindy 崩潰時，自將崩潰前後之執行記錄送至吾等後臺，君不必親為上呈。預設為闔，隨時可闔；闔之則已列隊待上呈之崩潰記錄即時清除。",
-        "crashAutoEnabledToast": "已啟崩潰自上日誌",
-        "crashAutoDisabledToast": "已闔崩潰自上日誌",
+        "crashAutoLabel": "崩潰與異常則自送診斷",
+        "crashAutoDescription": "啟之，則 Cindy 崩潰或遇異常時，自將崩潰前後之執行記錄與脫敏之錯誤摘要（錯誤碼、錯誤類型、出錯之介面所在）送至吾等後臺，君不必親為上呈。不含對話、檔案內容、提示詞與路徑。正式版預設為闔，隨時可闔；闔之或登出，則列隊之診斷即時清除。",
+        "crashAutoPrereleaseDefault": "君所用乃測試版，故預設為啟：Cindy 崩潰或遇異常時，自將崩潰前後之執行記錄與脫敏之錯誤摘要送至吾等後臺，以助速修。不含對話、檔案內容、提示詞與路徑。隨時可闔；闔之或登出，則列隊之診斷即時清除。",
+        "crashAutoEnabledToast": "已啟崩潰與異常自送診斷",
+        "crashAutoDisabledToast": "已闔崩潰與異常自送診斷，列隊之診斷已清",
         "saveFailed": "日誌上呈之設未能存",
         "uploadLabel": "上呈日誌",
         "uploadButton": "上呈",
@@ -3175,7 +3209,31 @@
           "filterWarn": "警 ({{count}})",
           "filterError": "誤 ({{count}})",
           "noMatches": "無所合之記錄。",
-          "showMore": "再覽餘者（尚餘 {{count}} 條）"
+          "showMore": "再覽餘者（尚餘 {{count}} 條）",
+          "tabLogs": "執行日誌",
+          "tabEvents": "結構化事件",
+          "tabsAria": "擇所先覽",
+          "eventsDescription": "自動診斷將送之脫敏結構化事件（主題 {{topic}}），兼待送與近已送者。本機先覽不發任何網路請求。",
+          "eventsContextNote": "每批上傳，並附應用之版、系統之版與裝置之識；登入之後，並附帳號之識。",
+          "eventsEmpty": "今無結構化診斷事件。",
+          "eventsDisabledNotice": "崩潰與異常自送診斷已闔，不復記新結構化事件。",
+          "eventsLoadFailed": "結構化事件載入失敗",
+          "eventSent": "已送",
+          "eventPending": "待送",
+          "eventRepeat": "重複 {{count}} 次"
+        },
+        "status": {
+          "pending": "待送 {{count}} 條",
+          "uploading": "送之中…",
+          "awaitingNetwork": "待網路復通而再試",
+          "lastUploaded": "前次送於 {{time}} #{{batchId}}",
+          "noUploads": "未嘗送",
+          "snapshotButton": "送今時狀態快照",
+          "snapshotTooltip": "唯送計數之狀（待送之數、窗數、執行時長、網路之狀、系統平臺），不含內容",
+          "snapshotSent": "狀態快照已送 #{{batchId}}",
+          "snapshotQueued": "暫不能連，快照已列隊，連網則自送",
+          "snapshotUnavailable": "暫不能送狀態快照",
+          "aria": "自動診斷送達之狀"
         }
       },
       "openLogsDirError": "日誌目錄未能啟",
@@ -3200,8 +3258,8 @@
       },
       "social": {
         "title": "與 Cindy 通音",
-        "discordLabel": "Discord",
-        "discordDescription": "入社群",
+        "officialGroupLabel": "Cindy 議事群",
+        "officialGroupDescription": "於 Cindy 中入官群論道",
         "xLabel": "X",
         "xDescription": "觀動態",
         "xiaohongshuLabel": "小紅書",
@@ -3409,7 +3467,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計，唯於時段內且閒無差事時自重啟更新。",
       "autoUpdateWindowAnytime": "不限時辰（閒時更新）",
       "autoUpdateWindowDailyRange": "每日 {{range}}",
-      "autoUpdateWindowSavedToast": "已存自動更新之時辰"
+      "autoUpdateWindowSavedToast": "已存自動更新之時辰",
+      "scheduledRelaunchConfirm": "啟之",
+      "scheduledRelaunchLabel": "定時強裝更新",
+      "scheduledRelaunchDescription": "至所定之時，若有更新已取下，則告以一分鐘後逕自重啟安裝，不待機閒，亦不待差事畢。",
+      "scheduledRelaunchEnabledToast": "已啟定時強裝更新",
+      "scheduledRelaunchDisabledToast": "已閉定時強裝更新",
+      "scheduledRelaunchConfirmTitle": "啟定時強裝更新乎？",
+      "scheduledRelaunchConfirmDescription": "啟之，則至所定之時（初為每日 {{time}}，可改）若有更新已取下，雖君方用機或差事方行，{{appName}} 亦告以一分鐘後重啟安裝，屆時可擇今日暫免。方行之差事重啟後自續，然後臺命令、方生之內容等將中斷。此項唯可於本機設置中閉之。",
+      "scheduledRelaunchTimeLabel": "安裝之時辰",
+      "scheduledRelaunchTimeSavedToast": "已存安裝之時辰",
+      "scheduledRelaunchDaysLabel": "循環之日",
+      "scheduledRelaunchDaysDescription": "至少擇一日。",
+      "scheduledRelaunchDaysSavedToast": "已存循環之日",
+      "scheduledRelaunchTimeDescription": "依本機時辰計，至少擇一日；若失其時（如機方眠），當日不復補裝。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計，至少擇一日；若失其時（如機方眠），當日不復補裝。"
     },
     "apiKey": {
       "showKey": "顯金鑰",
@@ -3854,7 +3926,7 @@
         }
       },
       "conversation": {
-        "caption": "通用於諸般常事之語音模式與訊息朗讀；夥伴常隨此處，亦得別定對談之法或音色。",
+        "caption": "通用於諸般常事之語音模式與訊息朗讀；同伴常隨此處，亦得別定對談之法或音色。",
         "mode": {
           "label": "常例對談之法",
           "hint": "即時語音雙工低延直通；語音合成則承本事之模型配 TTS 朗讀。",
@@ -3896,9 +3968,9 @@
           "label": "理模型供應商（BYOK）"
         },
         "secondarySpeechTitle": "備用：語音合成與訊息朗讀",
-        "secondarySpeechHint": "供訊息朗讀及別擇語音合成之夥伴用。",
+        "secondarySpeechHint": "供訊息朗讀及別擇語音合成之同伴用。",
         "secondaryRealtimeTitle": "備用：即時語音模型與音色",
-        "secondaryRealtimeHint": "供別擇即時語音之夥伴用。"
+        "secondaryRealtimeHint": "供別擇即時語音之同伴用。"
       }
     },
     "sessionImport": {
@@ -5931,17 +6003,21 @@
     "memory": {
       "migrationPending": "記憶之設，待遷。",
       "title": "記憶",
-      "description": "使 Agent 歷諸差事而記君與諸案之事。記憶唯存於此機，更其開關後，次回 Agent 差事生效。",
+      "description": "使 Agent 歷諸對話而記君與諸案之事。記憶唯存於此機，更其開關後，次回 Agent 會話生效。",
       "entries": {
         "open": "觀記憶",
         "title": "已存之記憶",
-        "description": "「關於君」之記憶，諸案皆用；案之記憶，唯用於其倉庫或資料夾。修與刪，次回 Agent 差事生效。",
+        "description": "「關於君」之記憶，諸案皆用；案之記憶，唯用於其倉庫或資料夾。修與刪，次回 Agent 會話生效。",
         "disabledNotice": "Cindy 記憶已停，不讀亦不存記憶。已存者仍可觀、可修、可刪。",
         "scope": "擇所觀之記憶",
         "userScope": "關於君",
         "userScopeNote": "諸案皆用",
         "deleteConfirm": "此後 Cindy 不復參「{{title}}」。",
-        "changed": "Cindy 方更此記憶"
+        "changed": "Cindy 方更此記憶",
+        "openInSettings": "於憶錄頁覽之",
+        "missing": "此條記憶已刪或已不存。",
+        "remoteUnsupported": "此機上 Cindy 版本暫未支援遙覽所存記憶，更新後即可徑直閱修。",
+        "remoteScopeNote": "存諸他機"
       },
       "maker": {
         "label": "Cindy",
@@ -5980,7 +6056,7 @@
         "toast": {
           "enabled": "{{label}} 記憶已啟",
           "disabled": "{{label}} 記憶已停",
-          "takesEffectSuffix": "，次回 Agent 差事生效",
+          "takesEffectSuffix": "，次回 Agent 會話生效",
           "toggleFailed": "更記憶開關未成",
           "resetSuccess_one": "{{label}} 記憶已盡清，凡 {{count}} 條",
           "resetSuccess_other": "{{label}} 記憶已盡清，凡 {{count}} 條",
@@ -6349,6 +6425,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "此模式不可建對話語義索引，開關之設仍存。",
         "label": "啟言談錄語義索引",
         "description": "新訊與語義搜尋之查詢，將傳予向量模型（voyage-4）以生向量；訊之向量存於此機索引中。唯索引啟用後之訊，不為既有言談錄補建索引。"
       },
@@ -6553,6 +6630,7 @@
         "description": "Agent 專用之獨立瀏覽器，與君日常之 Chrome 兩不相擾",
         "toggleAria": "切換代操瀏覽器",
         "toggleHint": "本案之瀏覽器設定，於本案 Agent 會話開啟或重啟時生效。",
+        "userDefaultScopeHint": "此處所改，乃本機常例。欲改遙端專案之設定，須往該專案所在之機開啟設定。",
         "userDefaultToggleHint": "更易瀏覽器常例，Cindy 待本機 Codex 閒時自動更新。原差事與對話紀錄悉存。Codex 重讀諸內置工具之設定，先從各案覆寫。Pi 等其餘 Agent 俟再啟之時從瀏覽器常例。",
         "noProjectHint": "自案中差事開「規制」，可為該案開關代操瀏覽器。",
         "detected": "已偵得 {{browser}}",
@@ -8132,7 +8210,6 @@
       "allowControl": "許同名籍裝置控此機",
       "allowControlHint": "開啟之後，以同一名籍登入之他裝置無須逐次確認即可控此機；此機將顯遠端操控之示，可隨時斷開。慎之。",
       "keepAwake": "令機常醒",
-      "keepAwakeHint": "開啟後此機不入休眠，後臺之 Agent 與定時差事可持續執行(仍可關顯示器 / 鎖屏)。",
       "linkStatus": {
         "stopped": "未連",
         "connecting": "方連…",
@@ -8221,7 +8298,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "已含於隱私畫面：此機不眠。",
       "localNetwork": {
         "label": "區域網路",
         "deniedHint": "無此權，同網之電腦與手機不得直連此機，唯經中繼，其速遲矣。",
@@ -8291,22 +8367,22 @@
           "reasonUnsupported": "此雲主機暫不可於此更新。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
-          "outcomeBusy": "有任務方行，故未更新。",
+          "outcomeBusy": "有差事方行，故未更新。",
           "outcomeNotChanged": "未能更新，仍行原版。",
           "outcomeRolledBack": "新版未能如常啟動，已自復原版。",
           "outcomeFailed": "更新失敗，請稍後重試。",
           "outcomeUnreachable": "暫未能連此雲主機，請確認已啟動後重試。",
           "forceUpdate": "仍更新之",
-          "confirmDescription": "將自 {{from}} 升至 {{to}}。Cindy 背景服務將重啟約一二分鐘；有任務方行則不更新。",
-          "confirmDescriptionNoCurrent": "將升至 {{to}}。Cindy 背景服務將重啟約一二分鐘；有任務方行則不更新。",
-          "forceConfirmDescription": "Cindy 背景服務將即刻重啟，方行之任務將被中斷。",
+          "confirmDescription": "將自 {{from}} 升至 {{to}}。Cindy 背景服務將重啟約一二分鐘；有差事方行則不更新。",
+          "confirmDescriptionNoCurrent": "將升至 {{to}}。Cindy 背景服務將重啟約一二分鐘；有差事方行則不更新。",
+          "forceConfirmDescription": "Cindy 背景服務將即刻重啟，方行之差事將被中斷。",
           "toastUnavailable": "今未能更新，請複查後再試。",
           "toastResultUnknown": "更新之請或已遞出，請稍後察其果。",
           "toastFailed": "未能遞出更新之請，請稍後重試。"
         }
       },
       "remotePowerControl": "允許遠端休眠與重新啟動",
-      "remotePowerControlHint": "預設關閉，以防意外斷電或中斷執行中的任務。開啟後，同帳號下的其他裝置經二次確認可請求本機休眠或重新啟動；遠端喚醒（WOL）無需開啟此開關。",
+      "remotePowerControlHint": "同帳號他器經二次確認，可令此機休眠或重啟。遠端喚醒（WOL）無須此項。",
       "wol": {
         "wakeButton": "遠端喚醒",
         "wakeAria": "透過區域網路遠端喚醒 {{name}}",
@@ -8415,8 +8491,8 @@
           "wechat": "掃碼以連汝之微信",
           "personal": "用汝自建之機器人"
         },
-        "companionDedicated": "夥伴專屬：{{names}}",
-        "companionBot": "夥伴專屬之機器人"
+        "companionDedicated": "同伴專屬：{{names}}",
+        "companionBot": "同伴專屬之機器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -8444,7 +8520,7 @@
         },
         "officialHint": "毋庸自建應用，徑與閣下 Cindy 帳號相繫。",
         "added": "已添",
-        "personalOnlyOne": "今每平台暫只可連一自有之機器人。欲更添，可於夥伴之「訊息平台」為夥伴添之。"
+        "personalOnlyOne": "今每平台暫只可連一自有之機器人。欲更添，可於同伴之「訊息平台」為同伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -8581,8 +8657,8 @@
         }
       },
       "companionBots": {
-        "title": "夥伴專屬機器人",
-        "description": "此類機器人另設於夥伴設定中，升級前已備者照常運行。",
+        "title": "同伴專屬機器人",
+        "description": "此類機器人另設於同伴設定中，升級前已備者照常運行。",
         "manage": "往理"
       },
       "sections": {
@@ -9018,7 +9094,7 @@
       "items": {
         "away-guard": {
           "label": "啟隱私畫面",
-          "description": "三秒後蔽屏，離席亦可續作。本機有輸入則鎖屏。須 macOS 14 或更新版本。"
+          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏。"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -10660,7 +10736,10 @@
       "modelPicker": {
         "useConfiguration": "用此設",
         "title": "為法器「{{name}}」擇模型",
-        "unavailable": "此模型之設暫不可用，請重擇後確認。"
+        "unavailable": "此模型之設暫不可用，請重擇後確認。",
+        "otherOptions": "餘項",
+        "loadingRemote": "方取遠端與共契之源…",
+        "remoteSearchResults": "遠端與共契之源"
       },
       "workspace": {
         "dialogTitle": "擇案之卷匣",
@@ -10965,6 +11044,9 @@
           "CONTRIBUTION_REVISION_STALE": "目標之版已變，請重整並核對內容後，重新準備。",
           "RELEASE_VERSION_CONFLICT": "此版不可覆寫既有執行內容，請改法器版本後再呈。",
           "PLUGIN_GHOST_ID_CONFLICT": "此法器識別碼已為人所用。發佈新法器，請易識別碼；更新既有法器，請用原發佈名籍。",
+          "PLUGIN_GHOST_ID_RESERVED": "此法器 ID 為保留名。請於 ghost.json 改用非 cindy- 起首之 ID，重新打包安裝。",
+          "PUBLISH_GHOST_ID_INVALID": "新法器 ID 須以字母起首。請於 ghost.json 改之，重新打包安裝。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "法器作者未核實，請聯絡管理員核定後再送審。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "目前名籍無從觀此次所呈。",
           "PRECONDITION_FAILED": "今法器不可呈審。",
           "PERSONAL_CONTEXT_REQUIRED": "登門後，即可理君向公開市場所呈之法器。",
@@ -11009,7 +11091,7 @@
         "releaseSha": "實際版本套件 SHA-256",
         "uploadedSha": "本次上傳套件 SHA-256",
         "publishPlugin": "發佈法器",
-        "chooseLocal": "擇君自製之此機法器，核對版本後呈審。",
+        "chooseLocal": "擇本機所製法器，核其版本，送社群審核。",
         "noLocalPlugins": "尚無已納之法器。請先納並用君自製之法器。",
         "noPublishablePlugins": "無可發佈之已納法器。請先納並用君自製之法器，並於詳情中確認安裝身分與權柄核准之狀。",
         "unavailable": {
@@ -11042,7 +11124,7 @@
         "loadMoreVersions": "載更多版本",
         "notSubmitted": "未嘗送審",
         "publishingVersion": "此番送審 · {{version}}",
-        "refreshSummary": "重整發佈摘要",
+        "refreshSummary": "複核",
         "versionConsumedHint": "送審既受理，此版本號不可復用；即便罷審或遭退回，亦須改版本號。",
         "cancelReview": "罷此次審核",
         "cancelReviewTitle": "罷 {{name}} {{version}} 之審乎？",
@@ -11379,6 +11461,7 @@
         "conflict": "尚有未解之合併衝突",
         "submodule": "含已啟用之 Git 子模組",
         "missing": "Git 資訊已失",
+        "locked": "為 Git 鎖定檔案所阻",
         "failed": "回收未能畢",
         "pending": "已入佇列"
       },
@@ -11427,7 +11510,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "離座之時"
+      "title": "離座之時",
+      "mode": {
+        "system": {
+          "label": "從系統",
+          "hint": "熄屏、鎖屏、休眠悉從系統之設；機眠則 AI 之務暫止。"
+        },
+        "awake": {
+          "label": "熄屏而不眠",
+          "hint": "機不入眠，AI 於後臺續行；屏仍熄而鎖，既鎖則 AI 不能操屏。"
+        }
+      }
     },
     "navigation": {
       "unavailable": "未能開啟彼機設定。請驗其在線且已允遠控；版本舊則先更新 Cindy。"
@@ -11455,6 +11548,8 @@
       "cleanedToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "nothingCleanedToast": "無安全可清之 worktree",
       "cleanFailed": "清理 worktree 失敗",
+      "cleanFailedFileLocked": "清理不成，目錄中有檔案為他程所佔，閉之再試",
+      "cleanFailedBusy": "此副本方於背景清理，稍後再試",
       "policySaveFailed": "儲存自動清理設定失敗"
     }
   },
@@ -11980,7 +12075,7 @@
     },
     "workspaceMigration": {
       "title": "方遷同伴工坊",
-      "progressLabel": "夥伴工坊遷徙之進",
+      "progressLabel": "同伴工坊遷徙之進",
       "safetyHint": "方抄錄校驗諸卷，未畢前不動故本，切勿強閉 Cindy。",
       "phase": {
         "preparing": "備遷",
@@ -12309,8 +12404,8 @@
         "prompt-prediction": "輸入建議",
         "working-status": "進展文案",
         "help": "問答釋疑",
-        "bot-creation": "建立夥伴",
-        "bot-opening": "夥伴開場",
+        "bot-creation": "建立同伴",
+        "bot-opening": "同伴開場",
         "group-planning": "群組籌畫",
         "ambient-reply": "判斷回覆",
         "auto-review": "自動覆核",
@@ -12320,6 +12415,7 @@
         "hook-generation": "自動化腳本",
         "automation-verification": "匯入驗證",
         "plugin-text": "法器文字請求",
+        "decisions": "決策模型",
         "voice-dialogue": "語音交談",
         "voice-exit": "判斷結束語音",
         "voice-refinement": "語音潤飾",
@@ -12894,7 +12990,11 @@
       "touchCountAria_one": "已改 {{count}} 次",
       "touchCountAria_other": "已改 {{count}} 次",
       "expandAllAria": "盡展諸卷",
-      "collapseAllAria": "盡收諸卷"
+      "collapseAllAria": "盡收諸卷",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "此伺服器之指紋尚未確認。請先於設定「遠端連線」中連之一次並確認指紋，再歸而觀其變更。",
+        "SSH_PASSPHRASE_REQUIRED": "此伺服器所用之金鑰需 passphrase。請先於設定「遠端連線」中連之一次並輸 passphrase，再歸而觀其變更。"
+      }
     },
     "subagents": {
       "running": "方行",
@@ -13211,6 +13311,12 @@
       "enableDescription": "啟之，則更新下載畢時，若此機已閒 10 分鐘且無方行之差事，{{appName}} 即自行重啟以完安裝。",
       "disableDescription": "停之，則更新下載畢後，須君手動重啟方裝。",
       "settingsHint": "亦可隨時於「規制 → 關於」中改之。"
+    },
+    "scheduledRelaunch": {
+      "title": "將重啟以裝更新",
+      "message": "{{appName}} 將於一分鐘後重啟以裝更新，方行之差事重啟後自續。",
+      "restartNow": "即重啟",
+      "skipToday": "今日暫免"
     }
   },
   "sidebar": {
@@ -13559,7 +13665,7 @@
       "restoreDefault": "復預設模型",
       "followsDefault": "用預設模型",
       "ownModel": "單設之模型",
-      "managedInSettings": "夥伴之模型統設於「模型供方 → 智慧路由」。",
+      "managedInSettings": "同伴之模型統設於「模型供方 → 智慧路由」。",
       "openSettings": "往設"
     },
     "modelChain": {
@@ -13812,7 +13918,7 @@
         "hours": "代答時辰",
         "ownerOnly": "此處之設，唯君自見自改。"
       },
-      "migrationPending": "部分舊錄尚未上呈畢，將自行再試。今群議仍可照用。",
+      "migrationPending": "部分舊錄尚在同步上呈，稍後自當重試。\n今群議仍可照常。",
       "memberSeparator": "、",
       "ownerOf": "攜 {{name}}",
       "elapsed": {
@@ -13929,7 +14035,15 @@
         "placeholderQueueRunning": "所言將帶予方發言之{{name}}…",
         "tooManyAttachments": "附件過多，每訊至多 {{max}} 件",
         "attachmentsFailed": "附件未能遣出，請察其卷尚存否，或去之再試",
-        "folderNotSupported": "卷匣不可作附件，請擇其中之卷"
+        "folderNotSupported": "卷匣不可作附件，請擇其中之卷",
+        "topicPlaceholder": "啟一新題…",
+        "topicTitlePlaceholder": "題名（可選）",
+        "topicTitleLabel": "題名",
+        "addTopicTitle": "增題名",
+        "removeTopicTitle": "去題名",
+        "topicPostManagersOnly": "唯群長與管事可啟新題，可入既有之題與議。",
+        "newTopic": "新啟一題",
+        "closeNewTopic": "斂此撰框"
       },
       "outbox": {
         "sending": "方遣…",
@@ -13967,7 +14081,11 @@
         "planDone_one": "{{count}} 步皆畢，大功告成",
         "planDone_other": "{{count}} 步皆畢，大功告成",
         "planDoneGeneric": "分工告成",
-        "endTalk": "終"
+        "endTalk": "終",
+        "deleteMessage": "刪去",
+        "deleteMessageTitle": "刪去此言？",
+        "deleteMessageHint": "刪後合群皆不見此言。",
+        "deleteMessageFailed": "刪言未果。"
       },
       "notice": {
         "memberJoined": "{{name}}入群議",
@@ -13985,11 +14103,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}逾候未始處理，此請已終。\n請帶入該同伴之成員查其機上之 Cindy 是否運行、網路是否連線。"
         },
+        "modelUnavailableRecovery": {
+          "assistant": "請發此訊者於群設中察己所擇之機，於其「新建任務」擇可用模型或智能路由，另啟話題再試。",
+          "buddy": "請於同伴之設中擇已連線之可用模型，再遣之。",
+          "unknown": "請察應答者為何人，俟其模型可用，再遣此訊。"
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}}不能回覆：同伴所在裝置所留之遠端差事數已達上限。\n請帶入該同伴之成員封存暫不用之差事，或請遠方之機擁有者於「遠端與分享」中提高上限。",
           "REMOTE_TOTAL_LIMIT": "{{name}}不能回覆：遠方之機所留差事總數已達上限。\n請彼機擁有者釋暫不用之差事，或於「遠端與分享」中提高上限。",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}}不能作覆：今之模型不支援圖。\n請易以支援圖之模型。",
-          "MODEL_UNAVAILABLE": "{{name}}不能回覆：今無可用之模型。\n請於同伴之設中擇已連線之可用模型，再遣之。",
+          "MODEL_UNAVAILABLE": "{{name}}不能回覆：今無可用之模型。",
           "AUTH_REQUIRED": "{{name}}不能回覆：模型連線須重新驗證。\n請於規制中重連對應之模型來源，再遣之。",
           "RATE_LIMITED": "{{name}}不能回覆：模型請求過頻。\n請稍後再遣，或擇他可用模型。",
           "UPSTREAM_OVERLOADED": "{{name}}不能回覆：模型服務暫繁忙。\n請稍後再遣，或擇他可用模型。",
@@ -14005,15 +14128,15 @@
           "copied": "已錄"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由該夥伴的所屬成員在目前群組重新發起。",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
-          "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
-          "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連君之 Cindy，而後 Cindy 可代君行事（君之電腦今無在線之 Cindy）。",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請擇本群執行之機，既擇即續此事。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 於本群所擇之機已離線。",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 未能行此舉，群中授權已逾或未許。\n請由攜該同伴之成員於群中重發。",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "暫未能核驗 {{name}} 之群議授權，此舉未行。\n俟連線復常後再試。",
+          "ATTACHMENTS_UNAVAILABLE": "部分附件未能遞予 {{name}}，或因取之未成，或因逾額。\n請重發此番所需之附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件取之未成，未能遞予 {{name}}。\n請重發所需之附件。",
+          "ATTACHMENTS_LIMIT_REACHED": "本輪附件逾限，部分未能遞予 {{name}}。\n請分批遣之。",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件取之未成，餘者逾限，未能遞予 {{name}}。\n請分批重發所需之附件。",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之機今無在線之 Cindy，暫未能代君行事。\n請啟機上 Cindy 並連之，而後重試。",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未擇定本群執行之機。\n先擇一機，既擇即自續此事。",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為本群所擇之機已離線。\n請先確其機上 Cindy 已在線，或改擇他機。",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。"
         }
       },
@@ -14092,7 +14215,11 @@
         "lastOwner": "請先轉讓群主或解散群議，再退出。",
         "allBotsMentionDisabled": "群主尚未啟 @諸同伴。",
         "allHumansMentionForbidden": "惟群主與管事可 @所有人。",
-        "turnAlreadyStarted": "此同伴已始行，不可略過"
+        "turnAlreadyStarted": "此同伴已始行，不可略過",
+        "topicPostForbidden": "唯群長與管事可啟新題。",
+        "threadShareForbidden": "既為話題之制，不可復貼回主堂。",
+        "topicRootDeleted": "原題已刪，不可續言。",
+        "messageDeleteForbidden": "無權刪此一言。"
       },
       "organizer": "主事",
       "plan": {
@@ -14368,7 +14495,7 @@
           "removeTitle": "將 {{name}} 移出群議？",
           "removeHint": "此成員將不能再覽或遣訊；其同伴亦將退出。",
           "removeOwn": "移出群聊",
-          "removeOwnScope": "惟此群受之，夥伴仍存於君之帳號。",
+          "removeOwnScope": "惟此群受之，同伴仍存於君之帳號。",
           "removeOwnHint": "{{name}} 將不復收「{{group}}」之訊息。舊訊仍存，他群與私聊不受影響。",
           "removeOwnActiveHint": "移出將止其於此群之請求。另啟之任務仍行。",
           "stopAndRemove": "停止並移出",
@@ -14493,30 +14620,30 @@
             "statusPaused": "群成員已暫停",
             "statusReadOnly": "唯讀綁定專案",
             "statusAuto": "最高自動核准",
-            "statusSameAsOwner": "同夥伴權限",
+            "statusSameAsOwner": "同同伴權限",
             "statusCustom": "已單獨設定",
             "project": {
               "label": "專案",
-              "followWith": "跟隨群組與夥伴（{{name}}）",
-              "followNone": "跟隨群組與夥伴（未綁定專案）",
+              "followWith": "跟隨群組與同伴（{{name}}）",
+              "followNone": "跟隨群組與同伴（未綁定專案）",
               "none": "純對話（不綁定專案）"
             },
             "model": {
               "label": "模型",
-              "followBot": "跟隨夥伴",
-              "resetToBot": "模型改回跟隨夥伴"
+              "followBot": "跟隨同伴",
+              "resetToBot": "模型改回跟隨同伴"
             },
             "systemPrompt": {
               "label": "本群系統提示詞",
-              "empty": "未單獨設定（跟隨夥伴人設與規則）",
+              "empty": "未單獨設定（跟隨同伴人設與規則）",
               "edit": "設定",
               "collapse": "收起",
               "clear": "清除",
               "placeholder": "例如：回答簡短、不超過 3 句；僅回答 Cindy 相關問題，婉拒無關請求。"
             },
             "memory": {
-              "label": "允許群成員讀取夥伴記憶",
-              "hint": "開啟後，群成員提問時會參考 {{name}} 自己的核心記憶（唯讀、不暴露你的個人資料）。夥伴人設與規則始終生效。"
+              "label": "允許群成員讀取同伴記憶",
+              "hint": "開啟後，群成員提問時會參考 {{name}} 自己的核心記憶（唯讀、不暴露你的個人資料）。同伴人設與規則始終生效。"
             },
             "guestEnabled": {
               "label": "群成員也能提問",
@@ -14536,7 +14663,7 @@
               "label": "群成員的權限",
               "recommendedTag": "推薦",
               "chatTitle": "唯言談",
-              "chatHint": "只依夥伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
+              "chatHint": "只依同伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
               "readOnlyTitle": "唯讀綁定專案",
               "readOnlyHint": "可唯讀查閱已綁定專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
               "readOnlyNoProjectHint": "今未繫專案。請於上選定，或先為同伴繫專案，否則唯以純言談相答。",
@@ -14565,7 +14692,19 @@
               "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
               "resume": "恢復"
             }
-          }
+          },
+          "topicModeSection": "話題之制",
+          "topicMode": "話題之制",
+          "topicModeHint": "主堂每一發皆成一題，諸議盡歸其內。群長與管事可隨時改易。",
+          "topicModeSwitchTitle": "改作話題之制？",
+          "topicModeSwitchHint": "為免大群應答紛繁，改制之時並設無 @ 唯點名乃應。日後仍可改之。",
+          "topicModeSwitchConfirm": "改作話題之制",
+          "topicPostPermission": "孰可啟新題",
+          "topicPostPermissionAll": "合群皆可",
+          "topicPostPermissionManagers": "唯群長與管事",
+          "topicPostPermissionAllHint": "合群皆可啟新題。",
+          "topicPostPermissionManagersHint": "唯群長與管事可啟新題，餘者仍可於既成之題內答議。",
+          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。"
         }
       },
       "lifecycle": {
@@ -14574,6 +14713,8 @@
         "hide": "自我列表移除",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
+        "checkingRestore": "群聊或已復，正核其表。",
+        "restoreUnverified": "群聊復否未明，可再取其表。",
         "unhide": "復顯",
         "hideNote": "自君所有裝置之列表移除此群議。不改成員之屬，不刪舊訊、不止進行中之役，亦不涉他成員。",
         "leave": "退出群議",
@@ -14602,8 +14743,13 @@
         "oneAnonymous": "一語未復",
         "many_one": "{{count}} 語未復",
         "many_other": "{{count}} 語未復",
-        "inlineMany": "{{names}} 等 {{count}} 伴未克作復",
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
         "dismissAll": "盡釋"
+      },
+      "topicCard": {
+        "replyTopic": "續議此題",
+        "expand": "展閱",
+        "collapse": "收卷"
       }
     },
     "joined": {
@@ -14906,7 +15052,7 @@
       "switchDescription": "自今 {{name}} 行於「{{device}}」，言談記錄一併攜去。工作目錄、連線與此機之卷仍留原機。",
       "switchAction": "移至「{{device}}」",
       "switched": "{{name}} 已移至「{{device}}」行事",
-      "operationResultUnknown": "事未可確。先察夥伴之狀，而後復試。",
+      "operationResultUnknown": "事未可確。先察同伴之狀，而後復試。",
       "switchConflict": "{{name}} 之主機已變，此番未換",
       "switchOffline": "連線不通，{{name}} 之主機未變",
       "switchFailed": "未能將 {{name}} 移至「{{device}}」",
@@ -14914,8 +15060,8 @@
       "arrivingLater": "{{name}} 已移至此機，方在籌備，稍後將現於同伴錄中",
       "arrivalPermissions": "{{name}} 已依此機預設權柄運作。",
       "arrivalModel": "{{name}} 前所選之模型此機不可用，已改用此機預設模型。",
-      "arrivalModelSetup": "{{name}} 已至此機，然尚無可用模型。請連模型供方，或於「模型供方 → 智慧路由」設夥伴之預設模型。",
-      "modelSetupHint": "此機尚無可用之夥伴模型。請於「模型供方 → 智慧路由」設夥伴之預設模型，Cindy 將自重試。",
+      "arrivalModelSetup": "{{name}} 已至此機，然尚無可用模型。請連模型供方，或於「模型供方 → 智慧路由」設同伴之預設模型。",
+      "modelSetupHint": "此機尚無可用之同伴模型。請於「模型供方 → 智慧路由」設同伴之預設模型，Cindy 將自重試。",
       "arrivalPartialContent": "{{name}} 已至此機，部分雲端所存未能復原，原物仍留於雲端。",
       "missingProfileTitle": "以初設資料續 {{name}} 乎？",
       "missingProfileDescription": "原主力電腦尚未傳 {{name}} 之人設與簡介。若原機已重裝或不可復，可於此機以初設資料續之，已同步雲端之對話與所存仍保留。",
@@ -14951,15 +15097,15 @@
       "transferFailed": "未能將 {{name}} 交予「{{device}}」",
       "repair": {
         "action": "改資料再試",
-        "title": "更正夥伴資料",
-        "description": "存後於此機恢復夥伴，原資料先備份於此。",
+        "title": "更正同伴資料",
+        "description": "存後於此機恢復同伴，原資料先備份於此。",
         "save": "存並恢復",
         "count": "{{count}} / {{limit}} 字",
         "over": "超 {{count}} 字，請刪簡後存。",
         "changed": "資料或主力電腦已變，請重讀後更正。",
         "loadFailed": "資料暫不可讀，請再試。",
         "backupFailed": "原資料備份未成，更正未用。請查磁碟餘量後再試。",
-        "saveFailed": "夥伴未恢復，所改仍存於此，請稍後再試。",
+        "saveFailed": "同伴未恢復，所改仍存於此，請稍後再試。",
         "reload": "重新讀取"
       },
       "sync": {
@@ -15373,14 +15519,14 @@
         "globalUnconfigured": "未設可用語音模型",
         "openGlobalSettings": "修全域語音之設",
         "modeLabel": "對談之法",
-        "modeHint": "常隨全域；若欲此夥伴獨用即時語音或語音合成，可於此別定。",
+        "modeHint": "常隨全域；若欲此同伴獨用即時語音或語音合成，可於此別定。",
         "followGlobalMode": "隨全域（{{mode}}）",
-        "voiceLabel": "夥伴音色",
+        "voiceLabel": "同伴音色",
         "followGlobalVoice": "隨全域（{{voice}}）",
         "voiceFallbackNotice": "前所存自訂音色與今全域模型不合，已復歸全域音色，君可另擇之。",
         "modeModelUnavailable": "此對談之法未設可用模型，請先赴全域語音設之。",
         "resetToGlobal": "復歸隨全域",
-        "footerHint": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於「設定 → 聲語」。"
+        "footerHint": "此處唯存此同伴之對談法與音色別定；模型、語速與逐句朗讀皆統於「設定 → 聲語」。"
       },
       "callInProgress": "方通話",
       "callSendFailed": "遣送未成，原話已留。",
@@ -15405,6 +15551,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私談話題不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原訊不在已載之錄中",
@@ -15450,11 +15597,11 @@
       "summaryTotal_other": "近務 {{count}} 事",
       "summaryIdle": "此刻無行務",
       "emptyTitle": "尚無所繫之務",
-      "emptyHint": "凡託付夥伴之務皆聚於此，啟之即可於側覽其進退並續問之。",
+      "emptyHint": "凡託付同伴之務皆聚於此，啟之即可於側覽其進退並續問之。",
       "showMoreCount_other": "展其餘 {{count}} 事",
       "nestedCount_other": "{{count}} 事",
       "viewAllTasks_other": "覽全數 {{count}} 事",
-      "collapseNested": "斂夥伴之務",
+      "collapseNested": "斂同伴之務",
       "separateWindowNotice": "請於主堂觀即時進退。",
       "addAutomation": "新設",
       "noAutomations": "尚無所繫之常行",
@@ -15468,7 +15615,7 @@
       "memoryEmptyTitle": "尚無所記",
       "memoryEmptyHint": "平日對談所定之規矩與情由皆錄於此。",
       "outputsEmptyTitle": "尚無所出",
-      "outputsEmptyHint": "夥伴所繫 PR 與所成之卷帙皆聚於此。",
+      "outputsEmptyHint": "同伴所繫 PR 與所成之卷帙皆聚於此。",
       "viewAllShort": "盡覽",
       "prevShort": "前一項",
       "nextShort": "後一項",
@@ -15987,6 +16134,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群議中之差事待君授權。授權之卡不發於群，於此確認即可。",
+          "dispatchFailed": "啟 Agent 未成（{{reason}}）。請重發，若仍未成，可於 Cindy 啟原務查錯。",
           "agentStartFailed": "❌ 啟 Agent 未成：{{reason}}",
           "personalBotLabel": "{{channel}} 個人 bot",
           "error": "❌ 謬誤：{{message}}"
@@ -16050,7 +16198,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。"
+          "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。",
+          "preparingWorktree": "方備 worktree…",
+          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
@@ -16237,7 +16387,7 @@
         },
         "agent": {
           "completedNoText": "✅ 畢矣（此輪 Agent 未發一言）",
-          "deliveryUnconfirmed": "飛書送達未明，結果存於此任務。請先核原言談及訊息回執，再議補發。",
+          "deliveryUnconfirmed": "飛書送達未明，結果存於此差事。請先核原言談及訊息回執，再議補發。",
           "runtimeError": "⚠️ Agent 失手：{{error}}",
           "sendInternalError": "❌ 內裡生謬：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 尚未設~\n請至桌面端「規制 → 模型供方」連接 Cindy AI，再來喚吾",
@@ -17368,6 +17518,7 @@
         "openSettings": "往規制"
       },
       "permissionSwitchFailed": "權柄模式切換未成，原設仍留",
+      "permissionSwitched": "權柄模式已易為「{{mode}}」",
       "retryPluginWriteAccess": "重確認法器寫入權柄",
       "fullAccessConfirmation": {
         "title": "開 Full access？",
@@ -17751,7 +17902,7 @@
       "guideLocalDesc": "欲續本機尚未上傳之舊工，選此為宜。",
       "guideProHint": "素諳 Git 者，隨時可展狀態欄「術數詳目」以察原委。",
       "worktreeOneOffDesc": "僅此差事另建副本，不改本案預設開關",
-      "worktreeExistingDesc": "此番徑入已有 worktree，不另建副本",
+      "worktreeExistingDesc": "啟則另建副本，不再入原目錄",
       "oneOffBadge": "僅此番",
       "oneOffDefaultUnchanged": "預設未改",
       "setAsDefault": "設為預設",
@@ -17760,11 +17911,10 @@
       "compareExistingNote": "入舊副本續改，留未提交改動",
       "compareIsolatedNote": "另闢副本，諸差事互不干涉",
       "pillExisting": "已有 worktree",
-      "pillNew": "新建 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "此番 worktree",
-      "exitExistingAria": "退出 worktree，歸主目錄",
-      "exitNewAria": "關新建 worktree，歸主目錄",
-      "exitOneOffAria": "撤此番 worktree，歸主目錄",
+      "existingActiveTitle": "今入已有 worktree",
+      "returnToMainAction": "歸主目錄",
       "tooltipExisting": "將徑入已有 worktree（{{path}}）",
       "tooltipOneOff": "僅此差事新建 worktree，本案預設開關不變",
       "dirtySourceTitle": "該分支在已有 worktree 裡有 {{count}} 個未提交改動",
@@ -17783,7 +17933,16 @@
       "enterAnyway": "仍徑直進入",
       "enteredExistingToast": "已擇入 {{branch}} 之已有 worktree",
       "enteredExistingDirtyToast": "已擇入 {{branch}} 之已有 worktree（含 {{count}} 處未提交）",
-      "returnedToMainToast": "已歸主目錄（{{branch}}）"
+      "returnedToMainToast": "已歸主目錄（{{branch}}）",
+      "sparseScopeLabel": "檢出所及",
+      "sparseScopeFastBadge": "輕簡",
+      "sparseScopeFullLabel": "全境工作區",
+      "sparseScopeFullDesc": "悉數檢出諸文與本機快取",
+      "sparsePathCount": "{{count}} 目錄",
+      "sparseScopeLoadFailed": "暫未能讀取此倉庫的檢出所及。可重試，或改用全境工作區。",
+      "sparseScopeRetry": "重試",
+      "tooltipNewSparse": "將別闢輕簡 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "唯此役別闢輕簡 worktree（{{profile}}），不改本專案舊制"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
@@ -18490,6 +18649,7 @@
       "failures": {
         "gone": "所復之分支已不存，不能於產品內復之",
         "noWorktree": "此差事無可復之 worktree",
+        "referencesUnverified": "未能查明他務是否仍用此 worktree",
         "gitError": "Git 不能重建此 worktree",
         "unknown": "未知之謬"
       },
@@ -19502,6 +19662,8 @@
       "retryIn": "{{seconds}} 秒後自試"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型訂閱帳號尚在冷卻，期滿可再試。",
+      "poolVerification": "請於行此任務之機開啟模型供應商設定，驗明訂閱帳號後再試。",
       "unreachable": "Codex 帳號服務暫不可達。",
       "rechecking": "Codex 帳號服務暫不可達，至 {{resetAt}} 將復試。",
       "poolModelLimited": "此模型訂閱之額已盡，可先易模型。",
@@ -19515,6 +19677,9 @@
       "licenseRequired": "此差事所用 Google 帳號無此服務之許可。公司或學校之號，請告管理員分配許可；私人之號，請將 Antigravity 更至最新版並重新登入，再重試。亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
+      "providerGroupMemberPaused": "此差事所配之機已於所屬機組中暫停分配，且無可用替補。請察對應機組設定，或另選模型來源。",
+      "providerGroupMemberRemoved": "此差事所配之機已自所屬機組中移出，且無可用替補。請察對應機組設定，或另選模型來源。",
+      "providerGroupMemberUnavailable": "此差事所配之機於所屬機組中已暫停分配或不可再用。請察對應機組設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
     },
     "forkRecovery": {
@@ -20395,15 +20560,15 @@
         "removedArchived": "差事 {{count}} 將入歸檔。",
         "removeAndArchive": "移案並歸檔差事",
         "removeKeepFiles": "案之置頂、別名、圖記皆除。機中卷冊與卷夾俱留。",
-        "showFiles": "於側欄覽差事之卷",
+        "showFiles": "覽差事之卷",
         "archivedAll": "盡歸檔諸差事",
         "unarchiveAll": "盡復諸差事",
-        "openInFinder": "於 Finder 中啟案之卷夾",
-        "openInExplorer": "於檔案總管中啟案之卷夾",
-        "openInFileManager": "於卷管理器中啟案之卷夾",
+        "openInFinder": "於 Finder 中啟之",
+        "openInExplorer": "於檔案總管中啟之",
+        "openInFileManager": "於卷管理器中啟之",
         "newInDirectory": "於此目錄新開差事",
         "copyDeepLink": "錄案之連結",
-        "search": "於案內尋差事"
+        "search": "尋差事"
       },
       "deepLink": {
         "copied": "連結已錄",
@@ -20518,6 +20683,7 @@
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
           "worktreeRecycleSubmoduleDesc": "含已啟用之 Git 子模組，自動回收已停。請手動清理或留存目錄。",
           "worktreeRecycleMissingDesc": "目錄之 Git 資訊已失，或遭系統清理，或經移動，自動回收已停。若不復需，請手動刪除，或留存目錄。",
+          "worktreeRecycleLockedDesc": "目錄有 Git 鎖定檔案（如 index.lock 或 locked），自動回收已停。確無 Git 行程運行後，請清除殘留鎖定檔案再重試，或留存目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需查，自動回收已停。",
           "worktreeRecycleStorageDesc": "磁碟餘量或權限不足，自動回收已停。",
           "worktreeRecycleIntegrityDesc": "備份校驗未過，原目錄已留存待查。",
@@ -21090,6 +21256,102 @@
         "help": "擇「全部關鍵詞」，以空格分詞，諸詞須同見於一則訊息。以“精確短語”尋相連之文。標題另驗。",
         "partial": "所得或有未盡，請細其詞或限其案。"
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "察 worktree 空間所占",
+      "currentSummary": "今 {{name}} 占 {{size}}",
+      "repoCountSummary": "凡 {{count}} 處 worktree",
+      "openDir": "啟目錄",
+      "tabInUse": "方用 ({{count}})",
+      "tabReclaimable": "可清 ({{count}})",
+      "currentBadge": "當前",
+      "cleanOne": "清理",
+      "emptyReclaimable": "無待清之閒置副本",
+      "emptyInUse": "今無方用之 worktree",
+      "archiveRelease": "歸檔並清此 worktree",
+      "cleanedDone": "已清 {{count}} 處副本，釋 {{size}}",
+      "archivedDone": "已歸檔並安排釋 {{size}}（舊語猶存）",
+      "reasonMerged": "已合併",
+      "reasonPushed": "已推送",
+      "reasonClean": "已歸檔",
+      "reasonResidual": "回收殘留",
+      "daysAgo": "{{days}} 日前",
+      "inactiveDays": "{{days}} 日未動",
+      "activeRecently": "今日",
+      "statusRunning": "方行",
+      "lockRunning": "差事方行，已護",
+      "lockDirty": "有 {{count}} 處未錄改易，已護",
+      "lockUnpushed": "有 {{count}} 錄未傳遠端，已護",
+      "lockLocked": "已加鎖，不自動清理",
+      "lockKeep": "已標留存，不自動清理",
+      "lockUnmanaged": "外置手建之 worktree，已護",
+      "lockUnavailable": "狀暫難察，已護",
+      "autoCleanPrefix": "閒置",
+      "autoCleanSuffix": "自動清理",
+      "infoAria": "空間與清理說明",
+      "infoMultibox": "已容 git multibox：刪時行 multibox remove；共享快取按估示之，僅自動清已合或已推且無改動之閒置副本。",
+      "infoGit": "僅清已合或已推且無改動之閒置副本，不動未歸檔或有本機改動之差事。",
+      "infoMacOsNote": "macOS APFS 共享區塊下所占為上限之估。",
+      "loadingTip": "方稽 worktree 所占…",
+      "diskLowSummary": "磁碟餘 {{free}}（{{percent}}%）",
+      "shortDirty": "有 {{count}} 處未錄改易",
+      "shortUnpushed": "有 {{count}} 錄未傳遠端",
+      "shortLocked": "已鎖",
+      "shortKeep": "已誌留存",
+      "shortUnmanaged": "外置 worktree",
+      "shortUnavailable": "狀暫難稽",
+      "confirmUnpushedSingle": "「{{name}}」尚有未傳遠端之錄（若已合卷可徑刪之）。刪前自留復原之備。",
+      "confirmUnpushedBatch": "此 {{count}} 舊副本已無行役，亦無未存之改，惟尚有未傳之錄（合卷後常見）。刪前自留復原之備，可釋 {{size}}。",
+      "confirmUnpushedAction": "仍予清理",
+      "tipCurrent": "今 worktree {{size}}",
+      "tipProjectTotal": "在用 worktree {{size}}（{{count}} 處）",
+      "tipReclaimable": "可清 {{size}}（{{count}} 處）",
+      "tipDiskLow": "磁碟僅餘 {{free}}（{{percent}}%）",
+      "riskLinkedTask": "繫於役「{{title}}」",
+      "lockClickForceHint": "點之可強除",
+      "forceConfirmTitle": "強除 · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}。強除將徑去其目錄；去前盡力存復原之備，不刪本支。",
+      "forceConfirmWarningNote": "{{reasons}}。強除將徑去其目錄，去後難復。",
+      "forceDeleteAction": "強行刪除",
+      "runningBlockedNotice": "「{{name}}」方行未止，請先停役再刪。",
+      "cleanUnpushedTip": "清理舊副本（須確認）",
+      "confirmUnpushedTitleSingle": "清理舊副本 · {{name}}",
+      "confirmUnpushedTitleBatch": "清理 {{count}} 處舊副本",
+      "runningBlockedTitle": "此役方行",
+      "jumpSessionTip": "點之赴此役",
+      "jumpSessionTitle": "赴役 · {{title}}",
+      "jumpSessionDesc": "欲赴此 worktree 所繫之役「{{title}}」乎？",
+      "jumpSessionAction": "徑赴",
+      "batchSafeSummary": "盡清 · {{size}}",
+      "cleanAllTip": "盡清閒置副本",
+      "confirmSafeBatchTitle": "清理 {{count}} 處閒置副本",
+      "confirmSafeBatchDesc": "將清此 {{count}} 處無用舊副本，可釋 {{size}}。",
+      "confirmMixedBatchDesc": "將清此 {{count}} 處閒置副本（內有 {{unpushedCount}} 處尚存未傳之錄，刪前自留復原之備），可釋 {{size}}。",
+      "cleaning": "方清理…",
+      "archiveCurrentTip": "歸檔當前務並清其 worktree",
+      "archiveReleaseConfirmDesc": "歸檔則移出諸務之列，並自清此 worktree（釋 {{size}}）。",
+      "archiveReleaseConfirmDescPlain": "歸檔則移出諸務之列，並自清此 worktree。",
+      "openMultiboxUiTip": "啟 Multibox 窗",
+      "openMultiboxUiMissing": "尚未具 Multibox 窗，請先更新 Multibox 再試",
+      "openMultiboxUiFailed": "啟 Multibox 窗未果",
+      "mainBranchSummary": "主目錄居 {{branch}}",
+      "cleanResidualTip": "清歸檔殘留（須確認）",
+      "confirmResidualTitleSingle": "清殘留 · {{name}}",
+      "confirmResidualSingle": "「{{name}}」乃前次歸檔未盡之殘留目錄（已有備份，刪前亦留備），確認則盡除之。",
+      "confirmResidualBatchDesc": "此 {{count}} 處皆前次歸檔未盡之殘留目錄（刪前留備），確認則盡除並釋 {{size}}。",
+      "confirmMixedResidualBatchDesc": "將清此 {{count}} 閒置副本（內有 {{residualCount}} 處歸檔殘留，刪前留備），計釋 {{size}}。",
+      "archiveMainBranchTip": "歸檔當前務並切回 {{branch}}",
+      "archiveMainAutoDesc": "歸檔則移出諸務之列，並自主將主目錄由 {{current}} 切回 {{branch}} 分支。",
+      "archiveMainOptionalCarryDesc": "主目錄尚有 {{count}} 處未提交改動，默留當前分支並僅歸檔此務。",
+      "archiveMainCarrySwitchCheckbox": "留此改動並切回 {{branch}}",
+      "archiveMainCarrySwitchDesc": "將留此 {{count}} 處未提交改動，切主目錄回 {{branch}} 分支並歸檔此務。",
+      "archiveMainBlockedSessionsDesc": "尚有他務未歸檔而用主目錄，將留當前分支並僅歸檔此務。",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} 分支現為他 worktree 所占，未可自切，將留當前分支並僅歸檔此務。",
+      "archiveMainBlockedDirtyDesc": "主目錄有 {{count}} 處未提交改動與 {{branch}} 分支相抵，將留當前分支並僅歸檔此務。",
+      "archiveMainBlockedOtherDesc": "主目錄暫不宜自切回 {{branch}} 分支，將留當前分支並僅歸檔此務。",
+      "archiveMainConfirmSwitch": "歸檔並切回 {{branch}}",
+      "archiveMainConfirmOnly": "僅歸檔",
+      "archiveMainSwitchFallback": "此務已歸檔，然主目錄未能自切回 {{branch}} 分支"
     }
   },
   "effortLevels": {
@@ -22196,9 +22458,9 @@
       "CONFIRM": "尚未授權，或計畫與群組綁定已變更。請在計畫詳情確認。",
       "CONNECTION": "群組服務暫不可用。",
       "GROUP_UNAVAILABLE": "目標群組已封存、解散或無法存取。",
-      "NOT_GROUP_MEMBER": "所選夥伴尚未加入該群組。",
+      "NOT_GROUP_MEMBER": "所選同伴尚未加入該群組。",
       "ASSISTANT_DISABLED": "該群組已關閉 @Cindy。",
-      "BOT_UNAVAILABLE": "目前電腦無法代表所選夥伴發言（未啟用或宿主在另一台電腦）。",
+      "BOT_UNAVAILABLE": "目前電腦無法代表所選同伴發言（未啟用或宿主在另一台電腦）。",
       "RATE_LIMITED": "發送過於頻繁。",
       "UNKNOWN": "未能確認是否已送達群組。",
       "FAILED": "群組服務未接受本次發送。"
@@ -23455,6 +23717,7 @@
       "turnFailed": "差事行之未成（模型未報謬誤詳情），請再試。",
       "sessionInterrupted": "差事忽遭中斷，此輪尚未可定，請先察已得之結果。",
       "sessionClosedMidTurn": "差事已閉，此輪尚未可定，請先察已得之結果。",
+      "orcaWorkerArchivedMidTurn": "此輪未竟，Orca Lead 已請歸檔此 Worker。請核已成之事。",
       "sendFailed": "遣之未成：{{message}}",
       "steerNoActiveTurn": "今無方行之差事，無從插話",
       "steerRequiresRestart": "插話須重啟桌面端方生效；此訊未清",
@@ -23568,6 +23831,35 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "通用範式",
+      "developmentReview": "營造與審閱",
+      "developmentTest": "營造與試驗",
+      "delivery": "全務交付",
+      "members": "協作諸員",
+      "memberCount_one": "{{count}} 員",
+      "memberCount_other": "{{count}} 員",
+      "computerCount_one": "{{count}} 機",
+      "computerCount_other": "{{count}} 機",
+      "addMember": "增員",
+      "addToComputer": "增員於 {{name}}",
+      "removeMember": "移除 {{name}}",
+      "removeComputer": "撤機 {{name}}",
+      "anotherComputer": "另擇一機",
+      "memberSettings": "成員之設",
+      "selectMember": "擇一員以設之",
+      "selectMemberHint": "於此改其任事、模型、權限、專案及所用之機。點空處，可釋所選。",
+      "startsImmediately": "即行",
+      "companionUnavailable": "同伴暫不可用",
+      "invalidMember": "請察所標之成員設定。",
+      "limitsUnavailable": "暫不可知人數之限。",
+      "hardLimit": "已至 {{count}} 員之限。",
+      "lead": "Lead · {{name}}",
+      "changeRole": "更 {{name}} 之職",
+      "start_one": "啟協作 · {{count}} 員",
+      "start_other": "啟協作 · {{count}} 員",
+      "close": "閉團隊編排"
+    },
     "createWorker": {
       "title": "立新 Worker",
       "submit": "立 Worker",
@@ -23638,9 +23930,9 @@
       },
       "memberLabel": "與事者",
       "plainWorker": "Worker",
-      "companionHint": "沿用此夥伴之模型、記憶、技能與諸能。",
+      "companionHint": "沿用此同伴之模型、記憶、技能與諸能。",
       "enableBotCollabTitle": "由 {{name}} 啟協同",
-      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或 Worker 與事。",
+      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同差事，擇一同伴或Worker 與事。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "此番協同所謀何事",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
@@ -23648,8 +23940,8 @@
       "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務…",
       "companionDefaultContinueTask": "請據上文與{{name}}近語脈絡，陳所見與後策，復命於{{name}}。",
       "companionNeedsUpdate": "須更版",
-      "companionNeedsUpdateTip": "請先更「{{device}}」上之 Cindy，再邀其夥伴共事。",
-      "remoteCompanionHint": "將在「{{device}}」以此夥伴身行之，沿用彼機所存記憶、Skill 與模型之設。"
+      "companionNeedsUpdateTip": "請先更「{{device}}」上之 Cindy，再邀其同伴共事。",
+      "remoteCompanionHint": "將在「{{device}}」以此同伴身行之，沿用彼機所存記憶、Skill 與模型之設。"
     },
     "rolePill": {
       "unread": "新報未讀",
@@ -23701,7 +23993,7 @@
       "remoteWorkerLoading": "方讀 {{device}} 上之差事…",
       "remoteWorkerUnreachable": "{{device}} 今不可達，復通後當自現此 Worker 之差事。",
       "closeAria": "闔",
-      "leadCompanionLabel": "主夥伴 · {{name}}",
+      "leadCompanionLabel": "主同伴 · {{name}}",
       "expandSplitWorkers": "並列二協同窗",
       "collapseSplitWorkers": "復歸單協同窗",
       "carriedSourceContextBadge": "已承近語"
@@ -26770,6 +27062,7 @@
       "invalidKey": "密鑰已失效",
       "temporarilyUnavailable": "暫不可用",
       "billingRecovery": "餘資不足，驗連通乃復",
+      "quotaResetOn": "額盡，{{time}} 復",
       "quotaResetTime": "額盡，{{time}} 復",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
@@ -26858,7 +27151,9 @@
         "paygNote": "按量計費，無訂閱之餘",
         "unreadable": "餘額不可讀",
         "off": "未用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 無限"
       },
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",
@@ -26906,21 +27201,21 @@
       "byProvider": "智慧供方"
     },
     "buddies": {
-      "title": "夥伴之模型",
-      "description": "夥伴共用一預設模型，有需異者乃單設。欲其遇故自換來源，則擇一智慧路由。",
-      "saveFailed": "夥伴之模型未存，請再試",
+      "title": "同伴之模型",
+      "description": "同伴共用一預設模型，有需異者乃單設。欲其遇故自換來源，則擇一智慧路由。",
+      "saveFailed": "同伴之模型未存，請再試",
       "defaultLabel": "預設模型",
-      "defaultHint": "夥伴皆用之，新建者及自他機接來者亦然。",
-      "ownTitle": "單設之夥伴",
-      "ownTitleWithRest_other": "單設之夥伴 · 餘 {{count}} 位用預設",
-      "addOwn": "為一夥伴單設",
-      "allFollow": "今夥伴皆用預設模型。",
-      "otherComputers": "他機之夥伴",
-      "deviceBuddies_other": "夥伴 {{count}} 位",
-      "devicePageTitle": "{{device}} 之夥伴",
+      "defaultHint": "同伴皆用之，新建者及自他機接來者亦然。",
+      "ownTitle": "單設之同伴",
+      "ownTitleWithRest_other": "單設之同伴 · 餘 {{count}} 位用預設",
+      "addOwn": "為一同伴單設",
+      "allFollow": "今同伴皆用預設模型。",
+      "otherComputers": "他機之同伴",
+      "deviceBuddies_other": "同伴 {{count}} 位",
+      "devicePageTitle": "{{device}} 之同伴",
       "devicePageHint": "於彼機可用之模型與智慧路由中擇之，存於彼機。",
       "deviceDefaultReadOnly": "彼機更新後，方可於此改其預設模型。",
-      "deviceUnavailable": "今不能讀彼機夥伴之設。確其在線後再開。",
+      "deviceUnavailable": "今不能讀彼機同伴之設。確其在線後再開。",
       "deviceLoading": "方讀彼機之設…"
     },
     "turnSwitch": {

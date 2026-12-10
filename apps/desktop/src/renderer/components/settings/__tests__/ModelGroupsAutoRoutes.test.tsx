@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import type { SubscriptionAccountCommand } from '../../../../shared/subscriptionAccounts';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 
 const h = vi.hoisted(() => ({
+  file: '',
   groups: {} as Record<string, unknown>,
   localPluginEngines: [] as unknown[],
   sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
@@ -14,6 +19,11 @@ const h = vi.hoisted(() => ({
     { id: 'openai', name: 'OpenAI', connected: true, agents: [], routing: {}, models: {} },
     { id: 'key-1', name: 'Fixture key', connected: true, agents: [], routing: {}, models: {} },
   ] as Array<Record<string, unknown>>,
+}));
+
+vi.mock('../../../../main/ownerContext.js', () => ({ ownerScopedPath: () => h.file }));
+vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
+  desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -77,7 +87,11 @@ import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOpt
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
-import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { SubscriptionAccountsSection } from '../SubscriptionAccountsSection';
+import { ModelGroupsSection } from '../ModelGroupsSection';
+import { createModelGroupHandlers } from '../../../../main/model-groups/handlersCore';
+import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../../../main/model-groups/store';
+import { refreshModelGroups, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
 afterEach(() => cleanup());
 
@@ -868,17 +882,20 @@ it('shows the quota reset until the subscription recovers', () => {
     ];
     return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
   };
+  const shown = new RegExp(`${time}$`);
+  const member = () => view.container.querySelector('[data-source-route-member="0"]')!;
   const view = render(renderDetail('limited'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.getByText(shown)).toBeTruthy();
   view.rerender(renderDetail('ready'));
-  expect(screen.queryByText(time)).toBeNull();
+  expect(screen.queryByText(shown)).toBeNull();
   view.rerender(renderDetail('limited', 'available'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.queryByText(shown)).toBeNull();
+  expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.getByText(shown)).toBeTruthy();
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
-  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
+  expect(member().className).not.toContain('opacity-60');
 });
 
 it('strips stale generated single-account email suffixes, honors account labels, and shows container hints only when non-redundant', async () => {
@@ -1037,5 +1054,183 @@ it('strips stale generated single-account email suffixes, honors account labels,
   } finally {
     h.providers = prevProviders;
     h.groups = prevGroups;
+  }
+});
+
+it('lets users rename an automatic smart provider inline and restore its default name', async () => {
+  const changes: ModelGroupsConfig[] = [];
+  let current: ModelGroupsConfig = {
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: 'OpenAI',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai' }, { providerId: 'openai-2' }],
+    }],
+  };
+  const save = async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+    current = change(current);
+    changes.push(current);
+    return true;
+  };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'OpenAI', usable: true },
+    { key: modelGroupSourceKey({ providerId: 'openai-2' }), providerId: 'openai-2', label: 'OpenAI 2', usable: true },
+  ];
+  const view = render(
+    <SourceRouteDetail route={current.sourceRoutes![0]!} config={current} options={options} save={save} onBack={() => undefined} />,
+  );
+  expect(view.container.querySelector('[data-model-group-reset-name]')).toBeNull();
+  fireEvent.click(view.container.querySelector('[data-model-group-title-edit]')!);
+  const input = view.container.querySelector('[data-model-group-title-input]') as HTMLInputElement;
+  fireEvent.change(input, { target: { value: '主力号池 (2)' } });
+  await act(async () => {
+    fireEvent.keyDown(input, { key: 'Enter' });
+  });
+  expect(changes).toHaveLength(1);
+  expect(changes[0]!.autoName).toEqual({ 'auto:openai': '主力号池 (2)' });
+
+  const renamedRoute: ModelGroupSourceRoute = {
+    ...current.sourceRoutes![0]!,
+    name: '主力号池 (2)',
+    customName: true,
+  };
+  view.rerender(
+    <SourceRouteDetail route={renamedRoute} config={{ ...current, sourceRoutes: [renamedRoute] }} options={options} save={save} onBack={() => undefined} />,
+  );
+  const resetButton = view.container.querySelector('[data-model-group-reset-name]')!;
+  expect(resetButton).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(resetButton);
+  });
+  expect(changes).toHaveLength(2);
+  expect(changes[1]!.autoName).toEqual({});
+  expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
+});
+
+it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-settings-'));
+  h.file = path.join(dir, 'model-groups.json');
+  const previous = window.electronAPI;
+  const whole = { providerId: 'openai', weight: 3 };
+  const manual = { id: 'fixture-route', name: 'Fixture pool', strategy: 'order' as const, sources: [whole] };
+  const pinned = { ...manual, id: 'pinned-route', name: 'Pinned slot', sources: [{ providerId: 'openai', accountId: 'slot-a' }] };
+  const slots = ['slot-a', 'slot-b'].map((id, index) => ({
+    id, label: id, identity: id, paused: index === 1, status: 'ready' as const,
+    limit: 4, weight: 1, directory: path.join(dir, id), running: 0,
+  }));
+  const publishSlots = () => setModelGroupSourceCatalog({
+    views: [], agents: [], available: () => true, localAccounts: new Map([['openai', slots.map(slot => ({ ...slot }))]]),
+  });
+  const command = vi.fn(async (input: SubscriptionAccountCommand) => {
+    if (input.action === 'configure' && input.paused !== undefined) {
+      slots.find(slot => slot.id === input.accountId)!.paused = input.paused;
+      publishSlots();
+    }
+    return { providerId: 'openai', configured: true, strategy: 'order', accounts: slots };
+  });
+  const handlers = createModelGroupHandlers({
+    isDeviceLink: () => false,
+    runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(), autoModelPriorities: vi.fn() }),
+  } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+  const get = vi.fn(() => handlers.get());
+  const readReply = Promise.withResolvers<ModelGroupsConfig>();
+  const saveReply = Promise.withResolvers<void>();
+  const set = vi.fn(async (value: unknown) => {
+    const saved = handlers.set(value);
+    await saveReply.promise;
+    return saved;
+  });
+  const onDisk = (id = manual.id) => (JSON.parse(fs.readFileSync(h.file, 'utf8')) as ModelGroupsConfig).sourceRoutes!.find(route => route.id === id)!;
+  const shown = () => readModelGroupsConfig().sourceRoutes![0]!.sources.map(source => source.accountId);
+  try {
+    setDataOwnerGeneration('fixture-settings', 1);
+    Object.assign(window, { electronAPI: {
+      modelGroups: { get, set, decisions: async () => [] },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      maker: { listProviders: async () => ({ providers: [] }) },
+    } });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [manual, pinned] });
+    publishSlots();
+    const before = onDisk();
+    expect(before.sources).toEqual([whole]);
+    expect(shown()).toEqual(['slot-a']);
+    const view = render(<ModelGroupsSection />);
+    await waitFor(() => expect(view.container.querySelector('[data-source-route="fixture-route"]')).toBeTruthy());
+    fireEvent.click(view.container.querySelector('[data-source-route="fixture-route"]')!);
+    const detail = await screen.findByTestId('model-groups-source-route');
+    expect(detail.querySelectorAll('[data-source-route-member]')).toHaveLength(1);
+    const stale = await handlers.get();
+    const readStarted = Promise.withResolvers<void>();
+    get.mockImplementationOnce(() => { readStarted.resolve(); return readReply.promise; });
+    const pendingRead = refreshModelGroups();
+    await readStarted.promise;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...manual, strategy: 'weighted' }, pinned] });
+    if (edit === 'rename') {
+      fireEvent.click(detail.querySelector('[data-model-group-title-edit]')!);
+      const input = detail.querySelector('[data-model-group-title-input]')!;
+      fireEvent.change(input, { target: { value: 'Renamed pool' } });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+      expect(onDisk().name).toBe('Renamed pool');
+    } else if (edit === 'sourceSwitch') {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.useSource' })); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a', off: true }]);
+      expect(onDisk().sources).toEqual([whole]);
+    } else {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' })); });
+      expect(onDisk().autoSwitch).toBe(false);
+    }
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(onDisk().strategy).toBe('weighted');
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: pinned.id, at: 1 }} />);
+    const activeRoute = () => screen.getByTestId('model-groups-source-route').getAttribute('data-source-route');
+    expect(activeRoute()).toBe(pinned.id);
+    if (edit === 'rename') {
+      await act(async () => { saveReply.resolve(); await set.mock.results[0]!.value; });
+      readReply.resolve(stale);
+    } else {
+      await act(async () => { readReply.resolve(stale); await readReply.promise; });
+      saveReply.resolve();
+    }
+    await act(async () => { await pendingRead; });
+    expect(activeRoute()).toBe(pinned.id);
+    expect(onDisk(pinned.id)).toEqual(pinned);
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 2 }} />);
+    expect(activeRoute()).toBe(manual.id);
+    expect(screen.getByTestId('model-groups-source-route').querySelector('[data-model-group-title-edit]')?.textContent)
+      .toContain(edit === 'rename' ? 'Renamed pool' : manual.name);
+    if (edit === 'sourceSwitch') {
+      const toggle = within(screen.getByTestId('model-groups-source-route')).getByRole('switch', { name: 'modelGroups.settings.useSource' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      await act(async () => { fireEvent.click(toggle); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a' }]);
+      expect(onDisk()).toEqual({ ...before, strategy: 'weighted' });
+    }
+    const saved = onDisk();
+    view.unmount();
+    const accounts = render(<SubscriptionAccountsSection providerId="openai" />);
+    const rows = await screen.findAllByTestId('subscription-account');
+    const paused = rows.find(row => row.textContent?.includes('slot-b'))!;
+    await act(async () => { fireEvent.click(within(paused).getByRole('switch', { name: 'providerGroup.member.assignAria' })); });
+    expect(command).toHaveBeenCalledWith({ action: 'configure', providerId: 'openai', accountId: 'slot-b', paused: false });
+    accounts.unmount();
+    await act(async () => { render(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 3 }} />); });
+    expect({ members: saved.sources, resumed: shown(), rows: screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]').length })
+      .toEqual({ members: before.sources, resumed: ['slot-a', 'slot-b'], rows: 2 });
+    if (edit === 'sourceSwitch') {
+      slots.push({ ...slots[0]!, id: 'slot-c' });
+      publishSlots();
+      await act(async () => { await refreshModelGroups(); });
+      expect(screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]')).toHaveLength(3);
+      expect(readModelGroupsConfig().sourceRoutes!.find(route => route.id === pinned.id)!.sources).toEqual(pinned.sources);
+    }
+  } finally {
+    readReply.resolve({ routes: [] });
+    saveReply.resolve();
+    cleanup();
+    setDataOwnerGeneration(null, 0);
+    Object.assign(window, { electronAPI: previous });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

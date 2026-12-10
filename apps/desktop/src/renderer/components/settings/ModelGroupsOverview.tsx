@@ -11,6 +11,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
+import { creditsBackupText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
 import {
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
@@ -18,6 +19,7 @@ import {
   buildRelationGraph,
   decisionCandidate,
   mapEdgeKey,
+  reachableCredits,
   relatedGraph,
   scopedAccountLeft,
   useRelationGraphData,
@@ -55,7 +57,8 @@ const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 const RECENT_ROWS = 10;
 
-function leftTone(left: number): string {
+function leftTone(left: number, credits: CreditsBackup | null | undefined): string {
+  if (credits) return QUOTA_TEXT_COLOR_CLASSES.warn ?? 'text-[var(--text-tertiary)]';
   return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
 }
 
@@ -93,8 +96,9 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
+  credits?: CreditsBackup | null;
   fold?: { collapsed: boolean; count: number };
   onToggleFold(id: string): void;
   left: number | null | undefined;
@@ -108,8 +112,11 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
   register(id: string, element: HTMLElement | null): void;
   providers: CandidateNames;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const names = node.candidate ? providers(node.candidate) : null;
+  const backup = left != null && left <= 0 ? credits : null;
+  const leftText = left == null ? '' : backup && node.kind !== 'route' ? creditsBackupText(backup, left, t, locale) : `${left}%`;
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
   const kind = node.kind;
@@ -159,7 +166,8 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
           {left != null ? (
-            <span data-model-group-node-left className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(left))}>{left}%</span>
+            <span data-model-group-node-left data-model-group-node-credits={backup ? '' : undefined}
+              className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(left, backup))}>{leftText}</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}
@@ -256,7 +264,7 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
   }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
 
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, enabledNodes, reasons, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, reasons, creditsAt, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
@@ -270,6 +278,8 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
       }
     };
     for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
+    const creditsReach = reachableCredits(allEdges, new Map(everyNode.map((node) => [node.id, node])));
+    const creditsAt = (id: string): CreditsBackup | null => (enabledNodes.has(id) ? creditsReach(id) : null);
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
         if (edge.back) continue;
@@ -305,7 +315,7 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
-      enabledNodes, reasons,
+      enabledNodes, reasons, creditsAt,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
@@ -390,7 +400,8 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
           <MapNodeButton
             key={node.id}
             node={node}
-            left={scoped?.get(node.id) ?? node.left}
+            left={scoped?.has(node.id) ? scoped.get(node.id) : node.left}
+            credits={creditsAt(node.id)}
             active={!!related?.nodes.has(node.id)}
             off={!enabledNodes.has(node.id)} reason={reasons.get(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}

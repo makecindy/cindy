@@ -1,6 +1,8 @@
+import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
@@ -907,6 +909,28 @@ interface AcquireOptions {
   dryRun?: boolean;
 }
 
+interface SelectionMember extends SchedulableMember {
+  id: string;
+  snapshot?: StatusSnapshot;
+  fingerprint?: string;
+  eligibleBeforeModel: boolean;
+  modelSupported: boolean;
+  limited: boolean;
+  rejection: PluginPoolRejection | null;
+  retryAt: number | null;
+}
+
+function unpinnedSelectionError(candidates: SelectionMember[], now: number): Error {
+  const eligible = candidates.filter(member => member.eligibleBeforeModel);
+  if (eligible.length && eligible.every(member => !member.modelSupported)) return new PluginEngineAccountModelUnavailableError();
+  const reason = candidates[0]?.rejection;
+  if (!reason || !candidates.every(member => member.rejection === reason)) return new Error('No subscription account is available');
+  const times = candidates.map(member => member.retryAt);
+  const retryAt = times.every((at): at is number => at !== null && Number.isSafeInteger(at) && at > now && at <= 8.64e15)
+    ? Math.min(...times) : undefined;
+  return new Error(pluginPoolUnavailableMessage(reason, retryAt));
+}
+
 export async function acquirePluginEngineAccount(
   providerId: string,
   model: string | undefined,
@@ -984,19 +1008,41 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean } => {
+    const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const admissible = admissibleFor(snapshot, account);
+      const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
+      const modelSupported = offersModel(snapshot, model);
+      let rejection: PluginPoolRejection | null = null;
+      let retryAt: number | null = null;
+      if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
+        if (!admissible && !cooling && !usage.limited) {
+          if (needsVerification(snapshot)) {
+            if (signedInFor(snapshot, account)) rejection = 'verification';
+          } else if (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)) rejection = 'login';
+        } else if (admissible && usage.limited && !cooling) {
+          rejection = 'quota';
+          retryAt = usage.resetAtMs;
+        } else if (admissible && cooling && !usage.limited) {
+          rejection = 'cooling';
+          retryAt = cooling.until;
+        }
+      }
       return {
         id: account.id,
         key: account.id,
         snapshot,
+        eligibleBeforeModel,
+        modelSupported,
+        rejection,
+        retryAt,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
-        usable: !loggingIn && admissibleFor(snapshot, account) && offersModel(snapshot, model) && !usage.limited && !cooling,
+        usable: eligibleBeforeModel && modelSupported,
         paused: account.paused,
         running: state.running.get(key)?.size ?? 0,
         limit: effectiveConcurrencyLimit(account),
@@ -1037,7 +1083,9 @@ export async function acquirePluginEngineAccount(
       throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {
-      if (!pinned) throw new Error('No subscription account is available');
+      if (!pinned) {
+        throw unpinnedSelectionError(members.filter(entry => !entry.paused && !exclude?.has(entry.id)), now);
+      }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }
     if (pinned) {
@@ -1472,9 +1520,14 @@ export async function readPluginEngineTaskUsage(
   return usage;
 }
 
+interface PluginEnginePoolAccountUsage {
+  usage: GhostHarnessUsage | null;
+  routing?: { admissible: boolean; supportedModels?: string[]; coolingScopes: Record<string, number> };
+}
+
 export async function readPluginEnginePoolAccountUsages(
   providerId: string,
-): Promise<'unsupported' | Array<{ usage: GhostHarnessUsage | null }> | undefined> {
+): Promise<'unsupported' | PluginEnginePoolAccountUsage[] | undefined> {
   if (!parsePluginEngineProviderId(providerId)) return undefined;
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return [];
@@ -1515,12 +1568,31 @@ export async function readPluginEnginePoolAccountUsages(
       .filter((account) => !account.paused)
       .map((account) => [account.id, account]),
   );
+  const distinct = new Set([...latestServing.keys()].map(id => {
+    const snapshot = state.status.get(accountKey(latestRef.engineKey, id));
+    return snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
+      ? `fp:${snapshot.status.fingerprint}` : `id:${id}`;
+  })).size;
+  const now = Date.now();
   return reads
     .filter((entry) => {
       const latestAccount = latestServing.get(entry.account.id);
       return latestAccount !== undefined && admissibleFor(entry.status, latestAccount);
     })
-    .map((entry) => ({ usage: entry.usage }));
+    .map((entry) => {
+      const key = accountKey(latestRef.engineKey, entry.account.id);
+      const snapshot = state.status.get(key);
+      const loggingIn = [...state.logins.values()].some(login =>
+        login.engineKey === latestRef.engineKey && login.accountId === entry.account.id);
+      return {
+        usage: entry.usage,
+        routing: {
+          admissible: !loggingIn && admissibleFor(snapshot, latestServing.get(entry.account.id)!),
+          supportedModels: snapshot?.status?.models,
+          coolingScopes: distinct >= 2 ? currentCooling(state.cooling.get(key), now) : {},
+        },
+      };
+    });
 }
 
 type AccountViewState = Pick<RuntimeState, 'status' | 'usage' | 'cooling' | 'running' | 'logins'>;

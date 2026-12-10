@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { MemoryError, type MakerMemoryStore } from '@cindy/maker-core';
 
-import { shardNameSchema, memoryProjectArg, memoryScopeArg, findStoreHolding, storeForNew, withStore, type MemoryScopeName } from './_shared.js';
+import { shardNameSchema, memoryProjectArg, memoryScopeArg, findStoreHolding, scopeForNew, withStore, type MemoryScopeName } from './_shared.js';
 import type { MemoryMcpDeps } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
 
@@ -37,26 +37,26 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
         const wanted = scope as MemoryScopeName | undefined;
         const targetFile = target.name;
         const existing = wanted ? null : await findStoreHolding(ctx, targetFile, undefined, target.type);
-        const dest = existing ?? await storeForNew(ctx, wanted, target.type);
-        const other = await ctx.open(dest.scope === 'user' ? 'project' : 'user', { createIfMissing: false });
+        const destScope = existing?.scope ?? scopeForNew(ctx, wanted, target.type);
+        const dest = existing?.store ?? await ctx.open(destScope, { createIfMissing: false });
+        const other = await ctx.open(destScope === 'user' ? 'project' : 'user', { createIfMissing: false });
         const readIfPresent = async (store: MakerMemoryStore, filename: string) => {
           try {
             return await store.read(filename);
           } catch (e) {
-            if (e instanceof MemoryError && e.code === 'not-ready') throw e;
-            return null;
+            if (e instanceof MemoryError && (e.code === 'not-found' || e.code === 'invalid-filename')) return null;
+            throw e;
           }
         };
         const own: string[] = [];
         const foreign: Array<{ filename: string; expectedUpdatedAt: string }> = [];
         const seenForeign = new Set<string>();
         for (const source of sources) {
-          const inDest = await readIfPresent(dest.store, source);
-          if (inDest) {
-            own.push(source);
-            continue;
-          }
+          const inDest = dest ? await readIfPresent(dest, source) : null;
           const inOther = other ? await readIfPresent(other, source) : null;
+          if (inDest && inOther) {
+            throw new MemoryError('ambiguous-address', `source ${source} exists in both memory scopes`);
+          }
           if (inOther) {
             if (!seenForeign.has(inOther.filename)) {
               seenForeign.add(inOther.filename);
@@ -65,11 +65,14 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
                 expectedUpdatedAt: inOther.frontmatter.updatedAt,
               });
             }
-          } else {
-            own.push(source);
+          } else if (inDest) {
+            own.push(inDest.filename);
+          } else if (source !== target.name && source !== `${target.type}_${target.name}.md`) {
+            throw new MemoryError('not-found', `source not found: ${source}`);
           }
         }
-        const merged = await dest.store.consolidate({ sources: own, target: { ...target } });
+        const targetStore = dest ?? (await ctx.open(destScope, { createIfMissing: true }))!;
+        const merged = await targetStore.consolidate({ sources: own, target: { ...target } });
         written = merged;
         const retainedSources: string[] = [];
         for (const source of foreign) {
@@ -86,10 +89,10 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
             throw e;
           }
         }
-        if (ctx.scopes.user && !(project && dest.scope === 'project')) writtenScope = dest.scope;
+        if (ctx.scopes.user && !(project && destScope === 'project')) writtenScope = destScope;
         return {
           ...merged,
-          scope: dest.scope,
+          scope: destScope,
           ...(retainedSources.length > 0 ? { retainedSources } : {}),
         };
       }, { project: project as string | undefined, createIfMissing: false, mutating: true });

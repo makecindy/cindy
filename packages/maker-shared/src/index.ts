@@ -64,6 +64,7 @@ export * from './toolResultCompaction.js';
 export * from './toolLoopError.js';
 export * from './thinkingText.js';
 export * from './turnContinuation.js';
+export * from './hostTurnIdentity.js';
 export * from './turnTopAnchor.js';
 export * from './updateChannel.js';
 export * from './urlTextBoundary.js';

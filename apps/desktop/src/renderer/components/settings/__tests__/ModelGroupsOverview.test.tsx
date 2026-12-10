@@ -5,6 +5,7 @@ import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { __testing as localGroups } from '@/features/provider-group/useLocalProviderGroups';
 import type { LocalProviderKeyChecks } from '../../../../shared/providerGroup';
@@ -332,6 +333,268 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(invoke.mock.calls.map(([deviceId, , args]) => [deviceId, (args as [{ providerId: string }])[0].providerId]).sort())
       .toEqual([['cindy-mini', AGY], ['studio', AGY]]);
   });
+
+  it('shows Gemini quota on Google Gemini and switches account badges to Gemini when hovering Google Gemini', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const now = Date.now();
+    const geminiReset = now + 5 * 86_400_000;
+    const claudeReset = now + 2 * 86_400_000;
+    const makeAccount = (id: string, identity: string, geminiLeft: number | null, claudeLeft: number) => ({
+      id,
+      identity,
+      accountKey: `plugin:agy:${id}`,
+      paused: false,
+      limit: 4,
+      weight: 1,
+      directory: id,
+      status: 'ready',
+      running: 0,
+      usage: {
+        plugin: {
+          updatedAt: now - 1_000,
+          windows: [
+            ...(geminiLeft === null
+              ? []
+              : [{ label: 'Gemini models · weekly', remainingPercent: geminiLeft, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] }]),
+            { label: 'Claude and GPT models · weekly', remainingPercent: claudeLeft, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+          ],
+        },
+      },
+    });
+    const geminiConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: AGY }, { providerId: AGY, agentDeviceId: 'mini' }],
+        },
+      ],
+      routes: [
+        {
+          id: 'auto:antigravity:claude',
+          name: 'Claude Opus 4.6',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'claude-opus-4-6-thinking' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'claude-opus-4-6-thinking' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+          ],
+        },
+        {
+          id: 'auto:antigravity:gemini',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: 'mini', model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    } as unknown as ModelGroupsConfig;
+    const localPool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [makeAccount('sub1', 'sub1@huang.co', 84, 0), makeAccount('claude-only', 'claude-only@huang.co', null, 0)],
+    };
+    const remotePool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [makeAccount('cherry', 'cherry@huang.co', 96, 0)],
+    };
+    resetPluginEnginesStoreForTests();
+    Object.assign(window, {
+      electronAPI: {
+        maker: {
+          listPluginEngines: vi.fn().mockResolvedValue([
+            {
+              key: '_root__cindy-antigravity-acp:agy',
+              providerId: AGY,
+              ghostId: '_root__cindy-antigravity-acp',
+              name: 'Google Gemini',
+              harnessBrand: 'antigravity',
+              models: [],
+              availability: { state: 'available' },
+              accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+            },
+          ]),
+          onPluginEnginesChanged: () => () => {},
+        },
+        modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+        subscriptionAccounts: {
+          command: vi.fn().mockResolvedValue(localPool),
+          onChanged: () => () => {},
+        },
+        deviceLink: {
+          invoke: vi.fn().mockResolvedValue(remotePool),
+          onRemotePush: () => () => {},
+          onPresenceChanged: () => () => {},
+        },
+      },
+    });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<ModelGroupsOverview config={geminiConfig} onOpenRoute={vi.fn()} />);
+    try {
+      const routeButton = () => document.querySelector<HTMLElement>('[data-model-group-node="route:auto:antigravity"]');
+      const accountButton = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-model-group-node^="account:"]')]
+        .find((cell) => cell.getAttribute('data-model-group-node') === id);
+
+      await waitFor(() => expect(routeButton()?.querySelector('[data-model-group-node-left]')?.textContent).toBe('90%'));
+      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
+
+      fireEvent.mouseEnter(routeButton()!);
+      expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');
+      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('96%');
+      expect(accountButton(`account:${AGY}\u0000claude-only`)?.querySelector('[data-model-group-node-left]')).toBeNull();
+    } finally {
+      view.unmount();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  it('shows per-model scoped balance on merged Antigravity candidates in the route detail page', async () => {
+    const previous = config;
+    const now = Date.now();
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const makeAccount = (id: string, identity: string, geminiLeft: number, claudeLeft: number) => ({
+      id,
+      identity,
+      accountKey: `plugin:agy:${id}`,
+      paused: false,
+      status: 'ready',
+      running: 0,
+      usage: {
+        plugin: {
+          updatedAt: now - 1_000,
+          windows: [
+            { label: 'Gemini models · weekly', remainingPercent: geminiLeft, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+            { label: 'Claude and GPT models · weekly', remainingPercent: claudeLeft, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+          ],
+        },
+      },
+    });
+    config = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: AGY }, { providerId: AGY, agentDeviceId: 'mini' }],
+        },
+      ],
+      routes: [
+        {
+          id: 'coding',
+          name: 'Coding',
+          strategy: 'expiring',
+          candidates: [
+            {
+              agentKind: 'acp',
+              providerId: AGY,
+              model: 'claude-opus-4-6-thinking',
+              merged: { id: 'auto:antigravity', model: 'claude-opus-4-6-thinking' },
+            },
+            {
+              agentKind: 'acp',
+              providerId: AGY,
+              model: 'gemini-4-neon',
+              merged: { id: 'auto:antigravity', model: 'gemini-4-neon' },
+            },
+          ],
+        },
+        {
+          id: 'auto:antigravity:claude',
+          name: 'Claude Opus 4.6',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'claude-opus-4-6-thinking' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'claude-opus-4-6-thinking' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+          ],
+        },
+        {
+          id: 'auto:antigravity:gemini',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: 'mini', model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    } as unknown as ModelGroupsConfig;
+    const localPool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [makeAccount('sub1', 'sub1@huang.co', 84, 0)],
+    };
+    const remotePool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [makeAccount('cherry', 'cherry@huang.co', 96, 0)],
+    };
+    resetPluginEnginesStoreForTests();
+    const prevElectronApi = window.electronAPI;
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      Object.assign(window, {
+        electronAPI: {
+          maker: {
+            listPluginEngines: vi.fn().mockResolvedValue([
+              {
+                key: '_root__cindy-antigravity-acp:agy',
+                providerId: AGY,
+                ghostId: '_root__cindy-antigravity-acp',
+                name: 'Google Gemini',
+                harnessBrand: 'antigravity',
+                models: [],
+                availability: { state: 'available' },
+                accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+              },
+            ]),
+            onPluginEnginesChanged: () => () => {},
+          },
+          modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+          subscriptionAccounts: {
+            command: vi.fn().mockResolvedValue(localPool),
+            onChanged: () => () => {},
+          },
+          deviceLink: {
+            invoke: vi.fn().mockResolvedValue(remotePool),
+            listDevices: vi.fn().mockResolvedValue([]),
+            onRemotePush: () => () => {},
+            onPresenceChanged: () => () => {},
+            onStatusChanged: () => () => {},
+            onControlTargetChanged: () => () => {},
+          },
+        },
+      });
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+      await waitFor(() => expect(document.querySelector('[data-model-group-node="route:coding"]')).not.toBeNull());
+      fireEvent.click(document.querySelector<HTMLElement>('[data-model-group-node="route:coding"]')!);
+      const detail = await screen.findByTestId('model-group-route-detail');
+      await waitFor(() => {
+        const claudeBalance = detail.querySelector('[data-model-group-candidate="0"] [data-model-group-candidate-balance]');
+        const geminiBalance = detail.querySelector('[data-model-group-candidate="1"] [data-model-group-candidate-balance]');
+        expect(claudeBalance?.textContent).toBe('0%');
+        expect(geminiBalance?.textContent).toBe('90%');
+      });
+    } finally {
+      view?.unmount();
+      config = previous;
+      Object.assign(window, { electronAPI: prevElectronApi });
+      resetPluginEnginesStoreForTests();
+    }
+  });
 });
 
 it('updates a standalone key in the map and route editor from all of its credential scopes', async () => {
@@ -406,23 +669,23 @@ it('keeps throttled keys and cooldown-only rows normal across the graph and deta
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   try {
     const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
-    await screen.findByRole('button', { name: /spent.*quotaResetTime/ });
+    await screen.findByRole('button', { name: /spent.*quotaReset/ });
     expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
     const graph = screen.getByTestId('model-groups-map');
     expect(graph.querySelectorAll('svg path[stroke-dasharray]')).toHaveLength(1);
     for (const model of ['sol', 'terra', 'tight']) {
       const cell = graph.querySelector(`[data-model-group-node*="${model}"]`)!;
-      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaReset|rateLimited/i);
     }
     fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
     const detail = await screen.findByTestId('model-group-route-detail');
     for (const i of [0, 1, 3]) {
       const row = detail.querySelector(`[data-model-group-candidate="${i}"]`)!;
       expect(row.className).not.toContain('opacity-60');
-      expect(row.textContent).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(row.textContent).not.toMatch(/unavailable|quotaReset|rateLimited/i);
       expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
     }
-    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaResetTime');
+    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaReset');
     fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
     await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
     expect(resolve).toHaveBeenCalledTimes(2);
@@ -629,5 +892,73 @@ describe('ModelGroupsSection route edits', () => {
     await Promise.resolve();
     fireEvent.keyDown(name, { key: 'Enter' });
     await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('local subscription accounts that ran out of quota', () => {
+  const spentAccount = (credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null) => {
+    const now = Date.now();
+    return {
+      id: 'sub', identity: 'sub@example.com', accountKey: 'codex:sub', paused: false, directory: 'sub', status: 'limited', running: 0,
+      usage: { codex: {
+        buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: now - 1_000,
+          primary: { usedPercent: 40, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+          secondary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: Math.floor((now + 3 * 86_400_000) / 1000) } } },
+        credits,
+      } },
+    };
+  };
+  const renderSpent = async (credits: Parameters<typeof spentAccount>[0]) => {
+    const previous = config;
+    config = { routes: [{ ...previous.routes[0]!, candidates: [SOL] }] };
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
+      providers: [{ id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} } as ProviderView] });
+    const command = vi.fn().mockResolvedValue({ providerId: 'openai', kind: 'openai', configured: true, strategy: 'auto', accounts: [spentAccount(credits)] });
+    const resolve = vi.fn().mockResolvedValue({ trace: [{ ...SOL, modelName: 'sol', sourceName: 'OpenAI', accountId: 'sub', state: 'skipped', why: 'limited',
+      quota: { usedPercent: 100, resetAtMs: Date.now() + 3 * 86_400_000, windowMs: 7 * 86_400_000 } }] });
+    Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve }, subscriptionAccounts: { command, onChanged: () => () => {} } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' }));
+    await waitFor(() => expect(resolve).toHaveBeenCalled());
+    const cell = () => screen.getByTestId('model-groups-map').querySelector<HTMLElement>('[data-model-group-node^="source:"]')!;
+    await waitFor(() => expect(cell().querySelector('[data-model-group-node-left]')).not.toBeNull());
+    return {
+      cell,
+      cleanup: () => {
+        view.unmount();
+        config = previous;
+        act(() => invalidateProvidersSnapshot());
+      },
+    };
+  };
+
+  it('keeps the source usable and shows the remaining credits in the warning tone', async () => {
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' });
+    try {
+      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('modelGroups.overview.balance.creditsLeft'));
+      expect(cell().className).not.toContain('opacity-60');
+      expect(cell().getAttribute('aria-label')).not.toMatch(/quotaReset/);
+      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-warn');
+      expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeNull();
+      const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
+      expect(route.textContent).toBe('0%');
+      expect(route.className).toContain('--quota-bar-warn');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('greys the source out with the reset time once credits run out', async () => {
+    const { cell, cleanup } = await renderSpent({ hasCredits: false, unlimited: false, balance: '0' });
+    try {
+      await waitFor(() => expect(cell().getAttribute('aria-label')).toMatch(/quotaReset/));
+      expect(cell().className).toContain('opacity-60');
+      expect(cell().querySelector('[data-model-group-node-credits]')).toBeNull();
+      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-crit');
+    } finally {
+      cleanup();
+    }
   });
 });

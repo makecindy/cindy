@@ -151,6 +151,14 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     result: { type: 'object', properties: { ok: { type: 'boolean' } } },
   },
   {
+    channel: 'ghosts:background-tasks:list', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [{ type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'object', properties: { items: { type: 'array', maxItems: 1000, items: { type: 'object', properties: {
+      taskId: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['active', 'archived'] },
+      updatedAt: { type: 'number' }, running: { type: 'boolean' },
+    } } } } },
+  },
+  {
     channel: 'ghosts:card:report-height',
     contractVersion: 1,
     audience: ['local'],
@@ -244,6 +252,13 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     },
   },
   {
+    channel: 'ghosts:handoff-folder', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 256 }, { type: 'string', nonBlank: true, maxLength: 256 },
+      { type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'string', nullable: true },
+  },
+  {
     channel: 'ghosts:mark-used',
     contractVersion: 1,
     audience: ['local'],
@@ -289,6 +304,22 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     timeoutMs: 60_000,
   },
   {
+    channel: 'ghosts:reusable-accounts', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'array', items: { type: 'object', properties: {
+      key: { type: 'string' }, label: { type: 'string' },
+      options: { type: 'array', items: { type: 'object', properties: {
+        instanceKey: { type: 'string' }, secretKey: { type: 'string' }, accountId: { type: 'string' },
+        kind: { type: 'string', enum: ['connection', 'secret'], optional: true },
+        pluginName: { type: 'string' }, label: { type: 'string', nullable: true }, scopes: { type: 'array', items: { type: 'string' } },
+      } } },
+      accounts: { type: 'array', items: { type: 'object', properties: {
+        id: { type: 'string' }, label: { type: 'string', nullable: true }, status: { type: 'string', enum: ['connected', 'expired'] },
+      } } },
+    } } },
+  },
+  {
     channel: 'ghosts:session-focused',
     contractVersion: 1,
     audience: ['local'],
@@ -315,6 +346,25 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [],
     result: { type: 'array', items: GHOST_UI_PROMPT_SCHEMA },
+  },
+  {
+    channel: 'ghosts:usage-history', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [],
+    result: { type: 'array', items: { type: 'object', properties: {
+      subjectId: { type: 'string' }, ghostId: { type: 'string' }, displayName: { type: 'string' }, sourceKind: { type: 'string' },
+    } } },
+  },
+  {
+    channel: 'ghosts:usage-history-summary', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [{ type: 'string', maxLength: 36 }],
+    result: { type: 'object', nullable: true, properties: {
+      subjectId: { type: 'string' }, deviceName: { type: 'string' }, until: { type: 'number' },
+      recordingStartedAt: { type: 'number' }, lastUsedAt: { type: 'number', nullable: true },
+      totalCalls: { type: 'number' }, callsLast7Days: { type: 'number' },
+      recentTasks: { type: 'array', maxItems: 3, items: { type: 'object', properties: {
+        sessionId: { type: 'string' }, title: { type: 'string' }, lastUsedAt: { type: 'number' },
+      } } },
+    } },
   },
   {
     channel: 'ghosts:workdir-prefs',

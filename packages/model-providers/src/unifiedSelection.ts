@@ -10,7 +10,7 @@ import {
 } from './registry.js';
 import { deriveModelList } from './modelList.js';
 import { modelProtocolComparison } from './modelProtocol.js';
-import { effortRank } from './effortResolution.js';
+import { orderEffortsForDisplay } from './effortResolution.js';
 import { markedSelectionAliasGroups, type SelectionAliasPreferences } from './selectionAliasGroups.js';
 import {
   CHATGPT_MODEL_PREFIX,
@@ -239,7 +239,7 @@ export function recommendedAgentForModel(
   return pickRecommendedAgent(provider, modelId, candidates);
 }
 
-export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle'> {
+export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle' | 'contextWindowOverride'> {
   agent: AgentKind;
   wireModelId: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -293,12 +293,13 @@ function capabilityOf(
     protocolMode: protocol?.mode ?? 'unknown',
     nativeApi: comparison.reference,
     outboundApi: protocol?.outbound ?? null,
-    efforts: [...model.efforts].sort((a, b) => effortRank(a) - effortRank(b)),
+    efforts: orderEffortsForDisplay(model.efforts),
     ...resolveDefaultEffort(model),
     supportsFastMode: modelSupportsFastMode(provider, model.id, agent),
     supportsUltrafastMode: agent === 'codex' && model.supportsUltrafastMode === true,
     ...(agent === 'pi' && model.thinkingToggle !== undefined ? { thinkingToggle: model.thinkingToggle } : {}),
     contextWindow: model.contextWindow,
+    ...(model.contextWindowOverride !== undefined ? { contextWindowOverride: model.contextWindowOverride } : {}),
     contextWindowVerified: model.contextWindowVerified === true,
   };
 }

@@ -30,6 +30,7 @@ export type {
   UtilityTextCapability,
   UtilityTextDispatchRoute,
   UtilityTextRequestOptions,
+  UtilityTextUsageObserver,
 } from './oneShotCandidatesCore.js';
 
 const desktopOneShot = createOneShotCandidates({

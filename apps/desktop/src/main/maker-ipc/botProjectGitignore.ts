@@ -58,21 +58,25 @@ function endsWithBlock(current: string): boolean {
   return tail.length === TEAMMATE_PROJECT_IGNORE_BLOCK.length && tail.every((line, index) => line === TEAMMATE_PROJECT_IGNORE_BLOCK[index]);
 }
 
-async function ensureIgnored(workspace: string): Promise<'changed' | 'unchanged' | 'unavailable'> {
+async function ensureIgnored(workspace: string, assertWritable?: () => void): Promise<'changed' | 'unchanged' | 'unavailable'> {
   const file = path.join(workspace, '.gitignore');
+  assertWritable?.();
   if (await writeIfMissing(file, BOT_PROJECT_GITIGNORE)) return 'changed';
   if (!(await fs.lstat(file)).isFile()) return 'unavailable';
   const current = await fs.readFile(file, 'utf8');
   if (endsWithBlock(current)) return 'unchanged';
   const newline = current.includes('\r\n') ? '\r\n' : '\n';
   const separator = current === '' ? '' : current.endsWith('\n') ? newline : `${newline}${newline}`;
+  assertWritable?.();
   await fs.appendFile(file, `${separator}${[BLOCK_COMMENT, ...TEAMMATE_PROJECT_IGNORE_BLOCK].join(newline)}${newline}`, 'utf8');
   return 'changed';
 }
 
 const completing = new Map<string, Promise<'ready' | 'failed'>>();
 
-export function ensureTeammateProjectIgnored(input: { workspace: string; botId?: string }): Promise<'ready' | 'failed'> {
+type IgnoreInput = { workspace: string; botId?: string; assertWritable?: () => void };
+
+export function ensureTeammateProjectIgnored(input: IgnoreInput): Promise<'ready' | 'failed'> {
   const key = path.resolve(input.workspace);
   const pending = completing.get(key);
   if (pending) return pending;
@@ -100,7 +104,7 @@ async function readGitignoreReceiptVersion(workspace: string): Promise<number | 
   }
 }
 
-async function unignoreLegacyCoreMemory(workspace: string): Promise<'changed' | 'unchanged' | 'unavailable'> {
+async function unignoreLegacyCoreMemory(workspace: string, assertWritable?: () => void): Promise<'changed' | 'unchanged' | 'unavailable'> {
   const file = path.join(workspace, '.gitignore');
   let stat;
   try {
@@ -122,18 +126,20 @@ async function unignoreLegacyCoreMemory(workspace: string): Promise<'changed' | 
   if (lastIgnoreIdx < 0 || lastUnignoreIdx > lastIgnoreIdx) return 'unchanged';
   const newline = current.includes('\r\n') ? '\r\n' : '\n';
   const separator = current === '' ? '' : current.endsWith('\n') ? newline : `${newline}${newline}`;
+  assertWritable?.();
   await fs.appendFile(file, `${separator}${CORE_MEMORY_UNIGNORE_COMMENT}${newline}!${CORE_MEMORY_PATH}${newline}`, 'utf8');
   return 'changed';
 }
 
-async function completeTeammateProjectIgnore(input: { workspace: string; botId?: string }): Promise<'ready' | 'failed'> {
+async function completeTeammateProjectIgnore(input: IgnoreInput): Promise<'ready' | 'failed'> {
   try {
     const receiptPath = path.join(path.dirname(input.workspace), TEAMMATE_GITIGNORE_RECEIPT_FILE);
     const existingVersion = await readGitignoreReceiptVersion(input.workspace);
     if (existingVersion !== null && existingVersion >= GITIGNORE_RECEIPT_VERSION) return 'ready';
     if (existingVersion !== null) {
-      const upgraded = await unignoreLegacyCoreMemory(input.workspace);
+      const upgraded = await unignoreLegacyCoreMemory(input.workspace, input.assertWritable);
       if (upgraded === 'unavailable') return 'ready';
+      input.assertWritable?.();
       await fs.writeFile(
         receiptPath,
         `${JSON.stringify({ version: GITIGNORE_RECEIPT_VERSION, at: new Date().toISOString(), changed: upgraded === 'changed' }, null, 2)}\n`,
@@ -142,8 +148,9 @@ async function completeTeammateProjectIgnore(input: { workspace: string; botId?:
       if (upgraded === 'changed') log.info('teammate project .gitignore upgraded to version MEMORY.md', { botId: input.botId });
       return 'ready';
     }
-    const result = await ensureIgnored(input.workspace);
+    const result = await ensureIgnored(input.workspace, input.assertWritable);
     if (result === 'unavailable') throw new Error('.gitignore is not a regular file');
+    input.assertWritable?.();
     await fs.writeFile(receiptPath,
       `${JSON.stringify({ version: GITIGNORE_RECEIPT_VERSION, at: new Date().toISOString(), changed: result === 'changed' }, null, 2)}\n`, 'utf8');
     if (result === 'changed') log.info('teammate project .gitignore completed', { botId: input.botId });

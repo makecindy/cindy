@@ -1001,6 +1001,59 @@ describe('plugin engine account pool', () => {
     expect((await acquirePluginEngineAccount(PROVIDER, 'deepseek-reasoner', ['task:t2']))!.accountId).toBe(B);
   });
 
+  it('reports a confirmed start rejection before starting the native plugin when every ready account excludes the model', async () => {
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['other'] });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['another'] });
+    const start = vi.fn();
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({ providerId: PROVIDER, sessionId: 'model-unavailable', model: 'missing', workingDir: '/w' }))
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE', message: 'No subscription account is available' });
+    expect(start).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:model-unavailable')).toBeUndefined();
+  });
+
+  it.each(['quota with reset', 'quota without reset', 'cooling', 'login', 'verification', 'mixed', 'unknown', 'empty', 'mismatch and verification', 'login and cooling'] as const)(
+    'preserves confirmed %s evidence at first plugin startup', async scenario => {
+      const model = 'gemini-4-neon';
+      const now = Date.now();
+      const firstRetry = now + 120_000;
+      h.harnesses[0]!.reportsUsage = true;
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => ({
+          ...account, paused: account.id === 'default' || scenario === 'empty',
+          ...(scenario === 'mismatch and verification' ? { reloginIdentity: 'expected@example.test' } : {}),
+        })),
+      }));
+      for (const id of [A, B]) {
+        const until = id === B ? firstRetry : firstRetry + 60_000;
+        if (scenario.startsWith('quota')) {
+          h.usage.set(id, { updatedAt: now, windows: [{ label: 'weekly', models: [model], remainingPercent: 0,
+            ...(id === B || scenario === 'quota with reset' ? { resetsAt: until } : {}) }] });
+        } else if (scenario === 'cooling' || scenario === 'login and cooling') {
+          (h.cooling[ENGINE] ??= {})[id] = { [`model:${model}`]: until };
+          if (scenario === 'login and cooling') h.status.set(id, { state: 'signed-out' });
+        } else if (scenario === 'login' || (scenario === 'mixed' && id === A)) {
+          h.status.set(id, { state: 'signed-out' });
+        } else if (scenario === 'unknown') {
+          h.status.delete(id);
+        } else {
+          h.status.set(id, { state: 'signed-in', identity: { email: 'actual@example.test' }, verification: { url: 'https://example.test/verify' } });
+        }
+      }
+      resetPluginEngineAccountsRuntimeForTests();
+      const start = vi.fn();
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const reason = scenario.startsWith('quota') ? 'quota' : scenario;
+      let message = 'No subscription account is available';
+      if (['quota', 'cooling', 'login', 'verification'].includes(reason)) {
+        const reset = scenario === 'cooling' || scenario === 'quota with reset' ? `\nresetAtMs=${firstRetry}` : '';
+        message = `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}${reset}\nCause: Error: ${message}`;
+      }
+      await expect(agent.startSession({ providerId: PROVIDER, sessionId: 'first-send', model, workingDir: '/w' }))
+        .rejects.toMatchObject({ name: 'AgentStartupStoppedError', message });
+      expect(start).not.toHaveBeenCalled();
+    });
+
   it('keeps the original login taking tasks when the plugin cannot report it', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
     h.status.delete('default');
@@ -1028,7 +1081,7 @@ describe('plugin engine account pool', () => {
     }));
 
     const pooled = await readPluginEnginePoolAccountUsages(PROVIDER);
-    expect(pooled).toEqual([{ usage: h.usage.get(A) }]);
+    expect(pooled).toEqual([{ usage: h.usage.get(A), routing: { admissible: true, coolingScopes: {}, supportedModels: undefined } }]);
     expect(JSON.stringify(pooled)).not.toContain('example.com');
 
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: undefined }];
@@ -1038,6 +1091,48 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toBe('unsupported');
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, availability: { state: 'unavailable' } }];
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  });
+
+  it('projects the dispatch cooldown and model catalog without exposing account identity', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-neon';
+    const opus = 'claude-opus-4-6-thinking';
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, strategy: 'order',
+      accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account),
+    }));
+    h.status.set(A, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-a' });
+    h.status.set(B, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-b' });
+    for (const [id, depleted] of [[A, opus], [B, gemini]]) {
+      h.usage.set(id, { updatedAt: now, windows: [gemini, opus].map(model => ({
+        label: 'Weekly', remainingPercent: model === depleted ? 0 : 90, resetsAt: now + 86_400_000, models: [model],
+      })) });
+    }
+    const until = now + 120_000;
+    h.cooling = { [ENGINE]: { [B]: { '': until } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    const readings = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(readings).toMatchObject([
+      { usage: h.usage.get(A), routing: { supportedModels: [gemini, opus], coolingScopes: {} } },
+      { usage: h.usage.get(B), routing: { supportedModels: [gemini, opus], coolingScopes: { '': until } } },
+    ]);
+    expect(JSON.stringify(readings)).not.toMatch(/private-[ab]/);
+    const geminiLease = await acquirePluginEngineAccount(PROVIDER, gemini, ['task:gemini']);
+    expect(geminiLease?.accountId).toBe(A);
+    geminiLease?.release();
+    await expect(acquirePluginEngineAccount(PROVIDER, opus, ['task:opus'])).rejects.toThrow('No subscription account is available');
+
+    h.status.set(B, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-a' });
+    resetPluginEngineAccountsRuntimeForTests();
+    const duplicateReadings = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(duplicateReadings).toMatchObject([
+      { routing: { coolingScopes: {} } },
+      { routing: { coolingScopes: {} } },
+    ]);
+    const opusLease = await acquirePluginEngineAccount(PROVIDER, opus, ['task:opus']);
+    expect(opusLease?.accountId).toBe(B);
+    opusLease?.release();
   });
 
   it('detects immediate switch eligibility for native-only and pre-pool default plugin engine tasks', async () => {

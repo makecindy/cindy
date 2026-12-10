@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话插件",
+    "companionDelegationPayloadTitle": "委派任务插件",
+    "companionDelegationPayloadDescription": "允许选中的插件读取并优化该伙伴委派的任务所发送的模型请求。",
     "companionPayloadDescription": "使用本机支持的模型连接时，允许所选插件读取并改写此伙伴主对话的模型请求正文。",
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
@@ -114,6 +116,9 @@
     },
     "openDashboard": "打开 DeepSeek 用量页",
     "deepSeek": {
+      "refresh": "刷新余额",
+      "lastSuccessfulRead": "上次成功查询：{{time}}",
+      "refreshFailed": "刷新失败，当前显示上次查到的余额。",
       "balanceLine": "余额 {{total}}（充值 {{toppedUp}} / 赠送 {{granted}}）",
       "chipBalance": "余额 {{balance}}",
       "unavailable": "DeepSeek 账户当前无法用于消费，请打开用量页确认账户状态。"
@@ -260,7 +265,8 @@
     "uploaded": "日志已上传，上传编号：{{code}}。反馈时请附上编号。",
     "close": "关闭",
     "uploadDescription": "上传后，请在反馈中附上上传编号。",
-    "uploadDetails": "查看上传内容"
+    "uploadDetails": "查看上传内容",
+    "openOfficialGroup": "去反馈交流群"
   },
   "taskMove": {
     "sourceProjects": "任务所在电脑的项目",
@@ -443,7 +449,7 @@
     "title": "共享任务",
     "hostLimit": "开启的共享任务已达当前上限，请关闭共享任务，直到数量低于上限后再试。",
     "joinLimit": "加入的共享任务已达当前上限，请退出共享任务，直到数量低于上限后再试。",
-    "guestLimit": "此共享任务已有 2 名访客，暂时无法加入。",
+    "guestLimit": "此共享任务的访客人数已达当前上限，暂时无法加入。",
     "invitationUnavailable": "邀请链接无效或已失效，请向房主获取新的邀请链接",
     "invitationRenew": "旧邀请链接无法再次加入，请向房主获取新的邀请链接",
     "unavailable": "共享已结束或你已无权访问，请向房主获取新的邀请链接",
@@ -464,7 +470,7 @@
     "offlineAutoClose": "房主电脑持续离线后，共享会自动结束。",
     "inviteBoxHint": "将链接发送给伙伴，对方点击即可加入，也可在 Cindy 中点「加入共享任务」粘贴链接。",
     "invitationMessage": "邀请你加入「{{title}}」\n{{link}}\n点击链接加入；如果没能打开 Cindy，可在 Cindy 中点「加入共享任务」并粘贴这条链接。",
-    "membersWithLimit": "成员 · {{count}} 人（最多 2 位访客）",
+    "members": "成员 · {{count}} 人",
     "me": "我",
     "thisDevice": "这台电脑",
     "roleHost": "房主",
@@ -877,6 +883,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "切到组里的 {{label}} 继续",
+    "pluginSwitchUnavailable": "这台电脑暂不可用，请重试。",
     "management": {
       "note": "正在管理 {{device}} 上的电脑组。修改会保存到那台电脑，请保持它在线。",
       "unsupported": "建组电脑的 Cindy 版本暂不支持远程管理。请先更新那台电脑上的 Cindy。"
@@ -1493,6 +1501,7 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版关闭设置尚未归属账号。请退出连接 Cindy 后台服务的模式，用同一账号在独占这份配置的桌面端恢复默认。",
     "TERMINAL_JOB_LIMIT": "同时运行的终端数已达上限。请关闭一个运行中的终端后重试。",
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
@@ -1577,7 +1586,19 @@
     "description": "渲染这个界面时遇到了问题。你可以重新加载试试；如果反复出现，请把错误详情反馈给开发团队。",
     "reload": "重新加载",
     "backHome": "回到主界面",
-    "details": "错误详情"
+    "details": "错误详情",
+    "diagnostics": {
+      "autoSending": "正在自动发送错误诊断…",
+      "autoSent": "已自动发送错误诊断 #{{batchId}}",
+      "autoQueued": "错误诊断已记录，联网后自动发送",
+      "summarySending": "正在发送错误摘要…",
+      "summarySent": "错误摘要已发送，上传编号 {{code}}",
+      "summaryConsentRequired": "需要先在设置中同意《隐私政策》才能发送",
+      "summaryUnavailable": "当前无法发送错误摘要，请稍后重试",
+      "summaryFailed": "错误摘要发送失败",
+      "sendSummaryHint": "可以把脱敏后的错误摘要发给我们，帮助尽快修复",
+      "sendSummary": "发送错误摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -2393,7 +2414,7 @@
         "descFirstPush": "这会把本机的 Codex 凭证安装到 {{hostId}} 的 Cindy Codex home（~/.xdt-server/v1/codex-home/auth.json）。",
         "descOverwrite": "这会覆盖 {{hostId}} 的 Cindy Codex home 中已有的 Codex 登录态。",
         "descOverwriteWithAge": "这会覆盖 {{hostId}} 的 Cindy Codex home 中已有的 Codex 登录态(上次更新于 {{when}})。",
-        "warnOverwrite": "远端原有的登录会被替换。如果此时有人正在那台机器上使用 Codex，对方会被登出。",
+        "warnOverwrite": "远端原有的登录会被替换。如果此时有人正在那台机器上使用 Codex，对方会被迫退出登录。",
         "warnShared": "任何能通过 SSH 登录 {{hostId}} 的人都可以读取这个文件，并使用你的 OpenAI 账号。",
         "daysAgo": "{{n}} 天前",
         "hoursAgo": "{{n}} 小时前",
@@ -2781,10 +2802,10 @@
       "macRestartNote": "macOS 上需要重启应用才能生效。",
       "awayGuard": {
         "label": "用隐私屏代替锁屏",
-        "hint": "开启后，电脑不自动熄屏或锁屏，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁屏，用 Touch ID 或密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
+        "hint": "系统不再自动熄屏和锁屏，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁屏。",
         "permission": "需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Cindy，才能在有人碰电脑时立即锁屏。允许之前，电脑会照常熄屏、锁屏。",
         "preview": "立即试一下",
-        "previewStarting": "正在准备隐私屏。请松开鼠标和键盘，等屏幕被遮住后，再按键测试锁屏。",
+        "previewStarting": "正在打开隐私屏。遮住后按任意键，即可测试锁屏。",
         "previewUnavailable": "未能打开隐私屏，电脑屏幕可能仍可见。",
         "delay": {
           "30": "30 秒",
@@ -2793,13 +2814,22 @@
           "300": "5 分钟",
           "label": "离开多久后打开隐私屏",
           "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
-          "system": "跟随系统"
+          "system": "按系统熄屏时间"
         },
-        "hintWindows": "开启后，电脑不自动关屏或锁定，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁定，用 Windows Hello 或密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
-        "hintLinux": "开启后，电脑不自动关屏或锁定，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁定，用密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
+        "hintWindows": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
+        "hintLinux": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
-        "saveFailed": "未能保存隐私屏设置。"
+        "saveFailed": "未能保存隐私屏设置。",
+        "shortcut": {
+          "label": "隐私屏快捷键",
+          "hint": "Touch ID 键和 ⌃⌘Q 也会先打开隐私屏，再按一次才锁屏。",
+          "change": "更改",
+          "set": "设置快捷键",
+          "permissionMissing": "隐私屏需要辅助功能权限。",
+          "grant": "去授权",
+          "inactive": "开启「用隐私屏代替锁屏」后生效。"
+        }
       }
     },
     "agentIsland": {
@@ -3096,7 +3126,10 @@
       "panelAriaLabel": "帮助助手面板",
       "newSession": "新任务",
       "threadEmptyTitle": "有问题尽管问",
-      "threadEmptyHint": "告诉我你想做什么，也可以继续追问"
+      "threadEmptyHint": "告诉我你想做什么，也可以继续追问",
+      "communityTitle": "Cindy 反馈交流群",
+      "communityDescription": "在 Cindy 内加入官方群聊，与团队和其他用户一起反馈问题、交流建议和分享玩法。",
+      "joinCommunity": "加入交流群"
     },
     "about": {
       "title": "关于",
@@ -3125,10 +3158,11 @@
       "openLogsDir": "打开",
       "openLogsDirTooltip": "在系统文件管理器中打开日志目录",
       "logUpload": {
-        "crashAutoLabel": "崩溃时自动上传日志",
-        "crashAutoDescription": "开启后，Cindy 崩溃时会自动把崩溃前后的运行记录送到我们的后台，你不用再手动上传。默认关闭，随时可关；关闭后已经排队等待上传的崩溃记录会被立即清除。",
-        "crashAutoEnabledToast": "已开启崩溃时自动上传日志",
-        "crashAutoDisabledToast": "已关闭崩溃时自动上传日志",
+        "crashAutoLabel": "自动发送崩溃与异常诊断",
+        "crashAutoDescription": "开启后，Cindy 崩溃或出现异常时，会自动把崩溃前后的运行记录和脱敏后的错误摘要（错误码、错误类型、出错的界面位置）发送到我们的后台，你不用再手动上传。不包含对话、文件内容、提示词和路径。正式版默认关闭，随时可关；关闭或退出登录后，排队中的诊断会被立即清除。",
+        "crashAutoPrereleaseDefault": "你正在使用测试版，因此默认开启：Cindy 崩溃或出现异常时，会自动把崩溃前后的运行记录和脱敏后的错误摘要发送到我们的后台，帮助我们尽快修复。不包含对话、文件内容、提示词和路径。随时可关；关闭或退出登录后，排队中的诊断会被立即清除。",
+        "crashAutoEnabledToast": "已开启自动发送崩溃与异常诊断",
+        "crashAutoDisabledToast": "已关闭自动发送崩溃与异常诊断，排队中的诊断已清除",
         "saveFailed": "保存日志上传设置失败",
         "uploadLabel": "上传日志",
         "uploadButton": "上传",
@@ -3175,7 +3209,31 @@
           "filterWarn": "警告 ({{count}})",
           "filterError": "错误 ({{count}})",
           "noMatches": "没有匹配的记录。",
-          "showMore": "显示更多（剩余 {{count}} 条）"
+          "showMore": "显示更多（剩余 {{count}} 条）",
+          "tabLogs": "运行日志",
+          "tabEvents": "结构化事件",
+          "tabsAria": "选择预览内容",
+          "eventsDescription": "自动诊断会发送的脱敏结构化事件（主题 {{topic}}），包括待发送和最近已发送的事件。本地预览不会发送任何网络请求。",
+          "eventsContextNote": "每批上传还会附带应用版本、系统版本和设备标识；登录后还会附带账号标识。",
+          "eventsEmpty": "目前没有结构化诊断事件。",
+          "eventsDisabledNotice": "自动发送崩溃与异常诊断已关闭，不会记录新的结构化事件。",
+          "eventsLoadFailed": "加载结构化事件失败",
+          "eventSent": "已发送",
+          "eventPending": "待发送",
+          "eventRepeat": "重复 {{count}} 次"
+        },
+        "status": {
+          "pending": "待发送 {{count}} 条",
+          "uploading": "发送中…",
+          "awaitingNetwork": "等待网络恢复后重试",
+          "lastUploaded": "上次发送 {{time}} #{{batchId}}",
+          "noUploads": "尚未发送",
+          "snapshotButton": "发送当前状态快照",
+          "snapshotTooltip": "只发送计数类状态（待发送数量、窗口数、运行时长、网络状态、系统平台），不含任何内容",
+          "snapshotSent": "状态快照已发送 #{{batchId}}",
+          "snapshotQueued": "暂时无法连接，快照已排队，联网后自动发送",
+          "snapshotUnavailable": "暂时无法发送状态快照",
+          "aria": "自动诊断发送状态"
         }
       },
       "openLogsDirError": "打开日志目录失败",
@@ -3194,14 +3252,14 @@
       "debugLogDescription": "开启后输出全量调试日志：main/maker logger 抬到 debug 级，新建的 Claude Code 会话额外输出 API 请求 URL/状态/耗时、Node 层 DNS/TCP/TLS 握手时序，以及 SDK 内部信息。日志量较大，定位问题后请关闭。dev 模式下始终开启。",
       "legal": {
         "termsOfServiceLabel": "服务条款",
-        "privacyPolicyLabel": "隐私协议",
+        "privacyPolicyLabel": "隐私政策",
         "viewDocument": "查看{{document}}",
         "openFailed": "无法打开文档，请检查系统浏览器设置"
       },
       "social": {
         "title": "和 Cindy 联系",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社区",
+        "officialGroupLabel": "Cindy 反馈交流群",
+        "officialGroupDescription": "在 Cindy 内加入官方群聊",
         "xLabel": "X",
         "xDescription": "关注动态",
         "xiaohongshuLabel": "小红书",
@@ -3409,7 +3467,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，仅在时段内且空闲无任务时自动重启更新。",
       "autoUpdateWindowAnytime": "不限时段（空闲时更新）",
       "autoUpdateWindowDailyRange": "每天 {{range}}",
-      "autoUpdateWindowSavedToast": "自动更新时段已保存"
+      "autoUpdateWindowSavedToast": "自动更新时段已保存",
+      "scheduledRelaunchConfirm": "开启",
+      "scheduledRelaunchLabel": "定时强制安装更新",
+      "scheduledRelaunchDescription": "到设定时间时，如有已下载的更新，提醒 1 分钟后重启安装，不等空闲，也不等任务结束。",
+      "scheduledRelaunchEnabledToast": "已开启定时强制安装更新",
+      "scheduledRelaunchDisabledToast": "已关闭定时强制安装更新",
+      "scheduledRelaunchConfirmTitle": "开启定时强制安装更新？",
+      "scheduledRelaunchConfirmDescription": "开启后，到设定时间（默认每天 {{time}}，可修改）如果有已下载好的更新，即使你正在使用电脑或有任务在运行，{{appName}} 也会在提醒 1 分钟后重启安装，提醒时可以选择今天跳过。运行中的任务会在重启后自动继续，但后台命令、正在生成的内容等会被中断。此选项只能在本机设置中关闭。",
+      "scheduledRelaunchTimeLabel": "安装时间",
+      "scheduledRelaunchTimeSavedToast": "安装时间已保存",
+      "scheduledRelaunchDaysLabel": "重复",
+      "scheduledRelaunchDaysDescription": "至少选择一天。",
+      "scheduledRelaunchDaysSavedToast": "重复设置已保存",
+      "scheduledRelaunchTimeDescription": "按本机时间计算，至少选一天；错过设定时间（如电脑在睡眠）时，当天不再补装。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，至少选一天；错过设定时间（如电脑在睡眠）时，当天不再补装。"
     },
     "apiKey": {
       "showKey": "显示密钥",
@@ -5941,7 +6013,11 @@
         "userScope": "关于你",
         "userScopeNote": "在每个项目里都生效",
         "deleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
-        "changed": "Cindy 刚更新了这条记忆"
+        "changed": "Cindy 刚更新了这条记忆",
+        "openInSettings": "在记忆页中查看",
+        "missing": "这条记忆已被删除或不再存在。",
+        "remoteUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新后即可直接查看与编辑。",
+        "remoteScopeNote": "位于另一台电脑"
       },
       "maker": {
         "label": "Cindy",
@@ -6349,6 +6425,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "当前模式无法建立对话语义索引。你的开关设置会保留。",
         "label": "启用对话记录语义索引",
         "description": "新消息和语义搜索查询会发送给向量模型（voyage-4）生成向量；消息向量保存在本机索引中。仅索引启用后的消息，不会为既有对话记录补建索引。"
       },
@@ -6553,6 +6630,7 @@
         "description": "一个 Agent 专用的独立浏览器，与你日常的 Chrome 互不影响",
         "toggleAria": "切换浏览器自动化",
         "toggleHint": "此项目的浏览器设置在该项目的 Agent 会话启动或重启时生效。",
+        "userDefaultScopeHint": "这里修改的是本机默认值。要修改远程项目的设置，请到项目所在的电脑打开设置。",
         "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
@@ -8132,7 +8210,6 @@
       "allowControl": "允许同账号设备控制本机",
       "allowControlHint": "开启后，使用同一账号登录的其它设备无需逐次确认即可控制本机；本机会显示远程控制提示，可随时断开。",
       "keepAwake": "保持电脑唤醒",
-      "keepAwakeHint": "开启后本机不会进入休眠，后台的 Agent 与定时任务可持续运行（仍可关闭显示器 / 锁屏）。",
       "linkStatus": {
         "stopped": "未连接",
         "connecting": "连接中…",
@@ -8221,7 +8298,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "已包含在隐私屏中：电脑不会休眠。",
       "localNetwork": {
         "label": "本地网络",
         "deniedHint": "没有这个权限时，同一网络下的电脑和手机无法直接连接这台电脑，只能经中转，速度会变慢。",
@@ -8306,7 +8382,7 @@
         }
       },
       "remotePowerControl": "允许远程休眠与重启",
-      "remotePowerControlHint": "默认关闭，防止意外断电或中断运行中的任务。开启后，同账号下的其他设备经二次确认可请求本机休眠或重启；远程唤醒（WOL）无需开启此开关。",
+      "remotePowerControlHint": "同账号的其他设备经二次确认，可让本机休眠或重启。远程唤醒（WOL）不需要此项。",
       "wol": {
         "wakeButton": "远程唤醒",
         "wakeAria": "通过局域网远程唤醒 {{name}}",
@@ -9012,7 +9088,7 @@
       "items": {
         "away-guard": {
           "label": "打开隐私屏",
-          "description": "3 秒后遮住屏幕，让工作在离开后继续。本机输入会触发系统锁屏。需要 macOS 14 或更高版本。"
+          "description": "立即遮住所有屏幕，AI 继续工作；有人按键或点按就锁屏。"
         },
         "region-screenshot": {
           "label": "截图",
@@ -10674,7 +10750,10 @@
       "modelPicker": {
         "useConfiguration": "使用此配置",
         "title": "为插件「{{name}}」选择模型",
-        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。"
+        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。",
+        "otherOptions": "其他选项",
+        "loadingRemote": "正在读取远程与分享供应商…",
+        "remoteSearchResults": "远程与分享供应商"
       },
       "workspace": {
         "dialogTitle": "选择项目文件夹",
@@ -10979,6 +11058,9 @@
           "CONTRIBUTION_REVISION_STALE": "目标版本已变化，请刷新并核对内容后重新准备。",
           "RELEASE_VERSION_CONFLICT": "此版本不能覆盖已有运行内容，请修改插件版本后再提交。",
           "PLUGIN_GHOST_ID_CONFLICT": "这个插件标识已被使用。发布新插件请更换标识；更新已有插件请使用原发布账号。",
+          "PLUGIN_GHOST_ID_RESERVED": "这个插件 ID 使用了保留名称。请在 ghost.json 中换用不以 cindy- 开头的 ID，然后重新打包安装。",
+          "PUBLISH_GHOST_ID_INVALID": "新插件 ID 必须以字母开头。请在 ghost.json 中修改 ID，然后重新打包安装。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "插件作者身份尚未核实，请联系管理员核对后再提交。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "当前账号无法查看这次提交。",
           "PRECONDITION_FAILED": "当前插件无法提交审核。",
           "PERSONAL_CONTEXT_REQUIRED": "登录后即可管理你向公开市场提交的插件。",
@@ -11023,7 +11105,7 @@
         "releaseSha": "实际版本包 SHA-256",
         "uploadedSha": "本次上传包 SHA-256",
         "publishPlugin": "发布插件",
-        "chooseLocal": "选择自己开发的本地插件，核对版本后提交审核。",
+        "chooseLocal": "选择在本机开发的插件，核对版本后提交社区审核。",
         "noLocalPlugins": "还没有已安装插件。请先安装并使用自己开发的插件。",
         "noPublishablePlugins": "没有可发布的已安装插件。请先安装并使用自己开发的插件，并在详情中确认安装身份和权限批准状态。",
         "unavailable": {
@@ -11056,7 +11138,7 @@
         "loadMoreVersions": "加载更多版本",
         "notSubmitted": "尚未提审",
         "publishingVersion": "本次提审 · {{version}}",
-        "refreshSummary": "刷新发布摘要",
+        "refreshSummary": "重新检查",
         "versionConsumedHint": "提审成功受理后，此版本号不能再次使用；取消或退回后也需要更改版本号。",
         "cancelReview": "取消本次提审",
         "cancelReviewTitle": "取消 {{name}} {{version}} 的提审？",
@@ -11379,6 +11461,7 @@
         "conflict": "存在未解决的合并冲突",
         "submodule": "包含已初始化的 Git 子模块",
         "missing": "Git 信息已丢失",
+        "locked": "存在 Git 锁文件",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -11427,7 +11510,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "离开电脑时"
+      "title": "离开电脑时",
+      "mode": {
+        "system": {
+          "label": "跟随系统",
+          "hint": "按系统设置熄屏、锁屏和休眠；电脑休眠时 AI 任务会暂停。"
+        },
+        "awake": {
+          "label": "熄屏不休眠",
+          "hint": "电脑不休眠，AI 在后台继续运行；屏幕仍会熄灭并锁屏，锁屏后 AI 无法操作屏幕。"
+        }
+      }
     },
     "navigation": {
       "unavailable": "无法打开目标电脑的设置。请确认电脑在线并已允许远程控制；旧版本请先更新 Cindy。"
@@ -11455,6 +11548,8 @@
       "cleanedToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "nothingCleanedToast": "没有可安全清理的 worktree",
       "cleanFailed": "清理 worktree 失败",
+      "cleanFailedFileLocked": "清理失败，目录中的文件正被其他程序占用，关闭后再试",
+      "cleanFailedBusy": "该副本正在后台清理中，稍后再试",
       "policySaveFailed": "保存自动清理设置失败"
     }
   },
@@ -11744,10 +11839,10 @@
     "localModeEntry": "跳过登录",
     "localModeOpening": "正在跳过登录…",
     "localModeDescription": "无需 Cindy 账号，数据保存在本机。云模型、跨设备与市场服务不可用。",
-    "consentStatement": "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私协议</privacy>",
+    "consentStatement": "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私政策</privacy>",
     "consentDialog": {
-      "title": "服务条款和隐私协议",
-      "body": "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私协议</privacy>",
+      "title": "服务条款和隐私政策",
+      "body": "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私政策</privacy>",
       "agree": "同意",
       "disagree": "暂不同意"
     },
@@ -11902,8 +11997,8 @@
     }
   },
   "legalTermsUpdate": {
-    "title": "服务条款和隐私协议已更新",
-    "body": "Cindy 的<terms>服务条款</terms>和<privacy>隐私协议</privacy>已更新，请阅读并同意后继续使用。",
+    "title": "服务条款和隐私政策已更新",
+    "body": "Cindy 的<terms>服务条款</terms>和<privacy>隐私政策</privacy>已更新，请阅读并同意后继续使用。",
     "agree": "同意",
     "disagree": "退出登录"
   },
@@ -12320,6 +12415,7 @@
         "hook-generation": "自动化脚本",
         "automation-verification": "导入校验",
         "plugin-text": "插件文本请求",
+        "decisions": "决策模型",
         "voice-dialogue": "语音对话",
         "voice-exit": "语音退出判断",
         "voice-refinement": "语音润色",
@@ -12894,7 +12990,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展开所有文件",
-      "collapseAllAria": "收起所有文件"
+      "collapseAllAria": "收起所有文件",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "还没确认这台服务器的指纹。请先在设置的「远程连接」里连接一次并确认指纹，再回来查看改动。",
+        "SSH_PASSPHRASE_REQUIRED": "这台服务器用的密钥需要 passphrase。请先在设置的「远程连接」里连接一次并输入 passphrase，再回来查看改动。"
+      }
     },
     "subagents": {
       "running": "运行中",
@@ -13211,6 +13311,12 @@
       "enableDescription": "开启后，更新下载完成时，如果这台电脑已空闲 10 分钟且没有正在运行的任务，{{appName}} 会自动重启完成安装。",
       "disableDescription": "关闭后，更新下载完成时需要你手动重启才会安装。",
       "settingsHint": "也可以随时在「设置 → 关于」中修改。"
+    },
+    "scheduledRelaunch": {
+      "title": "即将重启以安装更新",
+      "message": "{{appName}} 将在 1 分钟后重启以安装更新，运行中的任务会在重启后自动继续。",
+      "restartNow": "立即重启",
+      "skipToday": "今天跳过"
     }
   },
   "sidebar": {
@@ -13812,7 +13918,7 @@
         "hours": "代答时段",
         "ownerOnly": "只有你自己能看到和修改这里的设置。"
       },
-      "migrationPending": "部分旧记录尚未上传完成，将自动重试。当前群聊可继续使用。",
+      "migrationPending": "部分旧记录还在同步上传，稍后会自动重试。\n现在可以照常使用这个群聊。",
       "memberSeparator": "、",
       "ownerOf": "带了 {{name}}",
       "elapsed": {
@@ -13845,7 +13951,7 @@
       "memberCount_one": "{{count}} 位成员",
       "memberCount_other": "{{count}} 位成员",
       "nameLabel": "群名称",
-      "waitingConfirm": "{{name}}在等你确认",
+      "waitingConfirm": "{{name}} 正在等你确认",
       "assistantDevice": {
         "title": "群里的 Cindy 在等你选电脑",
         "onlyYou": "只有你能看到",
@@ -13929,7 +14035,15 @@
         "placeholderQueueRunning": "说的话会带给正在说的{{name}}…",
         "tooManyAttachments": "附件太多了，一条消息最多 {{max}} 个",
         "attachmentsFailed": "附件没能发出去，请检查文件是否还在，或移除后重试",
-        "folderNotSupported": "文件夹不能作为附件，请选择其中的文件"
+        "folderNotSupported": "文件夹不能作为附件，请选择其中的文件",
+        "topicPlaceholder": "发布新话题…",
+        "topicTitlePlaceholder": "话题标题（可选）",
+        "topicTitleLabel": "话题标题",
+        "addTopicTitle": "添加话题标题",
+        "removeTopicTitle": "移除话题标题",
+        "topicPostManagersOnly": "仅群主和管理员可发布新话题，点进已有话题即可参与讨论。",
+        "newTopic": "新建话题",
+        "closeNewTopic": "收起发帖框"
       },
       "outbox": {
         "sending": "发送中…",
@@ -13960,43 +14074,52 @@
         "nextStep": "下一步：",
         "continuePlan": "继续",
         "continuePlanFailed": "没能继续下一步，请再试一次",
-        "stepFailed": "{{name}}没做完",
+        "stepFailed": "{{name}} 没做完",
         "retryStep": "重试",
         "retryFailed": "没能重试这一步，请再试一次",
         "endPlan": "结束分工",
         "planDone_one": "{{count}} 步都做完了",
         "planDone_other": "{{count}} 步都做完了",
         "planDoneGeneric": "分工做完了",
-        "endTalk": "结束"
+        "endTalk": "结束",
+        "deleteMessage": "删除",
+        "deleteMessageTitle": "删除这条消息？",
+        "deleteMessageHint": "删除后群内所有成员都将不再看到这条消息的内容。",
+        "deleteMessageFailed": "删除消息失败。"
       },
       "notice": {
-        "memberJoined": "{{name}}加入了群聊",
-        "memberJoinedList": "{{names}}加入了群聊",
+        "memberJoined": "{{name}} 加入了群聊",
+        "memberJoinedList": "{{names}} 加入了群聊",
         "memberJoinedSummary": "{{names}} 及另外 {{others}} 人加入了群聊",
-        "memberFailed": "{{name}}这次没能回复",
-        "memberTimeout": "{{name}}太久没有回复，这次先跳过",
-        "memberUnavailable": "{{name}}现在不可用，这次没有发言",
-        "planFailed": "{{name}}没排出分工，可以再试一次",
+        "memberFailed": "{{name}} 这次没能回复",
+        "memberTimeout": "{{name}} 很久没回复，这次先跳过",
+        "memberUnavailable": "{{name}} 暂时不可用，这次没有发言",
+        "planFailed": "{{name}} 没排好分工，可以再试一次",
         "planStopped": "分工已停止",
-        "workdirUnavailable": "{{name}}找不到工作目录",
-        "stepFailed": "{{name}}这一步出错了，没做完",
-        "stepTimeout": "{{name}}太久没做完，这一步先停下",
-        "stepUnavailable": "{{name}}现在不可用，这一步没法做",
+        "workdirUnavailable": "{{name}} 找不到工作目录",
+        "stepFailed": "{{name}} 这一步出错了，没做完",
+        "stepTimeout": "{{name}} 这一步超时了，先停下",
+        "stepUnavailable": "{{name}} 暂时不可用，这一步没法做",
         "runtimeFailureReason": {
-          "unclaimed_timeout": "{{name}}未能在等待期限内开始处理，本次请求已结束。\n请该伙伴的所属成员检查对应电脑上的 Cindy 是否正常运行、网络是否连接。"
+          "unclaimed_timeout": "{{name}} 未能在等待期限内开始处理，这次请求已结束。\n请这位伙伴的所属成员检查电脑上的 Cindy 是否正常运行、网络是否连接。"
+        },
+        "modelUnavailableRecovery": {
+          "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
+          "buddy": "请在伙伴设置中选择已连接的可用模型后重新发送。",
+          "unknown": "请确认是哪位成员在回复，检查该成员的模型可用后再发送。"
         },
         "runtimeFailure": {
-          "REMOTE_DEVICE_LIMIT": "{{name}}无法回复：伙伴所在设备保留的远程任务数已达上限。\n请该伙伴的所属成员归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」中提高上限。",
-          "REMOTE_TOTAL_LIMIT": "{{name}}无法回复：远程电脑保留的任务总数已达上限。\n请那台电脑的拥有者释放暂时不用的任务，或在「远程与分享」中提高上限。",
-          "IMAGE_INPUT_UNSUPPORTED": "{{name}}无法回复：当前模型不支持图片。\n请切换到支持图片的模型。",
-          "MODEL_UNAVAILABLE": "{{name}}无法回复：当前没有可用模型。\n请在伙伴设置中选择已连接的可用模型后重新发送。",
-          "AUTH_REQUIRED": "{{name}}无法回复：模型连接需要重新认证。\n请在设置中重新连接对应的模型供应商后重新发送。",
-          "RATE_LIMITED": "{{name}}无法回复：模型请求过于频繁。\n请稍后重新发送，或选择其他可用模型。",
-          "UPSTREAM_OVERLOADED": "{{name}}无法回复：模型服务暂时繁忙。\n请稍后重新发送，或选择其他可用模型。",
-          "QUOTA_EXCEEDED": "{{name}}无法回复：模型用量已达上限。\n请检查对应供应商的配额，或选择其他可用模型。",
-          "NETWORK_ERROR": "{{name}}无法回复：网络连接失败。\n请检查网络或 Proxy 后重新发送。",
-          "RUNTIME_TIMEOUT": "{{name}}本次回复超时。\n请重新发送消息，或选择其他可用模型。",
-          "RUNTIME_ERROR": "{{name}}这次没能回复。\n请重新发送消息；如果仍失败，请查看日志并反馈问题。"
+          "REMOTE_DEVICE_LIMIT": "{{name}} 暂时无法回复，伙伴所在设备保留的远程任务数已达上限。\n请该伙伴的所属成员归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」里调高上限。",
+          "REMOTE_TOTAL_LIMIT": "{{name}} 暂时无法回复，远程电脑保留的任务总数已达上限。\n请那台电脑的拥有者清理暂时不用的任务，或在「远程与分享」里调高上限。",
+          "IMAGE_INPUT_UNSUPPORTED": "{{name}} 暂时无法回复，当前模型不支持图片。\n请切换到支持图片的模型后再试。",
+          "MODEL_UNAVAILABLE": "{{name}} 暂时无法回复，当前没有可用模型。",
+          "AUTH_REQUIRED": "{{name}} 暂时无法回复，模型连接需要重新认证。\n请在设置里重新连接对应的模型供应商，再重新发送。",
+          "RATE_LIMITED": "{{name}} 暂时无法回复，模型请求太频繁了。\n稍后再试，或换一个其他可用模型。",
+          "UPSTREAM_OVERLOADED": "{{name}} 暂时无法回复，模型服务暂时繁忙。\n请稍后重新发送，或换一个其他可用模型。",
+          "QUOTA_EXCEEDED": "{{name}} 暂时无法回复，模型用量已达上限。\n请检查对应供应商的配额，或换一个其他可用模型。",
+          "NETWORK_ERROR": "{{name}} 暂时无法回复，网络连接失败。\n请检查网络或 Proxy 设置后再重新发送。",
+          "RUNTIME_TIMEOUT": "{{name}} 这次回复超时了。\n请重新发送消息，或换一个其他可用模型。",
+          "RUNTIME_ERROR": "{{name}} 这次没能回复。\n请重新发送试试；如果仍然失败，可以展开错误详情或反馈问题。"
         },
         "runtimeFailureDiagnostic": {
           "show": "查看错误详情",
@@ -14005,15 +14128,15 @@
           "copied": "已复制"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
-          "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
-          "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。请分批发送需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连接你的 Cindy 后才能让 Cindy 替你干活（你的电脑上现在没有在线的 Cindy）。",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请先选择本群的执行电脑，选好后会继续这条请求。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群选的执行电脑已离线。",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 没能执行这个操作，群内授权已失效或未开启。\n请由该伙伴的所属成员在群里重新发起。",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次操作没有执行。\n请等连接恢复后再试。",
+          "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}，可能是下载失败或超过数量限制。\n请重新发送这次需要的附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。\n请重新发送需要的附件。",
+          "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。\n请分批发送需要的附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出数量上限，未能交给 {{name}}。\n请分批重新发送需要的附件。",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的电脑上现在没有在线的 Cindy，暂时没法替你干活。\n打开并连接电脑上的 Cindy 后再试。",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 还没选定这个群的执行电脑。\n先选一台电脑，选好后会自动继续处理。",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为这个群选的执行电脑已离线。\n请先确认那台电脑上的 Cindy 已上线，或改选其他电脑。",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
         }
       },
@@ -14092,7 +14215,11 @@
         "lastOwner": "请先转让群主或解散群聊，再退出。",
         "allBotsMentionDisabled": "群主尚未开启 @所有伙伴。",
         "allHumansMentionForbidden": "仅群主和管理员可以 @所有人。",
-        "turnAlreadyStarted": "这位伙伴已开始执行，不能跳过"
+        "turnAlreadyStarted": "这位伙伴已开始执行，不能跳过",
+        "topicPostForbidden": "仅群主和管理员可以发布新话题。",
+        "threadShareForbidden": "话题模式下不支持将话题回复贴回主群。",
+        "topicRootDeleted": "原话题已删除，无法继续回复。",
+        "messageDeleteForbidden": "无权删除这条消息。"
       },
       "organizer": "负责人",
       "plan": {
@@ -14565,7 +14692,19 @@
               "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
               "resume": "恢复"
             }
-          }
+          },
+          "topicModeSection": "话题模式",
+          "topicMode": "话题模式",
+          "topicModeHint": "主时间线每条消息作为一个话题，所有讨论留在对应话题内。群主和管理员可随时切换。",
+          "topicModeSwitchTitle": "切换为话题模式？",
+          "topicModeSwitchHint": "为避免大群产生过多自动回复，切换后将同时把无 @ 接话改为「只有被 @ 的回答」。后续可随时在群管理中调整。",
+          "topicModeSwitchConfirm": "切为话题模式",
+          "topicPostPermission": "谁可以发布新话题",
+          "topicPostPermissionAll": "所有成员",
+          "topicPostPermissionManagers": "仅群主和管理员",
+          "topicPostPermissionAllHint": "所有群成员都可以发布新话题。",
+          "topicPostPermissionManagersHint": "仅群主和管理员可发布新话题；其他成员仍可在已有话题内回复。",
+          "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。"
         }
       },
       "lifecycle": {
@@ -14574,6 +14713,8 @@
         "hide": "从我的列表移除",
         "hiddenGroups": "已隐藏的群聊",
         "hiddenGroupsEmpty": "没有已隐藏的群聊",
+        "checkingRestore": "群聊可能已恢复，正在核对最新列表。",
+        "restoreUnverified": "暂时无法核对群聊是否已恢复。请重试以刷新列表。",
         "unhide": "取消隐藏",
         "hideNote": "从你所有设备的列表中移除此群聊。不改变成员关系，不删除历史消息、不停止进行中的工作，也不影响其他成员。",
         "leave": "退出群聊",
@@ -14604,6 +14745,11 @@
         "many_other": "{{count}} 条回复失败",
         "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
         "dismissAll": "全部清除"
+      },
+      "topicCard": {
+        "replyTopic": "回复话题",
+        "expand": "展开",
+        "collapse": "收起"
       }
     },
     "joined": {
@@ -15405,6 +15551,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客户端模式下无法使用伙伴私聊话题。",
       "newReply": "有新回复",
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",
@@ -15606,10 +15753,10 @@
           "model": {
             "title": "🤖 换个模型",
             "currentLine": "**当前**：{{label}}\n_{{description}}_",
-            "currentLineWithEffort": "**当前**：{{label}} · effort `{{effort}}`\n_{{description}}_",
-            "hint": "点下面切换。我会自动给所选模型用最高 effort 跑",
+            "currentLineWithEffort": "**当前**：{{label}} · 推理强度 `{{effort}}`\n_{{description}}_",
+            "hint": "点下面切换。我会自动给所选模型用最高推理强度跑",
             "resolved": "✅ 已切到 {{label}}",
-            "resolvedWithEffort": "✅ 已切到 {{label}}（effort：{{effort}}）",
+            "resolvedWithEffort": "✅ 已切到 {{label}}（推理强度：{{effort}}）",
             "failed": "❌ 模型没切过去：{{reason}}"
           },
           "permissionMode": {
@@ -15814,10 +15961,10 @@
           },
           "model": {
             "title": "🤖 换个模型",
-            "currentLineWithEffort": "**当前**：{{label}} · effort `{{effort}}`\n_{{description}}_",
+            "currentLineWithEffort": "**当前**：{{label}} · 推理强度 `{{effort}}`\n_{{description}}_",
             "currentLine": "**当前**：{{label}}\n_{{description}}_",
-            "hint": "点下面切换。我会自动给所选模型用最高 effort 跑",
-            "resolvedWithEffort": "✅ 已切到 {{label}}（effort：{{effort}}）",
+            "hint": "点下面切换。我会自动给所选模型用最高推理强度跑",
+            "resolvedWithEffort": "✅ 已切到 {{label}}（推理强度：{{effort}}）",
             "resolved": "✅ 已切到 {{label}}",
             "failed": "❌ 模型没切过去：{{reason}}"
           },
@@ -15987,6 +16134,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群聊里的任务需要你授权。授权卡不会发到群里，在这里确认即可。",
+          "dispatchFailed": "启动 Agent 失败（{{reason}}）。请重新发送。若仍然失败，请在 Cindy 打开原任务查看错误。",
           "agentStartFailed": "❌ 启动 Agent 失败：{{reason}}",
           "personalBotLabel": "{{channel}} 个人 bot",
           "error": "❌ 错误：{{message}}"
@@ -16050,7 +16198,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。"
+          "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。",
+          "preparingWorktree": "正在准备 worktree…",
+          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
@@ -16124,11 +16274,11 @@
           },
           "model": {
             "title": "🤖 切换模型",
-            "currentLineWithEffort": "**当前**：{{label}} · effort `{{effort}}`\n_{{description}}_",
+            "currentLineWithEffort": "**当前**：{{label}} · 推理强度 `{{effort}}`\n_{{description}}_",
             "currentLine": "**当前**：{{label}}\n_{{description}}_",
             "hint": "请选择要使用的模型。",
             "resolved": "✅ 已切换到 {{label}}",
-            "resolvedWithEffort": "✅ 已切换到 {{label}}（effort：{{effort}}）",
+            "resolvedWithEffort": "✅ 已切换到 {{label}}（推理强度：{{effort}}）",
             "failed": "❌ 模型切换失败：{{reason}}"
           },
           "permissionMode": {
@@ -17368,6 +17518,7 @@
         "openSettings": "去设置"
       },
       "permissionSwitchFailed": "权限模式切换失败，已保留原设置",
+      "permissionSwitched": "权限模式已切换为「{{mode}}」",
       "retryPluginWriteAccess": "重新确认插件写权限",
       "fullAccessConfirmation": {
         "title": "开启 Full access？",
@@ -17751,7 +17902,7 @@
       "guideLocalDesc": "想接着你电脑上还没上传的改动继续往下做时选它。",
       "guideProHint": "熟悉 Git 的开发者可在同步状态栏点「技术详情」随时查看提交计数与执行命令。",
       "worktreeOneOffDesc": "仅本次任务新建副本，不改本项目的默认开关",
-      "worktreeExistingDesc": "本次将直接进入已有 worktree，不新建副本",
+      "worktreeExistingDesc": "开启后改为新建副本，不再进入原目录",
       "oneOffBadge": "仅本次",
       "oneOffDefaultUnchanged": "默认开关未变",
       "setAsDefault": "设为默认",
@@ -17760,11 +17911,10 @@
       "compareExistingNote": "进入原目录接着改，保留未提交改动",
       "compareIsolatedNote": "另建独立副本，多任务互不打扰",
       "pillExisting": "已有 worktree",
-      "pillNew": "新建 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "本次 worktree",
-      "exitExistingAria": "退出 worktree，回到主目录",
-      "exitNewAria": "关闭新建 worktree，回到主目录",
-      "exitOneOffAria": "取消本次 worktree，回到主目录",
+      "existingActiveTitle": "当前进入已有 worktree",
+      "returnToMainAction": "回到主目录",
       "tooltipExisting": "将直接进入已有 worktree（{{path}}）",
       "tooltipOneOff": "仅本次任务新建 worktree，不影响本项目默认开关",
       "dirtySourceTitle": "该分支在已有 worktree 里有 {{count}} 个未提交改动",
@@ -17783,7 +17933,16 @@
       "enterAnyway": "仍直接进入",
       "enteredExistingToast": "已选定进入 {{branch}} 的已有 worktree",
       "enteredExistingDirtyToast": "已选定进入 {{branch}} 的已有 worktree（含 {{count}} 个未提交改动）",
-      "returnedToMainToast": "已回到主目录（{{branch}}）"
+      "returnedToMainToast": "已回到主目录（{{branch}}）",
+      "sparseScopeLabel": "检出范围",
+      "sparseScopeFastBadge": "轻量",
+      "sparseScopeFullLabel": "完整工作区",
+      "sparseScopeFullDesc": "检出全部文件与本地缓存",
+      "sparsePathCount": "{{count}} 个目录",
+      "sparseScopeLoadFailed": "暂时无法读取这个仓库的检出范围。可以重试，或改用完整工作区。",
+      "sparseScopeRetry": "重试",
+      "tooltipNewSparse": "将新建轻量 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "仅本次任务新建轻量 worktree（{{profile}}），不影响本项目默认开关"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
@@ -18499,6 +18658,7 @@
       "failures": {
         "gone": "恢复分支已不存在，无法在应用内恢复",
         "noWorktree": "该任务没有可恢复的 worktree",
+        "referencesUnverified": "无法核实其他任务是否仍在使用此 worktree",
         "gitError": "Git 无法重建该 worktree",
         "unknown": "未知错误"
       },
@@ -19502,11 +19662,13 @@
       "retryIn": "{{seconds}} 秒后自动重试"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型的订阅账号正在冷却。请在冷却结束后重试。",
+      "poolVerification": "请在执行任务的电脑上打开模型供应商设置，完成订阅账号验证后重试。",
       "unreachable": "暂时连不上 Codex 账号服务。",
       "rechecking": "暂时连不上 Codex 账号服务，将于 {{resetAt}} 自动重试。",
       "poolModelLimited": "当前模型的订阅额度已达上限。可以先切换模型。",
       "poolRetryUntil": "可在 {{resetAt}} 后重试。",
-      "poolOtherSignedOut": "另有订阅账号已登出，可在执行任务的电脑上重新登录后重试。",
+      "poolOtherSignedOut": "另有订阅账号已退出登录，可在执行任务的电脑上重新登录后重试。",
       "poolUnavailable": "当前模型没有可用的订阅账号。请切换模型，或在执行任务的电脑上检查账号状态。",
       "limited": "此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。",
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
@@ -19515,6 +19677,9 @@
       "licenseRequired": "此任务使用的 Google 账号没有这项服务的使用许可。公司或学校账号请联系管理员分配许可；个人账号请把 Antigravity 更新到最新版并重新登录，再重试。也可以在模型供应商设置中换用其他账号。",
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
+      "providerGroupMemberPaused": "此任务分配的电脑已在所属电脑组中暂停分配，且当前没有可用替补。请检查对应电脑组设置，或选择其他模型来源。",
+      "providerGroupMemberRemoved": "此任务分配的电脑已从所属电脑组中移出，且当前没有可用替补。请检查对应电脑组设置，或选择其他模型来源。",
+      "providerGroupMemberUnavailable": "此任务分配的电脑在所属电脑组中已暂停分配或不再可用。请检查对应电脑组设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
     },
     "forkRecovery": {
@@ -20395,15 +20560,15 @@
         "removedArchived": "{{count}} 个任务将移入「已归档」。",
         "removeAndArchive": "移除项目并归档任务",
         "removeKeepFiles": "项目的置顶、自定义名称和图标会清除。电脑上的文件和文件夹会保留。",
-        "showFiles": "在侧边栏查看任务文件",
+        "showFiles": "查看任务文件",
         "archivedAll": "归档所有任务",
         "unarchiveAll": "恢复所有任务",
-        "openInFinder": "在访达中打开项目文件夹",
-        "openInExplorer": "在文件资源管理器中打开项目文件夹",
-        "openInFileManager": "在文件管理器中打开项目文件夹",
+        "openInFinder": "在访达中打开",
+        "openInExplorer": "在资源管理器中打开",
+        "openInFileManager": "在文件管理器中打开",
         "newInDirectory": "在此目录新建任务",
         "copyDeepLink": "复制项目链接",
-        "search": "在项目内搜索任务"
+        "search": "搜索任务"
       },
       "deepLink": {
         "copied": "链接已复制",
@@ -20518,6 +20683,7 @@
           "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模块，已暂停自动回收。请手动清理或选择保留目录。",
           "worktreeRecycleMissingDesc": "目录里的 Git 信息已丢失，可能被系统清理或被移动过，已暂停自动回收。不再需要时请手动删除，或选择保留目录。",
+          "worktreeRecycleLockedDesc": "存在 Git 锁文件（如 index.lock 或 locked），已暂停自动回收。确认无 Git 进程运行后清理残留锁文件，再重试或选择保留目录。",
           "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
           "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
           "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
@@ -21090,6 +21256,102 @@
         "help": "选择“全部关键词”后，用空格分开关键词，要求同一条消息全部包含。用“精确短语”匹配连续文字。标题单独匹配。",
         "partial": "结果可能不完整，请使用更具体的关键词或限定项目。"
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "查看 worktree 空间占用",
+      "currentSummary": "当前 {{name}} 占 {{size}}",
+      "repoCountSummary": "共 {{count}} 个 worktree",
+      "openDir": "打开目录",
+      "tabInUse": "使用中 ({{count}})",
+      "tabReclaimable": "可清理 ({{count}})",
+      "currentBadge": "当前",
+      "cleanOne": "清理",
+      "emptyReclaimable": "没有可清理的闲置副本",
+      "emptyInUse": "当前没有使用中的 worktree",
+      "archiveRelease": "归档并清理 worktree",
+      "cleanedDone": "已清理 {{count}} 个副本，释放 {{size}}",
+      "archivedDone": "已归档并安排释放 {{size}}（对话已保留）",
+      "reasonMerged": "已合并",
+      "reasonPushed": "已推送",
+      "reasonClean": "已归档",
+      "reasonResidual": "回收残留",
+      "daysAgo": "{{days}} 天前",
+      "inactiveDays": "{{days}} 天未动",
+      "activeRecently": "今天",
+      "statusRunning": "运行中",
+      "lockRunning": "任务正在运行中，已保护",
+      "lockDirty": "有 {{count}} 处未提交改动，已保护",
+      "lockUnpushed": "有 {{count}} 条本地提交未上传，已保护",
+      "lockLocked": "已锁定，不会自动清理",
+      "lockKeep": "已标记保留，不会自动清理",
+      "lockUnmanaged": "外部手动创建的 worktree，已保护",
+      "lockUnavailable": "状态暂不可读，已保护",
+      "autoCleanPrefix": "闲置",
+      "autoCleanSuffix": "自动清理",
+      "infoAria": "空间与清理说明",
+      "infoMultibox": "已兼容 git multibox：删除走 multibox remove；共享缓存按估算显示，仅自动清理已合并或已推送且无改动的闲置副本。",
+      "infoGit": "仅清理已合并或已推送且无改动的闲置副本，不会动未归档或有本地改动的任务。",
+      "infoMacOsNote": "macOS APFS 共享块下空间为上限估算。",
+      "loadingTip": "正在统计 worktree 空间…",
+      "diskLowSummary": "所在磁盘剩余 {{free}}（{{percent}}%）",
+      "shortDirty": "有 {{count}} 处未提交改动",
+      "shortUnpushed": "有 {{count}} 条提交未上传",
+      "shortLocked": "已锁定",
+      "shortKeep": "已标记保留",
+      "shortUnmanaged": "外部 worktree",
+      "shortUnavailable": "状态暂不可读",
+      "confirmUnpushedSingle": "「{{name}}」还有未上传到远端的本地提交（如果代码已经合并过了，可以放心删）。删除前会自动留一份恢复备份。",
+      "confirmUnpushedBatch": "这 {{count}} 个旧副本已经没有在跑的任务，也没有未保存的文件改动，只是还有未上传的本地提交（代码合并后常见这种情况）。删除前会自动留一份恢复备份，预计释放 {{size}}。",
+      "confirmUnpushedAction": "确认清理",
+      "tipCurrent": "当前 worktree {{size}}",
+      "tipProjectTotal": "使用中 worktree {{size}}（{{count}} 个）",
+      "tipReclaimable": "可清理 {{size}}（{{count}} 个）",
+      "tipDiskLow": "磁盘仅剩 {{free}}（{{percent}}%）",
+      "riskLinkedTask": "关联任务「{{title}}」",
+      "lockClickForceHint": "点击可强制删除",
+      "forceConfirmTitle": "强制删除 · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}。强制删除会删掉这个目录；删除前会尽量保留一份恢复备份，不会删除本地分支。",
+      "forceConfirmWarningNote": "{{reasons}}。强制删除会直接删掉这个目录，删完无法直接恢复。",
+      "forceDeleteAction": "强制删除",
+      "runningBlockedNotice": "「{{name}}」正在运行中，请先停止该任务后再删除。",
+      "cleanUnpushedTip": "清理旧副本（需确认）",
+      "confirmUnpushedTitleSingle": "清理旧副本 · {{name}}",
+      "confirmUnpushedTitleBatch": "清理 {{count}} 个旧副本",
+      "runningBlockedTitle": "任务正在运行中",
+      "jumpSessionTip": "点击切换到该任务",
+      "jumpSessionTitle": "跳转任务 · {{title}}",
+      "jumpSessionDesc": "是否跳转到该 worktree 对应的任务「{{title}}」？",
+      "jumpSessionAction": "跳转过去",
+      "batchSafeSummary": "清理全部 · {{size}}",
+      "cleanAllTip": "一键清理全部闲置副本",
+      "confirmSafeBatchTitle": "清理 {{count}} 个闲置副本",
+      "confirmSafeBatchDesc": "将清理这 {{count}} 个不再使用的旧副本，预计释放 {{size}}。",
+      "confirmMixedBatchDesc": "将清理这 {{count}} 个闲置副本（其中 {{unpushedCount}} 个还有未上传的本地提交，删除前会自动留一份恢复备份），预计释放 {{size}}。",
+      "cleaning": "正在清理…",
+      "archiveCurrentTip": "归档当前任务并清理 worktree",
+      "archiveReleaseConfirmDesc": "归档后任务将移出列表，并自动清理该 worktree（释放 {{size}}）。",
+      "archiveReleaseConfirmDescPlain": "归档后任务将移出列表，并自动清理该 worktree。",
+      "openMultiboxUiTip": "打开 Multibox 窗口",
+      "openMultiboxUiMissing": "当前未安装 Multibox 窗口程序，请先更新 Multibox 后重试",
+      "openMultiboxUiFailed": "打开 Multibox 窗口失败",
+      "mainBranchSummary": "主目录在 {{branch}}",
+      "cleanResidualTip": "清理归档残留副本（需确认）",
+      "confirmResidualTitleSingle": "清理残留副本 · {{name}}",
+      "confirmResidualSingle": "「{{name}}」是上次归档后未能清理完的残留目录（已有恢复备份，删除前也会尽量再留备份），确认后会彻底删掉这个目录。",
+      "confirmResidualBatchDesc": "这 {{count}} 个都是上次归档后未能清理完的残留目录（删除前会尽量保留恢复备份），确认后将彻底删除并释放 {{size}}。",
+      "confirmMixedResidualBatchDesc": "将清理这 {{count}} 个闲置副本（其中 {{residualCount}} 个是上次归档后的残留目录，删除前会尽量保留恢复备份），预计释放 {{size}}。",
+      "archiveMainBranchTip": "归档当前任务并切回 {{branch}}",
+      "archiveMainAutoDesc": "归档后任务将移出列表，并自动把主目录从 {{current}} 切回 {{branch}} 分支。",
+      "archiveMainOptionalCarryDesc": "主目录当前有 {{count}} 处未提交改动，默认保留当前分支并仅归档此任务。",
+      "archiveMainCarrySwitchCheckbox": "保留这些改动并切回 {{branch}}",
+      "archiveMainCarrySwitchDesc": "将保留这 {{count}} 处未提交改动，把主目录切回 {{branch}} 分支并归档此任务。",
+      "archiveMainBlockedSessionsDesc": "还有其他未归档任务正在使用主目录，将保留当前分支并仅归档此任务。",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} 分支当前被其他 worktree 占用，无法自动切回，将保留当前分支并仅归档此任务。",
+      "archiveMainBlockedDirtyDesc": "主目录当前有 {{count}} 处未提交改动且与 {{branch}} 分支冲突，将保留当前分支并仅归档此任务。",
+      "archiveMainBlockedOtherDesc": "主目录暂不适合自动切回 {{branch}} 分支，将保留当前分支并仅归档此任务。",
+      "archiveMainConfirmSwitch": "归档并切回 {{branch}}",
+      "archiveMainConfirmOnly": "仅归档任务",
+      "archiveMainSwitchFallback": "任务已归档，但主目录未能自动切回 {{branch}} 分支"
     }
   },
   "effortLevels": {
@@ -23456,6 +23718,7 @@
       "turnFailed": "任务执行失败（模型未返回错误详情），请重试。",
       "sessionInterrupted": "任务意外中断，本轮未确认完成，请先核对已有结果。",
       "sessionClosedMidTurn": "任务已关闭，本轮未确认完成，请先核对已有结果。",
+      "orcaWorkerArchivedMidTurn": "Orca Lead 在本轮结束前请求归档此 Worker，请核对已经完成的工作。",
       "sendFailed": "发送失败：{{message}}",
       "steerNoActiveTurn": "当前没有正在执行的任务，无法插话",
       "steerRequiresRestart": "插话功能需要重启桌面端后生效；这条消息未被清空",
@@ -23568,6 +23831,35 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "通用模板",
+      "developmentReview": "开发 + 审查",
+      "developmentTest": "开发 + 测试",
+      "delivery": "完整交付",
+      "members": "团队成员",
+      "memberCount_one": "{{count}} 个成员",
+      "memberCount_other": "{{count}} 个成员",
+      "computerCount_one": "{{count}} 台电脑",
+      "computerCount_other": "{{count}} 台电脑",
+      "addMember": "添加成员",
+      "addToComputer": "添加成员到 {{name}}",
+      "removeMember": "移除 {{name}}",
+      "removeComputer": "撤掉电脑 {{name}}",
+      "anotherComputer": "用另一台电脑",
+      "memberSettings": "成员设置",
+      "selectMember": "点一个成员，在这里设置它",
+      "selectMemberHint": "任务、模型、权限、项目和运行设备都可以在这里修改。点画布空白处可取消选择。",
+      "startsImmediately": "立即开始",
+      "companionUnavailable": "伙伴暂不可用",
+      "invalidMember": "请检查标出的成员设置。",
+      "limitsUnavailable": "暂时无法读取团队人数上限。",
+      "hardLimit": "已达到 {{count}} 人上限。",
+      "lead": "Lead · {{name}}",
+      "changeRole": "更改 {{name}} 的角色",
+      "start_one": "开启协同 · {{count}} 个成员",
+      "start_other": "开启协同 · {{count}} 个成员",
+      "close": "关闭团队编排"
+    },
     "createWorker": {
       "title": "创建新 Worker",
       "submit": "创建 Worker",
@@ -26769,6 +27061,7 @@
       "invalidKey": "密钥失效",
       "temporarilyUnavailable": "暂时不能用",
       "billingRecovery": "余额不足，测试连接成功后恢复",
+      "quotaResetOn": "配额用完，{{time}} 重置",
       "quotaResetTime": "配额用完，{{time}} 重置",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
       "sources": "可以用的来源",
@@ -26857,7 +27150,9 @@
         "paygNote": "按量计费，没有订阅余额",
         "unreadable": "读不到余额",
         "off": "没在用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",

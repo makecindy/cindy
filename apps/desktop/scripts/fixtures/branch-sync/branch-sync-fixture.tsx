@@ -1,15 +1,43 @@
 import { useState } from 'react';
 import { ChevronDown, FolderGit2 } from 'lucide-react';
-import { BranchWorktreeChip } from '../../../src/renderer/components/new-chat/WorktreeChipsRow';
+import {
+  BranchWorktreeChip,
+  type SelectedExistingWorktree,
+} from '../../../src/renderer/components/new-chat/WorktreeChipsRow';
 import { mountPage, type UiPageContext } from '../../ui-page/harness';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/worktreeBranchSync';
+import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
 import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
 
 const branches = ['main', 'feature/search', 'origin/main'];
 
+const existingWorktreeSample: LinkedWorktreeInfo = {
+  branch: 'feat/pay',
+  path: '/projects/cindy/.cindy-worktrees/feat-pay',
+  managed: true,
+  dirtyFiles: 3,
+  sessions: [],
+};
+
 function Fixture({ ctx }: { ctx: UiPageContext }) {
-  const [branch, setBranch] = useState('main');
-  const [checked, setChecked] = useState(ctx.case !== 'unchecked');
+  const [branch, setBranch] = useState(
+    ctx.case === 'existing-worktree' || ctx.case === 'oneoff-worktree' ? 'feat/pay' : 'main',
+  );
+  const [checked, setChecked] = useState(
+    ctx.case !== 'unchecked' &&
+      ctx.case !== 'existing-worktree' &&
+      ctx.case !== 'oneoff-worktree',
+  );
+  const [isOneOff, setIsOneOff] = useState(ctx.case === 'oneoff-worktree');
+  const [existingWorktree, setExistingWorktree] = useState<SelectedExistingWorktree | null>(
+    ctx.case === 'existing-worktree'
+      ? {
+          path: existingWorktreeSample.path,
+          branch: existingWorktreeSample.branch,
+          dirtyFiles: existingWorktreeSample.dirtyFiles,
+        }
+      : null,
+  );
   const [resolvedInfo, setResolvedInfo] = useState<string | null>(null);
   const [cleanupInfo, setCleanupInfo] = useState<string | null>(null);
 
@@ -39,6 +67,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
         <BranchWorktreeChip
           baseRepo="/projects/cindy"
           branchLabel={branch}
+          mainBranch="main"
           deviceId={ctx.case === 'old-host' ? 'old-pc' : undefined}
           remoteDefaultBranch={ctx.case === 'old-host' ? undefined : 'refs/remotes/origin/main'}
           branches={branches}
@@ -46,11 +75,31 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
           branchesFailed={false}
           onRetryBranches={() => {}}
           checked={checked}
+          isOneOff={isOneOff}
+          existingWorktree={existingWorktree}
+          linkedWorktrees={
+            ctx.case === 'existing-worktree' ? [existingWorktreeSample] : undefined
+          }
           branchSourceSelected
           branchInteractive
           onPick={setBranch}
+          onSelectExistingWorktree={(wt) => {
+            setExistingWorktree(wt);
+            if (!wt) setBranch('main');
+          }}
+          onCancelOneOff={() => {
+            setIsOneOff(false);
+            setBranch('main');
+          }}
+          onPromoteOneOff={() => {
+            setIsOneOff(false);
+            setChecked(true);
+          }}
           onOpenRequested={() => {}}
-          onToggle={setChecked}
+          onToggle={(next) => {
+            setChecked(next);
+            if (next) setExistingWorktree(null);
+          }}
           compact
           branchOnly={ctx.case === 'worker'}
           onResolveBranchConflict={
@@ -95,7 +144,11 @@ mountPage({
           : 1
         : 0,
       behind:
-        ctx.case === 'ahead' || ctx.case === 'guide' || ctx.case === 'cleanup-urgent'
+        ctx.case === 'ahead' ||
+        ctx.case === 'guide' ||
+        ctx.case === 'cleanup-urgent' ||
+        ctx.case === 'existing-worktree' ||
+        ctx.case === 'oneoff-worktree'
           ? 0
           : ['default', 'diverged-rebase', 'diverged-conflict'].includes(ctx.case)
             ? 3

@@ -340,6 +340,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     for (const ch of [
       'worktree:detect-cwd',
       'worktree:list-branches',
+      'worktree:list-sparse-profiles',
       'worktree:branch-sync-status',
       'worktree:sync-branch',
       'worktree:suggest-name',

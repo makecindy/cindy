@@ -144,6 +144,27 @@ describe('sessionService.get in-flight deduplication', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the read started after touch when an older read finishes', async () => {
+    const before = deferred<SessionLike>();
+    const after = deferred<SessionLike>();
+    const get = vi.fn().mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise);
+    const touchUserSend = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('window', { electronAPI: { localDb: { sessions: { get, touchUserSend } } } });
+    const service = await loadSessionService();
+    const { setDataOwnerGeneration, getDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+    setDataOwnerGeneration('user-a', 1);
+    const old = service.get('task');
+    await service.touchUserSend('task', 100, getDataOwnerGeneration());
+    expect(touchUserSend).toHaveBeenCalledExactlyOnceWith('task', 100, { dataOwnerId: 'user-a', ownerGeneration: 1 });
+    const updated = service.get('task');
+    before.resolve({ id: 'task' });
+    await old;
+    expect(service.get('task')).toBe(updated);
+    expect(get).toHaveBeenCalledTimes(2);
+    after.resolve({ id: 'task', userSendAt: 100 } as SessionLike);
+    await expect(updated).resolves.toMatchObject({ userSendAt: 100 });
+  });
+
   it('coalesces sessionService.get with readLocalSessionInFlight and fences owner switches and writes', async () => {
     const firstPending = deferred<SessionLike>();
     const secondPending = deferred<SessionLike>();

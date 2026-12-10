@@ -34,6 +34,10 @@ export default {
   cases: {
     'topic-preview': { about: 'Sidebar row quotes a task card as 「Cindy：[任务] 标题」, one non-nested button that opens the main group chat',
       viewport: { width: 1000, height: 700 }, data: { ...base, name: 'Cindy 讨论', bubbles: true, topicPreview: true } },
+    'topic-mode': { about: 'Topic Mode feed with optional titles, composer title toggle, and topic panel without share-to-main',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 发布大群', sidebar: false, topicMode: 'open', threadPanel: true } },
+    'topic-mode-readonly': { about: 'Topic Mode with managers-only topic posting shows a read-only composer banner to ordinary members',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 公告话题群', sidebar: false, topicMode: 'managers-only', threadPanel: true } },
     'reply-composer': {
       about: 'Real thread reply composer with microphone and editable draft at narrow width',
       viewport: { width: 420, height: 600 },
@@ -64,6 +68,13 @@ export default {
     'human-line-breaks': {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
+    },
+    'model-recovery': {
+      about: 'Recovery for a group assistant, a same-name buddy and an unidentified historical notice',
+      data: { ...base, sidebar: false, modelFailures: true, members: [
+        { botId: 'a', name: 'Cindy', actorKind: 'bot', assistant: true },
+        { botId: 'b', name: 'Cindy', actorKind: 'bot' },
+      ] },
     },
     'remote-limits': {
       about: '#6835: lane-unavailable notices show device and total task limits with recovery advice',
@@ -217,10 +228,51 @@ export default {
     },
   },
   async ready(page) {
-    await page.locator('textarea').waitFor();
+    await page.locator('textarea, [data-testid="bot-group-timeline"]').first().waitFor();
   },
   async check(page, ui) {
     const definition = this.cases[ui.case];
+    if (ui.case === 'topic-mode') {
+      await page.getByText('Cindy 云主机已开放：让任务在云端继续跑').waitFor();
+      await page.getByText('周五设计评审议题收集').waitFor();
+      assert.equal(await page.getByTestId('bot-group-topic-card').count(), 2, 'both peer and self posts render as unified topic cards');
+      const expandButton = page.getByTestId('bot-group-topic-expand');
+      await expandButton.waitFor();
+      await ui.capture('topic-mode-feed');
+      await expandButton.click();
+      await page.getByTestId('bot-group-topic-collapse').waitFor();
+      await page.getByTestId('bot-group-topic-collapse').click();
+      await expandButton.waitFor();
+      const newTopicButton = page.getByTestId('bot-group-new-topic-button');
+      await newTopicButton.waitFor();
+      await newTopicButton.click();
+      const titleInput = page.getByTestId('bot-group-topic-title-input');
+      await titleInput.waitFor();
+      await titleInput.fill('新话题：弱网重试策略讨论');
+      const bodyInput = page.getByRole('textbox').last();
+      await bodyInput.fill('建议把话题重发超时调整为指数退避。');
+      await page.getByTestId('bot-group-topic-composer-close').click();
+      await newTopicButton.click();
+      assert.equal(await titleInput.inputValue(), '新话题：弱网重试策略讨论');
+      assert.equal(await bodyInput.inputValue(), '建议把话题重发超时调整为指数退避。');
+      await ui.capture('topic-mode-composer');
+      await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
+      await page.getByTestId('bot-group-timeline').getByText('新话题：弱网重试策略讨论').waitFor();
+      await newTopicButton.waitFor();
+      await page.getByTestId('bot-group-topic-reply-bar').first().click();
+      await page.getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('checkbox', { name: await ui.t('bots.groupChat.server.thread.alsoSend') }).count(), 0, 'alsoSend is hidden in topic mode');
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.groupChat.server.thread.postToMain') }).count(), 0, 'postToMain is hidden in topic mode');
+      await ui.capture('topic-mode-thread');
+      return;
+    }
+    if (ui.case === 'topic-mode-readonly') {
+      await page.getByText('Cindy 云主机已开放：让任务在云端继续跑').waitFor();
+      await page.getByText(await ui.t('bots.groupChat.composer.topicPostManagersOnly')).waitFor();
+      assert.equal(await page.getByTestId('bot-group-new-topic-button').count(), 0, 'new topic button is hidden for non-managers');
+      await ui.capture('topic-mode-readonly');
+      return;
+    }
     if (ui.case === 'topic-preview') {
       const row = page.locator('[data-bot-group-id="fixture-group"]');
       const group = row.getByRole('button', { name: 'Cindy 讨论', exact: true });
@@ -609,6 +661,19 @@ export default {
       await receipt('ok');
       await outbox.waitFor({ state: 'detached' });
       assert.equal(await input.inputValue(), 'Keep this new draft');
+      return;
+    }
+    if (ui.case === 'model-recovery') {
+      const recovery = target => ui.t(`bots.groupChat.notice.modelUnavailableRecovery.${target}`);
+      const timeline = page.getByTestId('bot-group-timeline');
+      await timeline.getByText(await recovery('unknown'), { exact: false }).waitFor();
+      await page.getByTestId('bot-group-inline-failure').click();
+      const details = page.getByTestId('bot-group-inline-failure-popover');
+      await details.waitFor();
+      for (const [index, target] of ['assistant', 'buddy'].entries()) {
+        assert.ok((await details.locator('p').nth(index).innerText()).includes(await recovery(target)));
+      }
+      await ui.capture('model-recovery');
       return;
     }
     if (ui.case === 'remote-limits') {

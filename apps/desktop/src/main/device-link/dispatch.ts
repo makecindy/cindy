@@ -1,3 +1,5 @@
+import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
+import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
@@ -34,6 +36,10 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
+  ViewPackageBlockQueue,
+  isViewPackageBlockRequest,
+  isBackgroundInvoke,
+  waitForViewPackageTransfer,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -124,6 +130,7 @@ import {
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -183,10 +190,12 @@ import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-stor
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CATALOG_SOURCE_PUSH_CHANNELS,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_OAUTH_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROVIDER_GROUP_REMOTE_CHANNEL,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
 } from '@cindy/device-link';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
@@ -355,6 +364,7 @@ interface CachedRemoteInvokeResult {
 }
 interface InFlightRemoteInvoke {
   channel?: string;
+  interactive: boolean;
   promise: Promise<InvokeResultPayload>;
   bytes: number;
   fingerprint: string;
@@ -453,6 +463,7 @@ export interface InboundDispatchPorts {
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
+  captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -1406,6 +1417,38 @@ const inFlightRemoteInvokeResults = new Map<string, InFlightRemoteInvoke>();
 let inFlightRemoteInvokeBytes = 0;
 let inFlightCoalescedWaiterCount = 0;
 const remoteListingFlights = new Map<string, InFlightRemoteInvoke>();
+const HOST_CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:model-catalog:read',
+  'maker:list-available-agents',
+  'maker:list-plugin-engines',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+const HOST_RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'ghosts:composer-list',
+  'maker:remote-resources:manifest',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+
+function invalidateHostRemoteListingFlights(
+  pushChannel: string,
+): void {
+  const channels = CATALOG_SOURCE_PUSH_CHANNELS.has(pushChannel)
+    || pushChannel === CONTROLLED_MODEL_CATALOG_CHANGED
+    || pushChannel === PLUGIN_ENGINES_CHANGED_CHANNEL
+    || pushChannel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+    ? HOST_CATALOG_LISTING_CHANNELS
+    : pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL
+      ? HOST_RESOURCE_LISTING_CHANNELS
+      : undefined;
+  if (!channels) return;
+  for (const [key, flight] of remoteListingFlights) {
+    if (flight.channel !== undefined && channels.has(flight.channel)) remoteListingFlights.delete(key);
+  }
+}
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
 let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
@@ -1416,6 +1459,7 @@ let outboxProgressClient: PeerLinks | null = null;
 const pendingOutboxProgressPeers = new Set<string>();
 let outboxProgressMicrotaskScheduled = false;
 const remoteInvokeLinkEpoch = new Map<string, number>();
+const viewPackageBlocks = new ViewPackageBlockQueue();
 const remoteInvokeInstance = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 let remoteInvokeClearGeneration = 0;
 let remoteTerminalAuthEpoch = 0;
@@ -2786,6 +2830,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!requiresOrcaWorkerActivity) {
     remoteExecutionTracker.observeBroadcast(channel, payload);
   }
+  invalidateHostRemoteListingFlights(channel);
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
@@ -2796,6 +2841,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
+  const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
+      || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration) return;
+  }
   const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
   if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -2809,7 +2861,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   }
   const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
     ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
-  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+  let remotePayload = recentWorkdirsChanged || channel === PLUGIN_ENGINES_CHANGED_CHANNEL
     ? {}
     : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
       ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
@@ -2851,6 +2903,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
@@ -3462,7 +3515,11 @@ async function handleFrame(client: PeerLinks, env: Envelope): Promise<void> {
     case 'invoke':
       if (!src || !env.id) return;
       wakePeerPushStages(src);
-      await handleInvoke(client, src, env.id, env.payload as InvokePayload);
+      const payload = env.payload as InvokePayload | undefined;
+      if (payload && (isViewPackageBlockRequest(payload.channel, payload.args) ||
+        (isMcpAppPackageInvoke(payload.channel, payload.args) && !canAcknowledgeViewPackage(client, src))))
+        await handleViewPackageBlock(client, src, env.id, payload);
+      else await handleInvoke(client, src, env.id, payload);
       return;
     default:
       return;
@@ -3640,7 +3697,8 @@ function handleLinkOpen(
     replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
-      capabilities: sameAccountCapabilities(),
+      capabilities: viewPackagesEnabled()
+        ? [...sameAccountCapabilities(), MCP_APP_VIEW_PACKAGE_CAPABILITY] : sameAccountCapabilities(),
     });
   } catch (err) {
     log.warn(
@@ -3680,12 +3738,64 @@ function handleLinkOpen(
   log.info(`control link opened by ${shortId(src)} (${name})`);
 }
 
+function packageSendPressured(client: PeerLinks, src: string): boolean {
+  if (client.hasBackgroundTransferPressure?.(src) !== false) return true;
+  for (const invoke of inFlightRemoteInvokeResults.values()) {
+    if (invoke.interactive) return true;
+  }
+  for (const result of remoteInvokeResultOutbox.values()) {
+    if (result.src === src && result.channel && !isBackgroundInvoke(result.channel, result.args)) return true;
+  }
+  return false;
+}
+
+function canAcknowledgeViewPackage(client: PeerLinks, src: string): boolean {
+  return !!client.hasPendingInvokeResult && client.hasReliableSendProgress(src);
+}
+
+async function handleViewPackageBlock(client: PeerLinks, src: string, id: string, payload: InvokePayload): Promise<void> {
+  const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const canReply = () => activeClient === client && (remoteInvokeLinkEpoch.get(src) ?? 0) === epoch &&
+    isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src);
+  const isCurrent = () => canReply() && viewPackagesEnabled() && canAcknowledgeViewPackage(client, src);
+  if (!canReply()) return;
+  if (!isCurrent()) {
+    sendInvokeResultSafe(client, src, id, { ok: false,
+      error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } }, payload.channel, payload.args);
+    return;
+  }
+  const key = `${src}\u0000${id}`;
+  try {
+    await viewPackageBlocks.enqueue({
+      peer: src, requestId: id, isCurrent, isPressured: () => packageSendPressured(client, src),
+      run: async signal => {
+        try {
+          await handleInvoke(client, src, id, payload, signal);
+          while (isCurrent() && (remoteInvokeResultOutbox.has(key) || client.hasPendingInvokeResult!(src, id)))
+            await waitForViewPackageTransfer(4, signal);
+        } finally {
+          if (signal.aborted || !isCurrent()) removeRemoteInvokeResultOutboxEntry(key);
+        }
+      },
+    });
+  } catch (error) {
+    if (!canReply()) return;
+    const errorReply = !canAcknowledgeViewPackage(client, src)
+      ? { code: 'IPC_ERROR' as const, message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' }
+      : { code: error instanceof DeviceLinkError ? error.code : 'BACKPRESSURE' as const, message: 'view package block deferred' };
+    if (!client.hasPendingInvokeResult?.(src, id))
+      sendInvokeResultSafe(client, src, id, { ok: false, error: errorReply }, payload.channel, payload.args);
+  }
+}
+
 async function handleInvoke(
   client: PeerLinks,
   src: string,
   requestId: string,
   payload: PeerInvokePayload | undefined,
+  packageSignal?: AbortSignal,
 ): Promise<void> {
+  if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const payloadJson = JSON.stringify(payload) ?? '';
@@ -3863,6 +3973,7 @@ async function handleInvoke(
     }
     const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
+      interactive: false,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
@@ -3973,6 +4084,7 @@ async function handleInvoke(
   ).finally(releaseBusyLease);
   const inFlightEntry = {
     channel: payload?.channel,
+    interactive,
     promise: resultPromise,
     bytes: invokeBytes,
     fingerprint,
@@ -4006,6 +4118,12 @@ async function handleInvoke(
       remoteListingFlights.delete(listingKey);
     }
   }
+  if (packageSignal && result.ok) {
+    while (packageSendPressured(client, src) && (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch)
+      await waitForViewPackageTransfer(12 + Math.floor(Math.random() * 12), packageSignal);
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
+  }
+  if (packageSignal?.aborted) return;
   const accepted = sendInvokeResultSafe(
     client,
     src,
@@ -4427,6 +4545,7 @@ function sendInvokeResultSafe(
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -4517,8 +4636,26 @@ function trySendInvokeResult(
     };
   }
   let candidate = result;
+  let sendGuard = terminalSendGuard;
+  if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
+    const packageGuard = viewPackageReplyGuard(candidate.result);
+    const blockSignal = viewPackageBlocks.signalFor(src, requestId);
+    const linkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+    const isAuthorized = () => (remoteInvokeLinkEpoch.get(src) ?? 0) === linkEpoch &&
+      isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled &&
+      !isControllerRevoked(src) && !blockSignal?.aborted && packageGuard?.() === true &&
+      canAcknowledgeViewPackage(client, src);
+    const denied: InvokeResultPayload = { ok: false, error: {
+      code: 'IPC_ERROR', message: canAcknowledgeViewPackage(client, src)
+        ? 'MCP_APP_VIEW_UNAVAILABLE' : 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY',
+    } };
+    if (isAuthorized()) {
+      if (blockSignal && packageSendPressured(client, src)) return { sent: false, result: candidate };
+      sendGuard = { isAuthorized, revokedPayload: denied };
+    } else candidate = denied;
+  }
   try {
-    if (terminalSendGuard) client.sendInvokeResult(src, requestId, candidate, terminalSendGuard);
+    if (sendGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);
     else client.sendInvokeResult(src, requestId, candidate);
     return { sent: true, result: candidate };
   } catch (err) {
@@ -5475,6 +5612,7 @@ function reserveDaemonRemoteInvokeAdmission(
   const key = src + '\u0000daemon-invoke:' + (++daemonAdmissionSequence);
   const entry: InFlightRemoteInvoke = {
     channel: payload && payload.channel,
+    interactive,
     promise: Promise.resolve({ ok: false, error: { code: 'BACKPRESSURE', message: 'daemon admission placeholder' } }),
     bytes: invokeBytes,
     fingerprint,
@@ -5495,6 +5633,12 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   }
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
     throw new Error('[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available in remote daemon mode');
+  }
+  if (channel === MCP_APPS_INVOKE) {
+    const operation = args[1];
+    if (isMcpAppPackageInvoke(channel, args) || (operation && typeof operation === 'object' &&
+        'viewPackage' in operation && operation.viewPackage === 1))
+      throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
   }
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
@@ -6598,6 +6742,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
+      ? ports.captureMessageDeleteAccess?.(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
@@ -6669,6 +6815,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||

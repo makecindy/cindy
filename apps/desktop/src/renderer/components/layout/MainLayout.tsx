@@ -176,7 +176,7 @@ import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
-import { patchDraft } from '@/state/newMakerDraft';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -811,7 +811,7 @@ export function MainLayout() {
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => {
       if (payload.type === 'chat-message') {
         const search = new URLSearchParams({ messageId: payload.messageId });
@@ -884,8 +884,7 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'new-session') {
-        patchDraft({ workingDir: payload.workingDir, extraDirs: [], writableDirs: [] });
-        navigate('/cc-agent/new');
+        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir });
         return;
       }
       if (payload.type === 'share-import') {
@@ -916,10 +915,11 @@ export function MainLayout() {
             : '';
         const intent = payload.tab === 'billing' && payload.intent === 'topup' ? '&intent=topup' : '';
         const imGroup = payload.tab === 'im-bot' && payload.imGroup ? `&imGroup=${payload.imGroup}` : '';
+        const imApp = payload.tab === 'im-bot' && payload.imApp ? `&imApp=${payload.imApp}` : '';
         const device = payload.tab === 'remote-control' && payload.focusDeviceId
           ? '&section=devices&device=' + encodeURIComponent(payload.focusDeviceId)
           : '';
-        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${device}`);
+        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${imApp}${device}`);
       }
     },
   );

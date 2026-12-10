@@ -246,7 +246,10 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     providerId: string | null;
     commitBinding?: () => Promise<void>;
   } | null>;
-  clearProviderGroupBinding?(sessionId: string): Promise<void>;
+  clearProviderGroupBinding?(
+    sessionId: string,
+    options?: { keepLocalBinding?: { agentDeviceId: string | null; providerId: string } },
+  ): Promise<void>;
   selectSameAgentModel?(
     sessionId: string,
     intent: PendingAgentSwitchIntent,
@@ -350,7 +353,10 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   setSessionProvider(sessionId: string, providerId: string | null): void;
   supersedePendingCredentialSwitch?(sessionId: string): void;
   projectDeferredCredentialSwitchIntent?(sessionId: string): PublicAgentSwitchIntent | null;
-  insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent): Promise<string>;
+  insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent, publication?: {
+    beforePublish(): void;
+    onPublished(): void;
+  }): Promise<string>;
   applyResumeFallbackAtomically(
     sessionId: string,
     clientId: string,
@@ -791,9 +797,15 @@ export async function relocateForFreshStart(
       },
       { force: params.sharedRelocation === true },
     );
+    const setPending = () => {
+      const retry = nativeId ? undefined : buildUserReplayHandoff(source, handoffOptions, params.retryClientId);
+      deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
+    };
     let boundaryId: string | null = null;
     try {
-      boundaryId = await deps.insertBoundaryMessage(sessionId, boundaryContent);
+      boundaryId = deferred
+        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, { beforePublish: assertCurrent, onPublished: setPending })
+        : await deps.insertBoundaryMessage(sessionId, boundaryContent);
     } catch (err) {
       if (deferred) throw err;
       if (nativeId) {
@@ -811,10 +823,7 @@ export async function relocateForFreshStart(
         err: err instanceof Error ? err.message : String(err),
       });
     }
-    if (deferred) assertCurrent();
-    const retry = nativeId ? undefined : buildUserReplayHandoff(source, handoffOptions, params.retryClientId);
-    if (retry) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
-    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    if (!deferred) setPending();
     deps.log.info('agent-switch: relocated for a fresh start', {
       sessionId,
       handoffChars: handoff.length,
@@ -1095,9 +1104,12 @@ export async function performSessionAgentSwitch(
       });
     }
   }
-  async function clearBindingAfterSwitch(): Promise<void> {
+  async function clearBindingAfterSwitch(
+    options?: { keepLocalBinding?: { agentDeviceId: string | null; providerId: string } },
+  ): Promise<void> {
     try {
-      await deps.clearProviderGroupBinding?.(sessionId);
+      if (options) await deps.clearProviderGroupBinding?.(sessionId, options);
+      else await deps.clearProviderGroupBinding?.(sessionId);
     } catch (error) {
       deps.log.warn('agent-switch: provider group binding clear failed after switch committed', {
         sessionId,
@@ -1220,8 +1232,18 @@ export async function performSessionAgentSwitch(
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
         ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
-      if (groupResolvedToCurrentPosition && !result.deferred && !result.superseded) {
-        await commitBindingAfterSwitch();
+      const providerChanged =
+        normalizedProviderId !== undefined && (normalizedProviderId ?? null) !== (row.providerId ?? null);
+      if (!result.deferred && !result.superseded) {
+        if (groupResolvedToCurrentPosition) {
+          await commitBindingAfterSwitch();
+        } else if (params.providerGroupRelocation !== true && providerChanged) {
+          const keepLocalBinding =
+            row.providerId === null && typeof normalizedProviderId === 'string'
+              ? { agentDeviceId: targetAgentDeviceId, providerId: normalizedProviderId }
+              : undefined;
+          await clearBindingAfterSwitch(keepLocalBinding ? { keepLocalBinding } : undefined);
+        }
       }
       return {
         switched: false,
@@ -1646,10 +1668,22 @@ export async function performSessionAgentSwitch(
         thinking: thinkingEnabled,
       });
     }
+    const providerChanged =
+      normalizedProviderId !== undefined && (normalizedProviderId ?? null) !== (row.providerId ?? null);
     if (commitProviderGroupBinding) {
       await commitBindingAfterSwitch();
-    } else if (toDbKind === 'acp') {
+    } else if ((toDbKind === 'acp' || sourceIsPluginEngine) && !params.providerGroupRelocation) {
       await clearBindingAfterSwitch();
+    } else if (
+      params.providerGroupRelocation !== true &&
+      !groupResolvedToCurrentPosition &&
+      (agentDeviceChanges || providerChanged)
+    ) {
+      const keepLocalBinding =
+        !agentDeviceChanges && row.providerId === null && typeof normalizedProviderId === 'string'
+          ? { agentDeviceId: targetAgentDeviceId, providerId: normalizedProviderId }
+          : undefined;
+      await clearBindingAfterSwitch(keepLocalBinding ? { keepLocalBinding } : undefined);
     }
     if (params.applyNow === true && params.localSubscriptionAccount) {
       try {

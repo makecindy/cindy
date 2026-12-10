@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -23,7 +23,6 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   DropdownMenu,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
@@ -34,6 +33,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { formatBotListTimestamp } from '@/features/bots/botListDisplay';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { BotTaskStatusIcon, type BotTaskVisualStatus } from '@/features/bots/BotTaskStatusIcon';
+import { TeammateSessionMenu } from '@/features/bots/TeammateSessionMenu';
 import {
   botTaskHarnessLabel,
   botTaskLiveDetail,
@@ -47,11 +47,11 @@ import {
   useWorkerProjectionOwner,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { SessionRenameInput } from '@/features/cc-agent/SessionRenameInput';
-import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
-import { SessionTaskMenu } from '@/features/cc-agent/sidebar/SessionTaskMenu';
+import { canQueueOfflineSessionArchive, hasQueuedOfflineArchive } from '@/features/cc-agent/lib/offlineSessionArchive';
+import { readBindingActionState } from '@/features/cc-agent/lib/sessionBindingAction';
+import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { buildSessionDeepLink } from '@/lib/deepLink';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
@@ -59,7 +59,6 @@ import {
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 import * as sessionService from '@/lib/sessionService';
-import { openTargetInNewWindow } from '@/lib/sidebarNewWindowActivation';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -121,10 +120,10 @@ export function BotTaskDetailPane({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId);
-  const status: BotTaskVisualStatus = taskItem?.status ?? 'pending';
+  const status: BotTaskVisualStatus = taskItem ? taskItem.status : 'pending';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
-  const { runSessionAction, unarchiveSession } = useSessionLifecycleActions({
+  const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: 'all',
   });
 
@@ -134,6 +133,14 @@ export function BotTaskDetailPane({
     effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
   );
   const taskOriginKey = selectedTaskId ? `${effectiveDeviceId ?? ''}:${selectedTaskId}` : '';
+  const activeTaskKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeTaskKey.current = taskOriginKey;
+    return () => { activeTaskKey.current = null; };
+  }, [taskOriginKey]);
+  const returnAfterDelete = useCallback(() => {
+    if (activeTaskKey.current === taskOriginKey) onBack();
+  }, [onBack, taskOriginKey]);
   const originReady = Boolean(selectedTaskId) && (!isRemoteHost || pinnedTaskKey === taskOriginKey);
   const remoteWritesBlocked = Boolean(
     taskItem?.session.deviceLinkDeviceId &&
@@ -225,16 +232,6 @@ export function BotTaskDetailPane({
     navigate(route);
   };
 
-  const openInNewWindow = useCallback(async () => {
-    if (isRemoteHost && effectiveDeviceId) {
-      const existing = remoteProjectsStore.getSessionDeviceId(selectedTaskId);
-      if (existing && existing !== effectiveDeviceId) return;
-      remoteProjectsStore.pinSessionOrigin(effectiveDeviceId, selectedTaskId);
-    }
-    const route = await resolveSessionRoute(selectedTaskId, taskItem?.session);
-    void openTargetInNewWindow(route);
-  }, [effectiveDeviceId, isRemoteHost, selectedTaskId, taskItem?.session]);
-
   const startRename = useCallback(() => {
     if (!taskItem?.session || remoteWritesBlocked) return;
     committedTitleRef.current = false;
@@ -263,31 +260,35 @@ export function BotTaskDetailPane({
     [patchLocal, t, taskItem?.session],
   );
 
-  const handleTogglePin = useCallback(async () => {
-    const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
-    const oldPinnedAt = session.pinnedAt;
-    const nextPinnedAt = oldPinnedAt != null ? null : new Date().toISOString();
-    patchLocal(session.id, { pinnedAt: nextPinnedAt });
-    try {
-      await sessionService.patchMeta(session.id, { pinnedAt: nextPinnedAt });
-    } catch {
-      toast.error(t('ccAgent.sidebar.pinFailed'));
-      patchLocal(session.id, { pinnedAt: oldPinnedAt });
-    }
-  }, [patchLocal, remoteWritesBlocked, t, taskItem?.session]);
-
   const handleArchive = useCallback(async () => {
     const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
+    if (!session) return;
+    if (canQueueOfflineSessionArchive(session)) {
+      if (await readBindingActionState(session.id, session) === 'attached') {
+        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        return;
+      }
+      await queueOfflineArchive(session, undefined);
+      return;
+    }
+    if (remoteWritesBlocked) return;
     await runSessionAction(session.id, 'archive', { activeSessionId: undefined });
-  }, [remoteWritesBlocked, runSessionAction, taskItem?.session]);
+  }, [queueOfflineArchive, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
 
   const handleUnarchive = useCallback(async () => {
     const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
+    if (!session) return;
+    if (session.deviceLinkDeviceId && canQueueOfflineSessionArchive(session) && hasQueuedOfflineArchive(session)) {
+      try {
+        await removeOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
+      } catch {
+        toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+      }
+      return;
+    }
+    if (remoteWritesBlocked) return;
     await unarchiveSession(session.id);
-  }, [remoteWritesBlocked, taskItem?.session, unarchiveSession]);
+  }, [remoteWritesBlocked, t, taskItem?.session, unarchiveSession]);
 
   const handleDelete = useCallback(async () => {
     const session = taskItem?.session;
@@ -300,21 +301,8 @@ export function BotTaskDetailPane({
       confirmVariant: 'destructive',
     });
     if (!confirmed) return;
-    await runSessionAction(session.id, 'delete', { activeSessionId: undefined });
-    onBack();
-  }, [confirm, onBack, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
-
-  const handleCopyDeepLink = useCallback(async () => {
-    const url = buildSessionDeepLink(selectedTaskId, {
-      deviceId: effectiveDeviceId ?? undefined,
-    });
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.success(t('ccAgent.sidebar.deepLink.copied'));
-    } catch {
-      toast.error(t('ccAgent.sidebar.deepLink.copyFailed'));
-    }
-  }, [effectiveDeviceId, selectedTaskId, t]);
+    if (await runSessionAction(session.id, 'delete', { activeSessionId: undefined })) returnAfterDelete();
+  }, [confirm, remoteWritesBlocked, returnAfterDelete, runSessionAction, t, taskItem?.session]);
 
   const handleOpenWorkdir = useCallback(async () => {
     const dirPath = taskItem?.session.worktreePath ?? taskItem?.session.workingDir;
@@ -341,7 +329,7 @@ export function BotTaskDetailPane({
     ? taskItem.session.imChannel
     : t('bots.workspace.homeChatWithPartner', { name: bot.name });
 
-  const statusText = !taskItem
+  const statusText = status === null ? null : !taskItem
     ? t('ccAgent.common.loading')
     : status === 'error'
       ? t('bots.collab.status.failed')
@@ -359,7 +347,7 @@ export function BotTaskDetailPane({
     <div
       ref={paneRef}
       data-testid="bot-glance-task-detail"
-      className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
+      className="app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
     >
       <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] px-2.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -412,29 +400,17 @@ export function BotTaskDetailPane({
                   </button>
                 </Tip>
               </DropdownMenuTrigger>
-              <SessionTaskMenu
+              <TeammateSessionMenu
                 key={`${taskItem.session.deviceLinkDeviceId ?? ''}:${taskItem.session.id}`}
                 session={taskItem.session}
                 open={menuOpen}
-                writeBlocked={remoteWritesBlocked}
+                onCloseMenu={() => setMenuOpen(false)}
                 returnFocus={() => menuTriggerRef.current?.focus()}
-                onRename={startRename}
-                onPin={() => void handleTogglePin()}
-                onArchive={() => void handleArchive()}
-                onUnarchive={() => void handleUnarchive()}
-                onDelete={() => void handleDelete()}
-                onOpenInNewWindow={() => void openInNewWindow()}
-                move={null}
-                tags={null}
-                exportShare={null}
-                copy={() => (
-                  <DropdownMenuItem
-                    onSelect={() => void handleCopyDeepLink()}
-                    className={MENU_ITEM_CLASS}
-                  >
-                    {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
-                  </DropdownMenuItem>
-                )}
+                onStartRename={startRename}
+                onDeleteSuccess={returnAfterDelete}
+                fallbackAction={(_id, action) => action === 'archive'
+                  ? handleArchive()
+                  : action === 'unarchive' ? handleUnarchive() : handleDelete()}
               />
             </DropdownMenu>
           ) : null}
@@ -480,14 +456,16 @@ export function BotTaskDetailPane({
         )}
 
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-11 leading-[1.4] text-[var(--text-tertiary)]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-            {taskItem ? (
-              <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
-            ) : (
-              <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
-            )}
-            <span>{statusText}</span>
-          </span>
+          {statusText !== null ? (
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              {taskItem ? (
+                <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
+              ) : (
+                <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
+              )}
+              <span>{statusText}</span>
+            </span>
+          ) : null}
           {liveDetail ? (
             <>
               <span aria-hidden>·</span>
