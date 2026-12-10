@@ -1669,8 +1669,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:event-sources'),
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings): Promise<import('../shared/pluginRuntime').RuntimePluginSettings> =>
       ipcRenderer.invoke('maker:runtime-plugins', sessionId, settings),
-    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean): Promise<string[]> =>
-      ipcRenderer.invoke('maker:companion-payload-plugins', botId, pluginId, enabled),
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean, scope?: import('../shared/pluginRuntime').CompanionPayloadScope): Promise<string[]> =>
+      ipcRenderer.invoke('maker:companion-payload-plugins', botId, pluginId, enabled, scope),
     listPickerModels: (): Promise<GhostPickerModel[]> => ipcRenderer.invoke('ghosts:models:list'),
     routeNewTask: (pluginId: string, data: GhostStartTaskPointData): Promise<GhostStartTaskRouteResult> =>
       ipcRenderer.invoke('ghosts:start-task:route', pluginId, data),
@@ -4475,7 +4475,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => void,
   ): (() => void) =>
     fanOutDeepLinkNavigate((payload) => {
@@ -4500,6 +4500,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         tab?: unknown;
         connect?: unknown;
         imGroup?: unknown;
+        imApp?: unknown;
         messageClientId?: unknown;
         deviceId?: unknown;
         islandEntryId?: unknown;
@@ -4551,11 +4552,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
         )
           return;
         if (p.imGroup !== undefined && (p.tab !== 'im-bot' || (p.imGroup !== 'cindy' && p.imGroup !== 'personal'))) return;
+        const validImApp = typeof p.imApp === 'string' && /^(?:wechat|feishu|telegram|slack|discord|wecom|dingtalk|x)$/.test(p.imApp);
+        if (p.imApp !== undefined && (p.tab !== 'im-bot' || !validImApp)) return;
         callback({
           type: 'settings',
           tab: p.tab,
           ...(p.tab === 'providers' && p.connect !== undefined ? { connect: p.connect } : {}),
           ...(p.tab === 'im-bot' && (p.imGroup === 'cindy' || p.imGroup === 'personal') ? { imGroup: p.imGroup } : {}),
+          ...(p.tab === 'im-bot' && validImApp ? { imApp: p.imApp as 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' } : {}),
         });
       } else if (p.type === 'chat-invite' && typeof p.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(p.token)) {
         callback({ type: 'chat-invite', token: p.token });
@@ -4618,7 +4622,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
-    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
+    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
 
@@ -5172,10 +5176,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       deadDirNames: string[];
       cleanTmpFiles: boolean;
     }): Promise<{
+      protectionComplete?: boolean;
       zeroRef: { deleted: number; freedBytes: number; skipped: number };
       cacheEvicted: { deleted: number; freedBytes: number; skipped: number };
       deadDirs: { removed: string[]; skipped: string[]; freedBytes: number };
       tmpFilesRemoved: number;
+      tmpFilesSkipped?: number;
       freedBytes: number;
     }> => ipcRenderer.invoke('cindy-media:storage-cleanup', params),
 
@@ -5801,6 +5807,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }): Promise<unknown> => ipcRenderer.invoke('worktree:create', req),
   worktreeDetectCwd: (req: { cwd: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:detect-cwd', req),
@@ -5825,6 +5832,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
+  worktreeListSparseProfiles: (req: {
+    baseRepo: string;
+  }): Promise<import('../shared/worktreeSparseProfile').ListSparseProfilesResp> =>
+    ipcRenderer.invoke('worktree:list-sparse-profiles', req),
   worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>
@@ -6517,6 +6528,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:bots:search-history', body),
       create: (body: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:bots:create', body),
       update: (body: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:bots:update', body),
+      retryInvitation: (botId: string): Promise<void> => ipcRenderer.invoke('local-db:bots:retry-invitation', botId),
       createCanonicalSession: (body: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:create-canonical-session', body),
       history: (botId: string): Promise<unknown[]> =>
@@ -7703,6 +7715,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unavailable: Array<'browser-tabs' | 'desktop-windows'>;
     }> => ipcRenderer.invoke('maker:at-context:list', params),
 
+    resolveWorkspaceKind: (workingDir: string): Promise<'project' | 'dialogue'> =>
+      ipcRenderer.invoke('maker:resolve-session-workspace-kind', workingDir),
+
     createSession: (opts: {
       id?: string;
       agentKind: 'claude-code' | 'codex' | 'pi';
@@ -8444,12 +8459,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:images:retry', sessionId, imageId),
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:retry-last-error', sessionId, opts),
       clearError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedTailRecoveryId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:clear-error', sessionId, opts),
       cancelUsageLimitWait: (

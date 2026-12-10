@@ -30,6 +30,7 @@ interface BotProfileWriterPorts<T> {
   readBotCreationDraft?: typeof import('../../maker-ipc/botCreationDraft.js').readBotCreationDraft;
   readBotInvitationLocale?: (value: unknown) => SupportedLocale;
   queueBotInvitation?: (id: string, retry?: boolean) => void;
+  assertCommittedInvitationWritable?: () => void;
   readDefaultTeammatePortrait?: typeof import('./botAvatarSelection.js').readDefaultTeammatePortrait;
   decodeBotAvatarImage?: typeof import('./botAvatarSelection.js').decodeBotAvatarImage;
   storeTeammateAvatarImage?: typeof import('./botAvatarSelection.js').storeTeammateAvatarImage;
@@ -270,7 +271,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       ...(restored?.allowSameName === true ? { allowDuplicateName: true } : {}),
       inactiveCindyIds: inactiveCompanionCopyIds(companionHomes.snapshot()),
       now,
-    });
+    }, undefined, owner.assertCurrent);
     } catch (error) {
       owner.assertCurrent();
       if (templateId === 'cindy' && (error as { code?: string }).code === 'ALREADY_EXISTS') {
@@ -281,17 +282,26 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       if ((error as { code?: string }).code === 'ALREADY_EXISTS') throwIpcError('ALREADY_EXISTS', '已有同名伙伴，请换一个名字');
       throw error;
     }
-    owner.assertCurrent();
-    try {
-      await ports.onNewTeammate(id, owner);
-    } catch (error) {
-      ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
+    const committedInvitation = prepareInvitation && ports.assertCommittedInvitationWritable;
+    if (committedInvitation) {
+      committedInvitation();
+    } else {
+      owner.assertCurrent();
+      try {
+        await ports.onNewTeammate(id, owner);
+      } catch (error) {
+        ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
+      }
+      owner.assertCurrent();
     }
-    owner.assertCurrent();
     if (prepareInvitation) {
       ports.queueBotInvitation?.(id);
+      if (committedInvitation) {
+        ports.onChanged(id, 'created');
+        owner.assertCurrent();
+      }
       const profile = await ports.readProfile(client, id);
-      ports.onChanged(id, 'created');
+      if (!committedInvitation) ports.onChanged(id, 'created');
       return profile;
     }
     await syncBotProfileFolder(

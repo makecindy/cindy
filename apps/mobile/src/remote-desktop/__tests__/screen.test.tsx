@@ -4921,6 +4921,31 @@ describe("remote desktop controls", () => {
       host.querySelector('[data-testid="remoteDesktop.toolbarPosition"]'),
     ).not.toBe(firstToolbar);
   });
+  it("keeps the Android wheel beside the landscape toolbar and restores its portrait position", async () => {
+    fixture.platform = "android";
+    fixture.size = { width: 1000, height: 800 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("showMouseButtons").click());
+    act(() => button("close").click());
+
+    const mouseButtons = () =>
+      sent().findLast((message) => message.type === "mouseButtons");
+    expect(mouseButtons()).toMatchObject({
+      enabled: true,
+      wheelRightInset: 68,
+      rightInset: 0,
+    });
+
+    fixture.size = { width: 800, height: 1000 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(mouseButtons()).toMatchObject({
+      enabled: true,
+      wheelRightInset: 0,
+      rightInset: 0,
+    });
+  });
   it("keeps Android portrait fit when the IME shrinks the window, but follows real rotation", async () => {
     fixture.platform = "android";
     fixture.displaySize = { width: 390, height: 640 };

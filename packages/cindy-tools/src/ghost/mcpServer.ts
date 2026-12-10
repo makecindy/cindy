@@ -1520,6 +1520,8 @@ export function createCindyGhostsMcpServer(
     {
       action: z.enum(["list_models", "request"]),
       ...evaluationModelFields,
+      include_remote: z.boolean().optional().describe("list_models 时传 true，同时列出同账号其他在线电脑和分享供应商的可用决策模型"),
+      agent_device_id: z.string().max(128).optional().describe("使用远程供应商时，传入 list_models 返回的 agent_device_id"),
       questions: z.record(z.string(), z.object({
         type: z.enum(["noul", "choice", "score", "box"]).describe("noul 是否题；choice 单选；score 按等级打分；box 在图片中框出目标，需要图片且仅部分模型支持"),
         instructions: z.string().describe("这道题要判断的内容"),
@@ -1528,7 +1530,9 @@ export function createCindyGhostsMcpServer(
       state: z.unknown().optional().describe("request 必填的判断材料：字符串、对象或数组。图片仅放在顶层数组的 {type:'image_url',image_url:{url:'本机路径或受管地址'}} 中"),
     },
     async ({ action, ...input }, extra) => callEvaluation(
-      action === "list_models" ? { action, api: "decisions" } : { action: "decisions", ...input },
+      action === "list_models"
+        ? { action, api: "decisions", ...(input.include_remote === true ? { include_remote: true } : {}) }
+        : { action: "decisions", ...input },
       extra.signal,
     ),
   );

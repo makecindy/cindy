@@ -1,5 +1,5 @@
-import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,

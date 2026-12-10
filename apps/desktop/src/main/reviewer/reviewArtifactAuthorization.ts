@@ -127,16 +127,16 @@ export async function authorizeReviewExplicitArtifacts(input: {
   attachments: ReviewArtifactAuthorizationAttachment[];
   resolvePath: (rawPath: string, workingDir: string) => Promise<ResolvedReviewArtifactPath | null>;
   confirm: (items: ReviewArtifactConfirmationItem[]) => Promise<boolean>;
-}): Promise<ReviewExplicitArtifactGrant> {
+}): Promise<ReviewExplicitArtifactGrant & { attachmentPaths: readonly (string | null)[] }> {
   const canonicalWorkingDir = input.workingDir ? await fs.realpath(input.workingDir).catch(() => null) : null;
   const grantedPaths = new Set<string>();
   const pathIdentities = new Map<string, ReviewArtifactPathIdentity>();
   const confirmationItems: ReviewArtifactConfirmationItem[] = [];
   const confirmationKeys = new Set<string>();
 
-  const addResolved = async (rawPath: string, label: string): Promise<boolean> => {
+  const addResolved = async (rawPath: string, label: string): Promise<string | null> => {
     const resolved = await input.resolvePath(rawPath, input.workingDir ?? '');
-    if (!resolved) return false;
+    if (!resolved) return null;
     const stat = await fs.lstat(resolved.absPath).catch(() => null);
     if (!stat || stat.isSymbolicLink()) {
       throw new ReviewArtifactAuthorizationError(
@@ -170,7 +170,7 @@ export async function authorizeReviewExplicitArtifacts(input: {
         path: resolved.absPath,
       });
     }
-    return true;
+    return resolved.absPath;
   };
 
   const focusCandidate = input.focus ? stripMatchingQuotes(input.focus) : '';
@@ -179,13 +179,15 @@ export async function authorizeReviewExplicitArtifacts(input: {
   }
 
   const inlineAttachmentKeys = new Set<string>();
+  const attachmentPaths: (string | null)[] = [];
   for (const attachment of input.attachments) {
     const label = attachment.originalName || attachment.name;
-    let resolved = false;
+    let resolved: string | null = null;
     for (const rawPath of new Set([attachment.url, attachment.path].filter(Boolean) as string[])) {
       resolved = await addResolved(rawPath, label);
       if (resolved) break;
     }
+    attachmentPaths.push(resolved);
     if (!resolved && attachment.base64) {
       const grantKey = reviewInlineAttachmentGrantKey(attachment);
       inlineAttachmentKeys.add(grantKey);
@@ -201,7 +203,7 @@ export async function authorizeReviewExplicitArtifacts(input: {
   }
 
   return {
-    paths: [...grantedPaths],
+    attachmentPaths, paths: [...grantedPaths],
     pathIdentities,
     inlineAttachmentKeys: [...inlineAttachmentKeys],
   };

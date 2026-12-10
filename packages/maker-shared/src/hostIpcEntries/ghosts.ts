@@ -151,6 +151,14 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     result: { type: 'object', properties: { ok: { type: 'boolean' } } },
   },
   {
+    channel: 'ghosts:background-tasks:list', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [{ type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'object', properties: { items: { type: 'array', maxItems: 1000, items: { type: 'object', properties: {
+      taskId: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['active', 'archived'] },
+      updatedAt: { type: 'number' }, running: { type: 'boolean' },
+    } } } } },
+  },
+  {
     channel: 'ghosts:card:report-height',
     contractVersion: 1,
     audience: ['local'],

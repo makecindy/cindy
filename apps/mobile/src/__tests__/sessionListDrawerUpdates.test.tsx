@@ -861,6 +861,55 @@ describe('shared Home drawer host', () => {
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
     expect(props.onClosed).toHaveBeenCalledOnce();
   });
+  it('settles a timed exit via animation completion without waiting for starved timers', async () => {
+    native.reduceMotion = false;
+    await act(async () => root.render(<SessionListDrawer {...props} />));
+    await act(async () => root.render(<SessionListDrawer {...props} open={false} />));
+    const exit = native.timings.find(timing => timing.to === 0 && timing.done);
+    expect(exit).toBeDefined();
+    await act(async () => exit!.done!(true));
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
+    expect(props.onClosed).toHaveBeenCalledOnce();
+    await act(async () => vi.runAllTimers());
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
+  it('closes a floating modal immediately when cancelled before onShow fires', async () => {
+    native.reduceMotion = false;
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} aboveSystemBar />);
+    await act(async () => render(true));
+    expect(native.modalVisible).toBe(true);
+    await act(async () => render(false));
+    expect(native.modalVisible).toBe(false);
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
+  it('keeps close animation intact when a stale onDismiss arrives after a rapid reopen', async () => {
+    native.reduceMotion = false;
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} aboveSystemBar />);
+    await act(async () => render(true));
+    await act(async () => native.modalOnShow?.());
+    await act(async () => render(false));
+    await act(async () => vi.advanceTimersByTime(motionDuration.exit));
+    expect(native.modalVisible).toBe(false);
+    await act(async () => render(true));
+    expect(native.modalVisible).toBe(true);
+    await act(async () => native.modalOnShow?.());
+    await act(async () => native.modalOnDismiss?.());
+    native.timings = [];
+    await act(async () => render(false));
+    expect(native.modalVisible).toBe(true);
+    expect(native.timings.some(timing => timing.to === 0)).toBe(true);
+  });
+  it('settles immediately when immediateExit is requested on a visible modal', async () => {
+    native.reduceMotion = false;
+    await act(async () => root.render(<SessionListDrawer {...props} open aboveSystemBar />));
+    await act(async () => native.modalOnShow?.());
+    native.timings = [];
+    await act(async () => root.render(<SessionListDrawer {...props} open={false} aboveSystemBar immediateExit />));
+    expect(native.modalVisible).toBe(false);
+    expect(native.timings).toHaveLength(0);
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
   it('unmounts the invisible blocker even when the animation never calls completion', async () => {
     native.reduceMotion = false;
     await act(async () => root.render(<SessionListDrawer {...props} />));
@@ -1016,6 +1065,39 @@ describe('pulling the floating list out from the task', () => {
     expect(onCancel).toHaveBeenCalledTimes(2);
     expect(onSettle).toHaveBeenCalledTimes(4);
     expect(onSettle.mock.calls).toEqual([[false], [true], [true], [false]]);
+    pull.start!({ translationX: 16 });
+    pull.update!({ translationX: 180 });
+    pull.finalize!();
+    expect(motion!.progress.value).toBe(1);
+    expect(onCancel).toHaveBeenCalledTimes(2);
+    expect(onSettle.mock.calls.at(-1)).toEqual([true]);
+    motion!.progress.value = 0.5;
+    pull.start!({ translationX: 16 });
+    expect(motion!.progress.value).toBeCloseTo(0.55);
+    pull.end!({ translationX: 16, velocityX: 0 });
+    expect(motion!.progress.value).toBe(1);
+    await act(async () => probeRoot.unmount());
+  });
+  it('cancels onFinalize without springing open when enabled flips false mid-pull', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    native.values = []; native.pans = {};
+    const onOpen = vi.fn(), onCancel = vi.fn(), onSettle = vi.fn();
+    let motion: ReturnType<typeof useSessionListDrawerMotion>;
+    function Probe({ enabled }: { enabled: boolean }) {
+      motion = useSessionListDrawerMotion();
+      useSessionListDrawerOpenGesture({ motion, enabled, width: 320, onOpen, onCancel, onSettle });
+      return null;
+    }
+    const host = document.createElement('div'), probeRoot = createRoot(host);
+    await act(async () => probeRoot.render(<Probe enabled />));
+    const pull = native.pans.open!;
+    pull.start!({ translationX: 16 });
+    pull.update!({ translationX: 180 });
+    await act(async () => probeRoot.render(<Probe enabled={false} />));
+    pull.finalize!({ translationX: 180, velocityX: 0 });
+    expect(motion!.progress.value).toBeCloseTo(180 / 320);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onSettle).toHaveBeenCalledWith(false);
     await act(async () => probeRoot.unmount());
   });
 });
