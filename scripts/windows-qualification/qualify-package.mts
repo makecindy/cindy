@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { auditPackages, check, physical } from './package-checks.ts';
-import { probeHelper } from './ntfs-helper.ts';
+import { pathToFileURL } from 'node:url';
+import { probeHelper, type WindowsTarget } from './ntfs-helper.ts';
 
 type SignedInputs = {
+  target: WindowsTarget;
   roots: NonNullable<Parameters<typeof auditPackages>[0]>;
   entries: Parameters<typeof auditPackages>[1];
   policy: Parameters<typeof auditPackages>[2];
@@ -21,17 +23,23 @@ async function main() {
     const helper = trust.receipts.find(e => e.area === area && e.role === 'helper' &&
       e.path === 'resources/tools/windows-atomic-rename/cindy-windows-atomic-rename.exe');
     check(helper, 'packaged-helper-missing');
-    locks.push({ area, ...await probeHelper(input.roots[area], helper.sha256, input.scratch, input.secondVolume) });
+    locks.push({ area, ...await probeHelper(input.roots[area], helper.sha256, input.target, input.scratch, input.secondVolume) });
   }
   const status = locks.every(r => r.status === 'passed') ? 'passed' : locks.some(r => r.status === 'failed') ? 'failed' : 'blocked';
   return { status, trust, locks };
 }
-try {
-  const receipt = await main();
+export function qualificationResult<T extends { status: string }>(evidence: T) {
+  const credentials = { status: 'blocked', reason: 'candidate-credential-copy-and-backup-not-connected' };
+  const refresh = { status: 'blocked', reason: 'candidate-expired-session-refresh-not-connected' };
+  const status = evidence.status === 'failed' ? 'failed' : 'blocked';
+  return { receipt: { ...evidence, status, credentials, refresh }, exitCode: status === 'blocked' ? 2 : 1 };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const evidence = await main().catch((err: unknown) => ({
+    status: 'failed',
+    reason: err instanceof Error && /^[a-z][a-z0-9-]+$/.test(err.message) ? err.message : 'qualification-error',
+  }));
+  const { receipt, exitCode } = qualificationResult(evidence);
   process.stdout.write(JSON.stringify(receipt) + '\n');
-  process.exitCode = receipt.status === 'passed' ? 0 : receipt.status === 'blocked' ? 2 : 1;
-} catch (err) {
-  const reason = err instanceof Error && /^[a-z][a-z0-9-]+$/.test(err.message) ? err.message : 'qualification-error';
-  process.stdout.write(JSON.stringify({ status: 'failed', reason }) + '\n');
-  process.exitCode = 1;
+  process.exitCode = exitCode;
 }

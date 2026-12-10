@@ -2,10 +2,19 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { check, digest, physical, script } from './package-checks.ts';
 
 const key = 'safe-storage/cindy_auth_session_v1.enc';
+const loopback = new BlockList();
+loopback.addSubnet('127.0.0.0', 8, 'ipv4');
+loopback.addAddress('::1', 'ipv6');
+const unspecified = new BlockList();
+unspecified.addAddress('0.0.0.0', 'ipv4');
+unspecified.addAddress('::', 'ipv6');
+function matches(list: BlockList, host: string) {
+  return list.check(host, isIP(host) === 6 ? 'ipv6' : 'ipv4');
+}
 type Witness = { host: string; port: number };
 type ProbeSet = { aRefresh: Witness; external: Witness; loopback: Witness; proxy: Witness; fallback: Witness };
 type Result = { kind: 'decoded'; identity: string } | { kind: 'rejected' };
@@ -66,8 +75,8 @@ export async function checkCredentialCopy(runRoot: string, codec: Codec, isolati
   if (!await admitted()) return unavailable;
   const probes = ['aRefresh', 'external', 'loopback', 'proxy', 'fallback'].map(k => isolation.witnesses[k as keyof ProbeSet]);
   if (!probes.every(p => p && isIP(p.host) && Number.isInteger(p.port) && p.port > 0 && p.port <= 65535)) return unavailable;
-  const loopback = (host: string) => host === '::1' || /^127\./.test(host);
-  if (!loopback(isolation.witnesses.loopback.host) || loopback(isolation.witnesses.external.host)) return unavailable;
+  const external = isolation.witnesses.external.host;
+  if (!matches(loopback, isolation.witnesses.loopback.host) || matches(loopback, external) || matches(unspecified, external)) return unavailable;
   const count = await isolation.refreshCountA().catch(() => NaN);
   if (!Number.isSafeInteger(count) || count < 0) return { status: 'blocked' as const, reason: 'no-session-counter' };
   const preflight = await mkdtemp(path.join(root, 'preflight-'));

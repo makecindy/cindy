@@ -6,7 +6,7 @@ import path from 'node:path';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { auditPackages, digest, verifySignatures } from './package-checks.ts';
-import { lockCases, pathRejection } from './ntfs-helper.ts';
+import { lockCases, pathRejection, verifyHelper, volume } from './ntfs-helper.ts';
 import { checkCredentialCopy, codecReply } from './credential-fixture.ts';
 import { startRefreshFixture } from './refresh-fixture.ts';
 
@@ -62,16 +62,46 @@ test('按签后清单验四处实物，含无扩展名 PE、额外 PE 和缺件'
 });
 test('区分源争锁、放锁重试和目标获准替换', async t => {
   const dir = await scratch(t), source = path.join(dir, 'next'), target = path.join(dir, 'active');
-  let locked = '', targetCode = 5;
+  let locked = '', targetCode = 5, corruptTarget = false;
   const run = () => lockCases(source, target, (a, b) => {
+    if (locked === target && corruptTarget) writeFileSync(targetCode ? b : a, 'X');
     if (locked === source || (locked === target && targetCode)) return { status: 1, stderr: '(os error ' + (locked === source ? 32 : targetCode) + ')' };
     renameSync(a, b); return { status: 0, stderr: '' };
   }, async (file, _byte, probe) => { locked = file; try { await probe(); } finally { locked = ''; } });
-  for (const code of [5, 32, 87, 0]) {
+  for (const [code, targetOutcome] of [[5, 'denied'], [32, 'denied'], [87, 'failed'], [0, 'replaced']] as const) {
     targetCode = code;
-    assert.deepEqual(await run(), { sourceErrorCode: 32, targetDenied: code === 5 || code === 32, targetErrorCode: code || null });
+    assert.deepEqual(await run(), { status: code === 87 ? 'failed' : 'passed', sourceErrorCode: 32,
+      targetDenied: targetOutcome === 'denied', targetOutcome, targetErrorCode: code || null });
+  }
+  corruptTarget = true;
+  for (const code of [0, 5, 32]) {
+    targetCode = code;
+    assert.equal((await run()).targetOutcome, 'failed');
   }
   await assert.rejects(lockCases(source, target, () => ({ status: 1, stderr: 'access denied' }), async (_f, _b, probe) => probe()), /sharing/);
+});
+test('包内 helper 须匹配候选架构及签后摘要', async t => {
+  const entry = path.join(await scratch(t), 'helper.exe');
+  const pe = Buffer.alloc(128);
+  pe.write('MZ'); pe.writeUInt32LE(64, 60); pe.write('PE', 64);
+  for (const [target, other, machine] of [['win32-arm64', 'win32-x64', 0xaa64], ['win32-x64', 'win32-arm64', 0x8664]] as const) {
+    pe.writeUInt16LE(machine, 68); await writeFile(entry, pe);
+    const hash = await digest(entry);
+    await verifyHelper(entry, hash, target);
+    await assert.rejects(verifyHelper(entry, hash, other), /wrong-helper/);
+    await assert.rejects(verifyHelper(entry, '0'.repeat(64), target), /wrong-helper/);
+  }
+});
+test('候选凭据与刷新待验时即使签名和锁探测通过仍退出 2，失败则退出 1', async () => {
+  const { qualificationResult } = await import('./qualify-package.mts');
+  const evidence = { status: 'passed', trust: { status: 'passed' }, locks: [{ status: 'passed' }, { status: 'passed' }] };
+  const { receipt, exitCode } = qualificationResult(evidence);
+  assert.equal(receipt.credentials.status, 'blocked');
+  assert.equal(receipt.refresh.status, 'blocked');
+  assert.equal(receipt.status, 'blocked');
+  assert.equal(exitCode, 2);
+  const failed = qualificationResult({ status: 'failed' });
+  assert.equal(failed.receipt.status, 'failed'); assert.equal(failed.exitCode, 1);
 });
 test('不同父目录须因路径前置拒绝，错误码相同或字节有变均失败', async t => {
   const dir = await scratch(t), a = path.join(dir, 'a'), b = path.join(dir, 'sub', 'b');
@@ -95,20 +125,32 @@ test('隔离失败时零复制；冷读、备份、当次解密及恢复各自�
   let blocked = false, paired = true, fault = false, calls = 0, refresh = 0, contaminate = false;
   const target = { host: '127.0.0.1', port: 1 };
   let readers: Parameters<typeof checkCredentialCopy>[2]['candidateStore'];
+  let external = '192.0.2.1';
+  let offlineCalls = 0;
   const run = () => checkCredentialCopy(root, {
-    offline: () => { assert.equal(readdirSync(root).some(n => n.startsWith('C-')), false, 'copy-before-isolation'); return blocked; }, paired: () => paired,
+    offline: () => { offlineCalls++; assert.equal(readdirSync(root).some(n => n.startsWith('C-')), false, 'copy-before-isolation'); return blocked; }, paired: () => paired,
     read: (dir, value) => {
       calls++; if (contaminate) refresh++; assert.notEqual(dir, a);
       if (value === good) return { kind: 'decoded', identity: 'synthetic' };
       if (fault) throw new Error('codec-runtime-failure');
       return { kind: 'rejected' };
     },
-  }, { originalRecordDigest: 'synthetic', candidateStore: readers, witnesses: { aRefresh: target, loopback: target, proxy: target, external: { ...target, host: '192.0.2.1' }, fallback: target },
+  }, { originalRecordDigest: 'synthetic', candidateStore: readers, witnesses: { aRefresh: target, loopback: target, proxy: target, external: { ...target, host: external }, fallback: target },
     verifyOriginalSessionAfterColdStart: async () => true, refreshCountA: async () => refresh, assertOwnedStoppedAndEgressDenied: async () => {} });
   await t.test('隔离证据不全时返回 blocked', async () => {
     assert.equal((await run()).status, 'blocked'); assert.equal(calls, 0); assert.deepEqual(await readdir(root), ['A']);
   });
-  blocked = true; const noStores = await run();
+  blocked = true;
+  await t.test('回环及未指定地址的等价写法均不得充当外部见证', async () => {
+    const before = offlineCalls;
+    for (external of ['127.9.8.7', '::1', '::0001', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1',
+      '::ffff:7f00:1', '0.0.0.0', '::', '::ffff:0.0.0.0']) {
+      assert.deepEqual(await run(), { status: 'blocked', reason: 'network-isolation-unproven' }, external);
+    }
+    assert.equal(offlineCalls, before); assert.equal(calls, 0);
+  });
+  external = '192.0.2.1';
+  const noStores = await run();
   await t.test('候选读取入口缺失时两端的备份都待验', () => {
     assert.ok('backup' in noStores); assert.deepEqual(noStores.backup, { host: 'blocked', desktop: 'blocked' }); assert.equal(noStores.status, 'blocked');
   });
@@ -153,7 +195,6 @@ test('独立会话过期后区分确定性拒绝、限流和暂不可用；复�
 });
 test('非本地卷只阻塞相应观测', async t => {
   const dir = await scratch(t);
-  const { volume } = await import('./ntfs-helper.ts');
   assert.equal(await volume(dir, () => ({ status: 3, stdout: '' })), null);
 });
 test('两处 Windows 脚本以进程级执行策略启动，保留脚本参数边界', async () => {
@@ -165,6 +206,22 @@ test('两处 Windows 脚本以进程级执行策略启动，保留脚本参数�
     assert.deepEqual(argv.slice(0, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']);
     assert.equal(path.basename(argv[5]), script); assert.equal(argv[6], 'file with spaces');
   }
+});
+test('PowerShell 5.1 三个探针在输出协议首行前设置无 BOM UTF-8', async t => {
+  function checkOutput(source: string, writes: string[]) {
+    const encoding = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)';
+    const pipeline = '$OutputEncoding = [Console]::OutputEncoding';
+    assert.ok(source.includes(encoding));
+    assert.ok(source.indexOf(pipeline) > source.indexOf(encoding));
+    for (const write of writes) assert.ok(source.indexOf('[Console]::Out.WriteLine(' + write) > source.indexOf(pipeline));
+  }
+  checkOutput(await readFile(new URL('authenticode.ps1', import.meta.url), 'utf8'), ['(ConvertTo-Json']);
+  checkOutput(await readFile(new URL('hold-file.ps1', import.meta.url), 'utf8'), ['"held ', '"released ']);
+  const result = await volume(await scratch(t), cmd => {
+    checkOutput(cmd, ['(ConvertTo-Json']);
+    return { status: 0, stdout: JSON.stringify(['卷', 'NTFS']) };
+  });
+  assert.equal(result?.type, 'NTFS');
 });
 test('WinTrust 检索吊销证据，离线与明确不受信分别回报', async () => {
   const native = await readFile(new URL('authenticode.ps1', import.meta.url), 'utf8');

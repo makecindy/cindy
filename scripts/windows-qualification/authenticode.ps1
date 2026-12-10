@@ -1,5 +1,7 @@
 param([Parameter(Mandatory)][string]$File, [Parameter(Mandatory)][string]$SignTool)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -77,5 +79,4 @@ catch {
 }
 & $SignTool verify /pa /all /tw /v $File *> $null
 if ($LASTEXITCODE -ne 0) { throw 'signtool-rejected' }
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-ConvertTo-Json -InputObject @($rows.ToArray()) -Compress
+[Console]::Out.WriteLine((ConvertTo-Json -InputObject @($rows.ToArray()) -Compress))

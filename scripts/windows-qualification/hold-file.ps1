@@ -1,5 +1,7 @@
 param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Nonce)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -17,8 +19,8 @@ try {
     $info = New-Object FolderProbeFile+Info
     if (![FolderProbeFile]::GetFileInformationByHandle($handle.SafeFileHandle, [ref]$info)) { throw 'file-id-unavailable' }
     $fileId = '{0:x8}{1:x8}' -f $info.indexHigh,$info.indexLow
-    [Console]::WriteLine("held $Nonce $fileId $($handle.ReadByte())")
+    [Console]::Out.WriteLine("held $Nonce $fileId $($handle.ReadByte())")
     [Console]::Out.Flush()
     if ([Console]::ReadLine() -cne $Nonce) { throw 'release-not-confirmed' }
 } finally { $handle.Dispose() }
-[Console]::WriteLine("released $Nonce")
+[Console]::Out.WriteLine("released $Nonce")

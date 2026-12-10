@@ -40,8 +40,9 @@ export async function volume(directory: string, inspect: (cmd: string, dir: stri
   spawnSync(powershell(), ['-NoProfile', '-NonInteractive', '-Command', cmd],
     { env: { ...process.env, CINDY_PROBE_DIR: directory }, encoding: 'utf8', timeout: 10000 })) {
   await physical(directory);
-  const cmd = '$ErrorActionPreference="Stop"; $v=Get-Volume -FilePath $env:CINDY_PROBE_DIR; ' +
-    'if ($v.DriveType -ne "Fixed") { exit 3 }; @($v.UniqueId,$v.FileSystemType.ToString()) | ConvertTo-Json -Compress';
+  const cmd = '$ErrorActionPreference="Stop"; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
+    '$OutputEncoding = [Console]::OutputEncoding; $v=Get-Volume -FilePath $env:CINDY_PROBE_DIR; ' +
+    'if ($v.DriveType -ne "Fixed") { exit 3 }; [Console]::Out.WriteLine((ConvertTo-Json -InputObject @($v.UniqueId,$v.FileSystemType.ToString()) -Compress))';
   const r = inspect(cmd, directory);
   if (r.status !== 0) return null;
   const [id, type] = JSON.parse(r.stdout);
@@ -52,39 +53,57 @@ export async function volume(directory: string, inspect: (cmd: string, dir: stri
 async function seedPair(source: string, target: string) { await writeFile(source, 'N'); await writeFile(target, 'A'); }
 
 export async function lockCases(source: string, target: string, rename: Rename, hold = withHeld) {
-  let targetDenied = false, targetErrorCode: number | null = null;
+  const targetLock: { targetOutcome: 'replaced' | 'denied' | 'failed'; targetErrorCode: number | null } = {
+    targetOutcome: 'failed', targetErrorCode: null,
+  };
   async function unchanged() {
-    check(await readFile(source, 'utf8') === 'N' && await readFile(target, 'utf8') === 'A', 'changed-while-locked');
+    return await readFile(source, 'utf8') === 'N' && await readFile(target, 'utf8') === 'A';
   }
   async function published() {
-    check(await readFile(target, 'utf8') === 'N' && !await lstat(source).catch(err => {
+    return await readFile(target, 'utf8') === 'N' && !await lstat(source).catch(err => {
       if (err.code !== 'ENOENT') throw err; return null;
-    }), 'retry-did-not-replace');
+    });
   }
   const sharing = (r: ReturnType<Rename>) => r.status === 1 && /\(os error 32\)/.test(r.stderr);
   await seedPair(source, target);
   await hold(source, 78, async () => {
     check(sharing(rename(source, target)), 'source-sharing-violation-missing');
-    await unchanged();
+    check(await unchanged(), 'changed-while-locked');
   });
-  check(rename(source, target).status === 0, 'retry-failed'); await published();
+  check(rename(source, target).status === 0, 'retry-failed'); check(await published(), 'retry-did-not-replace');
   await seedPair(source, target);
   await hold(target, 65, async () => {
     const r = rename(source, target);
-    if (r.status === 0) return published();
+    if (r.status === 0) {
+      if (await published()) targetLock.targetOutcome = 'replaced';
+      return;
+    }
     const match = /\(os error (\d+)\)/.exec(r.stderr ?? '');
-    targetErrorCode = match ? Number(match[1]) : null;
-    targetDenied = r.status === 1 && (targetErrorCode === 5 || targetErrorCode === 32);
-    await unchanged();
+    targetLock.targetErrorCode = match ? Number(match[1]) : null;
+    if (r.status === 1 && (targetLock.targetErrorCode === 5 || targetLock.targetErrorCode === 32)) {
+      if (await unchanged()) targetLock.targetOutcome = 'denied';
+    }
   });
-  if (targetDenied) { check(rename(source, target).status === 0, 'target-retry-failed'); await published(); }
-  return { sourceErrorCode: 32, targetDenied, targetErrorCode };
+  const targetDenied = targetLock.targetOutcome === 'denied';
+  if (targetDenied) {
+    check(rename(source, target).status === 0, 'target-retry-failed');
+    check(await published(), 'retry-did-not-replace');
+  }
+  const status = targetLock.targetOutcome === 'failed' ? 'failed' : 'passed';
+  return { status, sourceErrorCode: 32, targetDenied, ...targetLock };
 }
 
-export async function probeHelper(packageRoot: string, expectedHash: string, scratch: string, second?: string) {
+export type WindowsTarget = 'win32-x64' | 'win32-arm64';
+export async function verifyHelper(entry: string, expectedHash: string, target: WindowsTarget) {
+  check(target === 'win32-x64' || target === 'win32-arm64', 'unknown-windows-target');
+  const expectedMachine = target === 'win32-x64' ? 0x8664 : 0xaa64;
+  check(await machine(entry) === expectedMachine && await digest(entry) === expectedHash, 'wrong-helper');
+}
+
+export async function probeHelper(packageRoot: string, expectedHash: string, targetPlatform: WindowsTarget, scratch: string, second?: string) {
   if (process.platform !== 'win32') return { status: 'blocked', reason: 'requires-windows' };
   const entry = await physical(path.join(packageRoot, 'resources/tools/windows-atomic-rename/cindy-windows-atomic-rename.exe'));
-  check(await machine(entry) === 0x8664 && await digest(entry) === expectedHash, 'wrong-helper');
+  await verifyHelper(entry, expectedHash, targetPlatform);
   const first = await volume(scratch);
   if (first?.type !== 'NTFS') return { status: 'blocked', reason: 'requires-ntfs' };
   const dir = await mkdtemp(path.join(scratch, 'rename-'));
@@ -93,6 +112,7 @@ export async function probeHelper(packageRoot: string, expectedHash: string, scr
   const source = path.join(dir, 'next'), target = path.join(dir, 'active');
   try {
     const locks = await lockCases(source, target, rename);
+    if (locks.status === 'failed') return locks;
     const sub = path.join(dir, 'sub'); await mkdir(sub);
     await seedPair(source, target);
     const alt = path.join(sub, 'target'); await writeFile(alt, 'B');
@@ -118,7 +138,7 @@ export async function probeHelper(packageRoot: string, expectedHash: string, scr
       try { while (!finished) await access(path.join(active, 'entry')); } finally { check((await done)[0] === 0, 'junction-replace'); }
       check(await fd.readFile('utf8') === 'old' && await readFile(path.join(active, 'entry'), 'utf8') === 'new', 'junction-read');
     } finally { await fd.close(); }
-    return { status: !locks.targetDenied ? 'failed' : crossVolume, source: 'passed', ...locks, volumes: [first, secondVolume], oldHandle: 'passed', differentParent: 'passed', crossVolume };
+    return { ...locks, status: crossVolume, source: 'passed', volumes: [first, secondVolume], oldHandle: 'passed', differentParent: 'passed', crossVolume };
   } finally {
     await rm(dir, { recursive: true, force: true });
     if (other) await rm(other, { recursive: true, force: true });
