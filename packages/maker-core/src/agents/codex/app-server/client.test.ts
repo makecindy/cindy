@@ -1182,6 +1182,7 @@ describe('AppServerClient SSH recovery', () => {
       const { method, params } = JSON.parse(line);
       if (method === Method.ThreadTurnsList && params.threadId === 'second-root') {
         replacement.emitLine({ method: 'item/completed', params: { threadId: 'second-root', turnId: 'second-turn', item } });
+        replacement.emitLine({ method: 'turn/completed', params: { threadId: 'second-root', turn: { id: 'second-turn', status: 'completed', items: [] } } });
         if (terminalSource === 'notification') {
           replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
         }
@@ -1194,6 +1195,35 @@ describe('AppServerClient SSH recovery', () => {
       await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(1));
       expect(received).toEqual(['item', 'item', 'turn', 'failure']);
       expect(completedThreads).toEqual([threadId]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each(['snapshot', 'notification'] as const)('delivers a verified %s result before reporting replacement close', async source => {
+    const { client, transport, replacement, fail, completedThreads, received } = await startCase(
+      source === 'snapshot' ? 'completed' : 'inProgress', { withSecondRoot: true, secondStatus: 'inProgress' },
+    );
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method !== Method.ThreadTurnsList || params.threadId !== 'second-root') {
+        await write(line);
+        return;
+      }
+      if (source === 'notification') {
+        replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
+      }
+      replacement.emitClose({ reason: 'replacement SSH dropped', reconnectable: true });
+      replacement.emitLine({ id, result: { data: [{ id: 'second-turn', status: 'completed', items: [item] }] } });
+    };
+    fail.mockImplementation(() => { received.push('failure'); });
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await expect(client.request(Method.ConfigRead)).rejects.toThrow('transport failure');
+      expect(received).toEqual(['item', 'turn', 'failure']);
+      expect(completedThreads).toEqual([threadId]);
+      expect(fail).toHaveBeenCalledOnce();
     } finally {
       await client.close();
     }
