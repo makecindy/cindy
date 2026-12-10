@@ -223,9 +223,9 @@ function fail(code: HibernateFailureCode, reason: string, message: string): Hibe
   return { ok: false, code, reason, message };
 }
 
-async function readGitConfigValue(worktreePath: string, key: string): Promise<string | null> {
+async function readGitConfigValue(worktreePath: string, key: string, type?: 'bool'): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(['config', '--get', key], worktreePath);
+    const { stdout } = await gitExec(['config', ...(type ? [`--type=${type}`] : []), '--get', key], worktreePath);
     return stdout.trim();
   } catch (error) {
     if (error instanceof GitExecError && error.exitCode === 1) return null;
@@ -838,6 +838,7 @@ async function verifyLosslessWorktreeCoverageInternal(
 
   const sparseProfile = options?.sparseProfile;
   const isRestore = options?.mode === 'restore';
+  const ignoreCase = sparseProfile ? await readGitConfigValue(worktreePath, 'core.ignoreCase', 'bool') === 'true' : false;
   const changedFromBaselines = sparseProfile && options?.sparseBaselines?.length
     ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
     : null;
@@ -845,7 +846,7 @@ async function verifyLosslessWorktreeCoverageInternal(
   for (const relPath of treeEntries.keys()) {
     if (isRestore && options.allowMissing && !diskEntries.has(relPath)) continue;
     const present = diskEntries.has(relPath);
-    const outsideCone = sparseProfile && !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths);
+    const outsideCone = sparseProfile && !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths, ignoreCase);
     const omittedOnRestore = outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath);
     if (present && !isRestore && omittedOnRestore) {
       return fail(

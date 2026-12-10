@@ -415,13 +415,17 @@ export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[]):
   return expected;
 }
 
-export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[]): boolean {
-  const normalized = relPath.replace(/^\/+/, '');
+function foldGitPathCase(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[], ignoreCase: boolean): boolean {
+  const normalized = (ignoreCase ? foldGitPathCase(relPath) : relPath).replace(/^\/+/, '');
   const lastSlash = normalized.lastIndexOf('/');
   if (lastSlash < 0) return true;
   const parent = normalized.slice(0, lastSlash);
   for (const dir of sparsePaths) {
-    const cleanDir = dir.replace(/^\/+|\/+$/g, '');
+    const cleanDir = (ignoreCase ? foldGitPathCase(dir) : dir).replace(/^\/+|\/+$/g, '');
     if (!cleanDir) continue;
     if (normalized === cleanDir || normalized.startsWith(cleanDir + '/')) return true;
     if (cleanDir.startsWith(parent + '/')) return true;
