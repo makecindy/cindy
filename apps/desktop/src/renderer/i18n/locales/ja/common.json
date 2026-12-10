@@ -1213,7 +1213,7 @@
       "scrollHint": "選択範囲内を上下にスクロールするか、自動スクロールを選択してください",
       "recordHint": "プレビューに描いた注釈は録画に含まれます。",
       "format": "形式",
-      "videoFormat": "動画 (WebM)",
+      "videoFormat": "動画 (MP4)",
       "prepareHint": "開始を押すと3秒後に録画します。",
       "countdown": "{{count}}秒後に録画開始",
       "systemAudio": "スピーカー",
@@ -26815,6 +26815,8 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "readingUsage": "残りの割り当てを取得中…",
+    "usageTimedOut": "残りの割り当ての取得がタイムアウトしました",
     "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",

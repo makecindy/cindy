@@ -1237,7 +1237,7 @@
       "scrollHint": "Role para cima ou para baixo na seleção ou escolha Rolagem automática.",
       "recordHint": "Desenhe na prévia para anotar a gravação.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Começa após uma contagem regressiva de 3 segundos.",
       "countdown": "A gravação começa em {{count}}",
       "systemAudio": "Alto-falante",
@@ -27289,6 +27289,8 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Consultando a cota restante…",
+    "usageTimedOut": "O tempo para consultar a cota se esgotou",
     "refreshUsage": "Atualizar cota restante",
     "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",

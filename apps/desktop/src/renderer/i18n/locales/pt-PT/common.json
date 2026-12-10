@@ -1237,7 +1237,7 @@
       "scrollHint": "Desloque para cima ou para baixo na seleção ou escolha Deslocamento automático.",
       "recordHint": "Desenhe na pré-visualização para anotar a gravação.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Começa após uma contagem decrescente de 3 segundos.",
       "countdown": "A gravação começa em {{count}}",
       "systemAudio": "Altifalante",
@@ -27288,6 +27288,8 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "A consultar a quota restante…",
+    "usageTimedOut": "O tempo para consultar a quota expirou",
     "refreshUsage": "Atualizar quota restante",
     "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",
