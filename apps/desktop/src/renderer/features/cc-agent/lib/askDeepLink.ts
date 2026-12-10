@@ -2,14 +2,19 @@ import type { DeepLinkAskPayload } from '../../../../shared/askDeepLink';
 import type { GhostSetupStatus, InstalledGhost } from '../../../../shared/ghost';
 import {
   installedGhostStoragePart,
-  resolvePluginInstanceQuery,
+  resolveInstalledGhost,
 } from '../../../../shared/pluginIdentity';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
+  draftHasContent,
+  flushDraft,
   getDraft,
   plainTextToTiptapDoc,
   saveDraft,
-  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
@@ -33,16 +38,18 @@ export type AskDeepLinkOutcome =
   | 'plugin-ambiguous'
   | 'plugin-unavailable'
   | 'plugin-needs-setup'
-  | 'cancelled-draft-replace';
+  | 'cancelled-draft-replace'
+  | 'stale-owner';
 
 export async function applyAskDeepLink(
   payload: DeepLinkAskPayload,
   deps: AskDeepLinkDeps,
 ): Promise<AskDeepLinkOutcome> {
+  const ownerAtEntry = getDataOwnerGeneration();
   let pendingGhostId: string | undefined;
 
   if (payload.plugin) {
-    const resolved = resolvePluginInstanceQuery(
+    const resolved = resolveInstalledGhost(
       deps.getInstalledGhosts(),
       payload.plugin,
       payload.namespace,
@@ -73,6 +80,7 @@ export async function applyAskDeepLink(
     } catch {
       setupStatus = null;
     }
+    if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
     if (setupStatus && !setupStatus.ready) {
       deps.notifyError(deps.t('ccAgent.sidebar.deepLink.pluginNeedsSetup', { name: displayName }));
       deps.navigate(`/plugins?ghost=${encodeURIComponent(storagePart)}`);
@@ -82,11 +90,12 @@ export async function applyAskDeepLink(
     pendingGhostId = storagePart;
   }
 
+  flushDraft(NEW_MAKER_DRAFT_KEY);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);
-  const hasExistingText = Boolean(existing?.text && tiptapDocHasContent(existing.text));
+  const hasExistingDraft = draftHasContent(existing);
   const replacingPrompt = Boolean(payload.prompt);
 
-  if (replacingPrompt && hasExistingText) {
+  if (replacingPrompt && hasExistingDraft) {
     if (!deps.confirmReplaceDraft) return 'cancelled-draft-replace';
     const accepted = await deps.confirmReplaceDraft({
       title: deps.t('ccAgent.sidebar.deepLink.replaceDraftTitle'),
@@ -94,17 +103,32 @@ export async function applyAskDeepLink(
       confirmText: deps.t('ccAgent.sidebar.deepLink.replaceDraftConfirm'),
       cancelText: deps.t('ccAgent.sidebar.deepLink.replaceDraftCancel'),
     });
+    if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
     if (!accepted) return 'cancelled-draft-replace';
   }
 
-  saveDraft(NEW_MAKER_DRAFT_KEY, {
-    text: payload.prompt ? plainTextToTiptapDoc(payload.prompt) : (existing?.text ?? null),
-    attachments: replacingPrompt && hasExistingText ? [] : (existing?.attachments ?? []),
-    quotes: replacingPrompt && hasExistingText ? [] : (existing?.quotes ?? []),
-    browserComments: replacingPrompt && hasExistingText ? [] : (existing?.browserComments ?? []),
-    ...(pendingGhostId ? { pendingGhostId } : {}),
-    focusAtEnd: true,
-  });
+  if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
+
+  if (payload.prompt) {
+    saveDraft(NEW_MAKER_DRAFT_KEY, {
+      text: plainTextToTiptapDoc(payload.prompt),
+      attachments: [],
+      quotes: [],
+      browserComments: [],
+      ...(pendingGhostId ? { pendingGhostId } : {}),
+      focusAtEnd: true,
+    });
+  } else {
+    saveDraft(NEW_MAKER_DRAFT_KEY, {
+      text: existing?.text ?? null,
+      attachments: existing?.attachments ?? [],
+      quotes: existing?.quotes ?? [],
+      browserComments: existing?.browserComments ?? [],
+      ...(existing?.builtInSkillIntent ? { builtInSkillIntent: existing.builtInSkillIntent } : {}),
+      ...(pendingGhostId ? { pendingGhostId } : {}),
+      focusAtEnd: true,
+    });
+  }
   resetDraftWorkspaceTargets();
   deps.navigate('/cc-agent/new');
   return 'opened-new-chat';

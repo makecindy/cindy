@@ -2,8 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GhostSetupStatus, InstalledGhost } from '../../../../../shared/ghost';
+import type { AttachedFile } from '@/lib/fileTypes';
+import {
+  __testing as dataOwnerTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
-import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  clearDraft,
+  getDraft,
+  plainTextToTiptapDoc,
+  registerDraftFlush,
+  saveDraft,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft, patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 import { applyAskDeepLink, type AskDeepLinkDeps } from '../askDeepLink';
 
@@ -13,11 +25,12 @@ function makeGhost(overrides: {
   command?: string;
   namespace?: string | null;
   enabled?: boolean;
+  dir?: string;
   retirement?: InstalledGhost['retirement'];
 } = {}): InstalledGhost {
   const id = overrides.id ?? 'workforce-ai-analysis';
   const namespace = overrides.namespace === undefined ? 'xd' : overrides.namespace;
-  const dir = namespace === null ? `/plugins/${id}` : `/plugins/_ns/${namespace}/${id}`;
+  const dir = overrides.dir ?? (namespace === null ? `/plugins/${id}` : `/plugins/_ns/${namespace}/${id}`);
   return {
     manifest: {
       id,
@@ -55,12 +68,19 @@ function makeDeps(overrides: Partial<AskDeepLinkDeps> = {}) {
 }
 
 beforeEach(() => {
+  dataOwnerTesting.reset();
+  setDataOwnerGeneration('owner-a', 1);
+  setComposerDraftOwner('owner-a');
   clearDraft(NEW_MAKER_DRAFT_KEY);
   resetDraftWorkspaceTargets();
 });
 
 afterEach(() => {
   clearDraft(NEW_MAKER_DRAFT_KEY);
+  setComposerDraftOwner('owner-b');
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+  setComposerDraftOwner('owner-a');
+  dataOwnerTesting.reset();
   resetDraftWorkspaceTargets();
   vi.restoreAllMocks();
 });
@@ -86,21 +106,27 @@ describe('applyAskDeepLink', () => {
     expect(draft?.text).toEqual(plainTextToTiptapDoc('查一下本月人力统计'));
   });
 
-  it('preserves existing draft text when link specifies only plugin without prompt', async () => {
-    saveDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc('already typed question'),
-      attachments: [],
+  it('preserves existing draft text and flushed edits when link specifies only plugin without prompt', async () => {
+    const unregister = registerDraftFlush(NEW_MAKER_DRAFT_KEY, () => {
+      saveDraft(NEW_MAKER_DRAFT_KEY, {
+        text: plainTextToTiptapDoc('just typed before debounce'),
+        attachments: [],
+      });
     });
-    const { deps, navigate, confirmReplaceDraft } = makeDeps();
+    try {
+      const { deps, navigate, confirmReplaceDraft } = makeDeps();
 
-    const outcome = await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, deps);
+      const outcome = await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, deps);
 
-    expect(outcome).toBe('opened-new-chat');
-    expect(confirmReplaceDraft).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
-    const draft = getDraft(NEW_MAKER_DRAFT_KEY);
-    expect(draft?.pendingGhostId).toBe('_ns__xd__workforce-ai-analysis');
-    expect(draft?.text).toEqual(plainTextToTiptapDoc('already typed question'));
+      expect(outcome).toBe('opened-new-chat');
+      expect(confirmReplaceDraft).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
+      const draft = getDraft(NEW_MAKER_DRAFT_KEY);
+      expect(draft?.pendingGhostId).toBe('_ns__xd__workforce-ai-analysis');
+      expect(draft?.text).toEqual(plainTextToTiptapDoc('just typed before debounce'));
+    } finally {
+      unregister();
+    }
   });
 
   it('supports prompt-only ask links without attaching a plugin', async () => {
@@ -115,18 +141,22 @@ describe('applyAskDeepLink', () => {
     expect(draft?.text).toEqual(plainTextToTiptapDoc('summarize today'));
   });
 
-  it('disambiguates multiple installed instances using namespace', async () => {
-    const rootGhost = makeGhost({ id: 'shared-tool', namespace: null, name: 'Public Tool' });
-    const orgGhost = makeGhost({ id: 'shared-tool', namespace: 'xd', name: 'Org Tool' });
-    const { deps, navigate } = makeDeps({ getInstalledGhosts: () => [rootGhost, orgGhost] });
+  it('disambiguates multiple installed instances using namespace and treats legacy root + org as ambiguous when unqualified', async () => {
+    const legacyRootGhost = makeGhost({ id: 'shared-tool', namespace: null, dir: '/plugins/shared-tool', name: 'Public Tool' });
+    const orgGhost = makeGhost({ id: 'shared-tool', namespace: 'xd', dir: '/plugins/_ns/xd/shared-tool', name: 'Org Tool' });
+    const unqualified = makeDeps({ getInstalledGhosts: () => [legacyRootGhost, orgGhost] });
 
-    const outcome = await applyAskDeepLink(
-      { type: 'ask', plugin: 'shared-tool', namespace: null, prompt: 'ping' },
-      deps,
-    );
+    expect(
+      await applyAskDeepLink({ type: 'ask', plugin: 'shared-tool', prompt: 'ping' }, unqualified.deps),
+    ).toBe('plugin-ambiguous');
+    expect(unqualified.notifyError).toHaveBeenCalledOnce();
+    expect(unqualified.navigate).toHaveBeenCalledExactlyOnceWith('/plugins');
 
-    expect(outcome).toBe('opened-new-chat');
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
+    const qualified = makeDeps({ getInstalledGhosts: () => [legacyRootGhost, orgGhost] });
+    expect(
+      await applyAskDeepLink({ type: 'ask', plugin: 'shared-tool', namespace: null, prompt: 'ping' }, qualified.deps),
+    ).toBe('opened-new-chat');
+    expect(qualified.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
     expect(getDraft(NEW_MAKER_DRAFT_KEY)?.pendingGhostId).toBe('shared-tool');
   });
 
@@ -168,25 +198,108 @@ describe('applyAskDeepLink', () => {
     expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
   });
 
-  it('asks for confirmation before overwriting an existing unsent draft and keeps it on cancel', async () => {
-    saveDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc('my unsent work'),
-      attachments: [],
+  it('flushes pending composer edits before checking draft replacement', async () => {
+    const unregister = registerDraftFlush(NEW_MAKER_DRAFT_KEY, () => {
+      saveDraft(NEW_MAKER_DRAFT_KEY, {
+        text: plainTextToTiptapDoc('freshly typed text'),
+        attachments: [],
+      });
     });
-    const cancelled = makeDeps({ confirmReplaceDraft: vi.fn(async () => false) });
+    try {
+      const cancelled = makeDeps({ confirmReplaceDraft: vi.fn(async () => false) });
+      expect(await applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, cancelled.deps)).toBe('cancelled-draft-replace');
+      expect(cancelled.confirmReplaceDraft).toHaveBeenCalledOnce();
+      expect(cancelled.navigate).not.toHaveBeenCalled();
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('freshly typed text'));
+    } finally {
+      unregister();
+    }
+  });
 
-    expect(
-      await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis', prompt: 'external prompt' }, cancelled.deps),
-    ).toBe('cancelled-draft-replace');
+  it('confirms before replacing attachment-only or comment-only drafts and clears old attachments on confirm', async () => {
+    const attachment: AttachedFile = {
+      id: 'att-1',
+      name: 'report.pdf',
+      path: '/tmp/report.pdf',
+      ext: '.pdf',
+      size: 128,
+      category: 'pdf',
+      mimeType: 'application/pdf',
+    };
+    const screenshot: AttachedFile = {
+      id: 'shot-1',
+      name: 'shot.png',
+      path: '/tmp/shot.png',
+      ext: '.png',
+      size: 64,
+      category: 'image',
+      mimeType: 'image/png',
+    };
+    saveDraft(NEW_MAKER_DRAFT_KEY, {
+      text: null,
+      attachments: [attachment],
+      browserComments: [{
+        id: 'c1',
+        markerNumber: 1,
+        pageUrl: 'https://example.test',
+        target: { tagName: 'h1', selector: 'h1', textSnippet: 'title' } as never,
+        comment: 'note',
+        screenshot,
+      }],
+    });
+
+    const cancelled = makeDeps({ confirmReplaceDraft: vi.fn(async () => false) });
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, cancelled.deps)).toBe('cancelled-draft-replace');
     expect(cancelled.confirmReplaceDraft).toHaveBeenCalledOnce();
-    expect(cancelled.navigate).not.toHaveBeenCalled();
-    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('my unsent work'));
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments).toHaveLength(1);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.browserComments).toHaveLength(1);
 
     const confirmed = makeDeps({ confirmReplaceDraft: vi.fn(async () => true) });
-    expect(
-      await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis', prompt: 'external prompt' }, confirmed.deps),
-    ).toBe('opened-new-chat');
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, confirmed.deps)).toBe('opened-new-chat');
+    expect(confirmed.confirmReplaceDraft).toHaveBeenCalledOnce();
     expect(confirmed.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
-    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
+    const next = getDraft(NEW_MAKER_DRAFT_KEY);
+    expect(next?.text).toEqual(plainTextToTiptapDoc('external prompt'));
+    expect(next?.attachments).toEqual([]);
+    expect(next?.quotes).toEqual([]);
+    expect(next?.browserComments).toEqual([]);
+  });
+
+  it('cancels without writing or navigating if data owner switches during setup check or confirmation', async () => {
+    let resolveSetup: ((status: GhostSetupStatus | null) => void) | undefined;
+    const setupSwitch = makeDeps({
+      getSetupStatus: () => new Promise((resolve) => { resolveSetup = resolve; }),
+    });
+    const pendingSetup = applyAskDeepLink(
+      { type: 'ask', plugin: 'workforce-ai-analysis', prompt: 'owner-a private prompt' },
+      setupSwitch.deps,
+    );
+    setDataOwnerGeneration('owner-b', 2);
+    setComposerDraftOwner('owner-b');
+    resolveSetup?.({ ready: true } as GhostSetupStatus);
+
+    expect(await pendingSetup).toBe('stale-owner');
+    expect(setupSwitch.navigate).not.toHaveBeenCalled();
+    expect(setupSwitch.notifyError).not.toHaveBeenCalled();
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+
+    setDataOwnerGeneration('owner-a', 3);
+    setComposerDraftOwner('owner-a');
+    saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('owner-a draft'), attachments: [] });
+    let resolveConfirm: ((accepted: boolean) => void) | undefined;
+    const confirmSwitch = makeDeps({
+      confirmReplaceDraft: () => new Promise((resolve) => { resolveConfirm = resolve; }),
+    });
+    const pendingConfirm = applyAskDeepLink(
+      { type: 'ask', prompt: 'owner-a external prompt' },
+      confirmSwitch.deps,
+    );
+    setDataOwnerGeneration('owner-b', 4);
+    setComposerDraftOwner('owner-b');
+    resolveConfirm?.(true);
+
+    expect(await pendingConfirm).toBe('stale-owner');
+    expect(confirmSwitch.navigate).not.toHaveBeenCalled();
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
   });
 });
