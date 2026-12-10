@@ -140,6 +140,7 @@ import {
 } from "@/theme";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { remoteDesktopViewerHtml } from "./viewerHtml";
+import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
 import {
   NativeRemoteDesktopView,
   nativeMediaCommands,
@@ -1980,6 +1981,10 @@ export function RemoteDesktopSession({
           : 0,
       rightInset: 0,
       leftInset: 0,
+      wheelRightInset:
+        Platform.OS === "android" && landscape && !screenPlugin
+          ? ANDROID_SIDE_TOOLBAR_WIDTH + spacing.xs
+          : 0,
       enabled:
         showMouseButtons &&
         !lease?.screen &&
