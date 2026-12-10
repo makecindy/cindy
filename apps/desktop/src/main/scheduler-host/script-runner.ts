@@ -530,21 +530,23 @@ export class ScriptScheduleRunner {
     stdout.end();
     collectStderr(stderrDecoder.end());
 
-    const drainInflightCalls = async (): Promise<void> => {
+    const drainInflightCalls = async (terminalFailure: boolean): Promise<void> => {
       if (inflightCalls.size === 0) return;
-      await new Promise<void>((resolve) => {
-        const guard = setTimeout(resolve, POST_EXIT_CALL_SETTLE_TIMEOUT_MS);
+      await new Promise<void>((resolve, reject) => {
+        const settleWait = (fn: () => void): void => {
+          clearTimeout(guard);
+          fn();
+        };
+        const guard = setTimeout(() => {
+          if (terminalFailure) resolve();
+          else reject(new Error(
+            `host call did not settle within ${POST_EXIT_CALL_SETTLE_TIMEOUT_MS}ms after script exit`,
+          ));
+        }, POST_EXIT_CALL_SETTLE_TIMEOUT_MS);
         guard.unref?.();
-        Promise.all(inflightCalls).then(
-          () => {
-            clearTimeout(guard);
-            resolve();
-          },
-          () => {
-            clearTimeout(guard);
-            resolve();
-          },
-        );
+        if (!terminalFailure) cutoffReject = (error) => settleWait(() => reject(error));
+        const settled = () => settleWait(resolve);
+        void Promise.all(inflightCalls).then(settled, settled);
       });
     };
 
@@ -562,33 +564,11 @@ export class ScriptScheduleRunner {
                   ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
                   : null);
       if (preTerminalError) {
-        await drainInflightCalls();
+        await drainInflightCalls(true);
         throw preTerminalError;
       }
       if (stdout.pending.trim()) handleLine(stdout.pending);
-      if (inflightCalls.size > 0) {
-        await new Promise<void>((resolve, reject) => {
-          const guard = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `host call did not settle within ${POST_EXIT_CALL_SETTLE_TIMEOUT_MS}ms after script exit`,
-                ),
-              ),
-            POST_EXIT_CALL_SETTLE_TIMEOUT_MS,
-          );
-          guard.unref?.();
-          const settleWait = (fn: () => void): void => {
-            clearTimeout(guard);
-            fn();
-          };
-          cutoffReject = (error) => settleWait(() => reject(error));
-          Promise.all(inflightCalls).then(
-            () => settleWait(resolve),
-            () => settleWait(resolve),
-          );
-        });
-      }
+      await drainInflightCalls(false);
       if (ctx.signal.aborted) throw new Error('script execution aborted');
       if (protocolError) throw protocolError;
       if (timedOut) throw new Error(`script execution timed out after ${timeoutMs}ms`);
