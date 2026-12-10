@@ -11,7 +11,7 @@ import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
 import { canonicalBotSession } from './botSessionOwners';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
-import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { isCompanionOutcomeUnknown, companionCloudApi, getCompanionCloudSnapshot, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
 export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
   const { t } = useTranslation();
@@ -31,7 +31,7 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
   useEffect(() => {
     setModelUnavailable(false);
     if (actor?.needsModelSetup) setError(null);
-  }, [actor?.needsModelSetup, actor?.homeDeviceId]);
+  }, [actor?.id, actor?.needsModelSetup, actor?.homeDeviceId]);
   const needsModelSetup = Boolean(actor?.needsModelSetup || modelUnavailable);
   const home = actor?.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId ? actor.homeDeviceId : null;
   const device = actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice');
@@ -55,7 +55,13 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
         setMissingProfileOpen(true);
       } else if (result.code === 'HOME_CONFLICT') toast.info(t('bots.cloud.takeOverConflict', { name, device }));
       else if (result.code === 'MODEL_UNAVAILABLE') {
-        setModelUnavailable(true);
+        const currentCloud = getCompanionCloudSnapshot();
+        const currentActor = currentCloud.actors.find(candidate => candidate.externalId === botId);
+        if (actor && currentActor?.id === actor.id
+          && (currentActor.homeDeviceId === actor.homeDeviceId
+            || (currentCloud.selfDeviceId && currentActor.homeDeviceId === currentCloud.selfDeviceId))) {
+          setModelUnavailable(true);
+        }
       } else setError(t(result.code === 'OFFLINE' ? 'bots.cloud.takeOverOffline'
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'

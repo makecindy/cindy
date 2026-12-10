@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
+import type { CompanionCloudActionResult, CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -1152,6 +1152,31 @@ describe('CompanionShadowBanner', () => {
     act(() => resetCompanionCloudStoreForTests(snapshot('laptop')));
     expect(screen.getByText('bots.cloud.shadowTitle:{"device":"Laptop"}')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+  });
+
+  it.each([
+    { before: 'desk', after: 'laptop', replaceActor: false, showSettings: false },
+    { before: 'desk', after: 'desk', replaceActor: true, showSettings: false },
+    { before: 'laptop', after: 'desk', replaceActor: false, showSettings: true },
+  ])('scopes a pending model failure to the current home and actor ($before to $after, replaced: $replaceActor)', async ({
+    before, after, replaceActor, showSettings,
+  }) => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const initial = snapshot(before);
+    const next = snapshot(after);
+    if (replaceActor) next.actors[0]!.id = 'replacement';
+    resetCompanionCloudStoreForTests(initial);
+    maker.getCompanionCloudState.mockResolvedValue(initial);
+    let finish!: (result: CompanionCloudActionResult) => void;
+    maker.takeOverCompanion.mockImplementation(() => new Promise<CompanionCloudActionResult>(resolve => { finish = resolve; }));
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+    maker.getCompanionCloudState.mockResolvedValue(next);
+    act(() => resetCompanionCloudStoreForTests(next));
+    await act(async () => finish({ ok: false, code: 'MODEL_UNAVAILABLE' }));
+    expect(Boolean(screen.queryByRole('button', { name: 'bots.model.openSettings' }))).toBe(showSettings);
+    expect(Boolean(screen.queryByText('bots.cloud.modelSetupHint'))).toBe(showSettings);
   });
 
   it('explains the local Cindy conflict on the shadowed copy', async () => {
