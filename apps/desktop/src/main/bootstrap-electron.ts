@@ -795,7 +795,12 @@ import {
 import * as usageReporting from './product-token-usage/reporting.js';
 import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
 import { initCrashDiagnosisService } from './crash-diagnosis';
-import { initLogUploadService, scheduleStartupBackfill } from './log-upload';
+import {
+  initLogUploadService,
+  initStructuredDiagnosticsService,
+  noteStructuredDiagnosticsAuthSettled,
+  scheduleStartupBackfill,
+} from './log-upload';
 import { initPerformanceTraceService } from './performance-trace';
 import { createOpenLogsMenuItem, openLogsDirectory, openSubagentRunsDirectory } from './logSupport';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion';
@@ -7243,7 +7248,8 @@ const registerIpcHandlers = () => {
       };
       syncHostMirrorOwner?.(state);
       markAuthMilestone(state);
-      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); }, () => undefined);
+      if (!pendingCompletion) noteStructuredDiagnosticsAuthSettled();
+      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); }, () => undefined).finally(() => noteStructuredDiagnosticsAuthSettled());
       authManager.requestStableOwnerPostCommit('auth-initialize');
       if (!app.isPackaged || isCindyVersionLaunchPending()) {
         recordDesktopDevAuthStartupResult(state, pendingCompletion, () =>
@@ -7257,6 +7263,7 @@ const registerIpcHandlers = () => {
       }
       return state;
     } catch (err) {
+      noteStructuredDiagnosticsAuthSettled();
       if (!app.isPackaged) {
         markDesktopDevStartupFailed(
           'AUTH_INIT_FAILED',
@@ -10751,6 +10758,7 @@ app.on('ready', async () => {
     report: usageReporting.reportTokenUsage,
   });
   initLogUploadService();
+  initStructuredDiagnosticsService();
   initCrashDiagnosisService();
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {

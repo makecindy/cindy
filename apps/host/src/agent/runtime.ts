@@ -740,6 +740,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   } satisfies { [K in keyof AgentDeps]?: undefined };
   const codex = codexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({
+        codexReconnectSleepGate: undefined,
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,

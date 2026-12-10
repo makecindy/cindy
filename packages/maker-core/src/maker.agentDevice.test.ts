@@ -73,6 +73,29 @@ function localAgent(): BaseAgent & { startSession: ReturnType<typeof vi.fn> } {
 }
 
 describe('Maker: agent on another computer', () => {
+  it('settles a partially delivered Worker turn once when its Lead archives it', async () => {
+    const events = createAsyncQueue<AgentEvent>();
+    const agent = localAgent();
+    const runtime = { ...handle('worker'), events: () => events, close: vi.fn(async () => events.end()) };
+    agent.startSession.mockResolvedValue(runtime);
+    const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
+    const session = await maker.createSession({ id: 'worker', agentKind: 'pi', workingDir: '/repo', model: 'm' });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    await session.send('work', { turnAttemptToken: 4 });
+    events.push({ type: 'text', source: 'pi', data: { text: 'partial output' } });
+    await vi.waitFor(() => expect(seen.map(event => event.type)).toEqual(['text']));
+    await maker.closeSessionIfCurrent(session, 'orca-archive');
+    await maker.closeSessionIfCurrent(session, 'orca-archive');
+    expect(seen.map(event => event.type)).toEqual(['text', 'error']);
+    expect(seen[1]).toMatchObject({ turnAttemptToken: 4, data: {
+      isTerminal: true, reason: 'orca_worker_archived_mid_turn',
+      message: expect.stringContaining('Orca Lead requested Worker archive'),
+    } });
+    expect(runtime.close).toHaveBeenCalledExactlyOnceWith({ reason: 'navigation' });
+    expect(maker.getSessionCloseReason(session)).toBe('requested');
+  });
+
   it('starts local and hosted tasks as standard after relaxation when the task has not re-enabled Fast', async () => {
     const agent = localAgent();
     const policy = {
