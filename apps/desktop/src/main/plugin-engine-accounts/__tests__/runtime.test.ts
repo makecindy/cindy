@@ -105,6 +105,7 @@ const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = 
 const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
+const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
 
 const ENGINE = 'dsh-plugin:dsh';
 const PROVIDER = `acp-plugin:${ENGINE}`;
@@ -139,6 +140,90 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('recalibrates both Google quota pools only from fresh readings after confirmed upgrades and downgrades', async () => {
+    const engine = 'antigravity:agy';
+    const provider = `acp-plugin:${engine}`;
+    const store = getSubscriptionCapacityStore();
+    const scope = pluginCapacityAccountKey(engine, A);
+    const peer = pluginCapacityAccountKey(engine, B);
+    let now = Date.now();
+    let resetsAt = now + 7 * 86_400_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const status = (plan?: string) => ({ state: 'signed-in' as const, identity: { email: 'a@example.test' }, plan });
+    const usage = (remainingPercent: number) => ({
+      updatedAt: ++now,
+      windows: ['Gemini', 'Claude & GPT'].map(name => ({
+        label: `${name} · weekly`, remainingPercent, windowMinutes: 10_080, resetsAt,
+      })),
+    });
+    const read = async () => {
+      const view = await readPluginEnginePoolView(provider, undefined, true);
+      return view.accounts.find(row => row.id === A)?.capacity?.map(row => [row.status, row.fullUsd]);
+    };
+    const calibrate = async (usd: number) => {
+      h.usage.set(A, usage(100));
+      await read();
+      for (const percent of [95, 90]) {
+        for (const record of store.readPoolRecords(scope)) {
+          store.recordTurn({ accountScopeKey: scope, poolKey: record.poolKey, tokens: 500, usd, atMs: ++now });
+        }
+        h.usage.set(A, usage(percent));
+        await read();
+      }
+    };
+    try {
+      h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+      await updatePluginEnginePool(engine, pool => ({ ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })) }));
+      h.status.set(A, status('Google AI Pro'));
+      h.status.set(B, { ...status('Google AI Ultra'), identity: { email: 'b@example.test' } });
+      h.usage.set(B, usage(70));
+      await read();
+      await calibrate(5);
+      const ready = [['ready', 100], ['ready', 100]];
+      expect(await read()).toEqual(ready);
+      h.status.set(A, status());
+      expect(await read()).toEqual(ready);
+      h.status.set(A, status(' PRO '));
+      resetsAt += 7 * 86_400_000;
+      h.usage.set(A, usage(100));
+      expect(await read()).toEqual(ready);
+      const otherPools = structuredClone(store.readPoolRecords(peer));
+      expect(otherPools).toHaveLength(2);
+      store.resetMemoryCache();
+      resetPluginEngineAccountsRuntimeForTests();
+      for (const [label, cost] of [['Google AI Ultra', 30], ['Google Pro', 3]] as const) {
+        h.status.set(A, status(label));
+        const oldUsage = h.usage.get(A)!;
+        const warming = [['warming', null], ['warming', null]];
+        expect(await read()).toEqual(warming);
+        expect(await read()).toEqual(warming);
+        expect(store.readPoolRecords(scope)).toEqual([]);
+        h.usage.delete(A);
+        h.usageFallback.set(A, usage(70));
+        expect(await read()).toEqual(warming);
+        h.usage.set(A, null);
+        expect(await read()).toEqual(warming);
+        observePluginEngineCapacityQuota(engine, A, usage(60), now);
+        expect(store.readPoolRecords(scope)).toEqual([]);
+        h.status.set(A, status());
+        h.usage.set(A, usage(65));
+        expect(await read()).toEqual(warming);
+        expect(store.readPoolRecords(scope)).toEqual([]);
+        h.status.set(A, status(label));
+        h.usage.set(A, oldUsage);
+        await read();
+        await calibrate(cost);
+        expect(await read()).toEqual([['ready', cost * 20], ['ready', cost * 20]]);
+        expect(store.readPoolRecords(peer)).toEqual(otherPools);
+      }
+    } finally {
+      clock.mockRestore();
+      store.clearAccount(scope);
+      store.clearAccount(peer);
+      store.flush();
+    }
+  });
+
   it('retains only the last identified plan across failed settings reads', async () => {
     const a = { state: 'signed-in' as const, identity: { email: 'a@example.com' }, plan: 'Basic' };
     const b = { state: 'signed-in' as const, identity: { email: 'b@example.com' }, plan: 'Pro' };
