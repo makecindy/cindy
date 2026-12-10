@@ -26,8 +26,6 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
   const createdCount = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
   const aboveSoftLimit = snapshot.members.some(({ progress }) => progress.status === 'created' && progress.softLimitExceeded);
   const retryable = snapshot.members.filter(({ id }) => canRetry && queue.canRetry(id));
-  const firstRejected = snapshot.members[0]?.progress.status === 'not-created'
-    && snapshot.members.slice(1).every(({ progress }) => progress.status === 'not-started');
 
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!next) (running ? onBackground : onDone)(); }}>
@@ -105,7 +103,7 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
                   {t('orca.teamProgress.reconcile')}
                 </Button>
               )}
-              {!running && firstRejected && onEdit && (
+              {onEdit && queue.canEditFailedEnable() && (
                 <Button variant="secondary" size="sm" onClick={onEdit}>{t('orca.teamProgress.edit')}</Button>
               )}
               {retryable.length > 1 && (

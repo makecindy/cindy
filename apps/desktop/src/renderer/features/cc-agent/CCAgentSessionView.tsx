@@ -3504,9 +3504,9 @@ function CCAgentSessionContent({
       knownCollabEnabled,
     );
     prevCollabEnabledRef.current = baseline;
-    if (!edge) return;
+    if (!edge || !collabSessionId) return;
+    if (edge === 'disabled') orcaTeamEnableRuns.releaseEndedTeam(collabSessionId);
     if (isCompactRail) return;
-    if (!collabSessionId) return;
 
     if (edge === 'enabled') {
       void revealOrcaWorkersTab(collabSessionId).catch((err) => {
@@ -3542,9 +3542,6 @@ function CCAgentSessionContent({
     form: CreateWorkerForm, createdLeadId: string, remoteProject = false, orcaDeviceId?: string,
   ) => {
     if (botChatIdentity) {
-      if (composerDraftKey && companionLaunchContext?.initialDraft) {
-        clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
-      }
       void sessionsStore.forceRefresh('active');
       if (!isCompactRail) {
         void revealOrcaWorkersWithRetry({
@@ -3573,7 +3570,7 @@ function CCAgentSessionContent({
     if (remoteProject) setCreateWorkerOpen(false);
     void sessionsStore.forceRefresh('active');
     if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
-  }, [botChatIdentity, collabSessionId, companionLaunchContext, composerDraftKey, isCompactRail, navigate]);
+  }, [botChatIdentity, collabSessionId, companionLaunchContext, isCompactRail, navigate]);
 
   const { run: teamEnableRun } = useOrcaTeamEnableRun(collabSessionId);
   const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
@@ -3629,10 +3626,15 @@ function CCAgentSessionContent({
         },
         restoreWorker: () => setCollabWorker(previousWorker),
         closeDialog: () => setCreateWorkerOpen(false),
-        onEnabled: createdLeadId => finishOrcaEnabled(form, createdLeadId, remoteProject, orcaDeviceId),
+        onEnabled: createdLeadId => {
+          if (botChatIdentity && composerDraftKey && companionLaunchContext?.initialDraft) {
+            clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
+          }
+          return finishOrcaEnabled(form, createdLeadId, remoteProject, orcaDeviceId);
+        },
       });
     },
-    [collabSessionId, collabWorker, companionEnable, enableBusy, finishOrcaEnabled, isCompactRail, remoteDeviceId, requestEnableOrcaMember, t],
+    [botChatIdentity, collabSessionId, collabWorker, companionEnable, companionLaunchContext?.initialDraft, composerDraftKey, enableBusy, finishOrcaEnabled, isCompactRail, remoteDeviceId, requestEnableOrcaMember, t],
   );
 
   const refreshServerSession = useCallback(async () => {
@@ -7388,6 +7390,7 @@ function CCAgentSessionContent({
         leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
         enableFirst={enableTeamFirst}
         onFirstCreated={onTeamFirstCreated}
+        companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}
         leadSessionId={collabSessionId ?? undefined}
         open={createWorkerOpen}
         onClose={() => setCreateWorkerOpen(false)}

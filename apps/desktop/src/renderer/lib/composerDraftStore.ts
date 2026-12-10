@@ -904,6 +904,13 @@ export function trackPendingDraftAttachment(sessionId: string) {
   };
 }
 
+export function hasPendingDraftAttachments(sessionId: string): boolean {
+  for (const pending of pendingDraftAttachments) {
+    if (pending.sessionId === sessionId) return true;
+  }
+  return false;
+}
+
 function cancelPendingDraftAttachments(sessionId: string): void {
   for (const pending of pendingDraftAttachments) {
     if (pending.sessionId === sessionId) pendingDraftAttachments.delete(pending);

@@ -443,6 +443,15 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       if (snapshot.status !== 'idle') return active ?? Promise.resolve(snapshot);
       return run();
     },
+    canEditFailedEnable() {
+      if (!input.enableFirst || snapshot.status !== 'finished' || stopReason || !isDataOwnerGenerationCurrent(owner)) return false;
+      const [first, ...rest] = snapshot.members;
+      if (first?.progress.status === 'not-created') {
+        return rest.every(({ progress }) => progress.status === 'not-started');
+      }
+      return snapshot.members.length > 0 && snapshot.members.every(({ progress }) =>
+        progress.status === 'not-started' && (progress.reason === 'capacity' || progress.reason === 'state-unavailable'));
+    },
     canRetry(id: string) {
       return snapshot.status === 'finished' && stopReason === null && isDataOwnerGenerationCurrent(owner)
         && (!leadDeviceId || !revokedDevicesStore.has(leadDeviceId))
