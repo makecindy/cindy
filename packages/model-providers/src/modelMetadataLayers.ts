@@ -487,7 +487,10 @@ export function mergeDiscoveredRuntimeModels(
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }
-    if (previousMetadata?.mode === 'image_generation' && incomingMetadata.mode === undefined &&
+    if (previousMetadata?.mode === 'image_generation' &&
+        previousMetadata.modalities?.output.includes('image') === true &&
+        !previousMetadata.modalities.output.includes('text') &&
+        incomingMetadata.mode === undefined &&
         incomingMetadata.modalities?.output.includes('text') === true) {
       delete discoveredMetadata.mode;
     }

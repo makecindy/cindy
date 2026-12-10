@@ -69,6 +69,20 @@ describe('shared provider discovery', () => {
     expect(refreshed[0].discoveredMetadata?.mode).toBe('audio_speech');
   });
 
+  it('keeps a declared image mode with dual output when a sparse refresh omits the mode', () => {
+    const initial = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [{
+      id: 'vendor/dual-image',
+      mode: 'image_generation',
+      modalities: { input: ['text'], output: ['text', 'image'] },
+    }] })!);
+    expect(initial[0].discoveredMetadata?.mode).toBe('image_generation');
+    const refreshed = mergeDiscoveredRuntimeModels(initial, parseModelsListResponse({ data: [{
+      id: 'vendor/dual-image',
+      modalities: { input: ['text'], output: ['text', 'image'] },
+    }] })!);
+    expect(refreshed[0].discoveredMetadata?.mode).toBe('image_generation');
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
