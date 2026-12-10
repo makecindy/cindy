@@ -93,6 +93,7 @@ type Row = NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>;
 type CreatePorts = Parameters<typeof createOrcaWorkerCreationService>[0];
 
 interface HostOrcaPorts {
+  captureNewWork?: (deferUntilNewInput?: boolean) => () => void;
   profileDir: string;
   ownerDir: string;
   current(): boolean;
@@ -308,7 +309,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     shouldQueueNewTurn: (id, report) => coordinator().shouldQueueNewTurn(id, report),
     hasSendToSessionLock: hasSessionRouteLock,
     withSendToSessionLock: withSessionRouteLock,
-    steerControlInput: (id, item, expectedTurn) => coordinator().steerControlInput(id, { item }, expectedTurn),
+    steerControlInput: (id, item, expectedTurn) => {
+      const check = ports.captureNewWork?.();
+      return coordinator().steerControlInput(id, { item }, { ...expectedTurn,
+        beforeMutation: async () => { check?.(); } });
+    },
     buildCreateOptsForQueuedSession: readStartOptions,
     enqueueQueuedMessage(id, item, own) {
       const assertCurrent = captureAuthority();
@@ -317,11 +322,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
     async reserveNextQueuedMessage(id, item, onReserved, beforeReserve) {
       const assertCurrent = captureAuthority();
       const queue = coordinator();
+      const beforeNewInput = ports.captureNewWork?.(true);
       await queue.ensureQueueRestored(id);
       if (!queue.isQueueRestored(id)) throw new Error('Worker input queue is unavailable');
       await beforeReserve?.();
       assertCurrent();
-      return controllerAuthority.exit(() => queue.reserveNextInput(id, item, { onReserved }).reserved);
+      return controllerAuthority.exit(() => queue.reserveNextInput(id, item, { onReserved, beforeNewInput }).reserved);
     },
     useHostSendTransaction: true,
     async sendToSessionInternal(params) {
@@ -758,7 +764,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const createWorker: typeof lifecycle.createWorker = params =>
     trackCreation(async () => {
+      const checkNew = ports.captureNewWork?.();
       await alignWorkerPermissionMode();
+      checkNew?.();
       return lifecycle.createWorker(localExecution(params.executionDeviceId)
         ? { ...params, executionDeviceId: undefined } : params);
     });
@@ -969,6 +977,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     getSessionQueueSnapshot: queueTools.getSessionQueueSnapshot,
     bindRestoredReportAcceptance(prepare: typeof restoredReportAcceptance) { restoredReportAcceptance = prepare; },
+    withInputAttempt<T>(run: () => Promise<T>): Promise<T> { return ports.input.withInputAttempt(run); },
     captureAuthority, assertLocalExecution, assertOrcaTaskExecution, assertQueuedExecution, synthesize,
     isHydrated: isOrcaMcpHydrated,
     async prepareStart(id: string, opts: MakerSessionCreateOpts, stored?: Parameters<typeof appendOrcaDiscoveryPrompt>[1]) {
@@ -982,7 +991,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
       markOrcaMcpHydratedIfNeeded(id, opts);
       if (opts.orcaRole === 'worker') markKnownOrcaWorkerSession(id);
     },
+    maintenanceStarts: () => workerCreations.size + [...pendingTeamStarts.values()].reduce((n, scope) => n + scope.count, 0),
     async startTeam(id: string, mode?: typeof permissionMode) {
+      const checkNew = ports.captureNewWork?.();
       const assertCurrent = captureAuthority();
       if (closingTeams.has(id)) throwIpcError('PRECONDITION_FAILED', 'Collaboration is ending');
       const scope = pendingTeamStarts.get(id) ?? { count: 0 };
@@ -1018,6 +1029,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
           startTeam: params => withSessionRouteLock(id, async () => {
             const admittedLeadAgentKind = await admitLead(id, assertStartCurrent);
             assertStartCurrent();
+            checkNew?.();
             return agentPreferenceChange.run(approval,
               () => lifecycle.startTeam({ ...params, admittedLeadAgentKind }, async () => { assertCurrent(); }));
           }),
@@ -1060,6 +1072,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         team.forgetWorkerQueuedReports(item.origin.senderSessionId, [item.clientId]);
     },
     noteUserMessageQueryable: historyGate.notifyUserMessagePersisted,
+    maintenanceConfirmationCount: () => confirm.pendingSnapshots().length,
     pendingConfirmations(id?: string) {
       return getDeviceLinkInvokeContext()?.sharedTask ? [] : confirm.pendingSnapshots(id);
     },
