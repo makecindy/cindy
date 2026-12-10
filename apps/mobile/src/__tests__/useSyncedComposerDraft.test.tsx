@@ -301,6 +301,49 @@ describe('useSyncedComposerDraft', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
   });
 
+  it.each(['receipt first', 'peer first'])('accepts a peer draft across an empty no-op without a matching push (%s)', async (order) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'empty-no-op';
+    const peerDraft = { sessionKey, text: 'newer peer draft', revision: 2, updatedAt: 2000, attachments: [] };
+    let hostDraft: typeof peerDraft | null = null;
+    let text = '';
+    let confirmEmpty!: () => void;
+    const onRemoteCleared = vi.fn();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { draft: hostDraft, revision: hostDraft?.revision ?? 1 };
+      return new Promise((resolve) => {
+        confirmEmpty = () => resolve({ applied: false, draft: null, revision: 1 });
+      });
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared,
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    hook.current.syncText('typed');
+    hook.current.syncText('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    if (order === 'receipt first') await act(async () => { confirmEmpty(); });
+
+    hostDraft = peerDraft;
+    act(() => emitPush(deviceId, {
+      sessionKey, op: 'setText', draft: peerDraft, revision: 2, updatedAt: 2000,
+    }));
+    if (order === 'peer first') await act(async () => { confirmEmpty(); });
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    expect(onRemoteCleared).not.toHaveBeenCalled();
+    expect.soft(text).toBe(peerDraft.text);
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: peerDraft.text, revision: 2 });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];
@@ -1155,6 +1198,31 @@ describe('useSyncedComposerDraft', () => {
     };
   }
 
+  it.each(['buffered push', 'conflict receipt', 'no match'] as const)(
+    'dispatches only the latest unsynchronized edit after clear settlement (%s)', async (outcome) => {
+      const race = mountSentDraftRace();
+      await race.beginClear();
+      race.type('older edit');
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      race.type('latest edit');
+
+      if (outcome === 'buffered push') race.push(3, 'latest edit', 'peer');
+      await race.resolve(outcome === 'conflict receipt'
+        ? { applied: false, revision: 3, draft: race.draft(3, 'latest edit') }
+        : { applied: true, revision: 2, draft: null, clearedAt: 2000 });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+      const textWrites = race.invoke.mock.calls.flatMap(([, channel, args]) => {
+        const mutation = args[0] as { op: string; text?: string };
+        return channel === COMPOSER_DRAFT_MUTATE_CHANNEL && mutation.op === 'setText' ? [mutation.text] : [];
+      });
+      expect(textWrites).toEqual(outcome === 'no match' ? ['latest edit'] : []);
+      expect(race.text()).toBe('latest edit');
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({ text: 'latest edit' });
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
   it.each([
     { incomingRevision: 1, incoming: 'already sent', applied: true, expected: '' },
     { incomingRevision: 3, incoming: 'new remote draft', applied: true, expected: 'new remote draft' },
@@ -1503,6 +1571,45 @@ describe('useSyncedComposerDraft', () => {
       text: 'NEXT', revision: 3,
     });
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+  });
+
+  it('settles a recovered clear when the concurrent hydration read finishes before its receipt', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'cold-clear';
+    const pendingClear = { baseRevision: 1, clearedAt: 2000, reason: 'sent' };
+    const stored = JSON.stringify({ deviceId, sessionKey, text: '', attachments: [], revision: 1, updatedAt: 2000, pendingClear });
+    const reads: Array<(value: string) => void> = [];
+    const read = () => new Promise<string>((resolve) => { reads.push(resolve); });
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(read).mockImplementationOnce(read);
+    let resolveClear!: (value: unknown) => void;
+    let text = '';
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: 2, draft: null };
+      return new Promise((resolve) => { resolveClear = resolve; });
+    });
+    mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+    expect(reads).toHaveLength(2);
+    await act(async () => { reads[1](stored); });
+    expect(invoke).toHaveBeenCalledWith(deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ op: 'clear' })]);
+    const canonicalClear = readSyncedComposerDraftSync(deviceId, sessionKey)?.pendingClear;
+    expect(canonicalClear).toEqual(pendingClear);
+    const peerDraft = { sessionKey, revision: 3, updatedAt: 3000, text: 'peer draft', attachments: [] };
+    act(() => emitPush(deviceId, { sessionKey, op: 'setText', revision: 3, updatedAt: 3000, draft: peerDraft }));
+    expect(text).toBe('');
+
+    await act(async () => { reads[0](stored); });
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.pendingClear).toBe(canonicalClear);
+    await act(async () => { resolveClear({ applied: true, revision: 2, draft: null, clearedAt: 2000 }); });
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.pendingClear).toBeUndefined();
+    expect(text).toBe(peerDraft.text);
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
   });
 
   it.each(['push-first', 'ack-first', 'cold-storage-push-first', 'settled-dirty-late-echo'] as const)(

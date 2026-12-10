@@ -233,8 +233,9 @@ export async function readSyncedComposerDraft(
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
-    if ((entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
-      return memoryCache.get(cKey);
+    const current = memoryCache.get(cKey);
+    if (current || (entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
+      return current;
     }
     const parsed = parseStoredEntry(raw);
     if (!parsed) return undefined;
