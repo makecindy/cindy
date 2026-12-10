@@ -879,7 +879,7 @@ it('finds canonical root and organization instance keys without listing', () => 
 });
 
 describe('PluginMarketService migration and defaultInstall', () => {
-  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit', 'ghostId correction', 'wrong first', 'wrong last', 'manual alias', 'manual alias with prior link'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
+  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit', 'ghostId correction', 'wrong first', 'wrong last', 'manual alias', 'manual alias with prior link', 'manual alias from delivery', 'manual alias from historical delivery'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const items = [item];
     const removals: PluginRemovalNotice[] = [];
@@ -920,7 +920,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
     try {
       await h.service.reconcileByokBindings();
       expect(h.api.detail).not.toHaveBeenCalled();
-      if (removalKind === 'manual alias' || removalKind === 'manual alias with prior link') {
+      const fromDelivery = removalKind === 'manual alias from delivery' || removalKind === 'manual alias from historical delivery';
+      if (fromDelivery || removalKind === 'manual alias' || removalKind === 'manual alias with prior link') {
         live = true;
         bound = false;
         runtime.install.mockImplementationOnce(async (_file, { consent }: { consent: GhostInstallConsentDecision }) => {
@@ -948,6 +949,21 @@ describe('PluginMarketService migration and defaultInstall', () => {
         if (removalKind === 'manual alias with prior link') {
           h.ledger.upsertInstallation({ ...readRecord(), byokBindingProviderIds: ['byok-prior'] });
         }
+        if (fromDelivery) {
+          suppliers = [{ ...supplier, pluginEngine: { ...binding, pluginId: item.id } }, ordinary];
+          bound = true;
+          h.api.detail.mockClear();
+          await h.service.reconcileByokBindings();
+          expect(h.api.detail).not.toHaveBeenCalled();
+          expect(readRecord().byokBindingProviderIds).toEqual([supplier.id]);
+          expect(readRecord()).not.toHaveProperty('byokBindingId');
+          expect(canUse(supplier.id, modelId)).toBe(true);
+          expect(canUse(ordinary.id, modelId)).toBe(false);
+          if (removalKind === 'manual alias from historical delivery') {
+            h.ledger.upsertInstallation({ ...readRecord(), byokBindingId: item.id });
+            expect(canUse(supplier.id, modelId)).toBe(true);
+          }
+        }
         suppliers = [supplier, ordinary];
         bound = true;
         const detailRequested = deferred();
@@ -969,7 +985,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
         }
         expect(readRoutes()).toEqual({});
         expect(canUse(ordinary.id, modelId)).toBe(false);
-        expect(readRecord()).not.toHaveProperty('byokBindingId');
+        expect(readRecord().byokBindingId).toBe(removalKind === 'manual alias from historical delivery' ? item.id : undefined);
+        if (fromDelivery) expect(readRecord().byokBindingProviderIds).toEqual([supplier.id]);
         if (removalKind === 'manual alias with prior link') {
           expect(readRecord().byokBindingProviderIds).toEqual(['byok-prior']);
         }

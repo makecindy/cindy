@@ -3204,8 +3204,8 @@ export class PluginMarketService {
             && matchesByokBindingId(record, pluginId));
           const mappedGhost = mappedRecord && snapshotGhost(local, mappedRecord);
           const rememberBinding = async (record: PluginMarketInstallationRecord) => {
-            const bindingId = pluginId === record.pluginId ? record.byokBindingId ?? pluginId : pluginId;
-            const matchingProviderIds = () => currentRows(bindingId, record.pluginId)
+            const bindingId = pluginId === record.pluginId ? record.byokBindingId : pluginId;
+            const matchingProviderIds = () => currentRows(bindingId ?? record.pluginId, record.pluginId)
               .filter(p => p.pluginEngine?.ghostId === record.ghostId).map(p => p.id).sort();
             const providerIds = matchingProviderIds();
             if (!providerIds.length || (record.byokBindingId === bindingId && JSON.stringify(record.byokBindingProviderIds) === JSON.stringify(providerIds))) return;
