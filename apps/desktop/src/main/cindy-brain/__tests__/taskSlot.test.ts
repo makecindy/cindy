@@ -9,6 +9,24 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { ensurePluginTaskApproval } from '../taskCapability.js';
 
 describe('plugin task pipe', () => {
+  it('advertises companion lanes and forwards the lane only on supported task operations', async () => {
+    const handler = vi.fn(async () => ({ accepted: true }));
+    const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => ghost, handler, isCurrent: () => true }) });
+    await expect(page.api.tasks.capabilities!({})).resolves.toMatchObject({ companionImLanes: true });
+    const lane = { botId: 'bot', routeKey: 'chat' };
+    await expect(page.api.tasks.ensureLane!({ ...lane, chatType: 'direct', target: 'canonical' }))
+      .resolves.toEqual({ accepted: true });
+    await expect(page.api.tasks.getRun!({ runId: 'run', lane })).resolves.toEqual({ accepted: true });
+    expect(handler).toHaveBeenLastCalledWith('p', { type: 'tasks-request', kind: 'getRun', runId: 'run', lane });
+    await expect(page.api.tasks.ensureLane!({ ...lane, chatType: 'group', target: 'canonical' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(page.api.tasks.getRun!({ runId: 'run', lane: { ...lane, isOwner: true } }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(page.api.tasks.get!({ taskId: 'task', lane })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['allow', 'deny', 'owner-change'] as const)('requests first-use project consent and handles %s', async decision => {
     const pending = { ...ghost, manifest: { ...ghost.manifest, agent: { tasks: true, targets: true } }, targetCapabilityApproved: undefined } as InstalledGhost;
     let active = true;
