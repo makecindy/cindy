@@ -1,3 +1,4 @@
+import { delegatedHostAuth } from './delegatedHostAuth.js';
 import { isDefinitiveRefreshError } from './authRefreshError.js';
 import { clearActiveDesktopOrgSplash, syncDesktopOrgSplashCache } from './orgSplashCache.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
@@ -413,13 +414,12 @@ export function isPassiveSharedUserDataInstance(): boolean {
   return !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1';
 }
 
-let delegatedAuthState: AuthState | null = null;
 let authRefreshOverride: ((options?: { serverRejectedToken?: boolean }) => Promise<AuthState>) | null = null;
 export function setAuthRefreshOverride(
   fn: ((options?: { serverRejectedToken?: boolean }) => Promise<AuthState>) | null,
 ): void {
   authRefreshOverride = fn;
-  delegatedAuthState = null;
+  delegatedHostAuth.state = null;
 }
 
 function assertNotClientModeLocalAuthWrite(operation: string): void {
@@ -435,8 +435,8 @@ function assertNotClientModeLocalAuthWrite(operation: string): void {
 export function receiveHostAuthState(state: AuthState): void {
   if (!authRefreshOverride) throw new Error('Host auth state requires explicit client mode');
   const previousOwnerId =
-    delegatedAuthState?.isAuthenticated && delegatedAuthState.user?.id
-      ? delegatedAuthState.user.id
+    delegatedHostAuth.state?.isAuthenticated && delegatedHostAuth.state.user?.id
+      ? delegatedHostAuth.state.user.id
       : null;
   const nextOwnerId =
     state.isAuthenticated && state.user?.id
@@ -460,7 +460,7 @@ export function receiveHostAuthState(state: AuthState): void {
   } else {
     commitVolatileAppSession('signed-out');
   }
-  delegatedAuthState = state;
+  delegatedHostAuth.state = state;
   notifyRenderer();
   if (ownerChanged) {
     notifyAuthListeners();
@@ -3595,7 +3595,7 @@ function broadcastToRenderers(channel: string, payload: unknown): void {
 }
 
 function snapshotAuthState(): AuthState {
-  if (delegatedAuthState) return delegatedAuthState;
+  if (delegatedHostAuth.state) return delegatedHostAuth.state;
   const appSession = getActiveAppSession();
   const isCloudAuthenticated =
     appSession.mode === 'cloud' && accessToken !== null && currentUser !== null;
@@ -4809,7 +4809,7 @@ function authenticateManagedInstance(): Promise<void> {
 export async function initialize(options: AuthInitializeOptions = {}): Promise<AuthState> {
   if (authRefreshOverride) {
     receiveHostAuthState(await authRefreshOverride());
-    return delegatedAuthState!;
+    return delegatedHostAuth.state!;
   }
   const initializeStartEpoch = authStateEpoch;
   const settledLoginsAtInitialize = settledLoginCommitCount;
@@ -6308,7 +6308,7 @@ export async function dispatchLoginAction(action: unknown): Promise<DesktopLogin
 export async function refresh(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
   if (authRefreshOverride !== null) {
     receiveHostAuthState(await authRefreshOverride(options));
-    return delegatedAuthState!.isAuthenticated;
+    return delegatedHostAuth.state!.isAuthenticated;
   }
   if (getInstanceConfig()) {
     try {

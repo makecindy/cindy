@@ -37,10 +37,11 @@ describe('BrandLoadingMark design exception contract', () => {
     expect(locales.every((locale) => locale.chat.sessionLoading.length > 0)).toBe(true);
   });
 
-  it('uses the session term in Japanese and Korean', () => {
-    expect(locales[3].chat.sessionLoading).toContain('セッション');
-    expect(locales[3].chat.sessionLoading).not.toContain('タスク');
-    expect(locales[4].chat.sessionLoading).toContain('세션');
-    expect(locales[4].chat.sessionLoading).not.toContain('작업');
+  it('uses the product term for session loading in English, Japanese, and Korean', () => {
+    expect(locales[0].chat.sessionLoading).toContain('session');
+    expect(locales[3].chat.sessionLoading).toContain('タスク');
+    expect(locales[3].chat.sessionLoading).not.toContain('セッション');
+    expect(locales[4].chat.sessionLoading).toContain('작업');
+    expect(locales[4].chat.sessionLoading).not.toContain('세션');
   });
 });

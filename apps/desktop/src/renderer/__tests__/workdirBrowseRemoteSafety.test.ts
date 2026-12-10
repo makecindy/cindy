@@ -100,6 +100,14 @@ describe('workdir browse remote safety', () => {
     expect(sidebarBrowseSource).toContain('remoteHostId || deviceId ? undefined : handleRevealInFolder');
   });
 
+  it('opens a Windows device project using a task with another path spelling', () => {
+    const task = { ...session({ id: 'first', workingDir: 'c:/work/test' }), deviceLinkDeviceId: 'studio' };
+    const other = { ...task, deviceLinkDeviceId: 'laptop' };
+    const project = { projectKey: 'device:studio:C:/Work/Test', sessions: [task] };
+    expect(projectFilesRoute(project, 'first', [other], 'darwin')).toBe('/cc-agent/files/first?device=studio');
+    expect(projectFilesRoute({ ...project, sessions: [] }, 'first', [other], 'darwin')).toBeNull();
+  });
+
   it('uses project identity when listing same-project session tabs', () => {
     expect(routeSource).toContain('projectIdentityKeyForSession');
     expect(routeSource).toContain('projectIdentityKeyForSession(s) === currentProjectKey');
