@@ -26932,6 +26932,8 @@
     "refresh": "Segarkan kuota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Membaca sisa kuota…",
+    "usageTimedOut": "Waktu untuk membaca kuota habis",
     "refreshUsage": "Perbarui sisa kuota",
     "managementUnavailable": "Akun langganan tidak dapat dikelola di jendela ini.",
     "pluginLoginTimeout": "Waktu untuk masuk habis. Coba masuk lagi.",

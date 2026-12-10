@@ -26815,6 +26815,8 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "readingUsage": "남은 할당량을 읽는 중…",
+    "usageTimedOut": "남은 할당량을 읽는 시간이 초과되었습니다",
     "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",

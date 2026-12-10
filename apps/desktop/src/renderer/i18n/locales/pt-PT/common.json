@@ -27288,6 +27288,8 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "A consultar a quota restante…",
+    "usageTimedOut": "O tempo para consultar a quota expirou",
     "refreshUsage": "Atualizar quota restante",
     "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",

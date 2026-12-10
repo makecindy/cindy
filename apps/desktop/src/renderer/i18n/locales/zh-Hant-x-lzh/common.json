@@ -26815,6 +26815,8 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正查餘額…",
+    "usageTimedOut": "查餘額逾時",
     "refreshUsage": "更新餘額",
     "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",

@@ -214,6 +214,38 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('returns the selected quota before its model scopes and keeps the last reading on timeout', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const command = { action: 'read' as const, providerId: PROVIDER };
+    await runPluginEngineAccountCommand(command);
+    const initial = { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 48, models: [] }] };
+    const final = { ...initial, windows: [{ ...initial.windows[0]!, models: ['fixture-model'] }] };
+    let complete!: () => void;
+    const catalog = new Promise<void>(resolve => { complete = resolve; });
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        await Promise.resolve();
+        options?.onPreview?.(initial);
+        await catalog;
+        options?.onProbeResult?.(final);
+        return final;
+      });
+      const selected = { ...command, refreshUsageAccountId: B };
+      const account = (view: Awaited<ReturnType<typeof runPluginEngineAccountCommand>>) => view.accounts.find(row => row.id === B)!;
+      expect(account(await runPluginEngineAccountCommand(selected)).usage?.plugin).toEqual(initial);
+      complete();
+      await vi.waitFor(async () => expect(account(await runPluginEngineAccountCommand(command)).usage?.plugin).toEqual(final));
+      probe.mockImplementationOnce(async (_key, _dir, options) => { options?.onTimeout?.(); return final; });
+      expect(account(await runPluginEngineAccountCommand(selected))).toMatchObject({ usageRefreshTimedOut: true, usage: { plugin: final } });
+      probe.mockResolvedValueOnce(final);
+      expect(account(await runPluginEngineAccountCommand(selected)).usageRefreshTimedOut).toBeUndefined();
+    } finally {
+      complete();
+      probe.mockRestore();
+    }
+  });
+
   it('shares a pending account probe between concurrent retries', async () => {
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);

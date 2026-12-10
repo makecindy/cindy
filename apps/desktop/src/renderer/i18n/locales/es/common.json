@@ -27288,6 +27288,8 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Consultando la cuota restante…",
+    "usageTimedOut": "Se agotó el tiempo de consulta de la cuota",
     "refreshUsage": "Actualizar la cuota restante",
     "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",
