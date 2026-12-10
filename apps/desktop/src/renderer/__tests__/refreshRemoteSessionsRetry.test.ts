@@ -182,6 +182,7 @@ describe('isTransientRemoteError', () => {
     expect(isTransientRemoteError('[NOT_CONNECTED] not connected to relay')).toBe(true);
     expect(isTransientRemoteError('DEVICE_OFFLINE target device offline')).toBe(true);
     expect(isTransientRemoteError('[DEVICE_LINK_TIMEOUT] no result within 30000ms')).toBe(true);
+    expect(isTransientRemoteError('[DEVICE_LINK_BUSY] local remote invoke queue is full')).toBe(true);
   });
   it('永久标记 → false(即便含其它字样也不重试)', () => {
     expect(isTransientRemoteError('[REMOTE_DISABLED] remote control disabled')).toBe(false);
@@ -1230,7 +1231,7 @@ describe('remote schedule mirror', () => {
     }
     expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')?.hasUnreadFailedRun).toBe(false);
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith(device, 'maker:schedule:list-sidebar-index-runs', []);
+    expect(invoke).toHaveBeenCalledWith(device, 'maker:schedule:list-sidebar-index-runs', [], { background: false });
 
     const pending = deferred<unknown>();
     invoke.mockReturnValueOnce(pending.promise);
@@ -1238,6 +1239,60 @@ describe('remote schedule mirror', () => {
     remoteProjectsStore.markDeviceDisconnected(device);
     pending.resolve(snapshot(30));
     expect(await midDisconnect).toEqual({ status: 'superseded' });
+  });
+
+  it('retries fast DEVICE_LINK_BUSY on foreground schedule reads without retrying slow timeouts or expirations', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+      invoke
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+        .mockResolvedValueOnce(snapshot(20));
+
+      const recovered = readAndSyncRemoteScheduleIndex(device);
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(recovered).resolves.toMatchObject({ status: 'ok' });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenNthCalledWith(1, device, 'maker:schedule:list-sidebar-index-runs', [], { background: false });
+      expect(invoke).toHaveBeenNthCalledWith(2, device, 'maker:schedule:list-sidebar-index-runs', [], { background: false });
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] remote invoke expired before dispatch'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('expired before dispatch');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] invoke expired before session dispatch'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('expired before session dispatch');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] relay authentication timed out before socket write'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('timed out before socket write');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('DEVICE_LINK_TIMEOUT');
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries DEVICE_LINK_BUSY during session refresh while capping slow queue expirations', async () => {
+    const device = did();
+    invoke
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+      .mockResolvedValueOnce([session('recovered')]);
+    expect(await refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep })).toBe('ok');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    invoke.mockClear();
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] remote invoke expired before dispatch'));
+    expect(await refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep })).toBe('gave-up');
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])('weak reconcile still refreshes schedule bindings (sessions already in flight: %s)', async (joinSessions) => {

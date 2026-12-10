@@ -147,9 +147,9 @@ export async function markScheduleRunsReadAndSync(
       failedReasons.every(shouldSkipRemoteScheduleMirrorRefresh);
     try {
       if (!skipMirrorRefresh) {
-        let refresh = await refreshRemoteScheduleMirror(deviceId);
+        let refresh = await refreshRemoteScheduleMirror(deviceId, { background: false });
         if (refresh.result === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
-          refresh = await refreshRemoteScheduleMirror(deviceId);
+          refresh = await refreshRemoteScheduleMirror(deviceId, { background: false });
         }
         if (refresh.result !== 'ok' && firstError === undefined) {
           const { error } = refresh;
