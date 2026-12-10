@@ -3,9 +3,10 @@ import {
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   readProviderAccountLimitCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 
-export const PROVIDER_QUOTA_REASONS: ReadonlySet<string> = new Set(['provider_quota_limit', 'request_budget_exceeded']);
+export const PROVIDER_QUOTA_REASONS: ReadonlySet<string> = new Set(['provider_quota_limit', REQUEST_BUDGET_EXCEEDED_REASON]);
 
 export interface UsageLimitRecoveryHint {
   resetAtMs: number | null;

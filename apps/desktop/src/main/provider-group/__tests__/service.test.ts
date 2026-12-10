@@ -2370,10 +2370,14 @@ describe('supplier process restart', () => {
   });
 });
 
-describe('local multi-account pool overload failover', () => {
-  it.each(['mixed', 'pure-subscription'] as const)(
-    'immediately switches sibling account on overload in a %s local pool',
-    async poolKind => {
+describe('local multi-account pool failover', () => {
+  it.each([
+    ['mixed', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
+    ['pure-subscription', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
+    ['mixed', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }],
+  ] as const)(
+    'immediately switches to a sibling account in a %s local pool on %j',
+    async (poolKind, signals) => {
       const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
       const readAccountSwitch = vi.fn(async () => 'local#openai:sub-1');
       const commitExternalAutomaticRecovery = vi.fn();
@@ -2386,7 +2390,6 @@ describe('local multi-account pool overload failover', () => {
         isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
         commitExternalAutomaticRecovery,
       });
-      const signals = { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
       expect(service.mayHandleTurnError('s1', signals)).toBe(true);
       await service.onTurnError('s1', signals, 7, { notHandled, fallback });
       expect(readAccountSwitch).toHaveBeenCalledWith('s1');

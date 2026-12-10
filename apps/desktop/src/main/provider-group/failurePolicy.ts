@@ -3,6 +3,7 @@ import {
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
@@ -251,7 +252,7 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
-  if (isBillingDepletionError(signals)) return switchTo('usage-limit', null);
+  if (reason === REQUEST_BUDGET_EXCEEDED_REASON || isBillingDepletionError(signals)) return switchTo('usage-limit', null);
   if (reason === 'acp-auth-required') return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
@@ -296,7 +297,8 @@ export function mixedPoolRecoveryDisposition(
   workerPoolTurn = false,
 ): 'retry' | 'continue' | null {
   const cause = providerGroupSwitchCause(signals, 'run');
-  const explicitAccountRejection = signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
+  const explicitAccountRejection = signals.reason === REQUEST_BUDGET_EXCEEDED_REASON
+    || signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
     || signals.sdkError === 'billing_error' || signals.sdkError === 'rate_limit'
     || signals.codexErrorInfo === 'usageLimitExceeded'
     || readProviderBillingCode(undefined, signals.message ?? '') !== undefined;

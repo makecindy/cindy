@@ -2,6 +2,7 @@ import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared
 
 import {
   UPSTREAM_SERVER_ERROR_REASON,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
@@ -803,7 +804,7 @@ export function classifyCodexError(
 ): ClassifiedCodexError {
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
-    const reason = 'request_budget_exceeded';
+    const reason = REQUEST_BUDGET_EXCEEDED_REASON;
     return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, willRetry: false } };
   }
   const errorInfoTag = codexErrorInfoTag(error?.codexErrorInfo);

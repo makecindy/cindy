@@ -593,8 +593,8 @@ function createCodexResponseErrorObserver(): ResponseObserver {
           const text = decoded.toString('utf8');
           const parsed = parseJsonObject(text);
           if (inspectBudget && budgetAttempt) {
-            const error = parsed?.error;
-            if (isPlainObject(error) && (error.type === 'budget_exceeded' || error.code === 'budget_exceeded')) {
+            const error = isPlainObject(parsed?.error) ? parsed.error : parsed;
+            if (error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded') {
               budgetAttempt.budgetRequestId = requestId;
             }
             return;
