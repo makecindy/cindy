@@ -12,6 +12,7 @@ import {
   discoverRemoteHomeCollections,
   remoteResourceDiscoveryKey,
   remoteResourceDiscoveryTargets,
+  selectStaleRemoteDiscoveryTargets,
   isRemoteResourcesUnsupported,
   mergeRemoteCollectionHostShards,
   normalizeRemoteCollectionItems,
@@ -474,4 +475,36 @@ it('preserves optional teammate activity, without interpreting unknown phases', 
   }
   expect(normalizeRemoteCollectionItems(input(), 'teammates')[0].display.teammateActivity).toBeUndefined();
   expect(normalizeRemoteCollectionItems(input({ phase: {} }), 'teammates')[0].display.teammateActivity).toBeUndefined();
+});
+
+it('skips recently validated targets during home collection discovery while probing new or stale ones', () => {
+  const validatedAt = new Map([['mac-1', 10_000], ['mac-2', 5_000]]);
+  expect(selectStaleRemoteDiscoveryTargets(targets, validatedAt, 25_000, 30_000)).toEqual({
+    hasActiveTarget: false,
+    targets: [
+      { ...targets[0], offline: true },
+      { ...targets[1], offline: true },
+    ],
+  });
+  expect(selectStaleRemoteDiscoveryTargets(targets, validatedAt, 35_000, 30_000)).toEqual({
+    hasActiveTarget: true,
+    targets: [
+      { ...targets[0], offline: true },
+      targets[1],
+    ],
+  });
+  const third = { deviceId: 'mac-3', deviceName: 'Mini' };
+  expect(selectStaleRemoteDiscoveryTargets(
+    [...targets, third],
+    validatedAt,
+    25_000,
+    30_000,
+  )).toEqual({
+    hasActiveTarget: true,
+    targets: [
+      { ...targets[0], offline: true },
+      { ...targets[1], offline: true },
+      third,
+    ],
+  });
 });

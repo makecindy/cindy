@@ -97,6 +97,25 @@ export function remoteResourceDiscoveryKey(
   return JSON.stringify(devices.map((device) => [device.deviceId, device.name, device.canOpen, device.state === 'offline']));
 }
 
+export function selectStaleRemoteDiscoveryTargets(
+  targets: readonly RemoteResourceDiscoveryTarget[],
+  validatedAt: ReadonlyMap<string, number>,
+  now: number,
+  reuseMs: number,
+): { targets: RemoteResourceDiscoveryTarget[]; hasActiveTarget: boolean } {
+  let hasActiveTarget = false;
+  const next = targets.map((target) => {
+    if (target.offline) return target;
+    const stamp = validatedAt.get(target.deviceId);
+    if (stamp !== undefined && now - stamp < reuseMs) {
+      return { ...target, offline: true };
+    }
+    hasActiveTarget = true;
+    return target;
+  });
+  return { targets: next, hasActiveTarget };
+}
+
 function clientDescriptor(locale?: string, group = false): RemoteResourceClientDescriptor {
   return {
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
