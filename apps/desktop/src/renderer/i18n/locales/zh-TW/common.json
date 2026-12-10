@@ -27008,7 +27008,9 @@
     "invalid": "此 Cindy 檔案無效或已損毀，請重新取得檔案",
     "failed": "無法匯入此檔案，請重試",
     "themeInstalled": "主題已加入清單，請在外觀設定中選擇",
-    "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理"
+    "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理",
+    "installInCindy": "在 Cindy 中安裝",
+    "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
     "title": "智慧路由",

@@ -27484,7 +27484,9 @@
     "invalid": "Ce fichier Cindy est invalide ou endommagé. Obtiens une nouvelle copie.",
     "failed": "Impossible d’importer ce fichier. Réessaie.",
     "themeInstalled": "Thème ajouté. Sélectionne-le dans les paramètres d’apparence.",
-    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence."
+    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence.",
+    "installInCindy": "Installer dans Cindy",
+    "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
     "title": "Routage intelligent",

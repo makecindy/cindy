@@ -27008,7 +27008,9 @@
     "invalid": "此 Cindy 卷无效或已损坏，请重新取得",
     "failed": "此卷未能纳入，请再试",
     "themeInstalled": "主题已入列，请于外观规制中选用",
-    "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理"
+    "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理",
+    "installInCindy": "纳于 Cindy",
+    "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
     "title": "智能路由",

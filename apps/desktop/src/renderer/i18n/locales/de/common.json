@@ -27163,7 +27163,9 @@
     "invalid": "Diese Cindy-Datei ist ungültig oder beschädigt. Lade sie erneut herunter.",
     "failed": "Diese Datei konnte nicht importiert werden. Versuche es erneut.",
     "themeInstalled": "Theme hinzugefügt. Wähle es in den Darstellungseinstellungen aus.",
-    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen."
+    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen.",
+    "installInCindy": "In Cindy installieren",
+    "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
     "title": "Smartes Routing",

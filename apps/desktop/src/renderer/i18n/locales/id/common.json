@@ -27125,7 +27125,9 @@
     "invalid": "Berkas Cindy ini tidak valid atau rusak. Ambil lagi berkasnya.",
     "failed": "Berkas ini gagal diimpor. Coba lagi.",
     "themeInstalled": "Tema sudah ditambahkan ke daftar. Pilih di pengaturan Tampilan.",
-    "refreshFailed": "Tema sudah terpasang, tetapi daftarnya gagal dimuat ulang. Muat ulang di pengaturan Tampilan."
+    "refreshFailed": "Tema sudah terpasang, tetapi daftarnya gagal dimuat ulang. Muat ulang di pengaturan Tampilan.",
+    "installInCindy": "Pasang di Cindy",
+    "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
     "title": "Grup model",
