@@ -1,5 +1,6 @@
 export type HostRecoveryReason = 'initial' | 'restarted' | 'history-lost' | 'invalid-cursor' | 'legacy';
 export interface HostConnectionState {
+  instanceId?: string;
   status: 'connecting' | 'connected' | 'disconnected' | 'authorization-required';
   connection: number;
   recovery: number;

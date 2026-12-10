@@ -115,7 +115,8 @@ export interface CompanionCloudRuntime {
   retire: (botId: string) => Promise<void>;
   retireHere: (botId: string, expectedActorId: string) => Promise<boolean>;
   isShadowed: (botId: string) => boolean;
-  installConfirmed: (botId: string) => boolean;
+  installConfirmed: (botId: string, actorId?: string) => boolean;
+  waitForInstallCheck: (botId: string, actorId: string) => Promise<void>;
   shadowIds: () => string[];
   setCloudSync: (botId: string, enabled: boolean, options?: CompanionCloudSyncOptions) => Promise<CompanionCloudActionResult>;
   localOnly: () => CompanionLocalOnly[];
@@ -297,7 +298,8 @@ export function startCompanionCloud(input: {
     signal: aborts.signal,
   };
   type InstallOwner = 'mine' | 'other' | 'handed';
-  const installs = new Map<string, { owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installChecks = new Map<string, { actorId: string; promise: Promise<void> }>();
   const installId = input.host.installationId?.();
   const installOwner = (botId: string) => installId ? installs.get(botId)?.owner : 'mine';
   const pick = (only: Set<string> | null) => input.bots()
@@ -607,17 +609,18 @@ export function startCompanionCloud(input: {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
       }
     }
-    installs.set(actor.externalId, { owner, checkedAt: Date.now() });
+    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
     return owner;
   }
 
   function checkInstall(actor: CompanionRuntimeActor) {
     if (!installId) return;
-    const known = installs.get(actor.externalId);
+    const prior = installs.get(actor.externalId);
+    const known = prior?.actorId === actor.id ? prior : undefined;
     if (known && Date.now() - known.checkedAt < INSTALL_RECHECK_MS) return;
-    const checking = { owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
+    const checking = { actorId: actor.id, owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
     installs.set(actor.externalId, checking);
-    void claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
+    const promise = claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
       if (owner === 'handed' && input.host.materializer) scheduleAuto(actor);
       if (owner !== known?.owner) {
         publish();
@@ -635,7 +638,10 @@ export function startCompanionCloud(input: {
       }
       if (deferred) return;
       input.log?.warn('Companion installation check will retry', { actorId: actor.id, code: errorCode(error) });
+    }).finally(() => {
+      if (installChecks.get(actor.externalId)?.promise === promise) installChecks.delete(actor.externalId);
     });
+    installChecks.set(actor.externalId, { actorId: actor.id, promise });
   }
 
   function demoteNow(actor: CompanionRuntimeActor) {
@@ -1426,7 +1432,12 @@ export function startCompanionCloud(input: {
     },
 
     isShadowed: botId => state.isDemoted(botId) || installOwner(botId) === 'other',
-    installConfirmed: botId => installOwner(botId) === 'mine',
+    installConfirmed: (botId, actorId) => installOwner(botId) === 'mine'
+      && (!actorId || !installId || installs.get(botId)?.actorId === actorId),
+    async waitForInstallCheck(botId, actorId) {
+      const check = installChecks.get(botId);
+      if (check?.actorId === actorId) await check.promise;
+    },
     shadowIds: () => [...new Set([...state.demotedBotIds(),
       ...[...installs].flatMap(([botId, value]) => value.owner === 'other' ? [botId] : [])])].sort(),
 

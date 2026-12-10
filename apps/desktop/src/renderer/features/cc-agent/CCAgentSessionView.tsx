@@ -5941,7 +5941,7 @@ function CCAgentSessionContent({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
   const liveBannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId }, sessionId)
     : null;
   const providerGroupSwitch = usePluginGroupContinueOffer({
     sessionId,

@@ -1,6 +1,7 @@
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { createHostService } from './service.mjs';
+import { isOwnerScopedHostEvent } from './events.mjs';
 
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
@@ -488,16 +489,20 @@ export function createHostServer(input) {
             dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration,
           });
           const owner = event.ownerStamp;
-          const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true
+          const scopedEvent = isOwnerScopedHostEvent(event);
+          const scopedWebEvent = scopedEvent && !native;
+          const privateEvent = scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
-          const current = (privateEvent && native) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
+          const current = (privateEvent && (native || scopedWebEvent)) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
           const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
             && owner.ownerGeneration === current.ownerGeneration;
-          const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
-            && current?.ownerGeneration === requestedGeneration;
-          if (live && versioned && matchesCurrent && !matchesSubscription && typeof requestedOwner === 'string'
-            && Number.isSafeInteger(requestedGeneration)) {
+          const matchesSubscription = scopedWebEvent
+            ? webOwnerAtSubscribe?.dataOwnerId === current?.dataOwnerId && webOwnerAtSubscribe?.ownerGeneration === current?.ownerGeneration
+            : typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+              && current?.ownerGeneration === requestedGeneration;
+          if (live && versioned && matchesCurrent && !matchesSubscription && (scopedWebEvent
+            || (typeof requestedOwner === 'string' && Number.isSafeInteger(requestedGeneration)))) {
             response.end();
             return;
           }
@@ -511,7 +516,7 @@ export function createHostServer(input) {
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : memberOwner ? { ...event, ownerStamp: memberOwner }
-            : !native && (sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
+            : !native && (scopedEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
               ? { ...event, ownerStamp: undefined, sessionAction: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);

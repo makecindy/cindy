@@ -87,15 +87,17 @@ export interface MessagePersistencePorts {
   patchMessageAgentMetaWithResult: typeof patchMessageAgentMetaWithResult;
   updateDbMessageContent: typeof updateDbMessageContent;
   materializeToolProcessMedia: typeof materializeToolProcessMedia;
+  onTurnErrorQueued?: (sessionId: string, persistId: string, errorInstanceId: string) => void;
   onErrorPersisted: (
     sessionId: string,
     persistId: string,
     ownerScope: ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null,
+    errorInstanceId?: string,
   ) => void;
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -3011,6 +3013,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
       content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
+      errorInstanceId: typeof data?.errorInstanceId === 'string' ? data.errorInstanceId : undefined,
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       orderedAt: capturedAt,
@@ -3053,11 +3056,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: AgentMeta | null;
       agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       orderedAt: number;
+      errorInstanceId?: string;
       turnStartedAt: number;
       blockCreatedAt?: number;
       standalone?: boolean;
     },
   ): void {
+    if (row.errorInstanceId && !row.standalone) {
+      deps.onTurnErrorQueued?.(sessionId, persistId, row.errorInstanceId);
+    }
     const {
       content,
       agentMeta: meta,
@@ -3088,7 +3095,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         { shouldBroadcast: () => row.standalone === true && isOwnerScopeCurrent(ownerScope) },
       );
       if (row.standalone || !isOwnerScopeCurrent(ownerScope)) return;
-      deps.onErrorPersisted(sessionId, persistId, ownerScope);
+      if (row.errorInstanceId) deps.onErrorPersisted(sessionId, persistId, ownerScope, row.errorInstanceId);
+      else deps.onErrorPersisted(sessionId, persistId, ownerScope);
     });
   }
 

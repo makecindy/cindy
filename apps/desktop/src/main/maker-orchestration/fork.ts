@@ -932,14 +932,15 @@ function collectClaudeToolParentUuids(
   return [...uuids];
 }
 
-async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, inheritedBudget: number | null, args: T) {
+async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, inheritedBudget: number | null, args: T, preSend?: () => void) {
   const child = args.newSession;
   const readChild = async () => {
     const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, child.id));
     return row;
   };
   try {
-    await client.tx('fork.session', args);
+    if (preSend) await client.tx('fork.session', args, undefined, preSend);
+    else await client.tx('fork.session', args);
   } catch (error) {
     if (isDbTransportOutcomeUnknown(error)) {
       const row = await readChild().catch(() => undefined);
@@ -952,7 +953,10 @@ async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, in
       });
       throw error;
     }
-    if (inheritedBudget !== null) pruneSessionContextWindowBudget(child.id);
+    if (inheritedBudget !== null) {
+      preSend?.();
+      pruneSessionContextWindowBudget(child.id);
+    }
     if (child.sdkSessionId) {
       log.error('fork: native session created but DB transaction failed', {
         sourceSessionId: args.sourceSessionId, childSessionId: child.id, sdkSessionId: child.sdkSessionId,
@@ -972,7 +976,8 @@ async function forkSessionAtMessage(
     admitTarget?: (target: ForkTarget) => Promise<ForkTarget>;
     assertCurrent?: () => Promise<void>;
     onPrepared?: (snapshot: string) => Promise<void>;
-    onOutcome?: (outcome: ForkOutcome) => Promise<void>;
+    onOutcome?: (outcome: ForkOutcome, sdkSessionId?: string) => Promise<void>;
+    beforeEffect?: () => void;
     beforeNativeWrite?: (scope: 'local' | 'remote') => Promise<void>;
   } = {},
 ): Promise<Session & { forkOutcome: ForkOutcome }> {
@@ -1018,6 +1023,7 @@ async function forkSessionAtMessage(
   let selectedTarget: ForkTarget | undefined;
   if (options.target) {
     if (!options.admitTarget) throw forkError('UNSUPPORTED_HISTORY', 'History handoff is not supported by this host');
+    options.beforeEffect?.();
     selectedTarget = await options.admitTarget(options.target);
     await options.assertCurrent?.();
   }
@@ -1165,12 +1171,15 @@ async function forkSessionAtMessage(
     };
     const forkRemote = async () => {
       const ownerRoute = forkSource.agentDeviceId!;
-      const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model);
+      options.beforeEffect?.();
+      const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model,
+        undefined, undefined, undefined, options.beforeEffect);
       let childGeneration: string | undefined;
       if (location.direct) {
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
         if (!deviceId) throw new Error('[REMOTE_AGENT_INVALID] invalid shared history executor');
-        const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, true);
+        options.beforeEffect?.();
+        const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, options.beforeEffect ?? true);
         childGeneration = child.generation;
       }
       try {
@@ -1185,9 +1194,12 @@ async function forkSessionAtMessage(
           agentKind,
           model: forkSource.model,
           providerId: forkSource.providerId,
-        }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined);
+        }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined, options.beforeEffect);
       } catch (error) {
-        if (location.direct) await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
+        if (location.direct) {
+          options.beforeEffect?.();
+          await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration, options.beforeEffect).catch(() => undefined);
+        }
         throw error;
       }
     };
@@ -1196,6 +1208,7 @@ async function forkSessionAtMessage(
       : (async () => {
           await options.beforeNativeWrite?.('local');
           await options.assertCurrent?.();
+          options.beforeEffect?.();
           return ports.getMaker().forkSdkSession(agentKind, forkOptions);
         })())
       .catch((err: unknown) => {
@@ -1263,9 +1276,10 @@ async function forkSessionAtMessage(
   const toolParentUuids = usesTailTurnFork
     ? []
     : collectClaudeToolParentUuids(sourceMessages, claudeAnchorIndex);
-  await options.onOutcome?.(newSdkSessionId ? 'native' : 'history-handoff');
+  await options.onOutcome?.(newSdkSessionId ? 'native' : 'history-handoff', newSdkSessionId ?? undefined);
   await assertTaskActionCurrent();
   await options.assertCurrent?.();
+  options.beforeEffect?.();
   const inheritedBudget = copySessionContextWindowBudget(sourceSessionId, newSessionId);
   const row = await commitForkSession(
     dbClient,
@@ -1319,6 +1333,7 @@ async function forkSessionAtMessage(
       newMessageIds,
       recoveryMarker,
     },
+    options.beforeEffect,
   );
   if (!row) {
     throw new Error('Fork session 创建后查询失败');

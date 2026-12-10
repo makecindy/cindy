@@ -4169,6 +4169,7 @@ export function ChatInput({
           setAtState({
             kind: 'ready',
             items: res.items,
+            warning: res.error,
             truncated: res.truncated,
           });
         })

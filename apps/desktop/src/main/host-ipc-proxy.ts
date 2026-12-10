@@ -297,6 +297,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (acceptedWork && checkHostIpcValue(entry.result, body.result)) {
         throw createIpcError('RESULT_UNKNOWN', `The Host accepted ${entry.channel} but its answer could not be verified`);
       }
+      if (entry.channel === 'maker:persist-turn-error-deferred' && body.result === null) return undefined;
       return body.result;
     }
     const error = body?.error as { code?: unknown; message?: unknown } | string | undefined;
@@ -373,7 +374,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
     const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
-      if (entry.channel.startsWith('billing:') && entry.access === 'write') {
+      if ((entry.channel.startsWith('billing:') && entry.access === 'write') ||
+          entry.channel === 'maker:create-session' || entry.channel === 'maker:persist-turn-error-deferred') {
         document?.signal.throwIfAborted();
         if (error instanceof ReattachNeeded) forgetFailedWrite(error);
         throw unsupported(entry);
@@ -403,6 +405,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
     let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    if (entry.channel === 'maker:predict-prompt') {
+      const input = trimmed[0];
+      if (input && typeof input === 'object' && !Array.isArray(input) && !('cancel' in input && input.cancel === true)) {
+        const request = { ...input } as Record<string, unknown>;
+        delete request.messages;
+        delete request.workingDir;
+        trimmed = [request, ...trimmed.slice(1)];
+      }
+    }
+    if (entry.channel === 'maker:create-session') {
+      const body = trimmed[0] as Record<string, unknown> | undefined;
+      if (body && typeof body === 'object' && 'intentScope' in body) {
+        const { intentScope, ...input } = body;
+        const scope = intentScope as Partial<HostIpcOwnerView> & { instance?: unknown } | null;
+        if (!scope || scope.instance !== instance || scope.dataOwnerId !== owner.dataOwnerId ||
+            scope.ownerGeneration !== owner.ownerGeneration) throw createIpcError('OWNER_CHANGED', 'Task creation target changed');
+        trimmed = [input];
+      }
+    }
     if (entry.channel === PROFILE_UPDATE_CHANNEL) {
       const input = trimmed[0] as { avatar?: { type?: unknown; data?: unknown } } | null;
       if (input?.avatar?.type === 'set') {
