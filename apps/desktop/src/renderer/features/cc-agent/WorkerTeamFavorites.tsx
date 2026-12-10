@@ -55,10 +55,10 @@ export function useWorkerTeamFavorites({
   validateMember: (member: WorkerMemberDraft) => boolean;
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const accessible = open && canUseWorkerTeamFavorites(context) && owner.dataOwnerId !== null;
-  const scope = accessible ? JSON.stringify([
-    context?.leadSessionId, context?.leadHostDeviceId, owner.generation, owner.dataOwnerId,
+  const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
+    context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId,
   ]) : null;
+  const scope = open && canUseWorkerTeamFavorites(context) ? draftScope : null;
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
   const [selection, setSelection] = useState<Selection>();
   const [scratch, setScratch] = useState<FavoriteDraft>();
@@ -74,9 +74,12 @@ export function useWorkerTeamFavorites({
   const [baseline, setBaseline] = useState<{ scope: string; signature: string }>();
 
   useEffect(() => {
+    setScratch(undefined);
+  }, [draftScope]);
+
+  useEffect(() => {
     operation.current = null;
     setSelection(undefined);
-    setScratch(undefined);
     setIssues(new Map());
     setMarked(new Set());
     setFailure(undefined);
