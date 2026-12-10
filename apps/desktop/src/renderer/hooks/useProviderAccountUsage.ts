@@ -114,18 +114,18 @@ export function useProviderAccountUsage(
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
   const commandCode = isCommandCodeProviderView(provider, agent);
+  const deepSeek = hasDeepSeekOfficialRouteView(provider);
   const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
   const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
-  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -145,6 +145,14 @@ export function useProviderAccountUsage(
     result: ProviderAccountUsageResult | null;
     busy: boolean;
   }>({ identity, result: null, busy: false });
+  const currentResult = state.identity === identity ? state.result : null;
+  const usageKind = currentResult?.status === 'ready' ? currentResult.snapshot.kind
+    : currentResult?.status === 'unavailable' ? currentResult.usageKind : undefined;
+  const watchDeepSeek = supported && !deviceId && !reader
+    && (usageKind === undefined || usageKind === 'deepseek-balance')
+    && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
+  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan
+    || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({
     mounted: false,
@@ -158,7 +166,7 @@ export function useProviderAccountUsage(
   const load = useCallback(
     async (forceRefresh: boolean, scheduling?: { background?: boolean }): Promise<void> => {
       if (!supported || !provider?.id || !isDataOwnerGenerationCurrent(owner)) return;
-      if (live && !forceRefresh && lifecycle.pending > 0) return;
+      if (!forceRefresh && lifecycle.pending > 0 && (live || (deepSeek && scheduling?.background))) return;
       if (forceRefresh) lifecycle.liveRefreshes.clear();
       const id = ++requestId.current;
       lifecycle.pending++;
@@ -214,7 +222,9 @@ export function useProviderAccountUsage(
             result:
               previous.identity === identity && previous.result?.status === 'ready'
                 ? { ...previous.result, stale: true, error: 'unknown' }
-                : { status: 'unavailable', error: 'unknown' },
+                : previous.identity === identity && previous.result?.status === 'unavailable' && previous.result.usageKind
+                  ? { status: 'unavailable', error: 'unknown', usageKind: previous.result.usageKind, dashboardUrl: previous.result.dashboardUrl }
+                  : { status: 'unavailable', error: 'unknown' },
             busy: false,
           }));
       } finally {
@@ -225,7 +235,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, live, lifecycle, reader, fallbackAgents],
+    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents],
   );
 
   useEffect(() => {
@@ -273,7 +283,7 @@ export function useProviderAccountUsage(
 
   return {
     supported: supported && active,
-    result: supported && active && state.identity === identity ? state.result : null,
+    result: supported && active ? currentResult : null,
     busy: supported && active && state.identity === identity && state.busy,
     refresh: () => { if (active) void load(true); },
   };

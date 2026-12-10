@@ -150,6 +150,11 @@ export interface OrcaBridgeMcpDeps {
     cursor: OrcaLeadHistoryCursor | null;
     order: 'asc' | 'desc';
   }) => Promise<OrcaLeadHistoryPage>;
+  readLeadReport?: (params: {
+    leadSessionId: string;
+    reportId: string;
+    offset: number;
+  }) => Promise<Record<string, unknown> | null>;
   dispatchInterAgentMessage?: (params: {
     targetSessionId: string;
     rawContent: string;
@@ -160,6 +165,8 @@ export interface OrcaBridgeMcpDeps {
     senderMessageClientId?: string;
     delivery?: OrcaMessageDelivery;
     silent?: boolean;
+    reportSummary?: string;
+    reportOutcome?: 'done' | 'failed' | 'blocked';
     onAccepted?: () => void | Promise<void>;
     onAcceptedRollback?: () => void | Promise<void>;
     meta: {
@@ -890,8 +897,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .boolean()
             .optional()
             .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
+          summary: z.string().max(600).optional()
+            .describe('Optional 2-3 line conclusion. Reports over 1000 chars reach the Lead model as a notice with this summary; it reads the full text by report_id only when needed.'),
+          outcome: z.enum(['done', 'failed', 'blocked']).optional(),
         },
-        async ({ message, worker_id, delivery, silent }) => {
+        async ({ message, worker_id, delivery, silent, summary, outcome }) => {
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
           if (deps.dispatchInterAgentMessage) {
@@ -920,6 +930,8 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
                 ...(delivery ? { delivery } : {}),
                 ...(silent === true ? { silent: true } : {}),
+                ...(summary ? { reportSummary: summary } : {}),
+                ...(outcome ? { reportOutcome: outcome } : {}),
                 onAccepted: () => { bindLiveLead(); markAccepted?.(); },
                 onAcceptedRollback: () => { markAccepted?.rollback(); },
                 meta: { source: 'mcp-tool', context: makeOrcaSendContext(
@@ -1062,9 +1074,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
 
       register(
         'read_lead_history',
-        'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context. You MUST pass your worker_id.',
+        'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context, or pass report_id to read one teammate report the Lead cited. You MUST pass your worker_id.',
         {
           worker_id: z.string().min(1).describe('Required. Your assigned worker_id.'),
+          report_id: z.string().trim().min(1).max(256).optional()
+            .describe('Read only this report (full text, paged by offset) instead of transcript rows.'),
+          offset: z.number().int().nonnegative().optional().describe('With report_id: next_offset from the previous page.'),
           from_ms: z
             .number()
             .int()
@@ -1083,9 +1098,23 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .optional()
             .describe('next_cursor from the previous page.'),
         },
-        async ({ worker_id, from_ms, limit, cursor, order }) => {
+        async ({ worker_id, report_id, offset, from_ms, limit, cursor, order }) => {
           const resolved = await resolveWorkerLink(deps, ctx, worker_id);
           if (!resolved.ok) return text(resolved.error, true);
+          const trimmedReportId = report_id?.trim() ?? '';
+          if (trimmedReportId) {
+            if (!deps.readLeadReport) return text({ error: 'report reading unavailable' }, true);
+            try {
+              const page = await deps.readLeadReport({
+                leadSessionId: resolved.link.leadSessionId, reportId: trimmedReportId, offset: offset ?? 0,
+              });
+              return page
+                ? text({ worker_id: resolved.link.workerId, ...page })
+                : text({ error: 'report not found in your Lead', report_id: trimmedReportId }, true);
+            } catch {
+              return text({ error: 'report read failed', report_id: trimmedReportId }, true);
+            }
+          }
           if (!deps.readLeadHistory) {
             return text({ error: 'lead history unavailable' }, true);
           }
@@ -1301,7 +1330,36 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           if (!authorization.ok) { options.onReportRejected?.(); return text(authorization.error, true); }
         }
         const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
-        return forwarded ?? handler(args);
+        if (forwarded) {
+          const requestedReportId = typeof (args as Record<string, unknown>).report_id === 'string'
+            ? ((args as Record<string, unknown>).report_id as string).trim()
+            : '';
+          if (
+            name === 'read_lead_history'
+            && requestedReportId.length > 0
+            && !forwarded.isError
+          ) {
+            const payloadText = forwarded.content[0]?.text;
+            let parsed: Record<string, unknown> | null = null;
+            try {
+              const value = typeof payloadText === 'string' ? JSON.parse(payloadText) : null;
+              if (value && typeof value === 'object' && !Array.isArray(value)) {
+                parsed = value as Record<string, unknown>;
+              }
+            } catch {
+              parsed = null;
+            }
+            if (!parsed || typeof parsed.report_id !== 'string' || typeof parsed.text !== 'string') {
+              return text({
+                error: 'Lead does not support reading a report by report_id yet; call read_lead_history without report_id to page through Lead history instead.',
+                code: 'REPORT_READ_UNSUPPORTED',
+                report_id: requestedReportId,
+              }, true);
+            }
+          }
+          return forwarded;
+        }
+        return handler(args);
       });
     }, options);
   };

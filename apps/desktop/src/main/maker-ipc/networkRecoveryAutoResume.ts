@@ -7,7 +7,7 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
-import type { ObserveSleepDecision } from '../sleepAware.js';
+import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
 
 export const NETWORK_RECOVERY_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -188,6 +188,7 @@ interface PendingNetworkWait {
   firstFailedAt: number;
   expiresAt: number;
   onlineAttempts: number;
+  sleepHeld?: boolean;
   wakingTimer: unknown | null;
   firing: boolean;
 }
@@ -196,11 +197,13 @@ type SessionAttemptTrack = NetworkRecoveryBudget;
 
 export interface NetworkRecoveryAutoResumeDeps {
   observeSleepDecision?: ObserveSleepDecision;
+  sleepGate?: SleepWorkGate;
+  isLocalSleepExecution?(sessionId: string, token: number): boolean;
   now(): number;
   random(): number;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string, waitToken?: number, sleepHeld?: boolean): Promise<boolean>;
   getAgentDeviceId?(sessionId: string): Promise<string | null>;
   resolveRemoteDevicePeer?(agentDeviceId: string): string | null;
   isLocallyOffline?(): boolean;
@@ -222,6 +225,7 @@ export interface NetworkRecoveryAutoResumeDeps {
       firstFailedAt: number;
       expiresAt: number;
       onlineAttempts: number;
+      sleepHeld?: boolean;
     },
   ): Promise<boolean>;
   cancel(sessionId: string, token: number): void;
@@ -265,10 +269,11 @@ export class NetworkRecoveryAutoResume {
     sessionId: string,
     signals: NetworkRecoveryErrorSignals,
     candidateToken: number,
+    sleepHeld = false,
   ): Promise<boolean> {
     if (this.disposed) return false;
     let isOffline = signals.isOffline ?? this.deps.isLocallyOffline?.() ?? false;
-    let reason = classifyNetworkRecoveryReason({ ...signals, isOffline });
+    let reason = sleepHeld ? 'network' as const : classifyNetworkRecoveryReason({ ...signals, isOffline });
     if (
       !reason &&
       !isOffline &&
@@ -294,8 +299,8 @@ export class NetworkRecoveryAutoResume {
     const now = this.deps.now();
     const existingTrack = this.tracks.get(sessionId);
     const firstFailedAt = existingTrack ? existingTrack.firstFailedAt : now;
-    const expiresAt = existingTrack ? existingTrack.expiresAt : now + NETWORK_RECOVERY_MAX_WAIT_MS;
-    if (now >= expiresAt) {
+    const expiresAt = existingTrack?.expiresAt ?? now + NETWORK_RECOVERY_MAX_WAIT_MS;
+    if (!sleepHeld && now >= expiresAt) {
       this.deps.log('network-recovery wait expired before arming', { sessionId, firstFailedAt, expiresAt });
       this.tracks.delete(sessionId);
       this.deps.cancel(sessionId, candidateToken);
@@ -303,7 +308,7 @@ export class NetworkRecoveryAutoResume {
     }
 
     const onlineAttempts = existingTrack ? existingTrack.onlineAttempts : 0;
-    if (onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) {
+    if (!sleepHeld && onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) {
       this.deps.log('network-recovery online attempts exhausted', {
         sessionId,
         onlineAttempts,
@@ -323,6 +328,7 @@ export class NetworkRecoveryAutoResume {
         firstFailedAt,
         expiresAt,
         onlineAttempts,
+        sleepHeld,
       });
       if (!armed) this.deps.cancel(sessionId, candidateToken);
       return armed;
@@ -351,9 +357,10 @@ export class NetworkRecoveryAutoResume {
       firstFailedAt: number;
       expiresAt: number;
       onlineAttempts: number;
+      sleepHeld?: boolean;
     },
   ): Promise<boolean> {
-    if (!(await this.deps.isEligible(sessionId))) return false;
+    if (!(await (input.sleepHeld ? this.deps.isEligible(sessionId, input.token, true) : this.deps.isEligible(sessionId)))) return false;
     const agentDeviceId =
       input.reason === 'remote-device'
         ? (await this.deps.getAgentDeviceId?.(sessionId).catch(() => null)) ?? null
@@ -368,6 +375,7 @@ export class NetworkRecoveryAutoResume {
         firstFailedAt: input.firstFailedAt,
         expiresAt: input.expiresAt,
         onlineAttempts: input.onlineAttempts,
+        ...(input.sleepHeld ? { sleepHeld: true } : {}),
       });
       if (!saved) return false;
     }
@@ -392,6 +400,7 @@ export class NetworkRecoveryAutoResume {
       firstFailedAt: input.firstFailedAt,
       expiresAt: input.expiresAt,
       onlineAttempts: input.onlineAttempts,
+      sleepHeld: input.sleepHeld,
       wakingTimer: null,
       firing: false,
     });
@@ -403,7 +412,8 @@ export class NetworkRecoveryAutoResume {
       onlineAttempts: input.onlineAttempts,
       waitingCount: this.waits.size,
     });
-    this.ensureProbeScheduled();
+    if (input.sleepHeld) this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    else this.ensureProbeScheduled();
     return true;
   }
 
@@ -416,12 +426,13 @@ export class NetworkRecoveryAutoResume {
       firstFailedAt: number;
       expiresAt: number;
       onlineAttempts: number;
+      sleepHeld?: boolean;
     },
   ): boolean {
     if (this.disposed) return false;
     const now = this.deps.now();
-    if (now >= entry.expiresAt) return false;
-    if (entry.onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) return false;
+    if (!entry.sleepHeld && now >= entry.expiresAt) return false;
+    if (!entry.sleepHeld && entry.onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) return false;
     if (!this.deps.arm(sessionId, token, entry.expiresAt, entry.reason)) return false;
 
     this.bumpGeneration(sessionId);
@@ -438,6 +449,7 @@ export class NetworkRecoveryAutoResume {
       firstFailedAt: entry.firstFailedAt,
       expiresAt: entry.expiresAt,
       onlineAttempts: entry.onlineAttempts,
+      sleepHeld: entry.sleepHeld,
       wakingTimer: null,
       firing: false,
     });
@@ -451,6 +463,24 @@ export class NetworkRecoveryAutoResume {
     return true;
   }
 
+  notifySleepHeld(): void {
+    if (this.disposed || !this.deps.sleepGate?.isHeld()) return;
+    const held = [...this.waits].filter(([sessionId, wait]) => this.isWaitHeld(sessionId, wait));
+    if (held.length === 0) return;
+    if (held.length === this.waits.size) {
+      this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
+      this.recoveryProbeSample = null;
+      if (this.probeTimer !== null) this.deps.clearTimer(this.probeTimer);
+      this.probeTimer = null;
+      this.probeDueAt = null;
+    }
+    for (const [, wait] of held) {
+      if (wait.wakingTimer !== null) this.deps.clearTimer(wait.wakingTimer);
+      wait.wakingTimer = null;
+    }
+    this.deps.observeSleepDecision?.('would-defer', { source: 'sleep', waitingCount: held.length });
+  }
+
   notifyNetworkChanged(source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change'): void {
     if (this.disposed) return;
     this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
@@ -460,6 +490,7 @@ export class NetworkRecoveryAutoResume {
     if (source === 'system-resume') {
       this.deps.observeSleepDecision?.('would-defer', { source, waitingCount: this.waits.size });
     }
+    if (!this.hasRunnableWaits()) return;
     this.deps.log('network-recovery wake signal received', { source, waitingCount: this.waits.size });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
   }
@@ -522,8 +553,18 @@ export class NetworkRecoveryAutoResume {
     return sample.result;
   }
 
+  private isWaitHeld(sessionId: string, wait: PendingNetworkWait): boolean {
+    return this.deps.sleepGate?.isHeld() === true &&
+      (this.deps.isLocalSleepExecution?.(sessionId, wait.token) ?? wait.reason !== 'remote-device');
+  }
+
+  private hasRunnableWaits(): boolean {
+    if (!this.deps.sleepGate?.isHeld()) return this.waits.size > 0;
+    return [...this.waits].some(([sessionId, wait]) => !this.isWaitHeld(sessionId, wait));
+  }
+
   private ensureProbeScheduled(): void {
-    if (this.disposed || this.waits.size === 0) return;
+    if (this.disposed || !this.hasRunnableWaits()) return;
     if (this.probeTimer !== null || this.probeInFlight) return;
     const baseDelay =
       NETWORK_RECOVERY_PROBE_BACKOFF_MS[
@@ -534,7 +575,7 @@ export class NetworkRecoveryAutoResume {
   }
 
   private scheduleProbeIn(delayMs: number): void {
-    if (this.disposed || this.waits.size === 0) return;
+    if (this.disposed || !this.hasRunnableWaits()) return;
     if (this.probeInFlight) {
       this.probeRequestedDuringFlight = true;
       return;
@@ -556,17 +597,18 @@ export class NetworkRecoveryAutoResume {
   }
 
   private async runProbePass(): Promise<void> {
-    if (this.disposed || this.waits.size === 0 || this.probeInFlight) return;
+    if (this.disposed || this.probeInFlight || !this.hasRunnableWaits()) return;
     this.probeInFlight = true;
     this.probeRequestedDuringFlight = false;
     try {
       const now = this.deps.now();
       for (const [sessionId, wait] of [...this.waits]) {
+        if (this.isWaitHeld(sessionId, wait)) continue;
         if (!this.deps.isCurrent(sessionId, wait.token)) {
           this.clearSessionWait(sessionId, wait);
           continue;
         }
-        if (now >= wait.expiresAt) {
+        if (!wait.sleepHeld && now >= wait.expiresAt) {
           this.deps.log('network-recovery wait expired (24h cap reached)', {
             sessionId,
             firstFailedAt: wait.firstFailedAt,
@@ -582,8 +624,10 @@ export class NetworkRecoveryAutoResume {
       const readyToWake: Array<{ sessionId: string; wait: PendingNetworkWait; countAsOnlineAttempt: boolean }> = [];
       let needsNetworkProbe = false;
       for (const [sessionId, wait] of this.waits) {
-        if (wait.wakingTimer !== null || wait.firing) continue;
-        if (wait.reason === 'remote-device') {
+        if (wait.wakingTimer !== null || wait.firing || this.isWaitHeld(sessionId, wait)) continue;
+        if (wait.sleepHeld) {
+          readyToWake.push({ sessionId, wait, countAsOnlineAttempt: false });
+        } else if (wait.reason === 'remote-device') {
           if (wait.agentDeviceId && this.deps.isRemoteDeviceReachable) {
             if (this.isRemoteDeviceReachable(wait.agentDeviceId)) {
               readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
@@ -601,7 +645,7 @@ export class NetworkRecoveryAutoResume {
         if (this.disposed) return;
         if (online) {
           for (const [sessionId, wait] of this.waits) {
-            if (wait.wakingTimer !== null || wait.firing) continue;
+            if (wait.wakingTimer !== null || wait.firing || wait.sleepHeld || this.isWaitHeld(sessionId, wait)) continue;
             if (wait.reason === 'network' || !wait.agentDeviceId || !this.deps.isRemoteDeviceReachable) {
               readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
             }
@@ -611,7 +655,7 @@ export class NetworkRecoveryAutoResume {
 
       readyToWake.forEach((entry, index) => {
         const { sessionId, wait } = entry;
-        if (this.waits.get(sessionId) !== wait || wait.wakingTimer !== null || wait.firing) return;
+        if (this.waits.get(sessionId) !== wait || wait.wakingTimer !== null || wait.firing || this.isWaitHeld(sessionId, wait)) return;
         const staggerMs = Math.min(index * NETWORK_RECOVERY_STAGGER_STEP_MS, NETWORK_RECOVERY_STAGGER_MAX_MS);
         wait.wakingTimer = this.deps.setTimer(() => {
           wait.wakingTimer = null;
@@ -633,13 +677,13 @@ export class NetworkRecoveryAutoResume {
 
   private async fire(sessionId: string, token: number, countAsOnlineAttempt: boolean): Promise<void> {
     const wait = this.waits.get(sessionId);
-    if (!wait || wait.token !== token || wait.firing) return;
+    if (!wait || wait.token !== token || wait.firing || this.isWaitHeld(sessionId, wait)) return;
     if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
       this.clearSessionWait(sessionId, wait);
       return;
     }
     const now = this.deps.now();
-    if (now >= wait.expiresAt) {
+    if (!wait.sleepHeld && now >= wait.expiresAt) {
       this.clearSessionWait(sessionId, wait);
       this.tracks.delete(sessionId);
       this.deps.cancel(sessionId, token);
@@ -649,7 +693,7 @@ export class NetworkRecoveryAutoResume {
     const generation = this.generations.get(sessionId);
     wait.firing = true;
     try {
-      if (!(await this.deps.isEligible(sessionId))) {
+      if (!(await (wait.sleepHeld ? this.deps.isEligible(sessionId, token, true) : this.deps.isEligible(sessionId, token)))) {
         this.clearSessionWait(sessionId, wait);
         this.deps.cancel(sessionId, token);
         return;
@@ -659,6 +703,7 @@ export class NetworkRecoveryAutoResume {
         return;
       }
 
+      if (this.isWaitHeld(sessionId, wait)) return;
       if (wait.reason === 'remote-device' && wait.agentDeviceId && this.deps.isRemoteDeviceReachable &&
         !this.isRemoteDeviceReachable(wait.agentDeviceId)) return;
 

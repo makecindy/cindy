@@ -205,7 +205,7 @@ export interface Transport {
   close(): Promise<void>;
   networkChanged?(): void;
   setStunServers?(servers: readonly string[]): void;
-  relayStalled?(): void;
+  relayStalled?(peerId?: string): void;
   admissionChanged?(): void;
   relayRoute?(): RelayRoute | null;
   relayUdpRttMs?(): number | null;
@@ -235,6 +235,7 @@ export interface TransportOptions {
   tap?(datagram: Uint8Array, via: 'udp' | 'relay'): void;
   udpTraffic?: BigUint64Array;
   resolveUdpServer?(server: string): Promise<string>;
+  resolveUdpServerCandidates?(server: string): Promise<readonly string[]>;
   onLog?(level: 'info' | 'warn', message: string): void;
   portMapping?: boolean;
   createPortMap?(onMapped: (mapping: PortMappingEntry | null) => void): PortMapController;

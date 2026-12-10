@@ -325,6 +325,9 @@
       "routineEvents": "自動化事件",
       "mcpUi": "可在對話中顯示互動頁面",
       "mcpUiDomains": "頁面可連線網域：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "背景執行緒",
+      "pageWasm": "WASM",
       "uiPageAccess": "頁面：{{pages}}\n頁面可連線網域：{{domains}}\n頁面可呼叫工具：{{tools}}",
       "nodeSecretCount": "本機 Node 程式可取得 {{count}} 個已儲存憑證",
       "nodeSecretOne": "本機 Node 程式可取得 1 個已儲存憑證"
@@ -423,11 +426,11 @@
     "draft": "草稿"
   },
   "taskArchive": {
-    "now": "立即封存",
-    "pending": "離開此任務後將自動封存",
+    "now": "立即歸檔",
+    "pending": "離開此任務後將自動歸檔",
     "cancel": "取消",
-    "cancelled": "本次不會自動封存",
-    "archived": "已封存「{{title}}」",
+    "cancelled": "本次不會自動歸檔",
+    "archived": "已歸檔「{{title}}」",
     "undo": "撤銷"
   },
   "market": {

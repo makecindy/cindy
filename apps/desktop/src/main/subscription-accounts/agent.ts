@@ -499,6 +499,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           ].filter(Boolean);
           let provider: string | null = null;
           let imported: string | undefined;
+          let selectingFirstPiAccount = false;
           try {
             if (!options.remoteHostId && options.providerId) await auth?.preparePool?.(options.providerId);
             imported = await historicalCodexAccount(target, options, options.resumeSessionId, keys, auth);
@@ -537,10 +538,14 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               }
             }
             if (!imported && options.resumeSessionId && !keys.some(key => readAccountBinding(key, kind))) {
-              if (kind === 'openai') return startLegacy();
-              if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
-                throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-              await writeAccountBindings(keys, kind, 'default');
+              if (kind === 'openai') {
+                if (target.kind !== 'pi' || options.deviceHosted) return startLegacy();
+                selectingFirstPiAccount = true;
+              } else {
+                if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
+                  throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                await writeAccountBindings(keys, kind, 'default');
+              }
             }
           } catch (error) {
             throw new AgentStartupStoppedError(error);
@@ -558,7 +563,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             try {
               lease = await acquireSubscriptionAccount(poolProvider, options.model, keys, false, {
                 remote: !!options.deviceHosted, ownComputer: !!options.deviceHosted && !options.deviceHosted.guest,
-                accountId: imported, resuming: !!options.resumeSessionId, includeApiKeys: true,
+                accountId: imported, resuming: !!options.resumeSessionId && !selectingFirstPiAccount, includeApiKeys: true,
                 ...(target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? { agent: target.kind } : {}),
                 ...(tried.size ? { exclude: tried } : {}),
                 ...(target.kind === 'claude-code' && (options.reviewMode || options.deviceHosted

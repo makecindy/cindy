@@ -5,10 +5,20 @@ export type HiddenChatGroupsAction = { type: 'list' } | { type: 'restore'; id: s
 type HiddenRoom = { id: string; name: string; state: string; kind: string; archived: boolean; dissolved_at?: string | null; list_hidden: boolean; list_revision: number };
 type Request = <T>(path: string, method?: 'GET' | 'POST', body?: unknown) => Promise<T>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function state(value: unknown): ConversationListState {
+export class InvalidConversationListReceipt extends Error {
+  constructor() { super('INVALID_CHAT_LIST_STATE'); }
+}
+
+function parseState(value: unknown): ConversationListState | null {
   const row = value as ConversationListState | null;
   if (!row || !uuid.test(row.conversationId) || typeof row.hidden !== 'boolean'
-    || !Number.isSafeInteger(row.revision) || row.revision < 1) throw new Error('INVALID_CHAT_LIST_STATE');
+    || !Number.isSafeInteger(row.revision) || row.revision < 1) return null;
+  return row;
+}
+
+function state(value: unknown): ConversationListState {
+  const row = parseState(value);
+  if (!row) throw new Error('INVALID_CHAT_LIST_STATE');
   return row;
 }
 
@@ -73,9 +83,9 @@ export function createConversationListState() {
     return rows.get(room.id);
   };
   const writeHidden = async (request: Request, id: string, hidden: boolean, operationId: string, expectedRevision: number) => {
-    const result = state(await request('/conversations/' + id + '/list-state', 'POST', { operationId, hidden, expectedRevision }));
-    if (result.conversationId !== id || result.hidden !== hidden || result.revision <= expectedRevision) {
-      throw new Error('INVALID_CHAT_LIST_STATE');
+    const result = parseState(await request('/conversations/' + id + '/list-state', 'POST', { operationId, hidden, expectedRevision }));
+    if (!result || result.conversationId !== id || result.hidden !== hidden || result.revision <= expectedRevision) {
+      throw new InvalidConversationListReceipt();
     }
     merge(result);
     if (rows.get(id)?.hidden !== hidden) throw new Error('REVISION_CONFLICT');

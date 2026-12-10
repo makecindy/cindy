@@ -243,7 +243,10 @@
     "liveActivityHint": "Zeigt laufende Aufgaben auf dem Sperrbildschirm und in der Dynamic Island. Unabhängig von Mitteilungen – das eine auszuschalten betrifft das andere nicht.",
     "liveActivitySystemOff": "Live-Aktivitäten für {{appName}} sind in den iOS-Einstellungen deaktiviert. Aktiviere sie dort, um Aufgaben zu sehen.",
     "liveActivityOpenSystem": "Einstellungen öffnen",
-    "liveActivitySaveFailed": "Die Einstellung gilt vorerst, konnte aber nicht gespeichert werden."
+    "liveActivitySaveFailed": "Die Einstellung gilt vorerst, konnte aber nicht gespeichert werden.",
+    "liveUpdates": "Live-Updates",
+    "liveUpdatesHint": "Zeigt laufende Aufgaben auf dem Sperrbildschirm und in der Statusleiste. Unabhängig von Mitteilungen – das eine auszuschalten betrifft das andere nicht.",
+    "liveUpdatesSystemOff": "Live-Updates für {{appName}} sind in den Android-Einstellungen deaktiviert. Aktiviere sie dort, um Aufgaben zu sehen."
   },
   "about": {
     "sectionTitle": "Über dieses Smartphone",
@@ -257,8 +260,8 @@
     "connecting": "Verbindung mit Relay wird hergestellt",
     "stopped": "Relay nicht verbunden",
     "lastSynced": "Zuletzt synchronisiert: {{time}}",
-    "canSync": "Remote-Sitzungen können synchronisiert werden.",
-    "reconnectHint": "Remote-Sitzungen werden automatisch erneut abonniert, sobald das Netzwerk wieder verfügbar ist.",
+    "canSync": "Remote-Aufgaben können synchronisiert werden.",
+    "reconnectHint": "Remote-Aufgaben werden automatisch erneut abonniert, sobald das Netzwerk wieder verfügbar ist.",
     "resumeHint": "Die Verbindung wird fortgesetzt, wenn du zur App zurückkehrst oder dich erneut anmeldest."
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Abmelden?",
-    "logoutConfirmRunning": "Einige Sitzungen laufen noch. Sie laufen auf deinem Computer weiter, aber dieses Smartphone empfängt sie nicht mehr und kann sie nicht mehr steuern. Alle auf diesem Smartphone gespeicherten Konten und lokalen Spiegelkopien werden gelöscht.",
-    "logoutHint": "Löscht alle Konten und die Remote-Spiegelkopie auf diesem Smartphone. Sitzungen auf deinem Computer sind nicht betroffen.",
+    "logoutConfirmRunning": "Einige Aufgaben laufen noch. Sie laufen auf deinem Computer weiter, aber dieses Smartphone empfängt sie nicht mehr und kann sie nicht mehr steuern. Alle auf diesem Smartphone gespeicherten Konten und lokalen Spiegelkopien werden gelöscht.",
+    "logoutHint": "Löscht alle Konten und die Remote-Spiegelkopie auf diesem Smartphone. Aufgaben auf deinem Computer sind nicht betroffen.",
     "logout": "Abmelden",
     "loggingOut": "Abmeldung läuft",
     "loggingOutAccessibility": "Abmeldung läuft"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + Steuerkreuz auf/ab",
       "triggerScroll": "Sichtbaren Inhalt scrollen",
       "sendText": "Eingegebenen Text senden",
-      "taskHint": "Diese Kurzbefehle gelten auf Sitzungsseiten. Ist eine Taste der Spracheingabe zugewiesen, hat diese Vorrang; beim Loslassen bleibt der Text im Nachrichtenfeld."
+      "taskHint": "Diese Kurzbefehle gelten auf Aufgabenseiten. Ist eine Taste der Spracheingabe zugewiesen, hat diese Vorrang; beim Loslassen bleibt der Text im Nachrichtenfeld."
     }
   },
   "projectInfo": {
@@ -690,5 +693,46 @@
   },
   "sharing": {
     "title": "Teilen & Geschenkkarten"
+  },
+  "community": {
+    "sectionTitle": "Community",
+    "officialGroupLabel": "Cindy-Community",
+    "officialGroupHint": "Tritt der offiziellen Gruppe in Cindy bei, um Feedback und Tipps mit dem Team und anderen Benutzern zu teilen."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnose & Feedback",
+    "toggle": "Absturz- und Fehlerdiagnosen senden",
+    "footer": "In Store-Versionen standardmäßig aus, in TestFlight-, Beta- und Canary-Builds standardmäßig an. Du kannst es jederzeit ausschalten. Gesendet werden nur anonymisierte Fehlertypen, Fehlercodes und Zähler – niemals deine Chats, Anhänge oder die detaillierten Debug-Logs auf diesem Telefon.",
+    "unconfigured": "Diagnose-Upload ist in diesem Build nicht verfügbar.",
+    "status": {
+      "idle": "Keine Diagnosen in der Warteschlange",
+      "uploading": "Wird gesendet…",
+      "pending": "{{n}} wartend",
+      "lastUpload": "Zuletzt gesendet {{time}}",
+      "lastUploadCode": "Zuletzt gesendet {{time}} · #{{code}}",
+      "waitingNetwork": "Wird gesendet, sobald du online bist"
+    },
+    "snapshot": "Status-Snapshot senden",
+    "upload": "Diagnosen hochladen",
+    "sending": "Wird gesendet…",
+    "enabledFeedback": "An. Bei Abstürzen und Fehlern werden Diagnosen automatisch gesendet.",
+    "disabledFeedback": "Aus. Wartende Diagnosen auf diesem Telefon wurden gelöscht.",
+    "saveFailed": "Einstellung konnte nicht gespeichert werden. Nach einem Neustart gilt eventuell der alte Wert.",
+    "result": {
+      "uploaded": "Gesendet. Referenz #{{code}}",
+      "uploadedCopied": "Gesendet. Referenz #{{code}} kopiert",
+      "uploadedNoCode": "Gesendet",
+      "queuedOffline": "Keine Verbindung. Wird gesendet, sobald du online bist.",
+      "queuedRetry": "Noch nicht gesendet. Wird automatisch erneut versucht.",
+      "offline": "Keine Verbindung. Versuche es erneut, wenn du online bist.",
+      "unconfigured": "Diagnose-Upload ist in diesem Build nicht verfügbar.",
+      "consentRequired": "Akzeptiere die Datenschutzerklärung, bevor du Diagnosen hochlädst.",
+      "consentUnknown": "Deine Datenschutzeinwilligung konnte nicht bestätigt werden. Versuche es gleich erneut.",
+      "authPending": "Anmeldung wird noch geprüft. Versuche es gleich erneut.",
+      "busy": "Wird bereits gesendet. Bitte warten.",
+      "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
+      "failed": "Senden fehlgeschlagen. Versuche es später erneut."
+    }
+
   }
 }

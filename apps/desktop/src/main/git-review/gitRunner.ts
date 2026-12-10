@@ -63,6 +63,7 @@ export interface GitRunOptions {
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
   killProcessGroup?: boolean;
+  readOnly?: boolean;
 }
 
 export interface GitRunBufferOptions extends GitRunOptions {
@@ -373,7 +374,9 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
 }
 
 async function localReviewArgs(args: readonly string[], opts: GitRunOptions): Promise<readonly string[]> {
-  if (!getDeviceLinkInvokeContext()?.sharedTask) return args;
+  if (!getDeviceLinkInvokeContext()?.sharedTask) {
+    return opts.readOnly ? ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.splitIndex=false', ...args] : args;
+  }
   const { gitDriverIsolationArgs, snapshotGitIsolationArgs } = await import('../git-snapshot/isolatedGitExec.js');
   const base = snapshotGitIsolationArgs(process.platform === 'win32' ? 'NUL' : '/dev/null');
   const keys = await runGitOnce([...base, 'config', '--null', '--name-only', '--list'], { cwd: opts.cwd });
@@ -381,12 +384,26 @@ async function localReviewArgs(args: readonly string[], opts: GitRunOptions): Pr
   return ['--no-optional-locks', ...base, ...gitDriverIsolationArgs(keys.stdout), ...command];
 }
 
+const READ_ONLY_REVIEW_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' } as const;
+
+function localReviewOptions<T extends GitRunOptions>(opts: T): T {
+  return opts.readOnly ? { ...opts, extraEnv: { ...READ_ONLY_REVIEW_ENV, ...opts.extraEnv } } : opts;
+}
+
+export async function runLocalGit(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
+  return runGitOnce(await localReviewArgs(args, opts), localReviewOptions(opts));
+}
+
+export async function runLocalGitBuffer(args: readonly string[], opts: GitRunBufferOptions = {}): Promise<GitRunBufferResult> {
+  return runGitBufferOnce(await localReviewArgs(args, opts), localReviewOptions(opts));
+}
+
 export async function runGit(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
   const backend = executionBackend.getStore();
-  return backend ? backend.run(args, opts) : runGitOnce(await localReviewArgs(args, opts), opts);
+  return backend ? backend.run(args, opts) : runLocalGit(args, opts);
 }
 
 export async function runGitBuffer(args: readonly string[], opts: GitRunBufferOptions = {}): Promise<GitRunBufferResult> {
   const backend = executionBackend.getStore();
-  return backend ? backend.runBuffer(args, opts) : runGitBufferOnce(await localReviewArgs(args, opts), opts);
+  return backend ? backend.runBuffer(args, opts) : runLocalGitBuffer(args, opts);
 }

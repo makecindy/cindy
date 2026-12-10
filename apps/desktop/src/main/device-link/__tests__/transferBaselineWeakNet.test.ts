@@ -143,6 +143,7 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     expect(taskLiveScreens(screensReply, LONG_SESSION_ID)).toHaveLength(1);
 
     const readCatalog = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       assertCaller: () => {},
       captureOwner: () => () => {},
       retryShareDirectory: async () => ({ receivedChangeSequence: 1 }),

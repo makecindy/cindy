@@ -243,7 +243,10 @@
     "liveActivityHint": "진행 중인 작업을 잠금 화면과 Dynamic Island에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
     "liveActivitySystemOff": "iOS 설정에서 {{appName}}의 실시간 현황이 꺼져 있습니다. 표시하려면 설정에서 켜 주세요.",
     "liveActivityOpenSystem": "설정 열기",
-    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다."
+    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다.",
+    "liveUpdates": "실시간 업데이트",
+    "liveUpdatesHint": "진행 중인 작업을 잠금 화면과 상태 표시줄에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
+    "liveUpdatesSystemOff": "Android 설정에서 {{appName}}의 실시간 업데이트가 꺼져 있습니다. 표시하려면 설정에서 켜 주세요."
   },
   "about": {
     "sectionTitle": "이 휴대폰 정보",
@@ -257,8 +260,8 @@
     "connecting": "Relay 연결 중",
     "stopped": "Relay 연결 안 됨",
     "lastSynced": "마지막 동기화 {{time}}",
-    "canSync": "원격 세션을 동기화할 수 있습니다.",
-    "reconnectHint": "네트워크가 복구되면 원격 세션이 자동으로 다시 구독됩니다.",
+    "canSync": "원격 작업을 동기화할 수 있습니다.",
+    "reconnectHint": "네트워크가 복구되면 원격 작업이 자동으로 다시 구독됩니다.",
     "resumeHint": "앱으로 돌아오거나 다시 로그인하면 연결이 복구됩니다."
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "로그아웃할까요?",
-    "logoutConfirmRunning": "실행 중인 세션이 있습니다. 세션은 컴퓨터에서 계속 실행되지만 이 휴대폰에서는 더 이상 받거나 제어할 수 없으며, 저장된 계정과 로컬 원격 미러도 삭제됩니다.",
-    "logoutHint": "이 휴대폰의 모든 계정과 원격 미러를 삭제합니다. 컴퓨터의 세션에는 영향이 없습니다.",
+    "logoutConfirmRunning": "실행 중인 작업이 있습니다. 작업은 컴퓨터에서 계속 실행되지만 이 휴대폰에서는 더 이상 받거나 제어할 수 없으며, 저장된 계정과 로컬 원격 미러도 삭제됩니다.",
+    "logoutHint": "이 휴대폰의 모든 계정과 원격 미러를 삭제합니다. 컴퓨터의 작업에는 영향이 없습니다.",
     "logout": "로그아웃",
     "loggingOut": "로그아웃 중",
     "loggingOutAccessibility": "로그아웃하는 중"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + 방향키 위/아래",
       "triggerScroll": "표시된 내용 스크롤",
       "sendText": "입력한 글 보내기",
-      "taskHint": "이 단축키는 세션 화면에서 사용할 수 있습니다. 음성 키로 지정한 버튼은 음성 입력이 우선되며, 놓으면 글이 입력란에 남습니다."
+      "taskHint": "이 단축키는 작업 화면에서 사용할 수 있습니다. 음성 키로 지정한 버튼은 음성 입력이 우선되며, 놓으면 글이 입력란에 남습니다."
     }
   },
   "projectInfo": {
@@ -690,5 +693,45 @@
   },
   "sharing": {
     "title": "공유 및 기프트 카드"
+  },
+  "community": {
+    "sectionTitle": "커뮤니티",
+    "officialGroupLabel": "Cindy 공식 커뮤니티",
+    "officialGroupHint": "Cindy 공식 그룹 채팅에 참여해 팀 및 다른 사용자와 피드백과 활용 팁을 나눠보세요."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "진단 및 문제 신고",
+    "toggle": "충돌 및 오류 진단 자동 전송",
+    "footer": "정식 버전은 기본적으로 꺼져 있고, TestFlight·Beta·Canary 등 테스트 버전은 기본적으로 켜져 있습니다. 언제든지 끌 수 있습니다. 비식별화한 오류 유형, 오류 코드, 횟수만 전송하며 채팅 내용, 첨부 파일, 휴대폰의 상세 디버그 로그는 전송하지 않습니다.",
+    "unconfigured": "이 빌드에서는 진단 업로드가 설정되지 않았습니다.",
+    "status": {
+      "idle": "대기 중인 진단 없음",
+      "uploading": "전송 중…",
+      "pending": "{{n}}건 대기 중",
+      "lastUpload": "최근 전송 {{time}}",
+      "lastUploadCode": "최근 전송 {{time}} · #{{code}}",
+      "waitingNetwork": "온라인이 되면 자동으로 다시 전송"
+    },
+    "snapshot": "현재 상태 스냅샷 보내기",
+    "upload": "진단 기록 업로드",
+    "sending": "전송 중…",
+    "enabledFeedback": "켜졌습니다. 충돌이나 오류가 발생하면 진단을 자동으로 보냅니다.",
+    "disabledFeedback": "꺼졌습니다. 휴대폰에 대기 중이던 진단을 지웠습니다.",
+    "saveFailed": "설정을 저장하지 못했습니다. 다시 시작하면 이전 값으로 돌아갈 수 있습니다.",
+    "result": {
+      "uploaded": "전송했습니다. 참조 번호 #{{code}}",
+      "uploadedCopied": "전송했습니다. 참조 번호 #{{code}}를 복사했습니다",
+      "uploadedNoCode": "전송했습니다",
+      "queuedOffline": "네트워크에 연결할 수 없습니다. 온라인이 되면 자동으로 전송합니다.",
+      "queuedRetry": "아직 전송하지 못했습니다. 자동으로 다시 시도합니다.",
+      "offline": "네트워크에 연결할 수 없습니다. 온라인 상태에서 다시 시도하세요.",
+      "unconfigured": "이 빌드에서는 진단 업로드가 설정되지 않았습니다.",
+      "consentRequired": "진단을 업로드하려면 먼저 개인정보 처리방침에 동의하세요.",
+      "consentUnknown": "개인정보 동의 상태를 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+      "authPending": "로그인 상태를 확인하는 중입니다. 잠시 후 다시 시도하세요.",
+      "busy": "전송 중입니다. 잠시 기다려 주세요.",
+      "disabled": "먼저 충돌 및 오류 진단 자동 전송을 켜세요.",
+      "failed": "전송하지 못했습니다. 잠시 후 다시 시도하세요."
+    }
   }
 }

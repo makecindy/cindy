@@ -3,7 +3,12 @@ import { useUpdates } from 'expo-updates';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import {
+  officialCommunityGroupDeepLink,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 import { useAuth } from '@/auth/AuthContext';
+import { receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import {
   clearAnalyticsEnabledOverride,
   getAnalyticsConsentState,
@@ -28,6 +33,7 @@ import {
   resolveMobileDownloadPageUrl,
   shouldShowIosBetaWebsiteHint,
 } from '@/settings/betaPreviewHint';
+import { AutoDiagnosticsGroup } from '@/settings/AutoDiagnosticsGroup';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import {
   ActionInfoRow,
@@ -279,6 +285,14 @@ export default function AboutSettingsScreen() {
   const openIosBetaWebsite = useCallback(() => {
     void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
   }, []);
+  const openOfficialGroup = useCallback(() => {
+    if (auth.isAuthenticated) {
+      receiveChatInviteLink(officialCommunityGroupDeepLink(AUTH_REGION));
+      return;
+    }
+    void Linking.openURL(officialCommunityGroupShareUrl(AUTH_REGION)).catch(() => undefined);
+  }, [auth.isAuthenticated]);
+
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
@@ -346,6 +360,22 @@ export default function AboutSettingsScreen() {
         ) : null}
       </SettingsGroup>
 
+      {!REVIEW_MODE ? (
+        <SettingsGroup
+          footer={t('settings.community.officialGroupHint')}
+          testID="settings.communityGroup"
+          title={t('settings.community.sectionTitle')}
+        >
+          <ActionInfoRow
+            accessibilityLabel={t('settings.community.officialGroupLabel')}
+            key="official-group"
+            label={t('settings.community.officialGroupLabel')}
+            onPress={openOfficialGroup}
+            testID="settings.officialGroupRow"
+          />
+        </SettingsGroup>
+      ) : null}
+
       <SettingsGroup title={t('settings.legal.sectionTitle')}>
         <ActionInfoRow
           accessibilityLabel={t('settings.legal.openPrivacyPolicy')}
@@ -402,6 +432,8 @@ export default function AboutSettingsScreen() {
           />
         </SettingsGroup>
       ) : null}
+
+      <AutoDiagnosticsGroup />
 
       <SettingsGroup testID="settings.debugGroup">
         <ActionInfoRow

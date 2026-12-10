@@ -24,6 +24,7 @@ interface BotRouteState {
   followsCindyDefault?: boolean;
   next?: RuntimeRoute;
   modelGroupsSignature?: string;
+  localOnly?: boolean;
 }
 
 interface RouteApplyOptions {
@@ -110,7 +111,7 @@ export function createBotModelRouteReconciler(deps: {
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
-  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean }):
+  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean }):
     Promise<{ route: RuntimeRoute; commit(): void } | null>;
 }) {
   let owner: string | undefined;
@@ -120,11 +121,12 @@ export function createBotModelRouteReconciler(deps: {
   const withModelGroupPick = async (
     route: RuntimeRoute | null,
     chain: readonly BotModelRoute[],
+    localOnly: boolean | undefined,
     picked?: (commit: () => void) => void,
   ): Promise<RuntimeRoute | null> => {
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return route;
-    const pick = await deps.pickModelGroup(groupId, route, { dryRun: !picked });
+    const pick = await deps.pickModelGroup(groupId, route, { dryRun: !picked, ...(localOnly ? { localOnly } : {}) });
     if (!pick) return route;
     picked?.(pick.commit);
     return pick.route;
@@ -136,7 +138,7 @@ export function createBotModelRouteReconciler(deps: {
     chain = state.chain,
     picked?: (commit: () => void) => void,
   ) => {
-    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, picked);
+    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state.localOnly, picked);
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
       || JSON.stringify(chain) !== JSON.stringify(state.chain) || sameRoute(route, state.current)) return route;
     const current = state.current;
@@ -263,7 +265,7 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
       let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, (commit) => { commitPick = commit; });
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state.localOnly, (commit) => { commitPick = commit; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       const key = configuredKey(state);

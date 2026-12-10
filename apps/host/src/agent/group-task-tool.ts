@@ -13,7 +13,12 @@ import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/
 import { setTaskResponsibility } from '../../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
-import { assertTaskActionCurrent, captureTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  captureTaskActionDeliveryGuard,
+  copyLocalTaskActionDeliveryBaseline,
+  type TaskActionDeliveryGuard,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
 import { remoteSessionCreationSchema } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { SessionHandoffSendParams } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
@@ -33,7 +38,7 @@ export function createHostGroupTaskTool(ports: {
   readSource(sessionId: string): Promise<{ title: string; projectDir?: string | null; workingDir?: string | null;
     workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null } | null | undefined>;
 }): Send {
-  return async ({ dispatcherSessionId, device, targetSessionId: target, message, ...options }) => {
+  return async ({ dispatcherSessionId, device, targetSessionId: target, message, silent, ...options }) => {
     const unavailable = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Group task handoff is unavailable.' } as const;
     if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
     const input = ports.activeInput(dispatcherSessionId);
@@ -50,12 +55,13 @@ export function createHostGroupTaskTool(ports: {
       proof.assertCurrent();
     };
     let lastVerified = Date.now();
-    const guard = async () => {
+    const guard: TaskActionDeliveryGuard = async () => {
       assertGroupCurrent();
       await taskAction?.();
       if (proof && Date.now() - lastVerified >= 2_000) { await proof.refresh(); lastVerified = Date.now(); }
       assertGroupCurrent();
     };
+    if (!proof && taskAction) copyLocalTaskActionDeliveryBaseline(guard, taskAction);
     const source = await ports.readSource(dispatcherSessionId);
     if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'The group task is no longer available.' };
     if (returningResult) await assertTaskActionCurrent();
@@ -127,7 +133,7 @@ export function createHostGroupTaskTool(ports: {
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
-        ...(options.silent === true
+        ...(silent === true
           ? {
               silent: true,
               ...(!target
@@ -144,9 +150,36 @@ export function createHostGroupTaskTool(ports: {
       const opening = created;
       const result = opening && input
         ? await handoff.sendFirstGroupTaskInput(delivery, () =>
-          ports.authority.reportTaskCreated(dispatcherSessionId, input,
-            { taskId: id, title: opening.targetTitle ?? normalizeAutoTitle(message), deviceId: null }))
+          ports.authority.reportTaskCreated(dispatcherSessionId, input, {
+            taskId: id,
+            title: opening.targetTitle ?? normalizeAutoTitle(message),
+            deviceId: null,
+            ...(silent === true ? { silent: true } : {}),
+          }))
         : await handoff.send(delivery);
+      if (result.ok && !opening && !returningResult && input && target) {
+        const [buddyLink] = dbDrizzle
+          ? await dbDrizzle
+            .select({ botId: botSessionLinks.botId })
+            .from(botSessionLinks)
+            .where(and(
+              eq(botSessionLinks.sessionId, id),
+              isNull(botSessionLinks.archivedAt),
+              inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+            ))
+            .limit(1)
+            .catch(() => [])
+          : [];
+        if (!buddyLink) {
+          ports.authority.reportTaskCreated(dispatcherSessionId, input, {
+            taskId: id,
+            title: result.targetTitle || options.title?.trim() || normalizeAutoTitle(message),
+            deviceId: null,
+            resumed: true,
+            ...(silent === true ? { silent: true } : {}),
+          });
+        }
+      }
       if (result.ok && created && input) {
         return { ...created, wakeKind: created.worktreeStatus === 'provisioning' ? 'provisioning' : 'created',
           targetLastUserSendAt: result.targetLastUserSendAt };

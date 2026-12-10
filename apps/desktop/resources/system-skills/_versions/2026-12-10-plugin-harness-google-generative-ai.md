@@ -1,0 +1,1 @@
+Add `google-generative-ai` to `hostModelRouting.protocols` (v3.8.0 author manifest) and document loopback proxy URL and `x-goog-api-key` auth in `cindy-plugin-creator`'s `plugin-harnesses.md` reference.

@@ -26,7 +26,7 @@ describe('VoiceInputSection shortcut recording gate', () => {
     expect(source).toContain('findComposerVoiceInputConflict(');
     expect(source).toContain("result.conflict === 'composer-voice-input'");
     expect(source).toContain("settings.shortcuts.errors.composerVoiceConflict");
-    expect(source).toContain('findVoiceInputAppShortcutConflict(shortcut, getAppShortcutEntries())');
+    expect(source).toContain('findVoiceInputAppShortcutConflict(shortcut, getAppShortcutEntries(), getAppShortcutOverrides())');
   });
 
   it('waits for shortcut suspension before committing and restores the latest persisted shortcut', () => {

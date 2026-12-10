@@ -1,6 +1,7 @@
 import type { SupportedLocale } from '../../shared/locale.js';
 import { groupFailureNoticeReadKey, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
 
@@ -154,22 +155,6 @@ const COPY = {
     'zh-Hant-x-lzh': '[事] {text}',
     'zh-Hans-x-lzh': '[事] {text}',
   },
-  memberJoined: {
-    en: '{name} joined the group',
-    'zh-CN': '{name}加入了群聊',
-    'zh-TW': '{name}加入了群聊',
-    ja: '{name}さんがグループに参加しました',
-    ko: '{name} 님이 그룹에 참여했습니다',
-
-  "es": "{name} se unió al grupo",
-  "fr": "{name} a rejoint le groupe",
-  "de": "{name} ist der Gruppe beigetreten",
-  "pt-PT": "{name} juntou-se ao grupo",
-  "pt-BR": "{name} se juntou ao grupo",
-  "id": "{name} bergabung ke grup",
-  "zh-Hant-x-lzh": "{name}入群議",
-  "zh-Hans-x-lzh": "{name}入群议",
-},
   sharedReplyYou: {
     en: 'You shared a thread reply',
     'zh-CN': '你贴回了一条话题回复',
@@ -243,9 +228,7 @@ export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedTe
     return localized(plan.currentStepStatus === 'failed' ? COPY.stepFailed : COPY.stepDone, { name: plan.currentBotName });
   }
   const last = group.lastMessage;
-  if (!last) return undefined;
-  if (last.authorKind === 'system' && last.noticeCode === 'member-joined')
-    return localized(COPY.memberJoined, { name: last.authorName });
+  if (!last || (last.authorKind === 'system' && last.noticeCode === 'member-joined')) return undefined;
   if (last.threadShare) {
     return last.authorKind === 'user' && last.isSelf !== false
       ? localized(COPY.sharedReplyYou) : localized(COPY.sharedReply, { name: last.authorName.trim() });
@@ -296,7 +279,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
         target: { kind: 'session' as const, sessionId },
       })),
     ],
-    revision: JSON.stringify([
+    revision: createHash('sha256').update(JSON.stringify([
       activity.phase,
       group.updatedAt,
       group.name,
@@ -312,7 +295,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
       group.assistantSessionIds ?? [],
-    ]),
+    ])).digest('hex'),
   };
 }
 
@@ -598,6 +581,7 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
             division: input.division === true,
@@ -702,7 +686,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'chatMode', 'topicPostPermission'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;

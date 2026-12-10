@@ -623,12 +623,13 @@ test('the Host background invoke adapter: shared computers, account checks, the 
   };
   let link: HostGroupLink | null = connected;
   const runtime = createHostProviderGroupRuntime({
+    pluginGroups: null,
     ownerKey: () => owner, isBoundaryPending: () => boundary, deviceLink: () => link,
     listLocalProviders: async () => [], localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
     deviceLinkEndpoint: () => 'https://device-link.invalid',
     groups: { listProviderGroups: () => ({}), readProviderGroup: () => null }, listBindings: () => ({}), readSubscriptionPoolUsage: async () => undefined,
   });
-  assert.equal(runtime.knowsReceivedShares, false);
+  assert.equal(runtime.receivedShareState(), 'absent');
   await runtime.directory.readDeviceCatalog('mini');
   assert.deepEqual(calls, [{ peer: 'mini', channel: 'maker:provider:list', noResultCache: false }]);
   calls.length = 0;
@@ -703,4 +704,56 @@ test('the Host device link advances terminal close generations and only broadcas
   send('link-close', { reason: 'revoked' });
   await waitFor(() => host!.getRemoteLinkCloseEpoch('desk') === 4, 'the second revoke');
   assert.equal(pushes.length, 3);
+});
+
+test('plugin computer groups with local engine facts have the same read-only view as Desktop', async t => {
+  const providerId = 'acp-plugin:example:engine';
+  const f = await fixture(t, { pluginGroups: {
+    listEngines: async () => [{ key: 'example:engine', providerId, ghostId: 'example', harnessId: 'engine',
+      name: 'Example', availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    }],
+    readQuota: async () => [{ eligible: true, usage: { updatedAt: Date.now(),
+      windows: [{ label: 'quota', remainingPercent: 70, windowMinutes: 60 }] } }],
+  } });
+  const remoteProviderId = 'acp-plugin:_root__example:engine';
+  const remoteKey = 'device:mini:' + remoteProviderId;
+  f.peers.set('mini', (channel, args) => {
+    if (channel === 'maker:remote-agent:v1') return { ok: true, result: { version: 1, agents: [], maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 1024,
+      virtualWorkspace: true, pluginEngines: true, pluginEngineGroupAssigned: true } };
+    if (channel === 'maker:list-plugin-engines') return { ok: true, result: [{
+      key: '_root__example:engine', providerId: remoteProviderId, ghostId: '_root__example', harnessId: 'engine',
+      name: 'Example', availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+      remoteUse: { enabled: true, supported: true }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      reportsUsage: true, permissionModes: [], defaultPermissionMode: 'ask',
+    }] };
+    if (channel === 'maker:subscription-accounts') {
+      assert.deepEqual(args, [{ action: 'read', providerId: remoteProviderId }]);
+      return { ok: true, result: { providerId: remoteProviderId, configured: true, accounts: [
+        { id: 'first', paused: false, running: 0, status: 'limited', usage: { plugin: {
+          updatedAt: Date.now(), windows: [{ label: 'quota', remainingPercent: 0, windowMinutes: 60 }],
+        } } },
+        { id: 'second', paused: false, running: 0, status: 'ready', usage: { plugin: {
+          updatedAt: Date.now(), windows: [{ label: 'quota', remainingPercent: 80, windowMinutes: 60 }],
+        } } },
+      ] } };
+    }
+    return oldVersion();
+  });
+  f.desktopReplace(f.files.groups, { groups: { [providerId]: { members: [{ kind: 'local' },
+    { kind: 'device', agentDeviceId: 'mini', providerId: remoteProviderId }] } } });
+  f.hold();
+  const before = f.snapshot();
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-plugin' }), { groupDeviceId: null, providerId });
+  await assert.rejects(f.command({ action: 'rebalance-suggestion', sessionId: 's-plugin' }), /UNSUPPORTED_CAPABILITY/);
+  const host = await f.command({ action: 'get', providerId });
+  const desktop = wire(await f.desktopRuntime().router.view(providerId, { includeGuestSupport: true }));
+  assert.deepEqual(host, desktop);
+  assert.deepEqual((host as { members: { key: string; state: string }[] }).members.map(member => [member.key, member.state]),
+    [['local', 'available'], [remoteKey, 'available']]);
+  assert.deepEqual(f.invokes.map(call => call.channel).sort(), [
+    'maker:list-plugin-engines', 'maker:remote-agent:v1', 'maker:subscription-accounts',
+  ].sort());
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.snapshot(), before);
 });

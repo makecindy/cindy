@@ -14,6 +14,7 @@ import {
   releaseRemoteTaskActionReceipt,
 } from '../maker-ipc/remoteTaskActionReceipt.js';
 import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
+import { captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
 
 export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
 
@@ -165,7 +166,7 @@ export function createRemoteSessionHandoff(deps: {
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload>;
 }) {
   return async (
@@ -199,12 +200,17 @@ export function createRemoteSessionHandoff(deps: {
     let taskActionReceipt: string | undefined;
     let replyAccess: ReplyAccessBlock | undefined;
     let mutationStarted = false;
+    let actionExpiredBeforeSend = false;
+    let requestWritten = false;
+    let continuedAfterWrite = false;
+    const assertActionSync = captureTaskActionSyncGuard();
     const releaseReceipt = () => {
       if (taskActionReceipt) releaseRemoteTaskActionReceipt(taskActionReceipt);
     };
     const finishTransportFailure = (code: string, message: string, responseReceived = false) => {
       const actual = code === 'IPC_ERROR' ? encodedIpcCode(message) : code;
-      const result = transportFailure(responseReceived && actual === 'BACKPRESSURE' ? 'UNKNOWN' : code, message);
+      const deliveryUncertain = requestWritten && (!responseReceived || continuedAfterWrite);
+      const result = transportFailure(deliveryUncertain || (responseReceived && actual === 'BACKPRESSURE') ? 'UNKNOWN' : code, message);
       if (result.errorCode !== 'DELIVERY_UNKNOWN') releaseReceipt();
       return result;
     };
@@ -274,9 +280,26 @@ export function createRemoteSessionHandoff(deps: {
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
-        preSend: assertCurrent,
+        onRequestWritten: () => { requestWritten = true; },
+        preSend: () => {
+          if (requestWritten) continuedAfterWrite = true;
+          assertCurrent();
+          try {
+            assertActionSync?.();
+          } catch (error) {
+            actionExpiredBeforeSend = true;
+            throw error;
+          }
+        },
       });
     } catch (error) {
+      if (mutationStarted && (requestWritten || (error instanceof DeviceLinkError && error.inFlight === true))) {
+        return transportFailure('UNKNOWN', '');
+      }
+      if (actionExpiredBeforeSend) {
+        releaseReceipt();
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+      }
       if (creation && !mutationStarted) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
           : capabilityProbeFailure('IPC_ERROR', error instanceof Error ? error.message : '');
