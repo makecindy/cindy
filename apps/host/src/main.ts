@@ -49,6 +49,7 @@ import {
   type AttachedHostRemoteDaemonBridge,
 } from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { createMaintenanceDrain, hostMaintenanceSources, type MaintenanceDrain } from './maintenance-drain.js';
 import { createHostRelaunchActivity } from './relaunch-activity.js';
 import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.js';
 import {
@@ -205,7 +206,7 @@ import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/co
 import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
-import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
+import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEndedDurable, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
@@ -425,7 +426,7 @@ import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engin
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
-import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
+import { createHostMessageStore, createHostMessageRecovery, imClaimPersistence } from './message-store.js';
 import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
@@ -1317,6 +1318,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     drizzle: opened.drizzle,
     dispose: async () => { opened.db.close(); },
   });
+  try { imClaimPersistence(client.drizzle).recover(); }
+  catch { hostLog.warn('IM claim reconciliation deferred'); }
   sessionStorage = new OwnerSessionStorage({ db: () => client });
   setCurrentDbClient(client, ownerId);
   setHistoryWorkPageReader((sid, onShape) => hostHistoryReader.page(sid, undefined, true, { workLines: true, onShape }));
@@ -1416,6 +1419,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const ownerOrca = createHostOrca({
+    captureNewWork: maintenance.captureAdmission,
     profileDir: dataDir, ownerDir: ownerScopedPath(dataDir, ownerId), current: toolOwnerCurrent,
     getMaker: () => agentGraph?.maker, input: inputQueue, selection: runtimeSelection,
     modelGroups: hostModelGroups.sessionStart,
@@ -1494,6 +1498,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
+    assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
     hostDiagnostics: {
@@ -1527,6 +1532,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         };
       },
     },
+    withInputAttempt: maintenance.withInputAttempt,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
@@ -1625,7 +1631,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
   });
   chromiumReadiness = await probeChromium();
-  plugins = await createHostPluginRuntime({ profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+  plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -1773,6 +1779,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           && !isAppSessionBoundaryPending() ? decision : { verdict: 'block' };
       },
       allowPendingPage: interactionBroker.allowHostPage,
+      captureNewInput: maintenance.captureAdmission,
       send: (...args) => inputQueue.sendAppMessage(...args),
     },
   });
@@ -2151,6 +2158,29 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
+const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSources({
+  turn: () => agentGraph ? inputQueue.maintenanceTurns(listHostInTurnSessionIds()) : null,
+  'queue-write': () => inputQueue.maintenanceWrites(),
+  interaction: () => interactionBroker.pendingCount(),
+  scheduler: () => hostScheduler.maintenanceActiveCount(),
+  terminal: () => hostTools ? hostTools.terminal.maintenanceActiveCount() + windowTerminalAssembly.windowTerminal.service.maintenanceActiveCount() : null,
+  background: () => {
+    if (!agentGraph) return null;
+    const sessions = new Set(listActiveClaudeBackgroundActivitySessions());
+    for (const session of agentGraph.maker.listActiveSessions()) {
+      if (session.listBackgroundTasks().length) sessions.add(session.id);
+    }
+    return sessions.size;
+  },
+  pi: () => hasActivePiSubagentRunsSync(path.join(resolveHostDataDir(), 'pi-agent-home'), { hostPid: process.pid }) ? null : 0,
+  collaboration: () => orca?.maintenanceStarts() ?? null,
+  remote: () => deviceLink ? null : 0,
+}, {
+  orca: () => orca?.maintenanceConfirmationCount() ?? 0,
+  files: () => fileConfirmation.pendingSnapshots().length,
+  plugins: () => plugins?.authorization.bridge.pendingSnapshots().length ?? 0,
+}), () => inputQueue.wakeAfterMaintenance());
+
 const eventHub = createEventHub();
 const projectSearch = assembleProjectSearch({
   currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
@@ -2164,8 +2194,10 @@ const projectSearch = assembleProjectSearch({
   },
   logger: hostLog,
 });
+eventHub.subscribe(maintenance.onHostEvent);
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
+  assertNewWork: maintenance.assertAccepting,
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
@@ -2369,6 +2401,7 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
   });
 const inputQueue = createInputQueue({
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
+  maintenance,
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
@@ -2443,11 +2476,9 @@ const inputQueue = createInputQueue({
   loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
   markStarted: markSessionTurnStartedDurable,
-  markEnded: async (sessionId: string, endedAt: number, assertAdmission?: () => void) => {
-    if (assertAdmission) return markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission);
-    markSessionTurnEnded(sessionId, endedAt);
-    await drainSessionActiveTurnWrites(sessionId);
-  },
+  markEnded: (sessionId: string, endedAt: number, assertAdmission?: () => void, assertUndispatchedCurrent?: () => void) => assertAdmission
+    ? markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission)
+    : markSessionTurnEndedDurable(sessionId, endedAt, assertUndispatchedCurrent),
   hasAssistantProgressAfter: hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
   loadClearBoundary: async (sessionId: string) => {
@@ -2516,6 +2547,7 @@ eventHub.subscribe((event: { type?: string; sessionId?: unknown }) => {
 });
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
+  maintenance,
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -5514,6 +5546,7 @@ function startDeviceLink(): void {
     return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'group-planning' });
   });
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
+    assertNewWork: maintenance.assertAccepting,
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
     modelGroupStart: hostModelGroups.sessionStart,
     captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
@@ -5737,6 +5770,8 @@ function startDeviceLink(): void {
     },
     createRuntimeSession: (input, check) => createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true),
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
+    withInputAttempt: maintenance.withInputAttempt,
+    captureNewInput: maintenance.captureAdmission,
     assertRemoteInputControlBoundary: (sessionId, opts) => inputQueue.assertRemoteInputControlBoundary(sessionId, opts),
     setExtraDirs: setSessionExtraDirs,
     publish: event => eventHub.publish(event),

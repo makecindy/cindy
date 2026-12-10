@@ -831,6 +831,7 @@
     "legacyPlanRecovery": "Esta computadora no puede restaurar mensajes guardados en el modo Plan. Desactiva el modo Plan o actualiza Cindy en la computadora y vuelve a intentarlo.",
     "creationRecoveryRequired": "Vuelve a intentar crear esta tarea antes de eliminar su primer mensaje. Ese mensaje guarda los detalles de recuperación de tus mensajes posteriores.",
     "confirmationRequired": "Esta computadora no puede confirmar si se recibió el mensaje. Revisa su historial o actualiza Cindy antes de volver a intentarlo.",
+    "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
     "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
     "taskInactive": "Esta tarea no puede recibir mensajes en este momento.",
     "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",
