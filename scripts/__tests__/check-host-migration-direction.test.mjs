@@ -282,3 +282,71 @@ test('a failed coverage run or an unresolved site marks the analysis incomplete 
   assert.match(cli.stdout, /分析未完成[\s\S]*退出码 1/);
   assert.doesNotMatch(cli.stdout, /方向正确/);
 });
+
+test('deleting an old desktop file offsets the smaller replacement, whether the handler or only its helper moved', () => {
+  const steps = (n, make) => Array.from({ length: n }, (_, i) => `  ${make(i)}`);
+  const OLD = 'apps/desktop/src/main/demo/oldNormalize.ts';
+  const NEW = 'apps/desktop/src/main/demo/tidyName.ts';
+  const desktopHelper = (fn, n, make) => ["import { app } from 'electron';", 'export const appName = () => app.getName();', `export function ${fn}(name: string) {`, ...steps(n, make), '  return name;', '}', ''].join('\n');
+  const oldHelper = desktopHelper('normalizeOld', 77, (i) => `const step${i} = name.slice(${i});`);
+  const newHelper = desktopHelper('tidyName', 27, (i) => `const part${i} = name.charAt(${i * 3}).toUpperCase();`);
+  const via = (fn, spec) => handler([`const name = ${fn}(raw.name);`, 'return saveDemo(db, name);']).replace("import { saveDemo } from './demoCore.js';", `import { saveDemo } from './demoCore.js';\nimport { ${fn} } from './${spec}.js';`);
+  const r = repo();
+  const old = r.change({ [OLD]: oldHelper, [IPC]: via('normalizeOld', 'oldNormalize') });
+  fs.rmSync(path.join(r.dir, OLD));
+  const head = r.change({ [NEW]: newHelper, [IPC]: via('tidyName', 'tidyName') });
+  const helperMoved = between(r, old, head, [['demo:save', 7], ['demo:window', 11, 'B']]);
+  assert.deepEqual(helperMoved.aImpl.files.map((file) => [file.file, file.before, file.after]), [[IPC, 4, 4], [NEW, 0, 30], [OLD, 80, 0]]);
+  assert.equal(helperMoved.aImpl.net, -50);
+  assert.deepEqual(helperMoved.violations, []);
+  const LEGACY = 'apps/desktop/src/main/demo/legacyIpc.ts';
+  const MODERN = 'apps/desktop/src/main/demo/modernIpc.ts';
+  const register = (fn, n, make) => ["import { ipcMain } from 'electron';", '', `export function ${fn}() {`, "  ipcMain.handle('demo:legacy', async (_event, raw: { name: string }) => {",
+    ...steps(n, make).map((line) => `  ${line}`), '    return raw.name;', '  });', '}', ''].join('\n');
+  const r2 = repo();
+  const before = r2.change({ [LEGACY]: register('registerLegacy', 40, (i) => `const step${i} = raw.name.slice(${i});`) });
+  fs.rmSync(path.join(r2.dir, LEGACY));
+  const modern = register('registerModern', 10, (i) => `const bit${i} = raw.name.codePointAt(${i * 7}) ?? 0;`);
+  const after = r2.change({ [MODERN]: modern });
+  const handlerMoved = analyze({ repo: r2.dir, base: before, head: after, coverage: { rows: [{ channel: 'demo:legacy', kind: 'invoke', category: 'A', file: MODERN, line: 4, sites: [`${MODERN}:4`] }] } });
+  assert.deepEqual(handlerMoved.aImpl.files.map((file) => [file.file, file.before, file.after]), [[MODERN, 0, 13], [LEGACY, 43, 0]]);
+  assert.equal(handlerMoved.aImpl.net, -30);
+  assert.deepEqual(handlerMoved.aImpl.channels.map((entry) => entry.delta), [-30]);
+  assert.deepEqual(handlerMoved.violations, []);
+});
+
+test('an ask-the-user helper that also validates or queries counts its business lines and keeps tracing its callees', () => {
+  const CONFIRM = 'apps/desktop/src/main/demo/confirm.ts';
+  const confirm = [
+    "import { dialog } from 'electron';",
+    'function cleanName(name: string) {',
+    '  const trimmed = name.trim();',
+    "  if (!trimmed) throw new Error('empty');",
+    '  return trimmed.slice(0, 64);',
+    '}',
+    'export async function confirmSave(db: any, name: string) {',
+    '  const label = cleanName(name);',
+    '  const existing = await db.select().from({}).limit(1);',
+    '  if (existing.length) return false;',
+    "  const { response } = await dialog.showMessageBox({ message: `Save ${label}?`, buttons: ['OK', 'Cancel'] });",
+    '  return response === 0;',
+    '}',
+    '',
+  ].join('\n');
+  const ipc = handler(['if (!(await confirmSave(db, raw.name))) return null;', 'return saveDemo(db, raw.name);']).replace("import { saveDemo } from './demoCore.js';", "import { saveDemo } from './demoCore.js';\nimport { confirmSave } from './confirm.js';");
+  const r = repo();
+  const result = run(r, r.change({ [CONFIRM]: confirm, [IPC]: ipc }), 11, 7);
+  assert.deepEqual(result.aImpl.files.map((file) => [file.file, file.delta]), [[CONFIRM, 11], [IPC, 1]]);
+  assert.deepEqual(result.violations.map((v) => v.check), ['a-impl']);
+});
+
+test('SQL is split on semicolons outside quotes and comments, so quoted text is not a write but a chained write is', () => {
+  const store = (statement) => `import { app } from 'electron';\nexport function peek(sqlite: any) {\n  app.getName();\n  return sqlite.prepare(${JSON.stringify(statement)}).all();\n}\n`;
+  const r = repo();
+  assert.deepEqual(run(r, r.change({ [STORE]: store("SELECT 'note; DELETE FROM demo_rows' AS note") })).writes, []);
+  const r2 = repo();
+  assert.deepEqual(run(r2, r2.change({ [STORE]: store("SELECT 'it''s; fine' -- trailing; DELETE FROM demo_rows\n/* ; UPDATE demo_rows SET x = 1 */ FROM demo_rows") })).writes, []);
+  const r3 = repo();
+  const chained = run(r3, r3.change({ [STORE]: store("SELECT 'a;b' AS x; DELETE FROM demo_rows") }));
+  assert.deepEqual(chained.violations.map((v) => [v.check, v.delta, v.sites[0].verb, v.sites[0].table]), [['sqlite', 1, 'delete', 'demo_rows']]);
+});

@@ -289,6 +289,34 @@ const hasNestedFunction = (node) => {
   return found;
 };
 
+const FORMAT_CALLS = new Set(['trim', 'trimStart', 'trimEnd', 'slice', 'substring', 'toLowerCase', 'toUpperCase', 'replace', 'replaceAll',
+  'padStart', 'padEnd', 'split', 'join', 'toString', 'toFixed', 'toLocaleString', 'String', 'Number', 'Boolean', 't']);
+const calledName = (call) => {
+  const callee = unwrap(call.expression);
+  return ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
+};
+const onlyFormatting = (node) => {
+  let ok = true;
+  const visit = (child) => {
+    if (!ok) return;
+    if (ts.isAwaitExpression(child) || isFunctionLike(child) || (ts.isCallExpression(child) && !FORMAT_CALLS.has(calledName(child)))) ok = false;
+    else ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return ok;
+};
+
+function isPureWindowFunction(ctx, fileRel, fileSf, node) {
+  if (!node.body) return false;
+  if (!ts.isBlock(node.body)) return isWindowText(ctx, fileRel, fileSf, node.body.getText(fileSf));
+  let windowSeen = false;
+  for (const stmt of node.body.statements) {
+    if (isLeafStatement(stmt) && !hasNestedFunction(stmt) && isWindowText(ctx, fileRel, fileSf, stmt.getText(fileSf))) windowSeen = true;
+    else if (!(ts.isVariableStatement(stmt) || ts.isReturnStatement(stmt)) || !onlyFormatting(stmt)) return false;
+  }
+  return windowSeen;
+}
+
 function windowStatementLines(ctx, fileRel, fileSf, node) {
   const out = new Set();
   const visit = (child) => {
@@ -339,8 +367,7 @@ export function scopeOfCall(ctx, rel, sf, call, maxDepth = 2) {
   while (queue.length) {
     const { fileRel, fileSf, node, depth } = queue.shift();
     if (!ctx.desktopOnly(fileRel)) continue;
-    const text = node.getText(fileSf);
-    if (depth > 0 && WINDOW_INTERACTION_NAME.test(functionName(node)) && isWindowText(ctx, fileRel, fileSf, text)) continue;
+    if (depth > 0 && WINDOW_INTERACTION_NAME.test(functionName(node)) && isPureWindowFunction(ctx, fileRel, fileSf, node)) continue;
     const start = lineOf(fileSf, node.getStart(fileSf));
     const end = lineOf(fileSf, node.getEnd());
     const excluded = windowStatementLines(ctx, fileRel, fileSf, node);
@@ -397,9 +424,41 @@ export function profilePathHelpers(source) {
 const TEMP_MARKER = /os\.tmpdir\(|tmpdir\(\)|getPath\(\s*['"]temp['"]\s*\)|mkdtemp/;
 const TWO_PATH_WRITES = new Set(['rename', 'renameSync', 'copyFile', 'copyFileSync', 'cp', 'cpSync']);
 
+function sqlStatements(sql) {
+  const out = [];
+  let current = '';
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === '-' && sql[i + 1] === '-') {
+      const end = sql.indexOf('\n', i);
+      current += ' ';
+      i = end < 0 ? sql.length : end - 1;
+    } else if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      current += ' ';
+      i = end < 0 ? sql.length : end + 1;
+    } else if (ch === "'") {
+      let j = i + 1;
+      while (j < sql.length && (sql[j] !== "'" || sql[j + 1] === "'")) j += sql[j] === "'" ? 2 : 1;
+      current += "''";
+      i = j;
+    } else if (ch === '"' || ch === '`' || ch === '[') {
+      const end = sql.indexOf(ch === '[' ? ']' : ch, i + 1);
+      const stop = end < 0 ? sql.length : end;
+      current += sql.slice(i, stop + 1);
+      i = stop;
+    } else if (ch === ';') {
+      out.push(current);
+      current = '';
+    } else current += ch;
+  }
+  out.push(current);
+  return out;
+}
+
 export function sqlWrites(sql) {
   const out = [];
-  for (const piece of sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').split(';')) {
+  for (const piece of sqlStatements(sql)) {
     let stmt = piece.trim();
     if (/^with\b/i.test(stmt)) {
       const main = /\)\s*(insert|replace|update|delete)\b/i.exec(stmt);
@@ -545,12 +604,16 @@ export function analyze({ repo, base, head, root, coverage, coverageError }) {
   const reachable = hostSharedModules(headSource);
   const helpers = profilePathHelpers(headSource);
   const touchedSet = new Set(touched.map((change) => change.to));
+  const deletedSet = new Set(changes.filter((change) => !change.to && isMainSource(change.from)).map((change) => change.from));
+  const measured = new Set([...touchedSet, ...deletedSet]);
   const baseOf = new Map(touched.map((change) => [change.to, change.from]));
   const baseSource = gitSource(repo, base);
   const readBase = (rel) => baseSource.read(rel);
   const desktopOnly = (rel) => isDesktopOnly(rel, reachable);
+  let baseReachable = null;
+  const baseDesktopOnly = (rel) => (deletedSet.has(rel) ? isDesktopOnly(rel, (baseReachable ??= hostSharedModules(baseSource))) : desktopOnly(rel));
   const headCtx = { read: (rel) => headSource.read(rel), desktopOnly };
-  const baseCtx = { read: readBase, desktopOnly };
+  const baseCtx = { read: readBase, desktopOnly: baseDesktopOnly };
   const sites = new Map();
   for (const row of hostWorkRows(coverage)) {
     for (const site of row.sites ?? [`${row.file}:${row.line}`]) {
@@ -565,9 +628,9 @@ export function analyze({ repo, base, head, root, coverage, coverageError }) {
   }
   const headLines = new Map();
   const baseLines = new Map();
-  const merge = (target, lines) => {
+  const merge = (target, lines, allowed) => {
     for (const [file, set] of lines) {
-      if (!touchedSet.has(file)) continue;
+      if (!allowed.has(file)) continue;
       const into = target.get(file) ?? new Set();
       for (const line of set) into.add(line);
       target.set(file, into);
@@ -586,24 +649,28 @@ export function analyze({ repo, base, head, root, coverage, coverageError }) {
     const headScope = scopeOfCall(headCtx, file, headSf, call);
     const reachesTouched = [...headScope.keys()].some((rel) => touchedSet.has(rel)) || touchedSet.has(file);
     if (!reachesTouched) continue;
-    merge(headLines, headScope);
+    merge(headLines, headScope, touchedSet);
     const key = callKey(call);
     const index = callsWithKey(headSf, key).indexOf(call);
     const basePath = toBasePath(file);
     const baseFileText = basePath ? readBase(basePath) : null;
     let baseScope = new Map();
+    let origin = null;
     if (baseFileText != null) {
       const baseSf = parse(basePath, baseFileText);
       const candidates = callsWithKey(baseSf, key);
-      const baseCall = candidates[index] ?? candidates[0];
-      if (baseCall) {
-        baseScope = renamed(scopeOfCall(baseCtx, basePath, baseSf, baseCall));
-      }
+      if (candidates.length) origin = { rel: basePath, sf: baseSf, call: candidates[index] ?? candidates[0] };
     }
-    merge(baseLines, baseScope);
+    for (const gone of origin ? [] : deletedSet) {
+      const goneSf = parse(gone, readBase(gone) ?? '');
+      const found = callsWithKey(goneSf, key)[0];
+      if (found) { origin = { rel: gone, sf: goneSf, call: found }; break; }
+    }
+    if (origin) baseScope = renamed(scopeOfCall(baseCtx, origin.rel, origin.sf, origin.call));
+    merge(baseLines, baseScope, measured);
     let headCount = 0;
     let baseCount = 0;
-    for (const rel of touchedSet) {
+    for (const rel of measured) {
       if (headScope.has(rel)) headCount += codeLineCount(headSource.read(rel) ?? '', headScope.get(rel));
       const from = toBasePath(rel);
       if (baseScope.has(rel) && from) baseCount += codeLineCount(readBase(from) ?? '', baseScope.get(rel));
@@ -626,15 +693,20 @@ export function analyze({ repo, base, head, root, coverage, coverageError }) {
   for (const rel of touchedSet) {
     if (!desktopOnly(rel)) continue;
     const headSf = parse(rel, headSource.read(rel) ?? '');
-    for (const call of registrations(headSf, headChannels)) merge(headLines, scopeOfCall(headCtx, rel, headSf, call));
+    for (const call of registrations(headSf, headChannels)) merge(headLines, scopeOfCall(headCtx, rel, headSf, call), touchedSet);
     const from = toBasePath(rel);
     const baseText = from ? readBase(from) : null;
     if (baseText == null) continue;
     const baseSf = parse(from, baseText);
-    for (const call of registrations(baseSf, baseChannels)) merge(baseLines, renamed(scopeOfCall(baseCtx, from, baseSf, call)));
+    for (const call of registrations(baseSf, baseChannels)) merge(baseLines, renamed(scopeOfCall(baseCtx, from, baseSf, call)), measured);
   }
-  for (const rel of touchedSet) {
-    if (!desktopOnly(rel)) continue;
+  for (const rel of deletedSet) {
+    if (!baseDesktopOnly(rel)) continue;
+    const baseSf = parse(rel, readBase(rel) ?? '');
+    for (const call of registrations(baseSf, baseChannels)) merge(baseLines, renamed(scopeOfCall(baseCtx, rel, baseSf, call)), measured);
+  }
+  for (const rel of measured) {
+    if (!baseDesktopOnly(rel)) continue;
     const from = toBasePath(rel);
     const after = headLines.has(rel) ? codeLineCount(headSource.read(rel) ?? '', headLines.get(rel)) : 0;
     const before = baseLines.has(rel) && from ? codeLineCount(readBase(from) ?? '', baseLines.get(rel)) : 0;
