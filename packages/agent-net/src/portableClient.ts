@@ -88,6 +88,13 @@ export interface PortableClientOptions {
 }
 
 const STORAGE_UNREACHABLE = Symbol('storage unreachable');
+
+function fetchBody(body: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (body.buffer instanceof ArrayBuffer && body.byteOffset === 0 && body.byteLength === body.buffer.byteLength) {
+    return body as Uint8Array<ArrayBuffer>;
+  }
+  return new Uint8Array(body);
+}
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
 const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 const DIRECT_READ_BODY_IDLE_TIMEOUT_MS = 60_000;
@@ -294,7 +301,7 @@ export class PortableAgentNetClient implements SocketClient {
     try {
       const response = await (this.options.fetch ?? fetch)(this.base + path, { method, headers: { authorization,
         ...(body ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': this.options.sha256(body) } : {}),
-        ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: new Uint8Array(body) } : {}), redirect: 'error', signal: controller.signal });
+        ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: fetchBody(body) } : {}), redirect: 'error', signal: controller.signal });
       this.options.assertCurrent();
       if (!response.ok) {
         const errorBody: unknown = await response.json().catch(() => undefined);
@@ -371,7 +378,7 @@ export class PortableAgentNetClient implements SocketClient {
         response = await (this.options.fetch ?? fetch)(target.url, {
           method: target.method,
           headers: target.headers,
-          body: new Uint8Array(body),
+          body: fetchBody(body),
           redirect: 'error',
           signal: controller.signal,
         });

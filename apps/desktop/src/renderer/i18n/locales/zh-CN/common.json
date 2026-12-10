@@ -10706,7 +10706,10 @@
       "modelPicker": {
         "useConfiguration": "使用此配置",
         "title": "为插件「{{name}}」选择模型",
-        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。"
+        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。",
+        "otherOptions": "其他选项",
+        "loadingRemote": "正在读取远程与分享供应商…",
+        "remoteSearchResults": "远程与分享供应商"
       },
       "workspace": {
         "dialogTitle": "选择项目文件夹",
@@ -19616,6 +19619,8 @@
       "retryIn": "{{seconds}} 秒后自动重试"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型的订阅账号正在冷却。请在冷却结束后重试。",
+      "poolVerification": "请在执行任务的电脑上打开模型供应商设置，完成订阅账号验证后重试。",
       "unreachable": "暂时连不上 Codex 账号服务。",
       "rechecking": "暂时连不上 Codex 账号服务，将于 {{resetAt}} 自动重试。",
       "poolModelLimited": "当前模型的订阅额度已达上限。可以先切换模型。",

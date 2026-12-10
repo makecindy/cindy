@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-linux",
-  "documentNamespace": "https://cindy.app/spdx/desktop-linux/33f846acf17a1b120615fc186da0519a4a5bbbc62286662d8b2aa9c4b9c6f39d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-linux/751540230f2f97171bc1b7c65bc3c4f9cb3ff1c2c93d5fdab0e62c136b38ee12",
   "creationInfo": {
-    "created": "2026-12-10T03:42:37Z",
+    "created": "2026-12-10T05:16:41Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -9657,8 +9657,8 @@
     },
     {
       "name": "ip-address",
-      "SPDXID": "SPDXRef-Package-8a933b58eec212aa",
-      "versionInfo": "10.2.0",
+      "SPDXID": "SPDXRef-Package-482cb185cd0f6cc6",
+      "versionInfo": "10.7.7",
       "downloadLocation": "https://github.com/beaugunderson/ip-address",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9668,7 +9668,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ip-address@10.2.0"
+          "referenceLocator": "pkg:npm/ip-address@10.7.7"
         }
       ]
     },
@@ -19282,7 +19282,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8a933b58eec212aa"
+      "relatedSpdxElement": "SPDXRef-Package-482cb185cd0f6cc6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
