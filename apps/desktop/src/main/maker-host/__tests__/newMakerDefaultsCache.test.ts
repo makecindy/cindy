@@ -6,7 +6,6 @@ import {
   getNewTaskDraftSelection,
   getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
-  GroupCindyRemoteEngineError,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -574,7 +573,7 @@ it('retains a submitted worker route across permission updates and fences old ow
   expect(getWorkerCreationSelection({ ...ownerStamp, dataOwnerId: 'other' })).toBeNull();
 });
 
-it('projects active ACP plugin engines via getSelectedAppDefaultRoute without breaking built-in or Group Cindy contracts', () => {
+it('projects a remote ACP selection for Group Cindy and retains the local built-in draft', () => {
   const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
   const builtin = { harness: 'codex' as const, providerId: 'openai', model: 'luna', effort: 'medium', fastMode: false };
   expect(syncNewMakerDraftCache({
@@ -602,7 +601,14 @@ it('projects active ACP plugin engines via getSelectedAppDefaultRoute without br
   });
   expect(getSelectedAppDefaultRoute('other:2')).toBeUndefined();
   expect(getSelectedNewMakerRoute('C:2')).toEqual(builtin);
-  expect(() => getGroupAssistantPluginSelection('C:2')).toThrow(GroupCindyRemoteEngineError);
+  expect(getGroupAssistantPluginSelection('C:2')).toEqual({
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    permissionMode: 'auto',
+    agentDeviceId: 'imac-1',
+  });
+  expect(getGroupAssistantPluginSelection('other:2')).toBeUndefined();
 
   expect(syncNewMakerDraftCache({
     ownerStamp: owner,
@@ -630,6 +636,17 @@ it('projects active ACP plugin engines via getSelectedAppDefaultRoute without br
     model: 'gemini-3-pro',
     effort: 'high',
     permissionMode: undefined,
+  });
+});
+
+it('reads a shared ACP app default without a separate plugin draft', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  const route = { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro',
+    effort: 'high', fastMode: false, agentDeviceId: 'share:gemini' };
+  expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedAppDefaultRoute: route, permissionMode: 'plan',
+    lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'C:2', false)).toBe(true);
+  expect(getGroupAssistantPluginSelection('C:2')).toEqual({
+    providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
   });
 });
 
