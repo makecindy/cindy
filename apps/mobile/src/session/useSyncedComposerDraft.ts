@@ -67,14 +67,12 @@ function mergeBufferedDraftRecord(
   const incomingOrigin = getDraftTextOrigin(incoming);
   if (incoming.record.revision > prev.record.revision) {
     const sameText = incoming.op !== 'setText' && incoming.record.text === prev.record.text;
-    const keepHydrationFence = incoming.op === 'hydrate' && incoming.textOrigin === null;
+    const incomingFence = getUnattributedTextRevision(incoming);
     return {
       record: incoming.record,
       op: !incomingOrigin && (prev.op === 'hydrate' || prev.op === 'setText') ? 'hydrate' : incoming.op,
       textOrigin: sameText ? previousOrigin : incomingOrigin,
-      unattributedTextRevision: sameText && !keepHydrationFence
-        ? getUnattributedTextRevision(prev)
-        : getUnattributedTextRevision(incoming),
+      unattributedTextRevision: sameText ? Math.max(getUnattributedTextRevision(prev), incomingFence) : incomingFence,
     };
   }
   if (incoming.record.revision === prev.record.revision && incoming.op === 'setText' && incomingOrigin && !previousOrigin) {
@@ -490,7 +488,7 @@ export function useSyncedComposerDraft(
     if (receipt.applied || receipt.draft || !hasPendingText) {
       revisionRef.current = Math.max(revisionRef.current, receipt.revision);
     }
-    if (!record && receipt.applied && receipt.clearedAt !== undefined && !hasPendingText &&
+    if (op === 'removeAttachment' && !record && !hasPendingText &&
       receipt.revision >= revisionRef.current) {
       noteClearedAt(receipt.clearedAt);
     }
