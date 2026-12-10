@@ -102,6 +102,25 @@ it('keeps the Desktop and protocol network secret budgets in sync', () => {
   expect(validateProtocolManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
 });
 
+it('accepts optional IM platform metadata without changing existing install approval', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'im-display', name: 'IM plugin', version: '1.0.0',
+    entry: 'main.js', imEntrance: true, agent: { tasks: true, targets: true } };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    expect(validate({ ...base, imEntranceMetadata: { name: ' Test Network ' } }))
+      .toMatchObject({ ok: true, manifest: { imEntranceMetadata: { name: 'Test Network' } } });
+    for (const metadata of [null, 'Test Network', {}, { name: '' }, { name: 'a\nb' }, { name: 'a'.repeat(81) }, { name: 'Test', icon: 'x' }]) {
+      expect(validate({ ...base, imEntranceMetadata: metadata }).ok).toBe(false);
+    }
+    expect(validate({ ...base, imEntrance: false, imEntranceMetadata: { name: 'Test' } }).ok).toBe(false);
+  }
+  expect(validateStoredGhostManifest({ ...base, imEntranceMetadata: { name: 1 } }))
+    .toMatchObject({ ok: true, manifest: { imEntrance: true } });
+  const before = validateGhostManifest(base);
+  const after = validateGhostManifest({ ...base, imEntranceMetadata: { name: 'Test' } });
+  if (!before.ok || !after.ok) throw new Error('invalid fixture');
+  expect(ghostPermissionProjectionFingerprint(after.manifest)).toBe(ghostPermissionProjectionFingerprint(before.manifest));
+});
+
 it('keeps exact-origin network permissions separate from existing HTTPS domain approvals', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'local-service', name: 'Local service', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const oldNetwork = { hosts: ['*.example.com'] }, newNetwork = { hosts: ['http://api.example.com', 'https://api.example.com:8443'] };
