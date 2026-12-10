@@ -578,15 +578,16 @@ export class FeishuLocalRunner {
     }
   }
 
-  async connect(input: FeishuLocalConnectRequest): Promise<FeishuLocalResult<{ message: string }>> {
+  async connect(input: FeishuLocalConnectRequest, signal?: AbortSignal): Promise<FeishuLocalResult<{ message: string }>> {
     try {
-      const operation = this.operationBinding();
+      const operation = this.operationBinding(signal);
       if (!input.sessionId) {
         return error('SETUP_UNAVAILABLE', 'A native setup card is unavailable for this task.');
       }
       const result = await this.guarded(operation, () => this.port.requestSetup({
         sessionId: input.sessionId,
         reauthorize: input.reauthorize === true,
+        signal,
         operation,
       }));
       this.assertOperation(operation);
@@ -596,9 +597,10 @@ export class FeishuLocalRunner {
         reason_code: result.reasonCode ?? 'SETUP_UNAVAILABLE',
         message: result.message ?? 'Feishu Local CLI setup is unavailable.',
       };
-    } catch (error) {
-      if (error instanceof OperationOwnerChangedError) return this.ownerError();
-      throw error;
+    } catch (cause) {
+      if (signal?.aborted) return error('SETUP_UNAVAILABLE', 'Feishu Local CLI setup was cancelled.');
+      if (cause instanceof OperationOwnerChangedError) return this.ownerError();
+      throw cause;
     }
   }
 }

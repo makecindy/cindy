@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.ts';
 import { createCredentialStore } from '../../credentials/store.mjs';
+import { createHostConfirmations } from '../../host-confirmations.ts';
 import { createFeishuLocalHostPort } from '../hostPort.ts';
 
 function archive(text) {
@@ -117,6 +118,80 @@ test('retries a transient credential store failure and reuses a successful store
   for (const options of calls) {
     assert.equal(options.userDataDir, ownerScopedPath(profileDir, 'owner-a', 'feishu-local-cli'));
     assert.equal(options.identityUserDir, profileDir);
+  }
+});
+
+test('cancels a pending Feishu setup without replacing saved credentials', async context => {
+  for (const phase of ['verification prompt', 'device login']) {
+    await context.test(phase, async subtest => {
+      const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-cancel-'));
+      const confirmations = createHostConfirmations({ current: () => true });
+      subtest.after(async () => {
+        confirmations.close();
+        await fs.rm(profileDir, { recursive: true, force: true });
+      });
+      const binaryDir = path.join(profileDir, 'managed-tools', 'lark-cli', 'current');
+      await fs.mkdir(binaryDir, { recursive: true });
+      await fs.writeFile(path.join(binaryDir, process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'), '', { mode: 0o755 });
+      const prompt = Promise.withResolvers();
+      const login = Promise.withResolvers();
+      const signals = [];
+      const events = [];
+      const writes = [];
+      confirmations.connect('fixture', event => {
+        events.push(event);
+        if (event.channel === 'ghosts:confirm-request') prompt.resolve(event.payload.requestId);
+        return true;
+      });
+      const spawnFixture = fakeSpawn();
+      const spawnFn = (binary, argv, options) => {
+        if (!argv.includes('login')) return spawnFixture(binary, argv, options);
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = signal => {
+          signals.push(signal);
+          child.emit('close', null, signal);
+          return true;
+        };
+        if (argv.includes('--no-wait')) {
+          setImmediate(() => {
+            child.stdout.emit('data', JSON.stringify({
+              verification_url: 'https://open.feishu.cn/verify?user_code=fixture',
+              device_code: 'fixture-code',
+            }));
+            child.emit('close', 0);
+          });
+        } else login.resolve(child);
+        return child;
+      };
+      const port = createFeishuLocalHostPort({
+        profileDir, ownerId: 'owner-a', ownerScope: () => 'owner-a:1', current: () => true,
+        confirmations, t: () => '{{url}}', spawnFn,
+        createStore: async () => ({ read: () => archive('fixture-saved'), write: (...args) => writes.push(args), remove() {} }),
+      });
+      const controller = new AbortController();
+      const pending = port.requestSetup({ reauthorize: true, signal: controller.signal });
+      const requestId = await Promise.race([prompt.promise, pending.then(() => null)]);
+      assert.ok(requestId);
+
+      if (phase === 'verification prompt') {
+        controller.abort();
+        const dismissed = events.some(event => event.channel === 'ghosts:confirm-dismissed' && event.payload.requestId === requestId);
+        if (!dismissed) confirmations.resolve('fixture', 'confirm', requestId, false);
+        assert.equal(dismissed, true);
+      } else {
+        assert.equal(confirmations.resolve('fixture', 'confirm', requestId, true), true);
+        const child = await Promise.race([login.promise, pending.then(() => null)]);
+        assert.ok(child);
+        controller.abort();
+        if (!signals.length) child.emit('close', 1);
+        assert.deepEqual(signals, ['SIGTERM']);
+      }
+      assert.equal((await pending).reasonCode, 'SETUP_UNAVAILABLE');
+      assert.deepEqual(writes, []);
+      assert.equal((await fs.readdir(profileDir)).some(name => name.startsWith('feishu-local-login-')), false);
+    });
   }
 });
 

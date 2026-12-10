@@ -718,6 +718,29 @@ describe('cindy_feishu_local MCP server', () => {
     expect(JSON.stringify(result)).not.toContain('RAW_STDERR_SHOULD_NOT_LEAK');
   });
 
+  it.each(['before setup', 'during setup'] as const)('applies task cancellation %s through the Host tool', async phase => {
+    const { port } = makeFakePort();
+    const controller = new AbortController();
+    const requestSetup = vi.fn<FeishuLocalHostPort['requestSetup']>(async ({ signal, operation }) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      expect(operation!.assertCurrent).toThrow();
+      return { ok: true };
+    });
+    port.requestSetup = requestSetup;
+    const server = createFeishuLocalMcpServer({ port, getSessionId: () => 'session-fixture' });
+    try {
+      if (phase === 'before setup') controller.abort();
+      const result = await server.hostTools.call('connect', {}, controller.signal);
+      expect(parseToolPayload(result)).toMatchObject({
+        ok: false, reason_code: 'SETUP_UNAVAILABLE', message: expect.stringContaining('cancelled'),
+      });
+      expect(requestSetup).toHaveBeenCalledTimes(phase === 'before setup' ? 0 : 1);
+    } finally {
+      await server.hostTools.close();
+    }
+  });
+
   it.each([
     ['set_cell_image', {
       spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',

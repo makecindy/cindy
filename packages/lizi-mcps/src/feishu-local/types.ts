@@ -81,6 +81,7 @@ export interface FeishuLocalConnectInput {
 export interface FeishuLocalSetupInput {
   sessionId?: string;
   reauthorize?: boolean;
+  signal?: AbortSignal;
   operation?: FeishuLocalOperationBinding;
 }
 

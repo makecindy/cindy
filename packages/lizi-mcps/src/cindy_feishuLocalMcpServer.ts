@@ -175,12 +175,12 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
       inputShape: {
         reauthorize: z.boolean().optional(),
       },
-      handler: args => {
+      handler: (args, signal) => {
         const sessionId = deps.getSessionId();
         return runner.connect({
           ...(sessionId ? { sessionId } : {}),
           reauthorize: (args as { reauthorize?: boolean }).reauthorize === true,
-        });
+        }, signal);
       },
     },
   ];

@@ -16,7 +16,7 @@ export interface HostConfirmationPayload {
 }
 
 export interface HostConfirmations {
-  confirm(payload: HostConfirmationPayload): Promise<boolean>;
+  confirm(payload: HostConfirmationPayload, signal?: AbortSignal): Promise<boolean>;
 }
 
 export interface SetupAdapterOptions {
@@ -39,6 +39,7 @@ function setupUnavailable(): SetupResult {
 
 export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) {
   return async (input: FeishuLocalSetupInput): Promise<SetupResult> => {
+    const { signal } = input;
     let scope: string;
     try {
       if (!options.current()) return setupUnavailable();
@@ -47,6 +48,7 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
       return setupUnavailable();
     }
     const assertCurrent = () => {
+      signal?.throwIfAborted();
       if (!options.current()) throw new Error('OWNER_SCOPE_CHANGED');
       try {
         if (options.ownerScope() !== scope) throw new Error('OWNER_SCOPE_CHANGED');
@@ -65,12 +67,13 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
         cancelText: null,
         danger: false,
         ...(contentSelectable ? { contentSelectable: true } : {}),
-      });
+      }, signal);
       assertCurrent();
       return accepted;
     };
     try {
-      const auth = await options.port.readAuth(input.operation);
+      assertCurrent();
+      const auth = await options.port.readAuth(input.operation, signal);
       assertCurrent();
       if (auth.reason_code && !['NOT_AUTHORIZED', 'SCOPE_MISSING', 'SETUP_REQUIRED'].includes(auth.reason_code)) {
         return { ok: false, reasonCode: auth.reason_code };
@@ -81,10 +84,12 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
         if (!accepted) return setupUnavailable();
         const imported = await options.port.connect({
           mode: 'import-terminal',
+          signal,
           assertCurrent,
           beforeCommit: async () => assertCurrent(),
           operation: input.operation,
         });
+        assertCurrent();
         if (imported.ok) return { ok: true };
         if (imported.reasonCode && !['NOT_AUTHORIZED', 'SCOPE_MISSING'].includes(imported.reasonCode)) {
           return { ok: false, reasonCode: imported.reasonCode };
@@ -94,8 +99,10 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
       return setupUnavailable();
     }
     try {
+      assertCurrent();
       const login = await options.port.connect({
         mode: 'login',
+        signal,
         onAuthorizationUrl: async (url) => {
           assertCurrent();
           if (!isValidVerificationUrl(url)) throw new Error('INVALID_VERIFICATION_URL');
@@ -109,6 +116,7 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
         beforeCommit: async () => assertCurrent(),
         operation: input.operation,
       });
+      assertCurrent();
       if (login.ok) return { ok: true };
       return {
         ok: false,
