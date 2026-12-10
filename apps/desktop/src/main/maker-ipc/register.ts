@@ -8757,16 +8757,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     detectProvider: detectProviderDeployment,
     bailianQuotaConnection: async (providerId, action, confirmationId) => {
       const scope = captureDataOwnerBroadcastScope();
-      const mutation = mutateBailianPersonalUsage(providerId, action, confirmationId);
-      const invalidate = () => {
+      return mutateBailianPersonalUsage(providerId, action, confirmationId, () => {
         broadcastToAllWindows('maker:provider:bailian-quota-changed', { providerId }, scope);
         getQuotaOverviewService().rebuildLocalQuotaView();
-      };
-      const invalidateEarly = action === 'disconnect' && bailianPersonalConnectionStamp(providerId) !== undefined;
-      if (invalidateEarly) invalidate();
-      const result = await mutation;
-      if (!invalidateEarly && result.status !== 'unsupported') invalidate();
-      return result;
+      });
     },
     qianfanQuotaConnection: async (providerId, action) => {
       const scope = captureDataOwnerBroadcastScope();

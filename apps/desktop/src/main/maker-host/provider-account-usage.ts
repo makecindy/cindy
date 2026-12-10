@@ -1,5 +1,5 @@
 import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
-import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
+import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBailianQuotaInvalidation, type BailianPersonalUsageAdapter } from './provider-account-usageCore.js';
 import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
@@ -147,11 +147,6 @@ type BailianUsageAdapter = {
   read(owner: string, force: boolean): Promise<ProviderAccountUsageResult>;
   connect(owner: string): Promise<ProviderAccountUsageResult>;
   disconnect(owner: string): Promise<ProviderAccountUsageResult>;
-};
-type BailianPersonalUsageAdapter = {
-  read(owner: string, force: boolean, providerId: string): Promise<ProviderAccountUsageResult>;
-  connect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-  disconnect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
 };
 let bailianUsageAdapter: BailianPersonalUsageAdapter | undefined;
 type QianfanUsageAdapter = {
@@ -326,43 +321,28 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   if (result.status === 'unavailable' && (result.error === 'auth' || result.error === 'no-credentials')) codingBinding = undefined;
   return { ...result, dashboardUrl, ...(codingBinding === binding ? { bailianCodingBinding: { state: 'confirmed' as const } } : {}) };
 }
-export function bailianPersonalConnectionStamp(providerId: string): string | undefined {
-  const provider = providerReader(providerId);
-  if (provider?.source !== 'user' || provider.auth.method !== 'apiKey') return undefined;
-  const routes = PROVIDER_ACCOUNT_USAGE_AGENTS.flatMap(agent => {
-    const route = provider.routing[agent];
-    return route && isBailianPersonalUsageRoute(route)
-      ? [[agent, route.upstream, keyReader(providerId, agent)]] : [];
-  });
-  return routes.length ? createHash('sha256').update(JSON.stringify(routes)).digest('hex') : undefined;
-}
+const bailianPersonal = createBailianPersonalAccountUsage({
+  readProvider: id => providerReader(id),
+  readKey: (id, agent) => keyReader(id, agent),
+  readOwner: () => ownerStampReader(),
+  getAdapter: () => bailianUsageAdapter,
+});
+export const bailianPersonalConnectionStamp = bailianPersonal.connectionStamp;
 
 export function setBailianPersonalUsageAdapter(adapter: BailianPersonalUsageAdapter | undefined): void {
   bailianUsageAdapter = adapter;
 }
-export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult> {
-  if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action, confirmationId);
-  if (action === 'confirm') return { status: 'unsupported' };
-  return readBailianPersonalUsage({ providerId }, action);
-}
-async function readBailianPersonalUsage(
-  request: ProviderAccountUsageRequest,
-  action?: 'connect' | 'disconnect',
+export function mutateBailianPersonalUsage(
+  providerId: string,
+  action: 'connect' | 'confirm' | 'disconnect',
+  confirmationId?: string,
+  invalidate?: () => void,
 ): Promise<ProviderAccountUsageResult> {
-  const owner = ownerStampReader();
-  const provider = providerReader(request.providerId);
-  const eligible = (p: Provider | undefined) => p?.source === 'user' && p.auth.method === 'apiKey' &&
-    (request.agent ? [p.routing[request.agent]] : Object.values(p.routing)).some(isBailianPersonalUsageRoute);
-  if (!owner.dataOwnerId || !eligible(provider) || !bailianUsageAdapter) return { status: 'unsupported' };
-  const scope = JSON.stringify(owner);
-  const { providerId } = request;
-  const stamp = bailianPersonalConnectionStamp(providerId);
-  const result = action
-    ? await bailianUsageAdapter[action](scope, providerId)
-    : await bailianUsageAdapter.read(scope, request.forceRefresh === true, providerId);
-  if (scope !== JSON.stringify(ownerStampReader()) || !eligible(providerReader(providerId))) return { status: 'unsupported' };
-  if (stamp !== bailianPersonalConnectionStamp(providerId)) return { status: 'unavailable', error: 'no-credentials' };
-  return { ...result, dashboardUrl: BAILIAN_PERSONAL_DASHBOARD };
+  return withBailianQuotaInvalidation(action, providerId, bailianPersonalConnectionStamp, async () => {
+    if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action, confirmationId);
+    if (action === 'confirm') return { status: 'unsupported' };
+    return bailianPersonal.read({ providerId }, action);
+  }, invalidate);
 }
 let fetchImpl: typeof fetch = globalThis.fetch;
 
@@ -840,9 +820,8 @@ export async function readProviderAccountUsage(
   }
   const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
   if ((isStepFunPlan || isMimoTokenPlan || isCopilotUsageProvider(provider, request.agent)) && !allowLocalOnly) return { status: 'unsupported' };
-  if (!isStepFunPlan && provider?.source === 'user' && provider.auth.method === 'apiKey' &&
-    (request.agent ? [provider.routing[request.agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute)) {
-    return allowLocalOnly ? readBailianPersonalUsage(request) : { status: 'unsupported' };
+  if (!isStepFunPlan && hasBailianPersonalUsageRoute(provider, request.agent)) {
+    return allowLocalOnly ? bailianPersonal.read(request) : { status: 'unsupported' };
   }
   const hasKimiRoute = isKimiCodingProvider(provider, request.agent);
   const providerScope = `${ownerStamp.dataOwnerId}:${ownerStamp.generation}:${request.providerId}`;
