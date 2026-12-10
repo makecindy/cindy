@@ -32,6 +32,33 @@ describe('shared provider discovery', () => {
   });
 
   it.each([
+    [['text', 'image']],
+    [['image', 'text']],
+    [['text']],
+  ])('clears a stale inferred image mode when OpenRouter later reports text output: %j',
+    (refreshedOutput) => {
+      const url = 'https://openrouter.ai/api/v1/models';
+      const discover = (output: string[]) => parseModelsListResponse({ data: [{
+        id: 'google/gemini-test',
+        architecture: { input_modalities: ['text', 'image'], output_modalities: output },
+      }] }, url)!;
+      const initial = mergeDiscoveredRuntimeModels([], discover(['image']));
+      expect(initial[0].discoveredMetadata?.mode).toBe('image_generation');
+      const refreshed = mergeDiscoveredRuntimeModels(initial, discover(refreshedOutput));
+      expect(refreshed[0].discoveredMetadata?.mode).toBeUndefined();
+      const projected = { id: refreshed[0].id,
+        mode: refreshed[0].discoveredMetadata?.mode,
+        modalities: refreshed[0].discoveredMetadata?.modalities };
+      expect(isChatEligible(projected)).toBe(true);
+      expect(isAgentSelectableModel(projected)).toBe(true);
+      const explicit = mergeDiscoveredRuntimeModels(
+        [{ ...initial[0], mode: 'image_generation' }],
+        discover(refreshedOutput),
+      );
+      expect(explicit[0].mode).toBe('image_generation');
+    });
+
+  it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/zen/v1/models', 'deepseek-v4.1-flash-free', 200_000],
