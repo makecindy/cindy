@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import test from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { Session, CodexAgent, REVIEW_LIVE_DELIVERY, type Logger, type AgentSessionHandle } from '@cindy/maker-core';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { readHostAutoContinueInterruption, setSessionInterruptionBootAtForTests } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.js';
+import { listInterruptedResumeCandidateRows } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
+import { readInterruptedTurnAutoResumeSettingsFrom } from '../../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.js';
+import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
+import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.js';
+import { loadStartupInterruptedEntry } from '../../../desktop/src/main/maker-ipc/__tests__/startupInterruptedEntry.fixture.js';
+import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createEventHub } from '../events.mjs';
+import { createHostSessionReader } from './companion-assembly.js';
+import { createInputQueue } from './input-queue.mjs';
+import { deliverLiveReview } from './review-live-delivery.js';
+
+import { StartupInterruptedAutoResumeRunner } from '../../../desktop/src/main/maker-ipc/startupInterruptedAutoResume.js';
+
+const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+const source = 'ordinary-source';
+const owner = 'synthetic-owner';
+const findings = 'review finding: original source';
+const markers = 'select active_turn_started_at as start, last_turn_ended_at as end from sessions where id=?';
+
+async function readWire() {
+  const text = await fs.readFile('wire.jsonl', 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  return text.trimEnd().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
+    threadId: string; input: { type: string; text?: string }[];
+  });
+}
+
+async function openSource(root: string) {
+  const agent = new CodexAgent({ binaryPath: process.execPath, logger, runtimeConfig: {}, auth: {
+    async getState() { return { authenticated: true }; }, async triggerLogin() { return { authenticated: true }; },
+    async getAuthEnv() { return { CODEX_HOME: root }; }, async logout() {},
+  } });
+  const handle = await agent.startSession({ sessionId: source, workingDir: root, model: 'gpt-5.4', resumeSessionId: 'source-thread' });
+  const session = new Session({ id: source, agentKind: 'codex', workDir: root, handle, capabilities: {} as never, logger, turnStallMs: 0 });
+  return { agent, session };
+}
+
+async function replay(copy: string, root: string, session: Session, afterBoot?: (db: Database.Database) => Promise<void>, force?: string) {
+  const db = new Database(copy);
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db), dispose: async () => { db.close(); } });
+  setCurrentDbClient(client, owner);
+  const dispatched = Promise.withResolvers<void>();
+  const coordinator = new AgentInputCoordinator({
+    emitProjection() {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
+    getAgentKind: () => 'codex', getSdkSessionId: async () => session.sdkSessionId,
+    loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    createUserMessage: async () => ({}) as never, touchUserSend: async () => {}, steerToAgent: async () => {}, abortSession: async () => {},
+    onDispatchedUserTurn: async () => dispatched.resolve(),
+    async sendToAgent(_id, wire, _opts, send) {
+      await send?.persistUserMessage?.onPersisted?.(send.signal);
+      send?.onVendorTurnReserved?.(session.getTurnGeneration() + 1);
+      const content = typeof wire === 'string' ? wire : wire.content;
+      assert.equal(typeof content, 'string');
+      await session.send(content as string, { throwOnStartFailure: true });
+      return { kind: 'session-dispatch', source: 'restart', dispatched: true };
+    },
+  });
+  try {
+    const times = db.prepare(markers).get(source) as { start: number | null; end: number };
+    const row = { id: source, source: 'desktop', status: 'active', workingDir: root, model: 'gpt-5.4',
+      activeTurnStartedAt: times.start, lastTurnEndedAt: times.end };
+    const entry = loadStartupInterruptedEntry({
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => owner, sessionTurnActivityTracker: { isSessionInTurn: () => false },
+      hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
+      getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null, isSessionSharedTaskActive: () => false,
+      goalOwnsUsageLimitProbe: undefined, randomUUID: () => 'startup', startupContinueQueuedItem, readHostAutoContinueInterruption,
+      startupAutoContinuePending: { noteDispatchStarting() {} }, schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
+      resumeInterruptedScheduleRun: async () => null, CONTINUE_AFTER_APP_EXIT_PROMPT,
+    });
+    await coordinator.ensureQueueRestored(source);
+    if (force) {
+      const item = startupContinueQueuedItem(client.drizzle.select().from(sessions).get() as never, 'forced-input');
+      coordinator.setInteractionLock(source, 'before-snapshot', true);
+      coordinator.enqueue(source, { ...item, originalSyntheticTrigger: undefined, text: force,
+        chatMessage: { ...item.chatMessage, content: force }, persistedContent: force, hostAcceptedAtMs: Date.now(),
+        origin: { kind: 'session', senderSessionId: 'reviewer', displayText: force } });
+      await awaitAgentInputQueueSnapshotPersistence(source);
+      await db.backup(path.join(root, 'forced-image'));
+      coordinator.setInteractionLock(source, 'before-snapshot', false);
+    }
+    const queued = coordinator.resumeRestoredQueueForStartup(source);
+    const runner = new StartupInterruptedAutoResumeRunner({
+      isAutoResumeEnabled: () => readInterruptedTurnAutoResumeSettingsFrom(root).enabled,
+      listCandidates: () => listInterruptedResumeCandidateRows(() => false),
+      isEligible: async () => true, isStillEligible: async () => true, isAutoResumeStopped: async () => false,
+      probeConnectivity: async () => true, resumeSessionNow: entry.online, parkForNetworkRecovery: entry.offline,
+      setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as NodeJS.Timeout), log() {},
+    });
+    const summary = await runner.run();
+    await runner.whenDispatchesSettled();
+    if (force || queued || summary.count) await dispatched.promise;
+    await awaitAgentInputQueueSnapshotPersistence(source);
+    await afterBoot?.(db);
+  } finally { clearCurrentDbClient(client); await client.dispose(); }
+}
+
+test('live review snapshots before the grant and after native receipt add no old startup turns', async t => {
+  const cwd = process.cwd();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-snapshot-'));
+  const layout = hostRuntimeLayout();
+  configureUserDataDir(root);
+  configureAppDataDir(path.join(root, 'app'));
+  await fs.copyFile(new URL('../test-support/live-review-app-server.ts', import.meta.url), path.join(root, 'fixture.ts'));
+  await fs.writeFile(path.join(root, 'app-server'), "import './fixture.ts';\n");
+  process.chdir(root);
+  t.after(async () => { process.chdir(cwd); });
+  const db = await openOwnerDatabase({ userDataDir: root, ownerId: owner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => { db.db.close(); } });
+  setCurrentDbClient(client, owner);
+  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  const live = await openSource(root);
+  t.after(() => live.agent.dispose());
+  client.drizzle.insert(sessions).values({ id: source, status: 'active', title: 'Source', source: 'desktop', agentKind: 'codex',
+    sdkSessionId: live.session.sdkSessionId, workingDir: root, workspaceKind: 'dialogue', lastTurnEndedAt: 1, createdAt: 1, updatedAt: 1 }).run();
+  db.db.exec(`CREATE TABLE audit_timing(value TEXT);
+    CREATE TRIGGER timing AFTER UPDATE OF active_turn_started_at,last_turn_ended_at ON sessions
+    BEGIN INSERT INTO audit_timing VALUES ('changed'); END`);
+  const queueFor = (sourceSession: Session, store = db.db) => createInputQueue({
+    getMaker: () => ({ getSession: () => sourceSession }), userDataDir: () => root,
+    readSession: createHostSessionReader(() => false), getOwner: getCurrentDbClientSnapshot, hub: createEventHub(),
+    loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    markStarted: () => store.prepare('UPDATE sessions SET active_turn_started_at=22 WHERE id=?').run(source),
+    markEnded: () => store.prepare('UPDATE sessions SET last_turn_ended_at=23 WHERE id=?').run(source),
+    sent() {}, persistMessage: async () => {},
+  });
+  const input = queueFor(live.session);
+  type Input = Parameters<typeof deliverLiveReview>[0];
+  let drained: Promise<void> | undefined;
+  const port: Input = {
+    withReviewTurn(target, signal, check, send) {
+      const observe: Parameters<Input['withReviewTurn']>[3] = (s, sig, verify, accept, reserve) =>
+        send(s, sig, verify, accept, (generation, events) => {
+          const reservation = reserve(generation, events);
+          drained = reservation.drained;
+          return reservation;
+        });
+      return input.withReviewTurn(target, signal, check, observe);
+    },
+    readAutoReviewHistory: () => Promise.resolve([]),
+  };
+  let grant = true;
+  let consumes = 0;
+  const action = { session: live.session, message: findings, signal: new AbortController().signal, assertCurrent() {},
+    consume: async () => {
+      consumes++;
+      if (!grant) return 'unknown' as const;
+      grant = false;
+      await db.db.backup(path.join(root, 's0'));
+      await fs.copyFile('source-history', 's0.history');
+      return 'consumed' as const;
+    } };
+  await db.db.backup(path.join(root, 'baseline'));
+  const native = path.join(root, 'source-history');
+  await fs.writeFile(native, '');
+  assert.equal(await deliverLiveReview(port, action), 'not-sent');
+  assert.equal(consumes, 0);
+  await input.ensureQueueRestored(source);
+  db.db.prepare('UPDATE sessions SET active_turn_started_at=7 WHERE id=?').run(source);
+  const openTurn = db.db.prepare(markers).get(source);
+  assert.equal(await deliverLiveReview(port, action), 'not-sent');
+  assert.deepEqual(db.db.prepare(markers).get(source), openTurn);
+  assert.equal(consumes, 0);
+  db.db.prepare('UPDATE sessions SET active_turn_started_at=NULL WHERE id=?').run(source);
+  db.db.exec('DELETE FROM audit_timing');
+  assert.equal(await deliverLiveReview(port, action), 'delivered');
+  await db.db.backup(path.join(root, 's1'));
+  await fs.copyFile(native, 's1.history');
+  assert.equal(await fs.readFile('s0.history', 'utf8'), '');
+  assert.match(await fs.readFile('s1.history', 'utf8'), /review finding: original source/);
+  assert.equal(consumes, 1);
+  assert.equal((await readWire()).length, 1);
+  assert.equal((await readWire())[0].threadId, 'source-thread');
+  assert.match(JSON.stringify((await readWire())[0].input), /review finding: original source/);
+  assert.equal(await deliverLiveReview(port, action), 'not-sent');
+  await fs.writeFile('finish-turn', '');
+  assert.ok(drained);
+  await drained;
+  await input.drainHistories();
+  assert.equal(input.goalInputBlocked(source), false);
+  assert.deepEqual(db.db.prepare('SELECT * FROM audit_timing').all(), []);
+  await input.dispose();
+  setSessionInterruptionBootAtForTests(Date.now() + 100);
+  const restored = await openSource(root);
+  try {
+    for (const point of ['s0', 's1']) for (const image of ['baseline', point]) {
+      for (const originalMainAlive of [true, false]) {
+        const restoredGrant = originalMainAlive ? action.consume : async () => 'never-granted' as const;
+        for (let reconnect = 0; reconnect < 2; reconnect++) {
+          await fs.copyFile(image, 'restored.db');
+          await fs.copyFile(point + '.history', native);
+          await replay('restored.db', root, restored.session, async store => {
+            assert.equal((await readWire()).length, 1, image);
+            const probe = queueFor(restored.session, store);
+            await probe.ensureQueueRestored(source);
+            const status = await deliverLiveReview({ ...port, withReviewTurn: (...args) => probe.withReviewTurn(...args) },
+              { ...action, session: restored.session, consume: restoredGrant });
+            assert.equal(status, originalMainAlive ? 'unknown' : 'not-sent');
+            await probe.dispose();
+            assert.deepEqual(store.prepare('SELECT * FROM audit_timing').all(), []);
+          });
+          assert.equal((await readWire()).length, 1, image);
+        }
+      }
+    }
+    assert.deepEqual(db.db.prepare('SELECT * FROM audit_timing').all(), []);
+    setCurrentDbClient(client, owner);
+    const before = (await readWire()).length;
+    await fs.copyFile('baseline', 'force-live');
+    await replay('force-live', root, restored.session, undefined, findings);
+    assert.equal((await readWire()).length, before + 1);
+    await fs.copyFile('forced-image', 'force-restore');
+    await replay('force-restore', root, restored.session);
+    const replayed = (await readWire()).slice(before);
+    assert.equal(replayed.length, 2);
+    assert.ok(replayed.every(entry => entry.threadId === 'source-thread' && JSON.stringify(entry.input).includes(findings)));
+    await fs.copyFile('s0', 'interrupted-source');
+    const marked = new Database('interrupted-source');
+    marked.prepare('UPDATE sessions SET active_turn_started_at=22 WHERE id=?').run(source);
+    marked.close();
+    const beforeContinue = (await readWire()).length;
+    await replay('interrupted-source', root, restored.session);
+    const continued = (await readWire()).slice(beforeContinue);
+    assert.equal(continued.length, 1);
+    assert.equal(continued[0].threadId, 'source-thread');
+    assert.ok(continued[0].input.some(part => part.text?.includes(CONTINUE_AFTER_APP_EXIT_PROMPT)));
+    await fs.copyFile('baseline', 'unrelated-live');
+    await replay('unrelated-live', root, restored.session, undefined, 'unrelated pending message');
+    await fs.copyFile('forced-image', 'unrelated-restore');
+    await replay('unrelated-restore', root, restored.session);
+    assert.match(JSON.stringify((await readWire()).at(-1)?.input), /unrelated pending message/);
+  } finally { await restored.agent.dispose(); }
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+});
+
+test('review cancellation and grant replies preserve the dispatch boundary and positive receipt', async t => {
+  for (const mode of ['cancel-before', 'cancel-after', 'receipt-before-failure', 'lost-grant', 'used-grant', 'never-granted'] as const) {
+    await t.test(mode, async () => {
+      const stop = new AbortController();
+      let dispatched = 0;
+      let confirmed = 0;
+      const done = Promise.withResolvers<void>();
+      const handle = { id: 'thread', agentKind: 'codex', model: 'fixture',
+        async send(_message, options) {
+          dispatched++;
+          if (mode === 'receipt-before-failure') options?.[REVIEW_LIVE_DELIVERY]?.received('one');
+          if (mode === 'cancel-after') stop.abort();
+          throw new Error('late transport failure');
+        },
+        async *events() { await done.promise; }, async close() { done.resolve(); },
+        async abort() {}, async steer() {}, setInteractionResolver() {},
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      } satisfies AgentSessionHandle;
+      const session = new Session({ id: source, agentKind: 'codex', workDir: '.', handle, capabilities: {} as never, logger, turnStallMs: 0 });
+      try {
+        const status = await deliverLiveReview({ readAutoReviewHistory: async () => [],
+          withReviewTurn: (live, signal, check, send) => send(live, signal, check, () => { confirmed++; },
+            generation => ({ session: live, generation, settled: Promise.resolve(), drained: Promise.resolve() })),
+        }, { session, message: findings, signal: stop.signal, assertCurrent() {},
+          async consume() {
+            if (mode === 'lost-grant') throw new Error('no answer');
+            if (mode === 'used-grant') return 'unknown';
+            if (mode === 'never-granted') return 'never-granted';
+            return 'consumed';
+          },
+        ...mode === 'cancel-before' && { assertCurrent() { stop.abort(); stop.signal.throwIfAborted(); } },
+        });
+        assert.equal(dispatched, Number(mode === 'cancel-after' || mode === 'receipt-before-failure'));
+        assert.equal(confirmed, Number(mode === 'receipt-before-failure'));
+        assert.equal(status, mode === 'receipt-before-failure' ? 'delivered' :
+          mode === 'cancel-before' || mode === 'never-granted' ? 'not-sent' : 'unknown');
+      } finally { done.resolve(); await session.close(); }
+    });
+  }
+});

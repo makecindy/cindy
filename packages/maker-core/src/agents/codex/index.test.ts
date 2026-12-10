@@ -1,4 +1,5 @@
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
@@ -22,6 +23,7 @@ import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/
 import type { Effort } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
+  REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
@@ -38398,4 +38400,64 @@ describe('Codex startup memory preparation overlap', () => {
       }
     },
   );
+});
+
+describe('live review app-server transport', () => {
+  it.each(['healthy', 'missing', 'disconnect', 'capacity-empty', 'capacity-history', 'yield', 'ordinary-yield', 'ordinary-missing', 'ordinary-capacity'])(
+    '%s counts wire starts, native history and actual receipts independently', async fault => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-rpc-'));
+      const ledger = path.join(dir, 'receipts');
+      const server = fileURLToPath(new URL('./__tests__/liveReviewServer.ts', import.meta.url));
+      const ordinary = fault.startsWith('ordinary-');
+      const behavior = fault === 'ordinary-capacity' ? 'capacity-empty' : fault.replace('ordinary-', '');
+      const deps = createDeps();
+      const agent = new CodexAgent(deps);
+      vi.useFakeTimers();
+      try {
+        MockCodexTransport.onCreate = transport => {
+          const write = transport.writeLine.bind(transport);
+          vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+            const request = JSON.parse(line);
+            if (request.method !== Method.TurnStart) return write(line);
+            const wire = execFileSync(process.execPath, [server, ledger, behavior],
+              { input: line, encoding: 'utf8' });
+            if (!wire) { await transport.close('lost acknowledgement'); return; }
+            const [reply, ...notifications] = JSON.parse(wire);
+            transport.emitMockLine(reply);
+            setTimeout(() => { for (const frame of notifications) transport.emitMockLine(frame); }, 1);
+          });
+        };
+        const handle = await agent.startSession({ sessionId: 'source', workingDir: dir, model: 'gpt-5.4' });
+        const session = new Session({ id: 'source', workDir: dir, agentKind: 'codex', handle,
+          capabilities: {} as never, logger: deps.logger, turnStallMs: 0 });
+        const received = vi.fn();
+        const result = session.send('review findings', { throwOnStartFailure: true, ...(!ordinary && {
+          [REVIEW_LIVE_DELIVERY]: { threadId: handle.id, check() {}, received },
+        }) }).catch((error: Error) => error);
+        await vi.advanceTimersByTimeAsync(5);
+        await result;
+        await vi.advanceTimersByTimeAsync(60_000);
+        const read = async () => (await fs.readFile(ledger, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+        if (fault === 'disconnect') {
+          const previous = createdTransports.at(-1);
+          await agent.startSession({ sessionId: 'independent', workingDir: dir, model: 'gpt-5.4' });
+          expect(createdTransports.at(-1)).not.toBe(previous);
+          await vi.advanceTimersByTimeAsync(60_000);
+        }
+        const entries = await read();
+        expect(entries.length).toBe(ordinary ? 2 : 1);
+        expect(entries[0]).toMatchObject({ threadId: 'thread-1', accepted: !['capacity-empty', 'missing'].includes(behavior) });
+        expect(JSON.stringify(entries[0].input)).toContain('review findings');
+        expect(received.mock.calls).toHaveLength((ordinary || ['missing', 'disconnect', 'capacity-empty'].includes(fault)) ? 0 : 1);
+        if (fault === 'yield') {
+          await session.send('independent user action');
+          expect(await read()).toHaveLength(2);
+          expect(JSON.stringify((await read())[1].input)).toContain('independent user action');
+        }
+      } finally {
+        vi.useRealTimers();
+        await agent.dispose();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
 });

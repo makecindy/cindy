@@ -252,8 +252,10 @@ export function createTurnExecutor(deps) {
       turn.assertMarkerCurrent();
       if (turns.get(id) !== turn || pendingExclusiveTurns.get(id) !== turn) throw new Error(`${turn.exclusiveKind} turn marker was replaced`);
     };
-    check();
-    await deps.markEnded(id, turn.endedAt, check);
+    if (turn.exclusiveKind !== 'Review') {
+      check();
+      await deps.markEnded(id, turn.endedAt, check);
+    }
     turn.exclusiveEndDurable = true;
   }
 
@@ -1514,7 +1516,7 @@ export function createTurnExecutor(deps) {
       const previous = turns.get(id);
       const generation = session.getTurnGeneration?.();
       if (previous?.running) {
-        if (previous.session === session && previous.generation === generation) return;
+        if (exclusiveKind !== 'Review' && previous.session === session && previous.generation === generation) return;
         throw new Error('Host turn is already running');
       }
       const turn = { session, generation, direct: true, running: true, terminal: false,
@@ -1543,7 +1545,7 @@ export function createTurnExecutor(deps) {
       turn.preparing = (async () => {
         listen(id, session);
         historyFor(id).noteTurnStarted(id);
-        await deps.markStarted?.(id, assertAdmission);
+        if (exclusiveKind !== 'Review') await deps.markStarted?.(id, assertAdmission);
         if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
         if (assertMarkerCurrent) pendingExclusiveTurns.set(id, turn);
         deps.assertCurrent();

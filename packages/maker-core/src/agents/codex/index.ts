@@ -26,6 +26,7 @@ import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh 
 import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -4343,6 +4344,9 @@ assertRouteCurrent();
     }>();
     let turnStartSeq = 0;
     let sendGeneration = 0;
+    let reviewGeneration: number | undefined;
+    let threadProcess: object | undefined;
+    let reviewEvent: ((thread: string, turn: string, recorded: boolean) => void) | undefined;
 
     const beginTurnStart = (
       ownerSendGen: number,
@@ -4372,6 +4376,7 @@ assertRouteCurrent();
     const turnOriginByTurnId = new Map<string, {
       usageRoute: UsageRoute;
       startSeq: number | null;
+      liveReview: boolean;
       sendGen: number;
       startedAtMs: number;
       model?: string;
@@ -6862,8 +6867,9 @@ assertRouteCurrent();
         assertCurrentHost('thread/start dispatch');
         const response = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
           ...criticalThreadRpcOptions(), threadOwner,
-          beforeDispatch: () => {
+          beforeDispatch: (process: object) => {
             assertCurrentHost('thread/start write');
+            threadProcess = process;
             startup.threadDispatched = true;
           },
         });
@@ -7041,8 +7047,9 @@ assertRouteCurrent();
           const requestOptions = {
             ...criticalThreadRpcOptions(),
             threadOwner,
-            beforeDispatch: () => {
+            beforeDispatch: (process: object) => {
               assertCurrentHost('thread/resume write');
+              threadProcess = process;
               startup.threadDispatched = true;
             },
           };
@@ -11014,7 +11021,7 @@ assertRouteCurrent();
           yieldClaim.deferredPlanCapabilitySelectionText =
             existingYieldClaim.deferredPlanCapabilitySelectionText;
         }
-      } else if (yieldedCells.length > 0) {
+      } else if (yieldedCells.length > 0 && !(turnOriginByTurnId.get(turn.id)?.liveReview ?? (sendGeneration === reviewGeneration))) {
         yieldClaim = mintYieldContinuationClaim(yieldedCells, turn.id, 0);
         yieldClaim.capabilitySelectionText = completedCapabilitySelectionText;
         yieldClaim.autoReviewIntent = currentAutoReviewIntent;
@@ -11698,6 +11705,7 @@ assertRouteCurrent();
         turnOriginByTurnId.set(params.turn.id, {
           usageRoute: startedOwner?.[1].usageRoute ?? existingTurnOrigin?.usageRoute ?? activeUsageRoute(),
           startSeq: startedOwner?.[0] ?? null,
+          liveReview: existingTurnOrigin?.liveReview ?? ((startedOwner?.[1].sendGen ?? sendGeneration) === reviewGeneration),
           sendGen: startedOwner?.[1].sendGen ?? sendGeneration,
           startedAtMs:
             startedOwner?.[1].startedAtMs
@@ -11914,6 +11922,7 @@ assertRouteCurrent();
         publishTurnDiff(threadId, params.turnId, params.cindyOmitted === 'oversized' ? null : params.diff);
       },
       turnCompleted: (params) => {
+        reviewEvent?.(params.threadId, params.turn.id, false);
         if (ownsManualCompact(params.turn.id)) {
           const error = params.turn.status === 'completed'
             ? undefined
@@ -12053,6 +12062,7 @@ assertRouteCurrent();
           return;
         }
         if (collabTerminalKey) handledCollabTerminalItemIds.add(collabTerminalKey);
+        if (params.item.type === 'userMessage') reviewEvent?.(params.threadId, params.turnId, true);
         if (params.item.type === 'userMessage' && params.turnId === currentTurnId && overloadRetry
           && turnOriginByTurnId.get(params.turnId)?.sendGen === overloadRetry.sendGen) {
           overloadRetry.inputAcceptedInNativeHistory = true;
@@ -12269,6 +12279,7 @@ assertRouteCurrent();
           return;
         }
         if (enqueueIfBufferedTurn(params.turnId, () => handlers.error?.(params))) return;
+        if (!params.willRetry) reviewEvent?.(params.threadId, params.turnId, false);
         let effectiveParams = params;
         let isTerminalError = params.willRetry !== true;
         const isTransportError = params.scope === 'transport';
@@ -12715,6 +12726,11 @@ assertRouteCurrent();
         if (rejectClosedOrCancelledSend(sendOpts, 'before start')) {
           return;
         }
+        const review = sendOpts?.[REVIEW_LIVE_DELIVERY];
+        const originalProcess = threadProcess;
+        let written = false;
+        if (review && (!originalProcess || subscriptionInvalidatedByTransport || threadId !== review.threadId ||
+            opts.remoteHostId || hostedGuest || reviewMode)) throw new Error('Live review target unavailable');
         const internalOpts = sendOpts as CodexInternalSendOptions | undefined;
         const yieldAttempt = internalOpts?.[CODEX_YIELD_CONTINUATION];
         const isContinuation = internalOpts?.[CODEX_INTERNAL_CONTINUATION] === true
@@ -12743,6 +12759,7 @@ assertRouteCurrent();
         discardOverloadRetry('new send');
         compactionStormTracker.reset();
         const mySendGen = ++sendGeneration;
+        if (review) reviewGeneration = mySendGen;
         isTurnStartPending = true;
         if (!isContinuation) resetCodexSpeed(translatorRt);
         usageTracker.beginTurn();
@@ -12778,6 +12795,10 @@ assertRouteCurrent();
         let turnThreadWorkspaceConfig: ReturnType<typeof currentThreadWorkspaceConfig>;
         let turnThreadProfileFingerprint: string | null;
         try {
+          if (review && (currentContextLimit() !== appliedContextLimit ||
+              workspacePermissionProfileFingerprint !== currentWorkspacePermissionProfileFingerprint() ||
+              mcpRecoveryPending || expectedMcpNeedsRecheck && threadMayHaveRollout && expectedRuntimeMcpConfig()))
+            throw new Error('Review source requires thread refresh');
           const contextRefresh = ensureContextLimitForNextTurn(sendOpts?.signal);
           if (contextRefresh) await contextRefresh;
           const profileRefresh = ensureWorkspacePermissionProfileForNextTurn(sendOpts?.signal);
@@ -12906,6 +12927,7 @@ assertRouteCurrent();
             ) {
               turnOriginByTurnId.set(resp.turn.id, {
                 usageRoute: startEntry.usageRoute,
+                liveReview: review !== undefined,
                 startSeq: ownerSeq,
                 sendGen: startEntry.sendGen,
                 startedAtMs: startEntry.startedAtMs,
@@ -12977,6 +12999,7 @@ assertRouteCurrent();
                 : turnOriginByTurnId.get(resp.turn.id)?.serviceTier;
               turnOriginByTurnId.set(resp.turn.id, {
                 usageRoute: startEntry?.usageRoute ?? turnOriginByTurnId.get(resp.turn.id)?.usageRoute ?? activeUsageRoute(),
+                liveReview: review !== undefined,
                 startSeq: ownerSeq,
                 sendGen: mySendGen,
                 startedAtMs:
@@ -13013,7 +13036,7 @@ assertRouteCurrent();
           }
         };
         let continueNativeHistory = false;
-        overloadRetry = {
+        overloadRetry = review ? null : {
           attempt: 0,
           inputAcceptedInNativeHistory: false,
           automaticRecoveryAttempted: false,
@@ -13115,12 +13138,33 @@ assertRouteCurrent();
           capabilitySelectionText,
           turnParams.serviceTier,
         );
+        let receiptTurn: string | undefined;
+        const nativeReceipt = review ? Promise.withResolvers<boolean>() : undefined;
+        const earlyReceipts = new Map<string, boolean>();
+        const observeReview = (thread: string, turn: string, recorded: boolean) => {
+          if (thread !== review?.threadId || !written || !turn) return;
+          if (turn === receiptTurn) nativeReceipt?.resolve(recorded);
+          else if (!receiptTurn && !earlyReceipts.has(turn)) earlyReceipts.set(turn, recorded);
+        };
+        if (review) reviewEvent = observeReview;
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(Method.TurnStart),
+            ...(review && { existingProcess: originalProcess, beforeDispatch: (process: object) => {
+              review.check();
+              assertCurrentHost('review turn/start write');
+              if (written || mySendGen !== sendGeneration || threadId !== review.threadId ||
+                  process !== originalProcess || sendOpts?.signal?.aborted)
+                throw new Error('Live review dispatch expired');
+              written = true;
+            } }),
           });
+          if (review && written && threadId === review.threadId) {
+            receiptTurn = resp.turn?.id;
+            if (receiptTurn && earlyReceipts.has(receiptTurn)) nativeReceipt?.resolve(earlyReceipts.get(receiptTurn)!);
+          }
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
           isolateCancelledTurnStart(resp, sendOpts, 'after turn/start');
@@ -13133,7 +13177,7 @@ assertRouteCurrent();
           if (isLocalAcceptBoundaryError(e)) {
             throw e;
           }
-          if (/thread not found/i.test(String(e))) {
+          if (!review && /thread not found/i.test(String(e))) {
             log.info('turn/start hit "thread not found" — daemon likely restarted, attempting thread/resume + retry', {
               threadId,
             });
@@ -13235,6 +13279,7 @@ assertRouteCurrent();
           ) {
             overloadRetry.pendingAutomaticRecovery = null;
           }
+          if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
           pendingTurnStartPlanMode = null;
           flushDeferredTerminalTurnCompletionsIfIdle();
@@ -13274,6 +13319,15 @@ assertRouteCurrent();
           }
           if (sendOpts?.throwOnStartFailure) {
             throw new Error(`Codex turn/start failed: ${String(finalErr)}`);
+          }
+        }
+        if (review && receiptTurn && nativeReceipt) {
+          try {
+            const deadline = AbortSignal.timeout(30_000);
+            const signal = sendOpts?.signal ? AbortSignal.any([sendOpts.signal, deadline]) : deadline;
+            if (await awaitCodexRouteSelection(nativeReceipt.promise, signal)) review.received(receiptTurn);
+          } finally {
+            if (reviewEvent === observeReview) reviewEvent = undefined;
           }
         }
         if (rejectClosedOrCancelledSend(sendOpts, 'before resolving send')) {
