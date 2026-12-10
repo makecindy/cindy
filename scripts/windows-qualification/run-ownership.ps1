@@ -26,9 +26,11 @@ function Read-Registry {
     if ($found) { return 'ours' }
     return 'absent'
 }
-function Read-Writers {
+function Read-RunProcesses {
     $seen = Get-CimInstance Win32_Process
     $byPid = @{}
+    $writers = [Collections.Generic.List[hashtable]]::new()
+    $children = [Collections.Generic.List[hashtable]]::new()
     foreach ($item in $seen) { $byPid[[int]$item.ProcessId] = $item }
     foreach ($p in $seen) {
         if ($p.ProcessId -eq $PID -or $p.ProcessId -eq $q.driver) { continue }
@@ -43,9 +45,25 @@ function Read-Writers {
                 $ancestor = $parent
                 if ($ancestor.ProcessId -eq $q.owned.pid -and $ancestor.CreationDate.ToUniversalTime().Ticks.ToString() -eq $q.owned.birth) { break }
             }
-            if ($q.owned -and $ancestor -ne $p -and $ancestor.ProcessId -eq $q.owned.pid -and $ancestor.CreationDate.ToUniversalTime().Ticks.ToString() -eq $q.owned.birth) { continue }
-            @{ pid = $p.ProcessId; birth = $p.CreationDate.ToUniversalTime().Ticks.ToString() }
+            $identity = @{ pid = $p.ProcessId; birth = $p.CreationDate.ToUniversalTime().Ticks.ToString() }
+            if ($q.owned -and $ancestor -ne $p -and $ancestor.ProcessId -eq $q.owned.pid -and $ancestor.CreationDate.ToUniversalTime().Ticks.ToString() -eq $q.owned.birth) {
+                $children.Add($identity)
+            } else { $writers.Add($identity) }
         }
+    }
+    @{ writers = $writers.ToArray(); children = $children.ToArray() }
+}
+function Wait-RunWriters([hashtable[]]$children, [int]$timeoutMs = 30000) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $current = Read-RunProcesses
+        $remaining = $current.writers + $current.children
+        if (-not $remaining.Count) { return }
+        foreach ($process in $remaining) {
+            if (-not ($children | Where-Object { $_.pid -eq $process.pid -and $_.birth -ceq $process.birth })) { throw 'foreign-writer' }
+        }
+        if ($timer.ElapsedMilliseconds -ge $timeoutMs) { throw 'graceful-stop-unconfirmed' }
+        Start-Sleep -Milliseconds 100
     }
 }
 function Check-Files([string]$dir) {
@@ -60,7 +78,8 @@ try {
     Inspect-Path $q.work
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $interactive = [Environment]::UserInteractive -and (Get-Process -Id $PID).SessionId -gt 0
-    $writers = @(Read-Writers)
+    $running = Read-RunProcesses
+    $writers = $running.writers
     $reg = Read-Registry
     if ($q.op -eq 'snapshot') {
         @{ sid=$sid; interactive=$interactive; registry=$reg; writers=$writers } | ConvertTo-Json -Compress -Depth 4
@@ -81,6 +100,7 @@ try {
         $identity = Get-CimInstance Win32_Process -Filter ("ProcessId = "+$p.Id)
         if ($identity.CreationDate.ToUniversalTime().Ticks.ToString() -ne $q.owned.birth -or $p.MainModule.FileName -ne $q.exe -or
             -not $p.CloseMainWindow() -or -not $p.WaitForExit(30000)) { throw 'graceful-stop-unconfirmed' }
+        Wait-RunWriters $running.children
     } elseif ($writers.Count) { throw 'foreign-writer' }
     elseif ($q.op -eq 'exclusive') { Check-Files $q.work }
     elseif ($q.op -eq 'install' -or $q.op -eq 'uninstall') {

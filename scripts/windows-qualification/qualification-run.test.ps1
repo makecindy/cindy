@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'run-ownership.test.ps1')
 $run = [guid]::NewGuid()
 $path = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "CindyQualification/$run"
 if (Test-Path -LiteralPath $path) { throw 'test-run-exists' }
