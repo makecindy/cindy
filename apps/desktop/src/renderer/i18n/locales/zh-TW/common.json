@@ -10706,7 +10706,10 @@
       "modelPicker": {
         "useConfiguration": "使用此設定",
         "title": "為插件「{{name}}」選擇模型",
-        "unavailable": "這個模型設定暫時無法使用，請重新選擇後確認。"
+        "unavailable": "這個模型設定暫時無法使用，請重新選擇後確認。",
+        "otherOptions": "其他選項",
+        "loadingRemote": "正在讀取遠端與分享供應商…",
+        "remoteSearchResults": "遠端與分享供應商"
       },
       "workspace": {
         "dialogTitle": "選擇專案資料夾",
