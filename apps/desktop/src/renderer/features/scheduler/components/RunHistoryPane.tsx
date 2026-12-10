@@ -796,7 +796,7 @@ export function RunHistoryPane({
             {isRemote
               ? <span>{t('scheduler.groupConfirmOnDevice', { device: deviceName || deviceId })}</span>
               : groupGrantButton ?? ((localGroupPreview || typeof groupDeliveryApi !== 'function') && <>
-                <span>{localGroupPreview?.reason && t('scheduler.groupDelivery.' + localGroupPreview.reason)} {t('scheduler.groupUnavailable')}</span>
+                <span>{localGroupPreview?.reason && t(`scheduler.groupDelivery.${localGroupPreview.reason}`)} {t('scheduler.groupUnavailable')}</span>
                 {typeof groupDeliveryApi === 'function' && <Button type="button" variant="secondary" size="sm" onClick={() => retryGroupPreview(attempt => attempt + 1)}>
                   {t('scheduler.devicePicker.retry')}
                 </Button>}

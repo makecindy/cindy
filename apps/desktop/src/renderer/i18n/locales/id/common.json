@@ -22484,9 +22484,9 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
-    "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Buka otomatisasi di komputer yang menjalankannya.",
+    "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Buka otomasi di komputer yang menjalankannya.",
     "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
-    "groupConfirmOnDevice": "Buka otomatisasi ini di {{device}} untuk memeriksa grup dan pengirim.",
+    "groupConfirmOnDevice": "Buka otomasi ini di {{device}} untuk memeriksa grup dan pengirim.",
     "groupConfirm": "Kirim hasil berikutnya ke {{name}}",
     "groupUnavailable": "Hasil tetap disimpan di komputer ini. Periksa koneksi dan akses ke grup Cindy.",
     "groupConfirmChanged": "Automasi atau tautan grupnya berubah. Buka kembali detail untuk mengonfirmasi.",
