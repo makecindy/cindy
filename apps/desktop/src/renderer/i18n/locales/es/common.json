@@ -27484,7 +27484,9 @@
     "invalid": "Este archivo de Cindy no es válido o está dañado. Obtén otra copia.",
     "failed": "No se pudo importar este archivo. Inténtalo de nuevo.",
     "themeInstalled": "Tema añadido. Selecciónalo en los ajustes de apariencia.",
-    "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia."
+    "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia.",
+    "installInCindy": "Instalar en Cindy",
+    "packageReadyHint": "Paquete de complemento o tema de Cindy listo para instalar."
   },
   "modelGroups": {
     "title": "Enrutamiento inteligente",

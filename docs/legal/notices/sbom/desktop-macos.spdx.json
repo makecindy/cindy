@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/fdbd2536959d1c4bf4490bdcfc6be5bee3cd1c5e5fc7ba3988f7df69c756fb49",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/60620a78c0b10c997eb7a9904fba74d49d69114cdb1eabaf42c420910e3996cd",
   "creationInfo": {
-    "created": "2026-12-10T13:56:41Z",
+    "created": "2026-12-10T15:12:52Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -15535,8 +15535,8 @@
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-ab79753110170e63",
-      "versionInfo": "6.27.0",
+      "SPDXID": "SPDXRef-Package-e0cb1e98be52cad1",
+      "versionInfo": "6.29.2",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15546,14 +15546,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@6.27.0"
+          "referenceLocator": "pkg:npm/undici@6.29.2"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-8f4c1bd21defbf50",
-      "versionInfo": "7.29.1",
+      "SPDXID": "SPDXRef-Package-cb3e962a6b758754",
+      "versionInfo": "7.30.5",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15563,14 +15563,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@7.29.1"
+          "referenceLocator": "pkg:npm/undici@7.30.5"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-938332292472b8fb",
-      "versionInfo": "8.7.0",
+      "SPDXID": "SPDXRef-Package-c4911ae2f19b2ff2",
+      "versionInfo": "8.14.1",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15580,7 +15580,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@8.7.0"
+          "referenceLocator": "pkg:npm/undici@8.14.1"
         }
       ]
     },
@@ -21047,17 +21047,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ab79753110170e63"
+      "relatedSpdxElement": "SPDXRef-Package-e0cb1e98be52cad1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8f4c1bd21defbf50"
+      "relatedSpdxElement": "SPDXRef-Package-cb3e962a6b758754"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-938332292472b8fb"
+      "relatedSpdxElement": "SPDXRef-Package-c4911ae2f19b2ff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

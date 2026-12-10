@@ -27008,7 +27008,9 @@
     "invalid": "此 Cindy 文件无效或已损坏，请重新获取文件",
     "failed": "未能导入此文件，请重试",
     "themeInstalled": "主题已加入列表，请在外观设置中选择",
-    "refreshFailed": "主题已装入，但列表未能刷新，请在外观设置中刷新"
+    "refreshFailed": "主题已装入，但列表未能刷新，请在外观设置中刷新",
+    "installInCindy": "在 Cindy 中安装",
+    "packageReadyHint": "Cindy 插件或主题包，可直接安装"
   },
   "modelGroups": {
     "title": "智能路由",

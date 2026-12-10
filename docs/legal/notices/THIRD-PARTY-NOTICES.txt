@@ -7692,10 +7692,10 @@ SECTION 2: npm packages (1738 packages)
 - ufo@1.6.4 — MIT — https://github.com/unjs/ufo
 - ultrahtml@1.7.0 — MIT — https://github.com/natemoo-re/ultrahtml
 - uncrypto@0.1.3 — MIT — https://github.com/unjs/uncrypto
-- undici@6.27.0 — MIT — https://github.com/nodejs/undici
-- undici@7.29.1 — MIT — https://github.com/nodejs/undici
+- undici@6.29.2 — MIT — https://github.com/nodejs/undici
+- undici@7.30.5 — MIT — https://github.com/nodejs/undici
 - undici@8.14.0 — MIT — https://github.com/nodejs/undici
-- undici@8.7.0 — MIT — https://github.com/nodejs/undici
+- undici@8.14.1 — MIT — https://github.com/nodejs/undici
 - undici-types@6.21.0 — MIT — https://github.com/nodejs/undici
 - undici-types@7.24.6 — MIT — https://github.com/nodejs/undici
 - undici-types@8.9.0 — MIT — https://github.com/nodejs/undici
@@ -52091,7 +52091,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[735] Applies to: npm:undici@6.27.0, npm:undici@7.29.1, npm:undici@8.14.0, npm:undici@8.7.0, npm:undici-types@6.21.0, npm:undici-types@7.24.6, npm:undici-types@8.9.0
+[735] Applies to: npm:undici@6.29.2, npm:undici@7.30.5, npm:undici@8.14.0, npm:undici@8.14.1, npm:undici-types@6.21.0, npm:undici-types@7.24.6, npm:undici-types@8.9.0
 ------------------------------------------------------------------------------
 MIT License
 
