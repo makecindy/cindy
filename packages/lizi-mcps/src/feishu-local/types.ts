@@ -86,8 +86,8 @@ export interface FeishuLocalSetupInput {
 export interface FeishuLocalHostPort {
   bindOperation?(): FeishuLocalOperationBinding | null;
   deviceId(): string | Promise<string>;
-  probeBinary(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalBinaryProbe>;
-  readAuth(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalAuthState>;
+  probeBinary(operation?: FeishuLocalOperationBinding, signal?: AbortSignal): Promise<FeishuLocalBinaryProbe>;
+  readAuth(operation?: FeishuLocalOperationBinding, signal?: AbortSignal): Promise<FeishuLocalAuthState>;
   checkUpdate(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalUpdateProbe | null>;
   runCli(invocation: FeishuLocalCliInvocation): Promise<FeishuLocalCliResult>;
   resolveImage(imageRef: string, operation?: FeishuLocalOperationBinding): Promise<FeishuLocalImageHandoff>;

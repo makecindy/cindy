@@ -409,7 +409,7 @@ export function parseSetCellImageToken(stdout: string): string | null {
 
 const CELL_FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'data_validation'] as const;
 
-const FINGERPRINT_METADATA_KEYS = new Set<string>([...CELL_FORMAT_KEYS, 'comment', 'formula']);
+const CELL_METADATA_KEYS = new Set<string>([...CELL_FORMAT_KEYS, 'comment']);
 
 const CELL_VALUE_WRAPPERS = ['value', 'rich_text'] as const;
 const IMAGE_CELL_WRAPPERS = [...CELL_VALUE_WRAPPERS, 'image', 'embedImage', 'data'] as const;
@@ -481,39 +481,46 @@ export function matchesEmbeddedImage(cell: unknown, uploadToken: string): boolea
 
 class CellFingerprintDepthExceeded extends Error {}
 
-function canonicalFingerprintCell(cell: unknown, cellNode = true, depth = 0): unknown {
+function canonicalFingerprintCell(cell: unknown, includeFormulas: boolean, cellNode = true, depth = 0): unknown {
   if (!cell || typeof cell !== 'object') return cell;
   if (depth > 4) throw new CellFingerprintDepthExceeded();
-  if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, cellNode, depth + 1));
+  if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, includeFormulas, cellNode, depth + 1));
   const record = cell as Record<string, unknown>;
-  const contentKeys = Object.keys(record).filter(key => !cellNode || !FINGERPRINT_METADATA_KEYS.has(key)).sort();
+  const contentKeys = Object.keys(record).filter(key => !cellNode || (
+    !CELL_METADATA_KEYS.has(key) &&
+    (key !== 'formula' || (includeFormulas && record[key] != null && record[key] !== ''))
+  )).sort();
   if (cellNode && contentKeys.length === 1 && contentKeys[0] === 'value') {
-    return canonicalFingerprintCell(record.value, true, depth + 1);
+    return canonicalFingerprintCell(record.value, includeFormulas, true, depth + 1);
   }
   return Object.fromEntries(contentKeys.map(key => {
     const child = record[key];
     const childIsCell = cellNode && isCellWrapper(key, child, CELL_VALUE_WRAPPERS);
-    return [key, canonicalFingerprintCell(child, childIsCell, depth + 1)];
+    return [key, canonicalFingerprintCell(child, includeFormulas, childIsCell, depth + 1)];
   }));
 }
 
-export function canonicalCellProjection(values: unknown[][]): unknown[][] | null {
+export function canonicalCellProjection(values: unknown[][], includeFormulas = false): unknown[][] | null {
   try {
-    return values.map(row => row.map(cell => canonicalFingerprintCell(cell)));
+    return values.map(row => row.map(cell => canonicalFingerprintCell(cell, includeFormulas)));
   } catch (error) {
     if (!(error instanceof CellFingerprintDepthExceeded)) throw error;
     return null;
   }
 }
 
-function canonicalCellJson(values: unknown[][]): string | null {
-  const projection = canonicalCellProjection(values);
+function canonicalCellJson(values: unknown[][], includeFormulas = false): string | null {
+  const projection = canonicalCellProjection(values, includeFormulas);
   return projection === null ? null : JSON.stringify(projection);
 }
 
-export function sameCanonicalCellValues(before: unknown[][], after: unknown[][]): boolean {
-  const expected = canonicalCellJson(before);
-  return expected !== null && expected === canonicalCellJson(after);
+export function sameCanonicalCellValues(
+  before: unknown[][],
+  after: unknown[][],
+  { includeFormulas = false }: { includeFormulas?: boolean } = {},
+): boolean {
+  const expected = canonicalCellJson(before, includeFormulas);
+  return expected !== null && expected === canonicalCellJson(after, includeFormulas);
 }
 
 export function rowHash(values: unknown[][]): string | null {

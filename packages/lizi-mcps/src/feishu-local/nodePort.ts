@@ -409,12 +409,14 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         };
       }
       assertBeforeLaunch?.();
+      signal?.throwIfAborted();
       child = launcher(entrypoint, argv, env, cwd);
     } else {
       const cliEnv = nvmBin && binary === nvmCli
         ? { ...env, PATH: [nvmBin, env.PATH].filter(Boolean).join(path.delimiter) }
         : env;
       assertBeforeLaunch?.();
+      signal?.throwIfAborted();
       child = spawnFn(binary, argv, {
         cwd,
         env: cliEnv,
@@ -552,6 +554,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
 
   async function probeVersion(binary: string, assertCurrent: () => void, signal?: AbortSignal): Promise<string | null> {
     const result = await spawnCli(binary, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000, assertCurrent, signal);
+    signal?.throwIfAborted();
     assertCurrent();
     return result.ok ? parseVersionOutput(result.stdout) : null;
   }
@@ -560,17 +563,20 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return isVersionSupported(await probeVersion(binary, () => assertBound(bound), signal));
   }
 
-  async function probeBinary(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalBinaryProbe> {
+  async function probeBinary(operation?: FeishuLocalOperationBinding, signal?: AbortSignal): Promise<FeishuLocalBinaryProbe> {
+    signal?.throwIfAborted();
     const now = Date.now();
     if (cachedProbe && cachedProbe.expiresAt > now) return cachedProbe.value;
     try {
       const resolved = await resolveBinary();
+      signal?.throwIfAborted();
       if (!resolved) {
         const value: FeishuLocalBinaryProbe = { installed: false, binary_source: 'unavailable', version: null, version_supported: false };
         cachedProbe = { expiresAt: now + 60_000, value };
         return value;
       }
-      const version = await probeVersion(resolved.path, () => assertOperation(operation));
+      const version = await probeVersion(resolved.path, () => assertOperation(operation), signal);
+      signal?.throwIfAborted();
       const value: FeishuLocalBinaryProbe = {
         installed: true,
         binary_source: resolved.source,
@@ -580,6 +586,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       cachedProbe = { expiresAt: now + 60_000, value };
       return value;
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof OwnerBindingChangedError) {
         return { installed: false, binary_source: 'unavailable', version: null, version_supported: false };
       }
@@ -637,25 +644,32 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
 
     probeBinary,
 
-    async readAuth(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalAuthState> {
+    async readAuth(operation?: FeishuLocalOperationBinding, signal?: AbortSignal): Promise<FeishuLocalAuthState> {
       try {
+        signal?.throwIfAborted();
         assertOperation(operation);
         const rawBound = currentCredentials();
-        const bound = rawBound ? withOperationAssertion(rawBound, operation) : null;
+        const bound = rawBound
+          ? withInputAssertion(withOperationAssertion(rawBound, operation), signal ? () => signal.throwIfAborted() : undefined)
+          : null;
         const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
+        signal?.throwIfAborted();
         if (!resolved) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_NOT_INSTALLED' };
         if (!bound) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_UNAVAILABLE' };
         const raw = await withCredentialQueue(queueKey, () => readBound(bound)).catch(() => null);
+        signal?.throwIfAborted();
         if (!raw) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
-        if (!await supportsCredentialProfile(bound, resolved.path)) {
+        if (!await supportsCredentialProfile(bound, resolved.path, signal)) {
           return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_VERSION_UNSUPPORTED' };
         }
         const result = await withMaterializedProfile(bound, async home =>
-          spawnBoundCli(bound, resolved.path, ['auth', 'status', '--json'], baseEnv(home, platform), options.profileDir, 15_000));
+          spawnBoundCli(bound, resolved.path, ['auth', 'status', '--json'], baseEnv(home, platform), options.profileDir, 15_000, signal));
+        signal?.throwIfAborted();
         assertOperation(operation);
         const auth = result ? authStateFromStatus(result) : null;
         return auth ?? { state: 'missing', identity_alias: null, scopes: [], reason_code: result ? cliFailure(result).reasonCode : 'SETUP_REQUIRED' };
       } catch (error) {
+        signal?.throwIfAborted();
         if (error instanceof OwnerBindingChangedError) {
           return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
         }

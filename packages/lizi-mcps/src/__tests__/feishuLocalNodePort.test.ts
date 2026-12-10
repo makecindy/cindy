@@ -150,6 +150,43 @@ describe('Feishu local CLI Node port', () => {
     expect(credentials.writes).toEqual([]);
   });
 
+  it.each(['probe', 'auth version', 'auth status'] as const)('aborts a stalled %s and allows a fresh assessment', async phase => {
+    const launched = Promise.withResolvers<FakeChild>();
+    const blockedCommand = phase === 'auth status' ? 'auth' : '--version';
+    let stall = true;
+    const spawnFn = fakeSpawn((argv, _env, child) => {
+      if (stall && argv[0] === blockedCommand) {
+        stall = false;
+        launched.resolve(child);
+        return;
+      }
+      setImmediate(() => {
+        child.stdout.emit('data', argv[0] === '--version' ? '1.0.57\n' : JSON.stringify({
+          identities: { user: { available: true, tokenStatus: 'valid', scope: 'sheets:spreadsheet drive:drive' } },
+        }));
+        child.emit('close', 0);
+      });
+    });
+    const initial = archive('fixture-managed-profile');
+    const { port, root, credentials } = await createPort({ spawnFn, initial });
+    const assess = (signal: AbortSignal) => phase === 'probe' ? port.probeBinary(undefined, signal) : port.readAuth(undefined, signal);
+    const controller = new AbortController();
+    const cancelled = expect(assess(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    const child = await launched.promise;
+
+    controller.abort();
+    child.emit('close', 0);
+    await cancelled;
+
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    expect(spawnFn.mock.calls.map(([, argv]) => argv[0])).toEqual(phase === 'auth status' ? ['--version', 'auth'] : ['--version']);
+    expect(credentials.writes).toEqual([]);
+    expect((await fs.readdir(root)).some(name => name.startsWith('feishu-local-home-'))).toBe(false);
+    await expect(assess(new AbortController().signal)).resolves.toMatchObject(
+      phase === 'probe' ? { version_supported: true } : { state: 'ready' },
+    );
+  });
+
   it('marks outputs above the byte cap as truncated CLI failures', async () => {
     const spawnFn = fakeSpawn((argv, _env, child) => {
       setImmediate(() => {

@@ -89,6 +89,7 @@ export function initializeBotAuthorizationHost(
   };
   const service: Parameters<typeof initBotAuthorizationService>[0] = {
     async adapter(sessionId, target) {
+      const feishuSetupSignal = feishuLocalSetupAbort.signal;
       const scope = captureDataOwnerBroadcastScope();
       if (!scope) throw new Error('Authorization owner unavailable');
       const known = ownerScopes.get(sessionId);
@@ -177,9 +178,12 @@ export function initializeBotAuthorizationHost(
           identity: { id: 'feishu-local-cli', name: 'Feishu Local CLI' },
           async assess(): Promise<GhostSetupAssessment> {
             await assertSession(sessionId, target);
-            const [probe, auth] = await Promise.all([port.probeBinary(), port.readAuth()]);
+            feishuSetupSignal.throwIfAborted();
+            const probe = await port.probeBinary(undefined, feishuSetupSignal);
+            const auth = probe.installed && probe.version_supported ? await port.readAuth(undefined, feishuSetupSignal) : null;
             await assertSession(sessionId, target);
-            const ready = probe.installed && probe.version_supported && auth.state === 'ready'
+            feishuSetupSignal.throwIfAborted();
+            const ready = auth?.state === 'ready'
               && FEISHU_LOCAL_REQUIRED_SCOPES.every(scope => auth.scopes.includes(scope))
               && (!target.reauthorize || feishuLocalCredentialGeneration !== credentialGeneration);
             const label = t('remoteDesktop.connect');

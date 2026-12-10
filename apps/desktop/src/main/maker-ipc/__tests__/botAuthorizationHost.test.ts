@@ -1,6 +1,7 @@
 import { advanceSessionRewindGeneration, withSendToSessionLock } from '../sendToSessionLock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as crypto from 'node:crypto';
+import type { FeishuLocalHostPort } from '@cindy/mcps/feishu-local';
 import type { GhostSetupAssessment, InstalledGhost } from '../../../shared/ghost';
 import type { BotAuthorizationCard } from '../../../shared/botAuthorization';
 import type { initBotAuthorizationService } from '../botAuthorizationService';
@@ -468,6 +469,47 @@ describe('authorization Host live plugin policy', () => {
     state.headless = true;
     await expect(state.deps.adapter('session', hostCapabilityTarget)).rejects.toThrow('buddy is unavailable');
     expect(state.feishuConnect).not.toHaveBeenCalled();
+  });
+
+  it('cancels a Feishu assessment during teardown without blocking the next account', async () => {
+    state.realService = true;
+    const started = Promise.withResolvers<void>();
+    const port: FeishuLocalHostPort = fakeFeishuPort();
+    const probeBinary = vi.fn<FeishuLocalHostPort['probeBinary']>().mockResolvedValue({
+      installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true,
+    });
+    const readAuth = vi.fn<FeishuLocalHostPort['readAuth']>()
+      .mockImplementationOnce(async (_operation, signal) => {
+        started.resolve();
+        if (!signal) throw new Error('Missing setup cancellation signal');
+        return new Promise<Awaited<ReturnType<FeishuLocalHostPort['readAuth']>>>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }).mockResolvedValue({ ...feishuReadyAuth, state: 'ready' });
+    port.probeBinary = probeBinary;
+    port.readAuth = readAuth;
+    const service = initializeBotAuthorizationHost(state.continued, undefined, () => port);
+    try {
+      const adapter = await state.deps.adapter('session', hostCapabilityTarget);
+      const cancelled = expect(adapter.assess()).rejects.toMatchObject({ name: 'AbortError' });
+      await started.promise;
+      const signal = probeBinary.mock.calls[0]?.[1];
+
+      expect(signal?.aborted).toBe(false);
+      expect(readAuth.mock.calls[0]?.[1]).toBe(signal);
+      await service.dispose();
+      await cancelled;
+      expect(signal?.aborted).toBe(true);
+
+      const nextAdapter = await state.deps.adapter('session', hostCapabilityTarget);
+      await expect(adapter.assess()).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(nextAdapter.assess()).resolves.toMatchObject({ state: 'ready' });
+      expect(probeBinary).toHaveBeenCalledTimes(2);
+      expect(probeBinary.mock.calls[1]?.[1]?.aborted).toBe(false);
+      expect(readAuth.mock.calls[1]?.[1]).toBe(probeBinary.mock.calls[1]?.[1]);
+    } finally {
+      await service.dispose();
+    }
   });
 
   it('cancels Feishu setup during teardown and renews the next setup signal', async () => {

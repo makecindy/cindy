@@ -304,15 +304,20 @@ describe('cindy_feishu_local MCP server', () => {
     });
 
     it.each([
-      ['unchanged value', { value: 'keep', style: {} }, true],
-      ['deleted value', null, false],
-      ['replaced value', { value: 'replacement', style: {} }, false],
-    ] as const)('verifies formats-only preservation of the target: %s', async (_case, readback, preserved) => {
+      ['unchanged value', 'keep', { value: 'keep', formula: null, style: {} }, true],
+      ['deleted value', 'keep', null, false],
+      ['replaced value', 'keep', { value: 'replacement', style: {} }, false],
+      ['unchanged formula', { value: 2, formula: '=H92*2' }, { value: 2, formula: '=H92*2', style: {} }, true],
+      ['formula removed but value kept', { value: 2, formula: '=H92*2' }, { value: 2, formula: null }, false],
+      ['formula replaced but value kept', { value: 2, formula: '=H92*2' }, { value: 2, formula: '=1+1' }, false],
+    ] as const)('verifies formats-only preservation of the target: %s', async (_case, before, readback, preserved) => {
       const guardRange = 'H91:J92';
-      const guarded = [['above left', 'above', 'above right'], ['left', 'keep', 'right']];
-      const { port, state } = makeFakePort(range => range === target
+      const value = typeof before === 'object' ? before.value : before;
+      const guardCells = (targetCell: unknown) => [['above left', 'above', 'above right'], ['left', targetCell, 'right']];
+      const guarded = guardCells(value);
+      const { port, state } = makeFakePort((range, include) => range === target
         ? indexedCells([92], ['I'], [[readback]])
-        : indexedCells([91, 92], ['H', 'I', 'J'], guarded));
+        : indexedCells([91, 92], ['H', 'I', 'J'], include.split(',').includes('formula') ? guardCells(before) : guarded));
       const args = { ...sheet, range: target, row_range: guardRange, expected_row_hash: rowHash(guarded), scope: 'formats' };
       const preview = await callTool(port, 'clear_cells', args);
       expect(preview.ok).toBe(true);
@@ -321,8 +326,10 @@ describe('cindy_feishu_local MCP server', () => {
       });
       expect(cleared.reason_code).toBe(preserved ? 'OK' : 'VERIFY_FAILED');
       expect(cleared.verified).toBe(preserved ? true : undefined);
-      expect(state.calls.filter(call => call.argv.includes('+cells-get')).map(call =>
-        call.argv[call.argv.indexOf('--range') + 1])).toEqual([guardRange, guardRange, target]);
+      expect(state.calls.filter(call => call.argv.includes('+cells-get')).map(({ argv }) => {
+        const includeIndex = argv.indexOf('--include');
+        return [argv[argv.indexOf('--range') + 1], includeIndex === -1 ? null : argv[includeIndex + 1]];
+      })).toEqual([[guardRange, null], [guardRange, 'value,formula'], [target, 'value,formula,style,data_validation']]);
     });
 
     it.each([

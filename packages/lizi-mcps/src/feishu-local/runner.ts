@@ -484,6 +484,7 @@ export class FeishuLocalRunner {
       if (ready) return ready;
       const scope = input.scope ?? 'content';
       const dryRun = input.dry_run !== false;
+      const verifyFormulas = scope === 'formats' && !dryRun && input.verify !== false;
       const rowBounds = parseA1Range(input.row_range);
       if (!rowBounds || !a1RangeCovers(rowBounds, targetBounds)) {
         return error('INVALID_ARGS', 'row_range must cover every target cell; re-read the whole containing range.', target!.target_device);
@@ -492,6 +493,7 @@ export class FeishuLocalRunner {
         spreadsheet: input.spreadsheet,
         sheet: input.sheet,
         range: input.row_range,
+        ...(verifyFormulas ? { include: ['value', 'formula'] as const } : {}),
       }, target!.target_device, operation, targetBounds));
       if (!row.ok) return row;
       if (row.row_hash !== input.expected_row_hash) {
@@ -545,7 +547,8 @@ export class FeishuLocalRunner {
           spreadsheet: input.spreadsheet,
           sheet: input.sheet,
           range: input.range,
-          ...(needsFormats ? { include: ['style', 'data_validation'] as const } : {}),
+          ...(verifyFormulas ? { include: ['value', 'formula', 'style', 'data_validation'] as const }
+            : needsFormats ? { include: ['style', 'data_validation'] as const } : {}),
         }, target!.target_device, operation));
         if (!readback.ok) return readback;
         if (!hasVerifiableCells(readback.values)) {
@@ -559,8 +562,8 @@ export class FeishuLocalRunner {
         }
         if (scope === 'formats') {
           const before = selectCellValues(row, targetBounds);
-          if (!before || !sameCanonicalCellValues(before, readback.values)) {
-            return error('VERIFY_FAILED', 'The target range did not retain its values after clearing formats; re-read it before retrying.', target!.target_device);
+          if (!before || !sameCanonicalCellValues(before, readback.values, { includeFormulas: true })) {
+            return error('VERIFY_FAILED', 'The target range did not retain its values or formulas after clearing formats; re-read it before retrying.', target!.target_device);
           }
         }
         verified = true;
