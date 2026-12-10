@@ -1373,6 +1373,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnecting…",
     "connectionTimeout": "Connection timed out. Check your network and that the computer is online, then reconnect.",
+    "lockScreenServiceRequired": "The Windows computer is locked and Lock screen control is not enabled (it needs to be re-authorized after Cindy updates or restarts). Unlock the computer first, then re-authorize Lock screen control in Cindy under Settings → Remote Connection → Remote desktop and reconnect.",
     "connectionBusy": "Another device is connected to this remote desktop. Exit remote desktop on that device, then try connecting again.",
     "takeoverConnection": "Take over connection",
     "connectionBusyTakeover": "Another device is connected to this desktop. Taking over will disconnect that device.",
@@ -10674,7 +10675,9 @@
         "browserActivated": "Browser extension selected",
         "browserActivationFailed": "The extension could not be selected. Check that it is enabled and approve any connection switch.",
         "automationHostSelect": "Use this computer for {{name}}’s automatic tasks?",
+        "automationHostSelectOther": "Use {{device}} as the automation host for {{name}}?",
         "automationHostClear": "Clear the primary computer for {{name}}’s automatic tasks?",
+        "automationHostClearCurrent": "Clear the current automation host for {{name}}?",
         "browserSwitchTitle": "Switch browser extension connection?",
         "browserSwitchMessage": "Use “{{name}}” for this browser connection?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistration: {{host}}\nThis replaces the current registration. The extension will connect to this plugin.",
@@ -14878,12 +14881,7 @@
       },
       "failureHint": {
         "title": "Buddy failed to reply",
-        "one": "{{name}} couldn’t reply",
-        "oneAnonymous": "Buddy couldn’t reply",
-        "many_one": "{{count}} failed reply",
-        "many_other": "{{count}} failed replies",
-        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-        "dismissAll": "Clear all"
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply"
       },
       "topicCard": {
         "replyTopic": "Reply to topic",
@@ -18927,6 +18925,24 @@
       "zoomIn": "Zoom in",
       "close": "Close"
     },
+    "svg": {
+      "viewSource": "View source",
+      "viewImage": "View image",
+      "copy": "Copy",
+      "copied": "Copied",
+      "viewOriginal": "View original",
+      "lossyHint": "Some effects aren't shown. View the original.",
+      "unsupported": "Can't show as an image",
+      "background": "Background",
+      "backgroundLight": "Light",
+      "backgroundDark": "Dark",
+      "backgroundChecker": "Checkerboard",
+      "fit": "Fit to window",
+      "actualSize": "1:1",
+      "download": "Download",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out"
+    },
     "lightbox": {
       "pathCopied": "Path copied",
       "copied": "Copied",
@@ -20763,7 +20779,15 @@
       "deepLink": {
         "copied": "Link copied",
         "copyFailed": "Couldn’t copy the link. Copy it manually.",
-        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device"
+        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device",
+        "pluginNotFound": "Plugin “{{plugin}}” is not installed. Install it from Plugins first.",
+        "pluginAmbiguous": "Multiple instances of plugin “{{plugin}}” are installed. Choose one in Plugins.",
+        "pluginUnavailable": "Plugin “{{name}}” is currently unavailable. Check its status in Plugins.",
+        "pluginNeedsSetup": "Plugin “{{name}}” needs setup before use. Complete setup in Plugins.",
+        "replaceDraftTitle": "Replace current new-session draft?",
+        "replaceDraftDescription": "Your new session already has an unsent draft. Replace it with the question from this link?",
+        "replaceDraftConfirm": "Replace draft",
+        "replaceDraftCancel": "Keep current draft"
       },
       "railUnreadHint": "New message awaiting reply",
       "railNav": {
@@ -24051,6 +24075,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Collaboration mode",
+      "single": "Single",
+      "team": "Team",
+      "newHint": "New: plan multiple members across computers"
+    },
+    "teamProgress": {
+      "title": "Team setup progress",
+      "summary": "{{created}} of {{total}} members created",
+      "initialInstructionNotSent": "First instruction was not sent",
+      "initialInstructionUnconfirmed": "Delivery of the first instruction could not be confirmed",
+      "rosterCandidate": "Same name in the roster: {{name}}",
+      "retry": "Retry",
+      "retryFailed": "Retry failed members",
+      "reconcile": "Check roster",
+      "edit": "Edit team",
+      "background": "Continue in background",
+      "done": "Done",
+      "softLimitExceeded": "The team exceeds the recommended size.",
+      "rosterUnavailable": "The roster could not be confirmed.",
+      "noCandidates": "No members with matching names were found.",
+      "status": {
+        "pending": "Queued",
+        "creating": "Creating",
+        "created": "Created",
+        "not-created": "Not created",
+        "uncertain": "Uncertain",
+        "not-started": "Not started"
+      },
+      "reason": {
+        "owner-changed": "The account changed.",
+        "team-changed": "The active team changed.",
+        "device-unavailable": "Access to the computer changed.",
+        "stopped": "Setup was stopped.",
+        "state-unavailable": "The active team or capacity could not be confirmed.",
+        "capacity": "The team reached its member limit.",
+        "first-member-failed": "The first member was not created.",
+        "first-member-uncertain": "The first member’s result is uncertain."
+      }
+    },
     "teamView": {
       "templates": "Templates",
       "developmentReview": "Develop + review",
@@ -24072,6 +24136,7 @@
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
       "invalidMember": "Check the highlighted member’s settings.",
+      "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",

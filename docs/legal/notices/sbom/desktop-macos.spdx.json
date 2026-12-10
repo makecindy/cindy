@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/60620a78c0b10c997eb7a9904fba74d49d69114cdb1eabaf42c420910e3996cd",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/b30de826c23603290e06c6214eecfc35009118dd282fe1aaa303198f918f2eb2",
   "creationInfo": {
-    "created": "2026-12-10T15:12:52Z",
+    "created": "2026-12-10T18:57:21Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -83,8 +83,8 @@
     },
     {
       "name": "Electron (bundled runtime)",
-      "SPDXID": "SPDXRef-Package-bf1afe61354bc40a",
-      "versionInfo": "42.11.12",
+      "SPDXID": "SPDXRef-Package-d2c9434502be1dbe",
+      "versionInfo": "42.11.16",
       "downloadLocation": "https://github.com/electron/electron",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -7426,8 +7426,8 @@
     },
     {
       "name": "dompurify",
-      "SPDXID": "SPDXRef-Package-fe4205b186c43bb8",
-      "versionInfo": "3.4.12",
+      "SPDXID": "SPDXRef-Package-c582f835482dbc82",
+      "versionInfo": "3.5.1",
       "downloadLocation": "https://github.com/cure53/DOMPurify",
       "filesAnalyzed": false,
       "licenseConcluded": "(MPL-2.0 OR Apache-2.0)",
@@ -7437,7 +7437,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/dompurify@3.4.12"
+          "referenceLocator": "pkg:npm/dompurify@3.5.1"
         }
       ]
     },
@@ -10061,8 +10061,8 @@
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-98f88ff4e5a3d486",
-      "versionInfo": "3.15.0",
+      "SPDXID": "SPDXRef-Package-acb55ba1018e8549",
+      "versionInfo": "3.15.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10072,14 +10072,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@3.15.0"
+          "referenceLocator": "pkg:npm/js-yaml@3.15.3"
         }
       ]
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-8ff1ec13f286f8b7",
-      "versionInfo": "4.3.0",
+      "SPDXID": "SPDXRef-Package-474aade1ac197e42",
+      "versionInfo": "4.3.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10089,7 +10089,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@4.3.0"
+          "referenceLocator": "pkg:npm/js-yaml@4.3.3"
         }
       ]
     },
@@ -16457,7 +16457,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-bf1afe61354bc40a"
+      "relatedSpdxElement": "SPDXRef-Package-d2c9434502be1dbe"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18662,7 +18662,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe4205b186c43bb8"
+      "relatedSpdxElement": "SPDXRef-Package-c582f835482dbc82"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19437,12 +19437,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-98f88ff4e5a3d486"
+      "relatedSpdxElement": "SPDXRef-Package-acb55ba1018e8549"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8ff1ec13f286f8b7"
+      "relatedSpdxElement": "SPDXRef-Package-474aade1ac197e42"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

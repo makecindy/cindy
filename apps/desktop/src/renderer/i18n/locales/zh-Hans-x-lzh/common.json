@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "方重连…",
     "connectionTimeout": "连接逾时。请察网络及机是否在线，而后重连。",
+    "lockScreenServiceRequired": "目标 Windows 机今已锁屏，且「锁屏操控」未启（Cindy 更新或重启后须重授权）。请先于本机解锁，并于 Cindy「规制 → 远程连接 → 远程桌面 → 锁屏操控」中重授权后再连。",
     "connectionBusy": "已有他设备连此远程桌面。请先于彼设备退出远程桌面，再试连之。",
     "takeoverConnection": "接掌连接",
     "connectionBusyTakeover": "已有他设备连此远程桌面。接管之后，前一设备将断。",
@@ -10598,7 +10599,9 @@
         "browserActivated": "已择此扩展",
         "browserActivationFailed": "未能择此扩展，请启扩展并确认切换。",
         "automationHostSelect": "以此机独掌「{{name}}」之自动事务乎？",
+        "automationHostSelectOther": "以「{{device}}」独掌「{{name}}」之自动事务乎？",
         "automationHostClear": "撤此机所掌「{{name}}」之自动事务乎？",
+        "automationHostClearCurrent": "撤「{{name}}」今之自动事务主机乎？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "以「{{name}}」承此连接？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n将替今之注册，扩展转连此法器。",
@@ -14810,12 +14813,7 @@
       },
       "failureHint": {
         "title": "复语未遂",
-        "one": "{{name}} 未克作复",
-        "oneAnonymous": "一语未复",
-        "many_one": "{{count}} 语未复",
-        "many_other": "{{count}} 语未复",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
-        "dismissAll": "尽释"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复"
       },
       "topicCard": {
         "replyTopic": "续议此题",
@@ -18818,6 +18816,24 @@
       "zoomIn": "大之",
       "close": "阖"
     },
+    "svg": {
+      "viewSource": "观原码",
+      "viewImage": "观图",
+      "copy": "录之",
+      "copied": "已录",
+      "viewOriginal": "观原图",
+      "lossyHint": "间有未显之效，可观原图",
+      "unsupported": "不能示为图",
+      "background": "底色",
+      "backgroundLight": "素",
+      "backgroundDark": "玄",
+      "backgroundChecker": "棋格",
+      "fit": "合于窗",
+      "actualSize": "1:1",
+      "download": "取之",
+      "zoomIn": "大之",
+      "zoomOut": "小之"
+    },
     "lightbox": {
       "pathCopied": "路径已录",
       "copied": "已录",
@@ -20654,7 +20670,15 @@
       "deepLink": {
         "copied": "链接已录",
         "copyFailed": "录之未成，请亲手录之",
-        "projectNotFound": "寻所对之案不得，或已封存，或不在此机"
+        "projectNotFound": "寻所对之案不得，或已封存，或不在此机",
+        "pluginNotFound": "未装法器「{{plugin}}」，请先往法器页装之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有数具，请往法器页择其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，请先往法器页察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未设妥，请先往法器页设之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事输入框尚有未发之辞，欲以外部链接之问易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新讯待答",
       "railNav": {
@@ -23915,6 +23939,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "协同之式",
+      "single": "单人",
+      "team": "团队",
+      "newHint": "新用：一举布众员于数机"
+    },
+    "teamProgress": {
+      "title": "组队之进",
+      "summary": "共 {{total}} 员，已置 {{created}} 员",
+      "initialInstructionNotSent": "首务未发",
+      "initialInstructionUnconfirmed": "首务是否已发待核",
+      "rosterCandidate": "名册中有同名者：{{name}}",
+      "retry": "再试",
+      "retryFailed": "再试未置之员",
+      "reconcile": "核名册",
+      "edit": "修团队",
+      "background": "退居后台续办",
+      "done": "毕",
+      "softLimitExceeded": "员额已逾所荐。",
+      "rosterUnavailable": "暂不能核名册。",
+      "noCandidates": "名册无同名者。",
+      "status": {
+        "pending": "候办",
+        "creating": "正置",
+        "created": "已置",
+        "not-created": "未置",
+        "uncertain": "待核",
+        "not-started": "未始"
+      },
+      "reason": {
+        "owner-changed": "账号已易。",
+        "team-changed": "当前团队已易。",
+        "device-unavailable": "机器之访问权限已易。",
+        "stopped": "已停止组队。",
+        "state-unavailable": "团队或余额未能核明。",
+        "capacity": "员额已满。",
+        "first-member-failed": "首员未置。",
+        "first-member-uncertain": "首员之结果待核。"
+      }
+    },
     "teamView": {
       "templates": "通用范式",
       "developmentReview": "营造与审阅",
@@ -23936,6 +24000,7 @@
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
       "invalidMember": "请察所标之成员设置。",
+      "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
       "hardLimit": "已至 {{count}} 员之限。",
       "lead": "Lead · {{name}}",
