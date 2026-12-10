@@ -644,7 +644,7 @@ export async function hydrateBotProfileRuntime(
     : '';
   const userName = ownerChat ? deps.getUserName?.()?.trim() : '';
   opts.botUserProfilePrompt = [
-    userName ? `User: ${JSON.stringify(userName)}` : '',
+    userName ? `Account display name (for addressing the user only): ${JSON.stringify(userName)}` : '',
     buildBotUserProfilePrompt(userContextSource),
   ].filter(Boolean).join('\n\n');
   const memoryRefs: BotMemoryRuntimeRef[] = !memoryActive

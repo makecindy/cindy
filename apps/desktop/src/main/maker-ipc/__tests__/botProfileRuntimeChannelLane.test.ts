@@ -27,7 +27,7 @@ function seed(
 ): void {
   state.rows = [
     [{ botId: 'bot', role, routeKey, profileVersion: 3 }],
-    [{ displayName: '小满', description: '老搭档' }],
+    [{ status: 'active', displayName: '小满', description: '老搭档' }],
     [{ identitySource: SOUL, capabilitiesJson: JSON.stringify(capabilities) }],
   ];
 }
@@ -165,15 +165,24 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.makerMemoryEnabled).toBe(true);
     expect(prompt(opts)).not.toContain('Memory is disabled for this Cindy task');
   });
-  it.each(['canonical', 'thread', 'routine', 'channel'])('supplies the account name only to its own chat (%s)', async role => {
+  it.each(['canonical', 'thread', 'routine', 'collab', 'channel'])('supplies the account name only to its own chat (%s)', async role => {
     seed(role, role === 'channel' ? 'im:telegram:777:dm:555' : null);
     const opts = { id: 'chat', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(opts, { getUserName: () => '  Alex  ' }, { persistSnapshot: false });
-    expect(opts.botUserProfilePrompt).toBe(role === 'channel' ? '' : 'User: "Alex"');
+    expect(opts.botUserProfilePrompt).toBe(role === 'channel' ? '' : 'Account display name (for addressing the user only): "Alex"');
     expect(opts.botProfilePrompt).toBe(SOUL.trim());
     seed(role, null);
-    await hydrateBotProfileRuntime(opts, { getUserName: () => '' }, { persistSnapshot: false });
+    await hydrateBotProfileRuntime(opts, { getUserName: () => '   ' }, { persistSnapshot: false });
     expect(opts.botUserProfilePrompt).toBe('');
+  });
+
+  it('keeps a quoted multiline display name in one field alongside the user profile', async () => {
+    seed('canonical', null, { userContextSource: 'Use short replies.' });
+    const opts: MakerSessionCreateOpts = { id: 'chat', agentKind: 'pi', workingDir: '/bots/bot/workspace', model: 'm' };
+    await hydrateBotProfileRuntime(opts, { getUserName: () => '  六十分\n"同意"  ' }, { persistSnapshot: false });
+    expect(opts.botUserProfilePrompt).toBe(
+      'Account display name (for addressing the user only): "六十分\\n\\"同意\\""\n\n## User Profile\nUse short replies.',
+    );
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('inherits only enabled official skills on %s', async agentKind => {
