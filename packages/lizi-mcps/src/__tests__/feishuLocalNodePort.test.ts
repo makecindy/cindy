@@ -130,6 +130,52 @@ afterEach(async () => {
 });
 
 describe('Feishu local CLI Node port', () => {
+  it('reaps only abandoned command and login homes before reading auth without saved credentials', async () => {
+    const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC');
+    const { port, root, configDir } = await createPort({ spawnFn });
+    const exitedPid = 123_401;
+    const livePid = 123_402;
+    const unreadablePid = 123_403;
+    const currentProbe = process.kill.bind(process);
+    const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === livePid) return true;
+      if (signal === 0 && pid === exitedPid) throw Object.assign(new Error('process exited'), { code: 'ESRCH' });
+      if (signal === 0 && pid === unreadablePid) throw Object.assign(new Error('process unavailable'), { code: 'EPERM' });
+      return currentProbe(pid, signal);
+    });
+    const abandoned = await Promise.all([
+      fs.mkdtemp(path.join(root, `feishu-local-home-${exitedPid}-`)),
+      fs.mkdtemp(path.join(root, `feishu-local-login-${exitedPid}-`)),
+    ]);
+    const preserved = await Promise.all([
+      fs.mkdtemp(path.join(root, `feishu-local-home-${livePid}-`)),
+      fs.mkdtemp(path.join(root, `feishu-local-login-${unreadablePid}-`)),
+      fs.mkdtemp(path.join(root, `feishu-local-home-${process.pid}-`)),
+      fs.mkdtemp(path.join(root, 'feishu-local-login-')),
+    ]);
+    await Promise.all([...abandoned, ...preserved].map(home => fs.writeFile(path.join(home, 'auth.json'), 'fixture')));
+    const linked = path.join(root, `feishu-local-login-${exitedPid}-Link12`);
+    await fs.symlink(configDir, linked, process.platform === 'win32' ? 'junction' : 'dir');
+
+    await expect(port.readAuth()).resolves.toMatchObject({ reason_code: 'SETUP_REQUIRED' });
+
+    for (const home of abandoned) await expect(fs.lstat(home)).rejects.toMatchObject({ code: 'ENOENT' });
+    for (const home of preserved) expect(await fs.readFile(path.join(home, 'auth.json'), 'utf8')).toBe('fixture');
+    expect((await fs.lstat(linked)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(path.join(configDir, 'auth.json'), 'utf8')).toBe('fixture-terminal-profile');
+    expect(probe).not.toHaveBeenCalledWith(process.pid, 0);
+
+    await expect(port.connect({ mode: 'import-terminal' })).resolves.toMatchObject({ ok: true });
+    const loginHome = spawnFn.mock.lastCall?.[2].env?.HOME ?? '';
+    expect(path.basename(loginHome)).toMatch(new RegExp(`^feishu-local-login-${process.pid}-[A-Za-z0-9]{6}$`));
+    await expect(fs.lstat(loginHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await expect(port.readAuth()).resolves.toMatchObject({ state: 'ready' });
+    const commandHome = spawnFn.mock.lastCall?.[2].env?.HOME ?? '';
+    expect(path.basename(commandHome)).toMatch(new RegExp(`^feishu-local-home-${process.pid}-[A-Za-z0-9]{6}$`));
+    await expect(fs.lstat(commandHome)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('withholds the saved profile from an unsupported binary', async () => {
     const spawnFn = fakeSpawn((argv, _env, child) => {
       expect(argv).toEqual(['--version']);

@@ -132,6 +132,41 @@ function setupRequiredCliResult(): FeishuLocalCliResult {
   return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'SETUP_REQUIRED' };
 }
 
+function createCredentialHome(profileDir: string, kind: 'home' | 'login'): Promise<string> {
+  return fs.mkdtemp(path.join(profileDir, `feishu-local-${kind}-${process.pid}-`));
+}
+
+async function removeCredentialHome(home: string): Promise<void> {
+  await fs.rm(home, { recursive: true, force: true }).catch(() => {});
+}
+
+function credentialHomeOwnerExited(pid: number): boolean {
+  if (pid === process.pid || pid > 0x7fff_ffff) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+async function reapAbandonedCredentialHomes(profileDir: string): Promise<void> {
+  const root = await fs.realpath(profileDir).catch(() => null);
+  if (!root) return;
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  const userId = process.geteuid?.();
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const match = /^feishu-local-(?:home|login)-([1-9]\d{0,9})-[A-Za-z0-9]{6}$/.exec(entry.name);
+    if (!match || !credentialHomeOwnerExited(Number(match[1]))) continue;
+    const home = path.join(root, entry.name);
+    const info = await fs.lstat(home).catch(() => null);
+    if (!info?.isDirectory() || (userId !== undefined && info.uid !== userId)) continue;
+    if (await fs.realpath(home).catch(() => null) !== home) continue;
+    await removeCredentialHome(home);
+  }
+}
+
 const credentialQueues = new Map<string, Promise<void>>();
 
 async function withCredentialQueue<T>(key: string, task: () => Promise<T>): Promise<T> {
@@ -605,12 +640,13 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       await withCredentialQueue(queueKey, async () => {
         raw = await readBound(bound);
         if (!raw) return;
-        tempHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-home-'));
+        tempHome = await createCredentialHome(queueKey, 'home');
+        assertBound(bound);
         await materializeDir(raw, configDir(tempHome, platform));
       });
       assertBound(bound);
     } catch {
-      if (tempHome) await fs.rm(tempHome, { recursive: true, force: true }).catch(() => {});
+      if (tempHome) await removeCredentialHome(tempHome);
       return null;
     }
     const profile = raw;
@@ -631,7 +667,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       if (error instanceof OwnerBindingChangedError) return null;
       throw error;
     } finally {
-      await fs.rm(home, { recursive: true, force: true }).catch(() => {});
+      await removeCredentialHome(home);
     }
   }
 
@@ -664,6 +700,8 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         const bound = rawBound
           ? withInputAssertion(withOperationAssertion(rawBound, operation), signal ? () => signal.throwIfAborted() : undefined)
           : null;
+        await reapAbandonedCredentialHomes(queueKey);
+        signal?.throwIfAborted();
         const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
         signal?.throwIfAborted();
         if (!resolved) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_NOT_INSTALLED' };
@@ -707,6 +745,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         assertOperation(operation);
         const rawBound = invocation.withCredential ? currentCredentials() : null;
         const bound = rawBound ? withOperationAssertion(rawBound, operation) : null;
+        if (invocation.withCredential) await reapAbandonedCredentialHomes(queueKey);
         const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
         if (!resolved) {
           return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' };
@@ -774,6 +813,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           input.assertCurrent?.();
         });
         assertBound(connectBound);
+        await reapAbandonedCredentialHomes(queueKey);
         const expected = await withCredentialQueue(queueKey, () => readBound(connectBound));
         const resolved = await resolveBoundBinary(connectBound);
         if (!resolved) return { ok: false as const, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' as const };
@@ -781,8 +821,9 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         if (!await supportsCredentialProfile(connectBound, binary, signal)) {
           return { ok: false as const, reasonCode: 'LOCAL_CLI_VERSION_UNSUPPORTED' as const };
         }
-        const setupHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-login-'));
+        const setupHome = await createCredentialHome(queueKey, 'login');
         try {
+          assertBound(connectBound);
           const env = baseEnv(setupHome, platform);
           const profileDir = configDir(setupHome, platform);
           if (mode === 'import-terminal') {
@@ -830,7 +871,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           assertBound(connectBound);
           return { ok: true as const };
         } finally {
-          await fs.rm(setupHome, { recursive: true, force: true }).catch(() => {});
+          await removeCredentialHome(setupHome);
         }
       } catch {
         return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const, message: 'Feishu Local CLI setup could not be completed.' };
