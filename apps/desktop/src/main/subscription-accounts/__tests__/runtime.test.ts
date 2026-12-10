@@ -4009,7 +4009,8 @@ it('reconciles a Claude auth plan change without seeding the new tier baseline f
     }));
     h.usage.mockImplementation(async () => ({
       claudeUsage: {
-        sevenDay: { utilization, resetsAt },
+        sevenDay: { utilization, resetsAt, utilizationSource: 'oauth-endpoint' as const },
+        source: 'oauth-endpoint' as const,
         updatedAt: Date.now(),
       },
     }));
@@ -4035,6 +4036,78 @@ it('reconciles a Claude auth plan change without seeding the new tier baseline f
     expect(record?.planTier).toBe('pro');
     expect(record?.samples).toEqual([]);
     expect(record?.active).toBeNull();
+
+    const claudeLease = await acquireSubscriptionAccount('anthropic', undefined, []);
+    try {
+      vi.setSystemTime(baseNow + 61_000);
+      observeSubscriptionAccountUsage(claudeLease!.account, {
+        status: 'allowed', rateLimitType: 'seven_day', utilization: 0.5, resetsAt,
+      });
+      const afterRetainedEvent = store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey);
+      expect(afterRetainedEvent?.planTier).toBe('pro');
+      expect(afterRetainedEvent?.active).toBeNull();
+
+      vi.setSystemTime(baseNow + 62_000);
+      store.recordTurn({ accountScopeKey, poolKey, usd: 12, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 63_000);
+      utilization = 70;
+      await refreshSubscriptionPool('anthropic', true);
+      expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
+      expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.active?.baselineUsedPercent).toBe(70);
+    } finally {
+      claudeLease?.release();
+    }
+
+    vi.setSystemTime(baseNow + 64_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 12, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 65_000);
+    utilization = 90;
+    await refreshSubscriptionPool('anthropic', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 60 });
+
+    const cachedSnapshot = h.storedUsage.get('anthropic:default') as Record<string, unknown>;
+    h.storedUsage.set('anthropic:default', { ...cachedSnapshot, planTier: 'max_20x' });
+    const originalOwner = h.owner;
+    const restartDir = mkdtempSync(path.join(tmpdir(), 'cindy-claude-auth-tier-'));
+    try {
+      h.owner = restartDir;
+      store.clearAccount(accountScopeKey);
+      vi.setSystemTime(baseNow + 66_000);
+      utilization = 10;
+      await refreshSubscriptionPool('anthropic', true);
+      vi.setSystemTime(baseNow + 67_000);
+      store.recordTurn({ accountScopeKey, poolKey, usd: 12, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 68_000);
+      utilization = 30;
+      await refreshSubscriptionPool('anthropic', true);
+      expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 60 });
+      store.flush();
+
+      const persisted = h.storedUsage.get('anthropic:default') as Record<string, unknown>;
+      h.storedUsage.set('anthropic:default', { ...persisted, planTier: 'max_20x', updatedAt: Date.now() });
+      h.owner = `${originalOwner}-reset`;
+      await readSubscriptionPool('anthropic');
+      h.owner = restartDir;
+
+      vi.setSystemTime(baseNow + 90_000);
+      await readSubscriptionPool('anthropic');
+      const restoredLease = await acquireSubscriptionAccount('anthropic', undefined, []);
+      try {
+        vi.setSystemTime(baseNow + 91_000);
+        observeSubscriptionAccountUsage(restoredLease!.account, {
+          status: 'allowed', rateLimitType: 'seven_day', utilization: 0.35, resetsAt,
+        });
+      } finally {
+        restoredLease?.release();
+      }
+      expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 60 });
+      expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.planTier).toBe('pro');
+      store.clearAccount(accountScopeKey);
+      store.flush();
+    } finally {
+      h.owner = originalOwner;
+      rmSync(restartDir, { recursive: true, force: true });
+    }
     store.clearAccount(accountScopeKey);
   } finally {
     vi.useRealTimers();

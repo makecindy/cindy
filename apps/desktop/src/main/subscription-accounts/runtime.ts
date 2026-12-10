@@ -435,11 +435,22 @@ async function persistUsage(
   if (!payload) return;
   const observedAt = Date.now();
   if (provider === 'anthropic' && info.usage.claudeUsage) {
-    const claudePlanMeta = {
-      subscriptionType: info.auth.plan ?? info.usage.claudeUsage.subscriptionType,
-      planTier: info.auth.planTier ?? info.usage.claudeUsage.planTier,
-      planDisplayName: info.auth.planDisplayName ?? info.usage.claudeUsage.planDisplayName,
-    };
+    const authClaudeTier = resolveCapacityObservedPlanTier('claude', [
+      info.auth.planTier,
+      info.auth.planDisplayName,
+      info.auth.plan,
+    ]);
+    const claudePlanMeta = authClaudeTier
+      ? {
+          subscriptionType: info.auth.plan,
+          planTier: info.auth.planTier,
+          planDisplayName: info.auth.planDisplayName,
+        }
+      : {
+          subscriptionType: info.usage.claudeUsage.subscriptionType,
+          planTier: info.usage.claudeUsage.planTier,
+          planDisplayName: info.usage.claudeUsage.planDisplayName,
+        };
     if (options?.capacity === 'reconcile-only') {
       reconcileClaudeAccountCapacityPlan(id, { ...info.usage.claudeUsage, ...claudePlanMeta }, observedAt);
     } else if (options?.capacity) {
@@ -964,11 +975,15 @@ export function observeSubscriptionAccountUsage(
         },
       }
     : undefined;
+  const freshClaudeWindow = (
+    reported: NonNullable<Usage['claudeUsage']>['fiveHour'],
+    merged: NonNullable<Usage['claudeUsage']>['fiveHour'],
+  ) => (reported && merged && merged.utilizationSource !== 'oauth-endpoint' && next.usage?.claudeUsage !== previousClaude ? merged : null);
   const freshClaudeUsage = provider === 'anthropic' && incoming && next.usage?.claudeUsage
     ? {
         ...next.usage.claudeUsage,
-        fiveHour: incoming.fiveHour ? next.usage.claudeUsage.fiveHour : null,
-        sevenDay: incoming.sevenDay ? next.usage.claudeUsage.sevenDay : null,
+        fiveHour: freshClaudeWindow(incoming.fiveHour, next.usage.claudeUsage.fiveHour),
+        sevenDay: freshClaudeWindow(incoming.sevenDay, next.usage.claudeUsage.sevenDay),
       }
     : null;
   const accountId = key.slice(provider.length + 1);
