@@ -303,13 +303,14 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
     lastRequest = request;
     return { clientId: 'c-persist' };
   });
-  const service = buildService(capture, logDir);
+  const service = buildService(capture, logDir, { startGraceMs: 0 });
   const started = await service.start({
     sessionId: 'sess-persist',
     command: `${JSON.stringify(process.execPath)} -e "console.log('persist-tail'); process.exit(0)"`,
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
+  expect(started.completed).toBeUndefined();
   const metaPath = `${started.logPath}.meta.json`;
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   await vi.waitFor(async () => {
@@ -327,19 +328,20 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
     rejected = request;
     return { clientId: 'c-discard' };
   });
-  const service2 = buildService(capture2, logDir);
+  const service2 = buildService(capture2, logDir, { startGraceMs: 0 });
   const second = await service2.start({
     sessionId: 'sess-discard',
     command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
     cwd: logDir,
   });
   if (!second.ok) throw new Error('start should succeed');
+  expect(second.completed).toBeUndefined();
   const metaPath2 = `${second.logPath}.meta.json`;
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   rejected?.onDiscarded?.();
   await vi.waitFor(() => expect(access(metaPath2)).rejects.toThrow(), { timeout: 5_000 });
   await service2.dispose();
-});
+}, 35_000);
 
 it('会话不可逆接受也算持久交接：空闲会话当场派发的补投不会永留凭证', async () => {
   const capture = vi.fn();
@@ -348,13 +350,14 @@ it('会话不可逆接受也算持久交接：空闲会话当场派发的补投�
     last = request;
     return { clientId: 'c-commit' };
   });
-  const service = buildService(capture, logDir);
+  const service = buildService(capture, logDir, { startGraceMs: 0 });
   const started = await service.start({
     sessionId: 'sess-commit',
     command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
+  expect(started.completed).toBeUndefined();
   const metaPath = `${started.logPath}.meta.json`;
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(last?.onAcceptedCommit).toBeTypeOf('function');
@@ -469,13 +472,16 @@ it('根进程退出后受管理的后代仍占名额，确认作用域释放后�
 it('natural root completion retires Windows governance without a later tree kill', async () => {
   const warn = vi.fn();
   const capture = vi.fn();
-  const service = buildService(capture, logDir, { logger: { info: () => {}, warn } });
-  await service.start({
+  const service = buildService(capture, logDir, { startGraceMs: 0, logger: { info: () => {}, warn } });
+  const started = await service.start({
     sessionId: 'sess-1',
     command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
     cwd: logDir,
     timeoutMs: 3_000,
   });
+  expect(started).toMatchObject({ ok: true });
+  if (!started.ok) throw new Error('start should succeed');
+  expect(started.completed).toBeUndefined();
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(service.runningCount()).toBe(0);
   const kill = vi.spyOn(processTree, 'killProcessTree');

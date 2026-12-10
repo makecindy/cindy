@@ -63,7 +63,6 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
       bundle: true,
       platform: 'node',
       format: 'esm',
-      // The service's shell-validation exports come from this leaf; the full barrel contains Vite-only raw prompt imports.
       alias: { '@cindy/maker-core': path.resolve(process.cwd(), '../../packages/maker-core/src/agents/shared/desktop-input-shell.ts') },
     });
     host = fork(hostScript,
@@ -94,7 +93,6 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
     db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON agent_input_queue_snapshots BEGIN SELECT RAISE(FAIL, 'snapshot temporarily unavailable'); END");
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(db) });
     const coordinator = new AgentInputCoordinator({
-      // The task remains busy so the actual scheduler prompt stays in the persisted queue.
       isTurnRunning: () => true,
       hasPendingInteraction: () => false,
       getAgentKind: () => 'pi',
@@ -158,7 +156,6 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
       expect(await loadAgentInputQueueSnapshot(sessionId)).toHaveLength(1);
     }, { timeout: 15_000 });
     expect(service.runningCount()).toBe(0);
-    // Close the database and read the actual persisted row through a fresh connection.
     db.close();
     db = new Database(databasePath);
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(db) });

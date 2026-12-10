@@ -11,7 +11,6 @@ interface ProcessJob {
   release(): boolean;
 }
 
-// CreateProcessW uses the Windows command-line quoting convention, not shell quoting.
 export function quoteWindowsArgument(value: string): string {
   return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&') + '"';
 }

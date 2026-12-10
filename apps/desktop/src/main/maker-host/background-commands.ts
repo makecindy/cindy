@@ -399,8 +399,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           runId: params.runId,
           error: error instanceof Error ? error.message : String(error),
         });
-        // The queue may have accepted the item but failed its durable snapshot write.
-        // Retry via the same scheduler origin so recovery transfers exactly one report.
         scheduleRetry();
         return;
       }
@@ -866,7 +864,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const exit = result.kind === 'exit'
           ? { code: result.code, signal: result.signal, timedOut, outputCapped }
           : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
-        // Keep the running sidecar until the entire managed scope is empty, not just the root.
         await owner.ownershipReleased;
         await settle({ ...exit, timedOut, outputCapped });
       });

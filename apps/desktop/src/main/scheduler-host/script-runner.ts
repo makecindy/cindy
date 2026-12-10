@@ -364,6 +364,7 @@ export class ScriptScheduleRunner {
     const seenIds = new Set<string>();
     const inflightCalls = new Set<Promise<void>>();
     let cutoffReject: ((error: Error) => void) | null = null;
+    let cutoffAfterExit = false;
     const session = createScriptFrameSession({ mode: 'one-shot' });
 
     const writeFrame = (frame: Record<string, unknown>): void => {
@@ -488,6 +489,7 @@ export class ScriptScheduleRunner {
     });
 
     const onAbort = (): void => {
+      cutoffAfterExit ||= !!(owner.exit || owner.close);
       killTree();
       cutoffReject?.(new Error('script execution aborted'));
     };
@@ -501,13 +503,13 @@ export class ScriptScheduleRunner {
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
+            cutoffAfterExit ||= !!(owner.exit || owner.close);
             killTree();
             cutoffReject?.(new Error(`script execution timed out after ${timeoutMs}ms`));
           }, timeoutMs)
         : undefined;
     timer?.unref?.();
 
-    // A spawn failure settles both signals; only the physical one carries the error to diagnose.
     const diagnosedExit = owner.physicalCompletion.then(async (physical): Promise<ProcessCompletion> => {
       if (physical.kind === 'spawn-failure') {
         return {
@@ -530,6 +532,7 @@ export class ScriptScheduleRunner {
 
     const drainInflightCalls = async (terminalFailure: boolean): Promise<void> => {
       if (inflightCalls.size === 0) return;
+      if (terminalFailure && cutoffAfterExit) return;
       await new Promise<void>((resolve, reject) => {
         const settleWait = (fn: () => void): void => {
           clearTimeout(guard);
@@ -542,7 +545,7 @@ export class ScriptScheduleRunner {
           ));
         }, POST_EXIT_CALL_SETTLE_TIMEOUT_MS);
         guard.unref?.();
-        if (!terminalFailure) cutoffReject = (error) => settleWait(() => reject(error));
+        cutoffReject = (error) => settleWait(() => terminalFailure ? resolve() : reject(error));
         const settled = () => settleWait(resolve);
         void Promise.all(inflightCalls).then(settled, settled);
       });

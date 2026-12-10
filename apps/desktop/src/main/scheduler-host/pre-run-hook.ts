@@ -549,7 +549,6 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         if (!await owner.drain(1_000)) settle({ exitCode: null });
       });
       void owner.completion.then(async result => {
-        // spawn 失败由 physicalCompletion 先诊断 cwd，再统一结算
         if (spawnErrorPending || result.kind === 'error') return;
         if (result.kind === 'kill-timeout') owner.cleanupStreams();
         if (nodeScript && result.code === null && !aborted && !timedOut && explicitCwd) {

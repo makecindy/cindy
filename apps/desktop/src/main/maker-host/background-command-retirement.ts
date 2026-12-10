@@ -18,7 +18,6 @@ async function bounded(work: Promise<unknown>, timeoutMs: number): Promise<void>
   }
 }
 
-/** Keep retiring services alive until their execution scopes have really drained. */
 export function createBackgroundCommandRetirement(logger: Logger, options = { flushMs: 2_000, drainMs: 10_000 }) {
   const retired = new Set<ManagedService>();
 
@@ -45,7 +44,6 @@ export function createBackgroundCommandRetirement(logger: Logger, options = { fl
       const services = new Set(retired);
       if (current) services.add(current);
 
-      // Reports belong to the current account only. Retired services already stopped delivery.
       if (current) await bounded(current.flushTerminationReports().catch(() => {}), options.flushMs);
 
       await bounded(Promise.all([...services].map(async service => {

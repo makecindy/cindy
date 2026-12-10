@@ -52,8 +52,6 @@ fn duplicate_stream_handle(raw: HANDLE) -> Result<OwnedHandle> {
 
 fn fd_stream(fd: i32) -> Result<OwnedHandle> {
     if fd < 0 { return Err(Error::from_reason("Invalid stdio fd")); }
-    // Resolve through the host's libuv, not this addon's C runtime: CRT
-    // descriptor tables need not be shared across the two modules.
     unsafe {
         let module = GetModuleHandleW(null());
         if module.is_null() { return Err(os_error("GetModuleHandleW")); }

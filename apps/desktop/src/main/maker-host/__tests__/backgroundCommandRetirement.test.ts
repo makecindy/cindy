@@ -123,8 +123,6 @@ it.skipIf(process.platform !== 'win32')('really releases descendants after root 
       expect(service.ownedCount()).toBe(1);
     }
 
-    // Retiring an account and then a runtime can overlap; the quit hook must
-    // also terminate the current service and wait for every scope to be empty.
     retirement.retire(services[0]);
     retirement.retire(services[1]);
     await retirement.shutdown(services[2]);

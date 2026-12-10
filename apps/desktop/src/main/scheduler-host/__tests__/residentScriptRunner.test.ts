@@ -464,12 +464,14 @@ rl.on('line', line => {
     const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-orphan-'));
     dirs.push(dir);
     const pidFile = join(dir, 'grandchild.pid');
-    const { instance, onExit } = executor(await fixtureCommand(orphanFixture(pidFile, true)));
+    const command = await fixtureCommand(orphanFixture(pidFile, true));
+    const { instance, onExit } = executor(process.platform === 'win32' ? command : `exec ${command}`);
     instance.start();
     await instance.waitForReady(5_000);
     await vi.waitFor(async () => {
       await expect(readFile(pidFile, 'utf8')).resolves.toMatch(/^\d+$/);
     }, { timeout: 5_000 });
+    expect(await instance['owner']!.waitForPhysical(5_000)).toMatchObject({ kind: 'exit' });
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
     const pid = Number((await readFile(pidFile, 'utf8')).trim());
     await vi.waitFor(() => {

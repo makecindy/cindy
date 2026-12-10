@@ -180,7 +180,7 @@ it.each(['before retry', 'during retry lookup'] as const)('committed delivery ca
   const bridge = createSchedulerQueueBridge({
     coordinator: {
       ensureQueueRestored: async () => {}, isQueueRestored: () => true, isQueuePaused: () => false,
-      hasPendingQueuedWork: () => !!queued, hasQueuedItemWhere: (_sid, predicate) => !!queued && predicate(queued), remove: () => {},
+      hasPendingQueuedWork: () => !!queued, hasQueuedItemWhere: (_sid, predicate) => !!queued && predicate(queued), remove: () => { throw new Error('unexpected remove'); },
     },
     isSessionBusy: () => true, getSessionMeta,
     getSessionRowSnapshot: async () => ({ status: 'active', title: null, userSendAt: null, workingDir: logDir, workspaceKind: null, providerId: null }),
@@ -197,7 +197,7 @@ it.each(['before retry', 'during retry lookup'] as const)('committed delivery ca
     expect(queued).toBeDefined();
     const original = queued!;
     await accepted.run(sessionId, original);
-    await accepted.settle(sessionId, { persistUserMessage: { clientId: original.clientId, content: original.persistedContent } },
+    await accepted.settle(sessionId, { persistUserMessage: { clientId: original.clientId, content: original.persistedContent, delivery: 'turn' } },
       { kind: 'session-dispatch', source: 'test', dispatched: true });
     queued = undefined;
     releaseLookup();
