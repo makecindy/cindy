@@ -1760,7 +1760,7 @@ async function submitInvocation(
           connection,
         );
       }
-      const responseJson = usesProviderReceipt(invocation)
+      const providerReceipt = usesProviderReceipt(invocation)
         ? serializeMediaInvocationReceipt({ submission: response }) : undefined;
       const taskId = valuesAtPath(response, invocation.guide.response.taskIdPath).find(
         (value): value is string => typeof value === 'string' && value.length > 0,
@@ -1772,7 +1772,7 @@ async function submitInvocation(
             owner: invocation.owner,
             from: 'submitting',
             to: 'unknown',
-            responseJson,
+            responseJson: providerReceipt,
           },
           db,
         );
@@ -1780,7 +1780,9 @@ async function submitInvocation(
           '上游响应没有任务 id，无法确认任务状态；不要自动重提',
         );
       }
-      if (settlementObserver && finalBilling.projection && finalBilling.target) {
+      let responseJson = providerReceipt;
+      const projection = finalBilling.projection;
+      if (settlementObserver && projection?.mode === 'final' && projection.settlement && finalBilling.target) {
         const guide = invocation.guide.response.poll;
         const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
           path: `${connection.pathPrefix ?? ''}${guide.path}`, method: guide.method, taskId,
@@ -1789,7 +1791,8 @@ async function submitInvocation(
         if (binding) {
           try {
             assertAuthScope(scope, invocation.owner);
-            await settlementObserver.register(binding, finalBilling.projection);
+            await settlementObserver.register(binding, projection);
+            responseJson = serializeMediaInvocationReceipt({ settlementRef: projection.settlement.ref });
           } catch {
             log.warn('Video settlement registration unsuccessful');
           }
@@ -1937,6 +1940,10 @@ async function pollInvocation(
     return failure('INVOCATION_NOT_PENDING', `该 invocation 当前状态为 ${invocation.state}`);
   }
   const guide = invocation.guide.response.poll;
+  const receipt = readMediaInvocationReceipt(invocation.responseJson);
+  const settlementRef = receipt.settlementRef;
+  const taskSettlementObserver = settlementRef && invocation.guide.binding.providerId === 'xd'
+    && invocation.capability.startsWith('video.') ? settlementObserver : undefined;
   if (invocation.guide.binding.executor === 'provider-video' || invocation.guide.binding.executor === 'provider-http') {
     try {
       const connection = await resolveInvocationConnection(invocation);
@@ -1951,8 +1958,7 @@ async function pollInvocation(
       };
     }
     catch (error) { return failure('CONNECTION_CHANGED', (error as Error).message); }
-  } else if (settlementObserver && invocation.guide.binding.providerId === 'xd' &&
-      invocation.capability.startsWith('video.') && guide.contentPath) {
+  } else if (taskSettlementObserver && guide.contentPath) {
     const connection = await resolveInvocationConnection(invocation);
     assertAuthScope(scope, invocation.owner);
     const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
@@ -1969,12 +1975,11 @@ async function pollInvocation(
         contentPath: `${connection.pathPrefix ?? ''}${guide.contentPath}`.replaceAll('{model}', encodeURIComponent(connection.requestModelId ?? invocation.modelId)),
         observeBilling: async projection => {
           assertAuthScope(scope, invocation.owner);
-          await settlementObserver.observe(task, projection).catch(() => log.warn('Video settlement observation unsuccessful'));
+          await taskSettlementObserver.observe(task, projection).catch(() => log.warn('Video settlement observation unsuccessful'));
         },
       };
     }
   }
-  const receipt = readMediaInvocationReceipt(invocation.responseJson);
   const hasSavedResult = receipt.result !== undefined;
   if (hasSavedResult && !refreshExpiredUrl) {
     observeResponse?.(persistedResponse(invocation));
@@ -1998,8 +2003,7 @@ async function pollInvocation(
       assertAuthScope(scope, invocation.owner);
       try {
         const connection = await resolveInvocationConnection(invocation);
-        const settlementTask = settlementObserver && invocation.guide.binding.providerId === 'xd' &&
-          invocation.capability.startsWith('video.') ? videoSettlementTask({
+        const settlementTask = taskSettlementObserver ? videoSettlementTask({
             owner: scope.dbOwnerId, baseUrl: connection.baseUrl, path: `${connection.pathPrefix ?? ''}${guide.path}`,
             method: guide.method, taskId: invocation.taskId, model: connection.requestModelId ?? invocation.modelId,
           }) : null;
@@ -2016,9 +2020,9 @@ async function pollInvocation(
           timeoutMs: guide.timeoutMs,
           maxResponseBytes: guide.maxResponseBytes,
           operation: 'poll',
-          ...(settlementTask && settlementObserver ? { recordBilling: async (response: Response) => {
+          ...(settlementTask && taskSettlementObserver ? { recordBilling: async (response: Response) => {
             assertAuthScope(scope, invocation.owner);
-            await settlementObserver.observe(settlementTask, readGatewayVideoBilling(response));
+            await taskSettlementObserver.observe(settlementTask, readGatewayVideoBilling(response));
           } } : {}),
         });
         break;
@@ -2039,8 +2043,8 @@ async function pollInvocation(
       if (hasSavedResult) {
         return materializeAsyncInvocation(invocation, response, scope, db);
       }
-      const responseJson = usesProviderReceipt(invocation)
-        ? serializeMediaInvocationReceipt({ submission: receipt.submission, result: response }) : JSON.stringify(response);
+      const responseJson = settlementRef || usesProviderReceipt(invocation)
+        ? serializeMediaInvocationReceipt({ settlementRef, submission: receipt.submission, result: response }) : JSON.stringify(response);
       const persisted = await transitionMediaInvocation(
         {
           id: invocation.id,

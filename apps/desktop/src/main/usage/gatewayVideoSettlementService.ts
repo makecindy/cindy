@@ -104,22 +104,21 @@ export const gatewayVideoSettlementObserver: VideoSettlementObserver = {
     startVideoSettlementRecovery();
   },
   async observe(task, projection) {
+    if (projection.mode !== 'final' || !projection.settlement) return;
     const captured = capture(task.owner);
     if (!captured) return;
     const previous = await lookup(captured.snapshot, task, projection);
     if (!previous || !current(captured.snapshot, captured.generation)) return;
-    if (projection.mode === 'final' && projection.settlement) {
-      const state = await write(captured.snapshot, captured.generation, previous.binding, projection, false);
-      if (state === 'pending' && projection.settlement.state === 'pending' && previous.settlement.state === 'pending' &&
-          previous.nextCheckAt !== null && current(captured.snapshot, captured.generation)) {
-        const now = Date.now();
-        const next = videoSettlementNextRetryAt({ createdAt: previous.binding.createdAt, attempt: previous.attempt, now });
-        if (next !== null && next > previous.nextCheckAt) {
-          await captured.snapshot.client.exec(`UPDATE video_settlements SET next_check_at = ?, observed_at = ?
-            WHERE owner = ? AND ref = ? AND state = 'pending' AND attempt = ? AND next_check_at = ?`,
-          [next, now, task.owner, previous.settlement.ref, previous.attempt, previous.nextCheckAt],
-          () => { if (!current(captured.snapshot, captured.generation)) throw new Error('Video settlement account changed'); });
-        }
+    const state = await write(captured.snapshot, captured.generation, previous.binding, projection, false);
+    if (state === 'pending' && projection.settlement.state === 'pending' && previous.settlement.state === 'pending' &&
+        previous.nextCheckAt !== null && current(captured.snapshot, captured.generation)) {
+      const now = Date.now();
+      const next = videoSettlementNextRetryAt({ createdAt: previous.binding.createdAt, attempt: previous.attempt, now });
+      if (next !== null && next > previous.nextCheckAt) {
+        await captured.snapshot.client.exec(`UPDATE video_settlements SET next_check_at = ?, observed_at = ?
+          WHERE owner = ? AND ref = ? AND state = 'pending' AND attempt = ? AND next_check_at = ?`,
+        [next, now, task.owner, previous.settlement.ref, previous.attempt, previous.nextCheckAt],
+        () => { if (!current(captured.snapshot, captured.generation)) throw new Error('Video settlement account changed'); });
       }
     }
   },
