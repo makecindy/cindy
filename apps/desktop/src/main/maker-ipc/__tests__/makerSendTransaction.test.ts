@@ -81,6 +81,8 @@ import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.j
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
+  isSubscriptionAccountUnavailableError,
+  liveSharedNativeId,
   restoreTrustedDesktopQueuedOrigin,
   stampTrustedDeviceLinkQueuedOrigin,
   stampTrustedDesktopQueuedOrigin,
@@ -1466,7 +1468,7 @@ describe('maker SEND transaction', () => {
     const consumedAtOpen: Array<string | undefined> = [];
     vi.mocked(deps.bootstrapSession).mockImplementation(async (_opts, assertCurrent, opening) => {
       assertCurrent?.();
-      opening?.offer();
+      opening?.offer?.();
       expect(service.claimGuestStartSwitch(session.id)).toBe(true);
       consumedAtOpen.push(guestSwitch.takeForOpen(session.id));
       guestSwitch.release(session.id);
@@ -1537,6 +1539,80 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
+    for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
+      expect(liveSharedNativeId({
+        agentKind, agentDeviceId: 'share:s-1', remoteHostId: null, sdkSessionId: 'native-1',
+      })).toBe('native-1');
+    }
+    expect(liveSharedNativeId({
+      agentKind: 'codex', agentDeviceId: 'own-device', remoteHostId: null, sdkSessionId: 'native-1',
+    })).toBeUndefined();
+    expect(liveSharedNativeId({
+      agentKind: 'acp', agentDeviceId: 'share:s-1', remoteHostId: null, sdkSessionId: '<pending>',
+    })).toBeUndefined();
+    expect(isSubscriptionAccountUnavailableError(
+      new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts'),
+    )).toBe(true);
+    expect(isSubscriptionAccountUnavailableError(
+      new Error('wrapped', { cause: new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] disabled') }),
+    )).toBe(true);
+    expect(isSubscriptionAccountUnavailableError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] limited'))).toBe(false);
+  });
+
+  it('rebuilds a live remote session without a native id once on SUBSCRIPTION_ACCOUNT_UNAVAILABLE without duplicating user persistence', async () => {
+    const staleSession = createSession({
+      id: 'session-1',
+      agentKind: 'codex',
+      agentDeviceId: 'own-remote-mac',
+      remoteHostId: null,
+      sdkSessionId: '<pending>',
+    });
+    const replacementSession = createSession({
+      id: 'session-1',
+      agentKind: 'codex',
+      agentDeviceId: 'own-remote-mac',
+      remoteHostId: null,
+      sdkSessionId: 'native-b',
+    });
+    let activeSession: MakerSendTransactionSession | undefined = staleSession;
+    vi.mocked(staleSession.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+    });
+    vi.mocked(replacementSession.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      return { accepted: true };
+    });
+    const closeSessionIfCurrent = vi.fn(async () => {
+      activeSession = undefined;
+    });
+    const bootstrapSession = vi.fn(async () => {
+      activeSession = replacementSession;
+      return { session: replacementSession, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+    const { deps } = createDeps({
+      getSession: () => activeSession,
+      closeSessionIfCurrent,
+      bootstrapSession,
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'retry turn', {
+      id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5.4', agentDeviceId: 'own-remote-mac',
+    }, {
+      persistUserMessage: { clientId: 'retry-input-1', content: 'retry turn' },
+    });
+    expect(result).toMatchObject({ accepted: true });
+    expect(closeSessionIfCurrent).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(bootstrapSession).toHaveBeenCalledOnce();
+    expect(replacementSession.send).toHaveBeenCalledOnce();
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      expect.objectContaining({ clientId: 'retry-input-1' }),
+      undefined,
+    );
+  });
   it.each([false, true])('records the actual model only at dispatch (scheduled=%s)', async (scheduled) => {
     const applyPendingAgentSwitch = vi.fn(async () => {});
     const onModelDispatched = vi.fn();
@@ -2383,6 +2459,7 @@ describe('maker SEND transaction', () => {
     const { deps } = createDeps({
       applyPendingAgentSwitch: async id => {
         await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
           readDeferredChoice: store.read,
           evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
@@ -2861,7 +2938,7 @@ describe('maker SEND transaction', () => {
     onTestFinished(() => factory.mockRestore());
     const normalizer = createAttachmentNormalizer({
       getTempDir: () => root, getTaskLocation: async () => 'local', imageCacheStore: createImageCacheStore(() => root),
-      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn(), deleteZeroRefBlobRecord: vi.fn() },
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
       ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: fetchFile, removeRemote: release,
     });
     const { deps, session } = createDeps({ materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
@@ -3788,6 +3865,67 @@ describe('maker SEND transaction', () => {
     await transaction.sendToAgentAccepted('session-1', 'next');
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
     expect(current!.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('threads preferFallbackOnMissing to checkWorkDirExists for scheduled sends (live runtime: %s)', async (live) => {
+    const original = path.resolve('/projects/removed-external-worktree');
+    const fallback = path.resolve('/owned/dialogues/worktree-recovery/sched-key');
+    const mkdir = vi.fn();
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async (dir) => {
+        if (path.resolve(dir) === original) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return { isDirectory: () => true };
+      }),
+      mkdir,
+    }, async () => fallback);
+    let current = live ? createSession({ workDir: original }) : undefined;
+    const persisted = { workingDir: original, resumeSessionId: 'native-history', model: 'gpt-6-astra' };
+    const checkWorkDirExists = vi.fn(async (
+      id: string,
+      dir: string | undefined | null,
+      _agentKind: unknown,
+      _remoteHostId?: string | null,
+      opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
+    ) => {
+      if (recovery.isFallback(id, dir!)) return recovery.recover(id, dir!);
+      return recovery.recover(
+        id,
+        dir!,
+        undefined,
+        [],
+        opts?.preferFallbackOnMissing ? 'missing-directory' : 'ordinary',
+      );
+    });
+    const { deps } = createDeps({
+      getSession: () => current,
+      readSessionWorkingDirFromDb: async () => persisted.workingDir,
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', ...persisted }),
+      checkWorkDirExists,
+      resolveRecoveredWorkingDir: (id, dir) => recovery.resolve(id, dir),
+      peekWorkingDirectoryRecoveryNote: (id, dir) => recovery.peek(id, dir),
+      consumeWorkingDirectoryRecoveryNote: (id, note) => recovery.consume(id, note),
+      bootstrapSession: vi.fn(async (opts) => {
+        current = createSession({ workDir: opts.workingDir });
+        return { session: current, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    await expect(transaction.sendToAgentAccepted(
+      'session-1',
+      'scheduled check',
+      { agentKind: 'codex', ...persisted },
+      { origin: { kind: 'scheduler', scheduleId: 'sched-1', scheduleName: 'pr follow', runId: 'run-1' } },
+    )).resolves.toMatchObject({ accepted: true });
+    expect(checkWorkDirExists).toHaveBeenCalledWith(
+      'session-1',
+      original,
+      'codex',
+      live ? null : undefined,
+      expect.objectContaining({ preferFallbackOnMissing: true }),
+    );
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ workingDir: fallback }));
+    expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('does not exist on disk'), expect.anything());
   });
 
   it('keeps the old runtime when Bot resource preflight fails, then resumes normally after repair', async () => {

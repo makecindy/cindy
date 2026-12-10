@@ -13,11 +13,13 @@ import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
 import { GIT_REVIEW_IPC } from './hostIpcEntries/gitReview.js';
 import { GIT_WORKTREE_IPC, WORKTREE_LIFECYCLE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { GROUP_MESSAGE_EDIT_IPC } from './hostIpcEntries/groupMessageEdit.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
+import { MAKER_AT_CONTEXT_IPC } from './hostIpcEntries/makerAtContext.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
 import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgroundTaskControl.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -45,14 +47,17 @@ import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js
 import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
+import { MAKER_SESSION_LIFECYCLE_IPC } from './hostIpcEntries/makerSessionLifecycle.js';
 import { MAKER_SESSION_STOP_IPC } from './hostIpcEntries/makerSessionStop.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
 import { MAKER_SUBSCRIPTION_POOL_IPC } from './hostIpcEntries/makerSubscriptionPool.js';
 import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjections.js';
+import { MAKER_TITLE_PROMPT_IPC } from './hostIpcEntries/makerTitlePrompt.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
+import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
 import { ORCA_WORKER_INDEX_IPC } from './hostIpcEntries/orcaWorkerIndex.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
@@ -221,11 +226,13 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-github': GIT_GITHUB_IPC,
   'git-review': GIT_REVIEW_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
+  'group-message-edit': GROUP_MESSAGE_EDIT_IPC,
   'im-bindings': IM_BINDINGS_IPC,
   'learn': LEARN_IPC,
   'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
+  'maker-at-context': MAKER_AT_CONTEXT_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
   'maker-background-task-control': MAKER_BACKGROUND_TASK_CONTROL_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
@@ -253,14 +260,17 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-schedule': MAKER_SCHEDULE_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
+  'maker-session-lifecycle': MAKER_SESSION_LIFECYCLE_IPC,
   'maker-session-stop': MAKER_SESSION_STOP_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
   'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
   'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
   'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
+  'maker-title-prompt': MAKER_TITLE_PROMPT_IPC,
   'maker-usage': MAKER_USAGE_IPC,
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'media-plan': MEDIA_PLAN_IPC,
+  'model-access-byok': MODEL_ACCESS_BYOK_IPC,
   'orca-worker-index': ORCA_WORKER_INDEX_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,

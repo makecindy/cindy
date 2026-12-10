@@ -39,6 +39,10 @@ export function runOutsideDeviceLinkInvokeContext<T>(fn: () => T): T {
   return storage.exit(fn);
 }
 
+export function runOutsideSharedTaskInvokeContext<T>(fn: () => T): T {
+  return storage.getStore()?.sharedTask ? storage.exit(fn) : fn();
+}
+
 export function getDeviceLinkInvokeContext(): DeviceLinkInvokeContext | null {
   return storage.getStore() ?? null;
 }

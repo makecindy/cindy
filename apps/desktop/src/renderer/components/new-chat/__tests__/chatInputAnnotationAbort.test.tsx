@@ -150,7 +150,7 @@ const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
-  if (key === 'takePendingInstall') return async () => ({ filePath: null });
+  if (key === 'peekPendingInstall') return async () => null;
   if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;
@@ -583,7 +583,7 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   vi.useFakeTimers();
   try {
     act(() => { h.editor!.commands.insertContent('Newest draft'); });
-    expect(JSON.stringify(getDraft('composer-regression')?.text)).not.toContain('Newest draft');
+    expect(getDraft('composer-regression')?.text ?? null).toBeNull();
     const url = 'cindy-media://blobs/late-composer.png';
     await act(async () => { finishCache({ url }); await pending; });
     expect(h.editor!.getText()).toBe('Newest draft');

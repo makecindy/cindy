@@ -18,6 +18,7 @@ export default {
   },
   cases: {
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
+    'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
@@ -46,6 +47,26 @@ export default {
     if (ui.data.exhausted) {
       const spent = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'week@example.com' });
       await spent.waitFor();
+      if (ui.data.credits && ui.role !== 'before') {
+        const left = spent.locator('[data-model-group-node-credits]');
+        await left.waitFor();
+        assert.match(await left.textContent(), /^0% · \S/);
+        assert.match(await left.getAttribute('class'), /quota-bar-warn/);
+        assert.doesNotMatch(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
+        assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '1');
+        await ui.capture('subscription-map');
+        await spent.hover();
+        await page.locator('[data-side] [data-testid="quota-hover-card"]:visible').first().waitFor();
+        await ui.capture('subscription-tip');
+        await page.mouse.move(4, 4);
+        await page.locator('[data-model-group-node="route:auto:openai"]').click();
+        const row = page.locator('[data-source-route-member="0"]');
+        await row.getByRole('switch').waitFor();
+        assert.equal(await row.getByText(/\d{2}:\d{2}/).count(), 0);
+        assert.equal(await row.locator(':scope > span').first().evaluate(el => getComputedStyle(el).opacity), '1');
+        await ui.capture('subscription-detail');
+        return;
+      }
       assert.match(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
       assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
       await ui.capture('subscription-map');

@@ -25,6 +25,7 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
@@ -53,6 +54,7 @@ import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/
 import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.ts';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.ts';
 import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
@@ -70,13 +72,15 @@ import { createHostService } from './service.mjs';
 import { createHostServer } from './server.mjs';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
+import { applySidebarSettingsChange } from './sidebar-settings-change.ts';
+import { loadSidebarSettingsSnapshot } from '../../desktop/src/main/sidebarSettingsStoreCore.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
 import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
-import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -158,6 +162,84 @@ const discordListOp = 'channels.im.personalDiscord.listChannels';
 const discordEditOp = 'channels.im.personalDiscord.setChannelAccess';
 const discordConnection = 'fixture-discord-connection';
 
+test('forwards cloud project creation and stamped removal to the desktop project list', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-catalog-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-project-catalog-owner' });
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
+  const hub = createEventHub();
+  const listing = [{ path: '/fixture/project', lastUsedAt: '2026-12-01T00:00:00.000Z' }];
+  let projects = listing;
+  const settingsPath = ownerScopedUserDataPath('sidebar-settings.json');
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, '{}\n');
+  const invoke = createHostService({
+    settings: { setSidebar: value => applySidebarSettingsChange(value, hub.publish) },
+    listRecentWorkdirs: async () => {
+      const { hiddenProjectKeys } = loadSidebarSettingsSnapshot();
+      return projects.map(row => hiddenProjectKeys.includes(`local:${row.path}`) ? { ...row, hidden: true } : row);
+    },
+  });
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke, subscribe: hub.subscribe,
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const desktop = new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  t.after(async () => {
+    desktop.stop();
+    await host.stop();
+    await relay.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setEnabled(true);
+  desktop.start();
+  await waitFor(() => host.state().status === 'online' && desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  assert.equal((await desktop.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok, true);
+  const seen = [];
+  t.after(desktop.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) seen.push(frame.payload.payload);
+  }));
+  const read = () => desktop.invoke('host', { channel: 'local-db:recent-workdirs:list', args: [] }, undefined, { noResultCache: true });
+  hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await waitFor(() => seen.length === 1);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const setHidden = hidden => invoke('/api/settings/sidebar/set', {
+    op: 'projectHidden', dataOwnerId: ownerStamp.dataOwnerId, projectKey: listing[0].path, hidden,
+  });
+  hub.publish({ type: 'settings_changed', domain: 'sidebar', projectVisibilityOwner: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'settings_changed', domain: 'layout', projectVisibilityOwner: ownerStamp });
+  assert.equal((await invoke('/api/settings/sidebar/set', {
+    op: 'pinnedOrder', dataOwnerId: ownerStamp.dataOwnerId,
+    mutation: { kind: 'promote', entryId: 'local:/fixture/pinned' },
+  })).status, 200);
+  assert.equal((await setHidden(true)).status, 200);
+  await waitFor(() => seen.length >= 2);
+  assert.deepEqual(await read(), { ok: true, result: [{ ...listing[0], hidden: true }] });
+  await setHidden(true);
+  await setHidden(false);
+  await waitFor(() => seen.length >= 3);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  projects = [];
+  hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
+    payload: { path: '/fixture/project' }, ownerStamp: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
+    payload: { path: '/fixture/project' }, ownerStamp });
+  await waitFor(() => seen.length >= 4);
+  assert.deepEqual(seen, [{}, {}, {}, {}]);
+  assert.deepEqual(await read(), { ok: true, result: [] });
+});
+
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
   const previousDeviceName = process.env.CINDY_HOST_DEVICE_NAME;
   const deviceName = 'Fixture cloud computer';
@@ -224,9 +306,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
   let scheduleAgentDevice;
   const scheduleAgentLocation = createHostScheduleAgentLocation(() => host);
+  const scheduleWorkingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [],
+    listActiveSessions: () => [],
+    isProfileHeld: () => held !== null,
+    restoreManagedWorktree: async () => 'ready',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
   const scheduleRuntime = createHostScheduler({
     get agentLocation() { return scheduleAgentDevice && scheduleAgentLocation; },
     readyWaitMs: 50,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => scheduleWorkingDirectory),
     teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
@@ -239,6 +330,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
     agentHandoffPending: { peek: cannotRun, consume: cannotRun },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;

@@ -265,6 +265,7 @@ import {
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
   notifyReceivedShareCatalogChanged,
+  refreshReceivedSharesAfterCurrent,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTarget,
   resolveRemoteAgentTargetWhenReady,
@@ -294,7 +295,7 @@ import { rejoinRemovedDevice, type AgentNetRejoinOutcome } from './deviceRejoin.
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { currentRelayFrameAuth } from './selfHostedRelayFrameAuth.js';
 import { installAgentNetMediaRouting } from './agentNetMedia.js';
-import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, wakeAgentNetSharing } from './agentNetSharing.js';
+import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, takePendingAgentNetProviderShareDiscovery, wakeAgentNetSharing } from './agentNetSharing.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
@@ -303,6 +304,7 @@ import {
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
 import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
+  refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from './linkRecovery';
@@ -2100,6 +2102,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         notifyRemotePushChannel(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
         broadcast(DEVICE_LINK_PUSH.ACCESS_REVOKED, { deviceId: env.src });
       }
+      if (reason !== 'transport-timeout') notifyRemoteLinkClosed(env.src);
       return;
     }
     if (env.kind !== 'push') return;
@@ -2271,7 +2274,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           return !!ownedProviderShareGuestAccess(providerShareGuestPeer(request.resourceId, request.scope.memberId, request.guestDeviceId));
         }
         return authorizeSharedTaskTransportRequest(request);
-      }, () => { if (client === primaryFacade && arbiter?.isOwner()) bindAgentNetSharing(routedClient, connectionOptions); });
+      }, () => {
+        if (client !== primaryFacade || !arbiter?.isOwner()) return;
+        const refreshShares = takePendingAgentNetProviderShareDiscovery();
+        bindAgentNetSharing(routedClient, connectionOptions);
+        if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
+      });
       try { bindAgentNetSharing(routedClient, connectionOptions); }
       catch { log.warn('private sharing credentials unavailable'); }
       if (client) startSharedTaskRuntime({
@@ -2320,7 +2328,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         wakeAgentNetSharing();
         wakeLinkedProviderShares('network-changed');
         emitConnectivitySignal({ kind: 'network-changed' });
-      }, { readProxy: readSystemProxy });
+      }, {
+        readProxy: readSystemProxy,
+        onTunnelAddressesChanged: () => {
+          if (linkTornDown || !arbiter?.isOwner() || !authManager.getAuthState().isAuthenticated) return;
+          refreshAgentNetLocalCandidates();
+        },
+      });
       setTimeout(retriggerReopenForControlledDevices, 250);
       pluginDeviceSync.setActive(true);
       refreshAppliedSettingsSnapshot();
@@ -3132,6 +3146,31 @@ export function onRemoteLinkClosed(deviceId: string, listener: () => void): () =
   };
 }
 
+function notifyRemoteLinkClosed(deviceId: string): void {
+  for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
+    try { listener(); } catch { }
+  }
+}
+
+export async function prepareRemoteViewPackages(deviceId: string, preSend: () => void): Promise<boolean> {
+  if (isScopedPeer(deviceId) || isDelegatedToLiveDaemon() || !client) return false;
+  const current = client;
+  await ensureInvokeLinkReady(
+    () => !current.isLinkReady(deviceId) || current.needsLinkRecovery(deviceId),
+    () => openRemoteLink(deviceId, { observed: false, preSend }),
+    preSend,
+  );
+  return client === current && !isDelegatedToLiveDaemon() &&
+    current.connectionFor(deviceId).hasPeerViewPackageSupport?.(deviceId) === true;
+}
+
+export function canReadRemoteViewPackage(deviceId: string): boolean {
+  const connection = client?.connectionFor(deviceId);
+  return !isDelegatedToLiveDaemon() && !revokedByRemote.has(deviceId) &&
+    connection?.hasPeerViewPackageSupport?.(deviceId) === true &&
+    !connection.needsLinkRecovery(deviceId) && (connection.getStatus() === 'online' || connection.hasOfflineDirectPath(deviceId));
+}
+
 export function isPeerRestarting(deviceId: string): boolean {
   return peerRestartTracker.isRestarting(deviceId);
 }
@@ -3296,9 +3335,7 @@ export function closeRemoteLink(deviceId: string, closeToken?: string): number {
   openLinkCloseEpochs.set(deviceId, closeEpoch);
   openLinkInFlight.delete(deviceId);
   broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId, closeEpoch, ...(closeToken && { closeToken }) });
-  for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
-    try { listener(); } catch { }
-  }
+  notifyRemoteLinkClosed(deviceId);
   daemonOutboundLinks.delete(deviceId);
   if (isDelegatedToLiveDaemon()) {
     closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
@@ -3352,7 +3389,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
@@ -3366,7 +3403,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3388,7 +3425,7 @@ async function remoteInvokeLive(
     if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
     }
-    return readyClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+    return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
   if (
@@ -3760,6 +3797,7 @@ export function sendMobileSessionNotify(payload: {
   eventId?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
+  linkToTeammate?: boolean;
   generation?: number;
   muteExempt?: boolean;
   attentionExempt?: boolean;
@@ -3802,6 +3840,7 @@ export function sendMobileSessionNotify(payload: {
     imageFallback: getNotificationImageLabel(),
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
     ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    linkToTeammate: payload.linkToTeammate,
     ...(payload.permission ? { permission: payload.permission } : {}),
     ...(payload.question ? { question: payload.question } : {}),
     ...(payload.reply ? { reply: true } : {}),
@@ -3836,6 +3875,8 @@ export function sendMobileBotGroupNotify(payload: {
   body: string;
   eventId: string;
   generation?: number;
+  teammateBotId?: string;
+  teammateAvatar?: NotifySender['avatar'];
 }): boolean {
   if (!isDelegatedToLiveDaemon() && !client) return false;
   if (payload.generation !== undefined && payload.generation !== mobileNotifyGeneration) return false;
@@ -3849,6 +3890,9 @@ export function sendMobileBotGroupNotify(payload: {
     title: payload.title,
     body: payload.body,
     selfDeviceId,
+    eventId: payload.eventId,
+    ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
   });
   const sent = isDelegatedToLiveDaemon()
     ? sendNotifyViaRemoteDaemon(notifyPayload)

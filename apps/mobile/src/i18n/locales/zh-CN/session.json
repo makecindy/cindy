@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 链接",
     "moveUp": "上移",
-    "strip": "本任务关联的 PR"
+    "strip": "本任务关联的 PR",
+    "capsule": {
+      "short": {
+        "failed": "检查失败",
+        "conflict": "有冲突",
+        "pending": "检查中",
+        "passed": "检查通过",
+        "open": "已打开",
+        "draft": "草稿",
+        "unavailable": "暂未获取状态",
+        "merged": "已合并",
+        "closed": "已关闭"
+      },
+      "pendingProgress": "检查中 {{completed}}/{{total}}",
+      "all": {
+        "failed": "检查都没过",
+        "conflict": "都有冲突",
+        "pending": "检查中",
+        "passed": "检查都通过了",
+        "open": "都已打开",
+        "draft": "都是草稿",
+        "unavailable": "暂未获取到状态",
+        "merged": "都已合并",
+        "closed": "都已关闭"
+      },
+      "count": {
+        "failed": "{{count}} 个检查失败",
+        "conflict": "{{count}} 个有冲突",
+        "pending": "{{count}} 个检查中",
+        "passed": "{{count}} 个检查通过",
+        "open": "{{count}} 个已打开",
+        "draft": "{{count}} 个草稿",
+        "unavailable": "{{count}} 个暂未获取状态",
+        "merged": "{{count}} 个已合并",
+        "closed": "{{count}} 个已关闭"
+      },
+      "accessibilityLabel_one": "{{count}} 个 PR，{{summary}}",
+      "accessibilityLabel_other": "{{count}} 个 PR，{{summary}}",
+      "expandHint": "展开 PR 卡片",
+      "collapse": "收起 PR 卡片"
+    }
   },
   "paneResize": {
     "label": "分栏宽度",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "从这台电脑的最近目录列表中移除「{{name}}」？不会删除已有任务或磁盘文件。",
     "removeRecentDirAction": "移除",
     "removeRecentDirFailed": "移除最近目录失败",
+    "projectListIncomplete": "项目列表可能不完整",
+    "projectListRetry": "重试",
+    "projectListRetryLabel": "重新读取项目列表",
     "recentDirRemoved": "已从最近目录移除"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "这台电脑暂不支持在计划模式下恢复待发消息。请关闭计划模式，或更新电脑上的 Cindy 后重试",
     "creationRecoveryRequired": "请先重试创建任务，再删除首条消息；这条消息还保存着后续消息所需的任务恢复信息。",
     "confirmationRequired": "电脑暂时无法确认是否收到这条消息。请核对消息记录，或更新电脑上的 Cindy 后重试。",
+    "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
     "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
     "taskInactive": "这个任务当前无法接收消息。",
     "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",

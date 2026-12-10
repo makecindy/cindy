@@ -1,11 +1,10 @@
+import { withDecodedProjectPaths } from '../directoryProbe.js';
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type { NormalizedMessage, ReadContext, ScanContext, SourceAdapter, SourceListResult, SourceSession } from '../types.js';
 import {
   anthropicBlocks,
-  decodeDashedPath,
-  dirExistsSync,
   firstNonEmpty,
   isRecord,
   isTimestampTitle,
@@ -79,7 +78,7 @@ async function head(file: string): Promise<{ title: string; cwd: string; firstAt
   return { title: makeTitle(customTitle, '') || makeTitle(topic, '') || makeTitle(aiTitle, '') || firstUser, cwd, firstAt, id };
 }
 
-async function list(ctx: ScanContext): Promise<SourceListResult> {
+async function list(ctx: ScanContext, decode: (name: string) => Promise<string | null>): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   const seen = new Set<string>();
   let internalCount = 0;
@@ -104,7 +103,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
           source: 'workbuddy',
           sourceSessionId: id,
           title,
-          cwd: h.cwd || decodeDashedPath(path.basename(path.dirname(f.file)), dirExistsSync),
+          cwd: h.cwd || await decode(path.basename(path.dirname(f.file))),
           createdAt: h.firstAt || Math.floor(f.mtimeMs),
           updatedAt: Math.floor(f.mtimeMs),
           archived: false,
@@ -129,4 +128,4 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const workbuddyAdapter: SourceAdapter = { id: 'workbuddy', label: 'WorkBuddy', list, read };
+export const workbuddyAdapter: SourceAdapter = { id: 'workbuddy', label: 'WorkBuddy', list: withDecodedProjectPaths(list), read };

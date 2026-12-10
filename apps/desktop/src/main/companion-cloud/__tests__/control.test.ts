@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { valueHash } from '../uploader.js';
 import { materializeCompanion } from '../materialize.js';
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
@@ -7,6 +8,8 @@ import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { CompanionCloudActionResult } from '../../../shared/companionCloud.js';
 import { createCompanionHomeRegistry } from '../homes.js';
+import { companionFailureCode } from '../control.js';
+import { SessionModelUnavailableError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { restoreCloudAvatar } from '../avatarRestore.js';
 import { readTranscriptPage } from '../room.js';
 import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
@@ -429,8 +432,67 @@ describe('take over', () => {
         expect(t.runtime.needsModelSetup('bot_mia')).toBe(needsSetup);
         expect(t.state.isDemoted('bot_mia')).toBe(attempt < 3);
       }
-      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model')).toHaveLength(1);
+      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model'))
+        .toEqual([['Companion take-over waiting for a local model', { actorId: 'actor-1', code: 'BOT_MODEL_REQUIRED' }]]);
       expect(t.state.bot('bot_mia')?.roomId).toBe(ROOM);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('surfaces structured model unavailable codes on explicit and automatic take-over when provider route is missing', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ home: 'desk' });
+      const staleRoute = Object.assign(
+        new SessionModelUnavailableError('所选供应商连接不可用。请在任务中重新选择模型。'),
+        { code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+      );
+      const unnamedModelError = new SessionModelUnavailableError('尚未选择任务模型。');
+      const fsError = Object.assign(new Error('missing file'), { code: 'ENOENT' });
+      const netError = Object.assign(new Error('socket down'), { code: 'ECONNREFUSED' });
+      vi.mocked(t.local.host.ensureCanonicalSession)
+        .mockRejectedValueOnce(staleRoute)
+        .mockRejectedValueOnce(unnamedModelError)
+        .mockRejectedValueOnce(missingBotModelError())
+        .mockRejectedValueOnce(fsError)
+        .mockRejectedValueOnce(netError)
+        .mockRejectedValueOnce(staleRoute);
+
+      expect(companionFailureCode('MODEL_UNAVAILABLE')).toBe('MODEL_UNAVAILABLE');
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'PROVIDER_ROUTE_UNAVAILABLE', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'MODEL_UNAVAILABLE', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'BOT_MODEL_REQUIRED', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'FAILED' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'ENOENT', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'OFFLINE' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over waiting for a local model', {
+        actorId: 'actor-1', code: 'PROVIDER_ROUTE_UNAVAILABLE',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
@@ -1138,6 +1200,208 @@ describe('transfer', () => {
     expect(server).toEqual(replacement);
     if (mode === 'already-uploaded') expect(revision).toBe(2);
     expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
+  });
+
+  it.each(['filesystem error', 'wrapped validation error'] as const)('retries an unchanged memory whose filename resembles an oversize error (%s)', async errorShape => {
+    vi.useFakeTimers();
+    try {
+      const filename = 'reference_notes-shard-too-large.md';
+      const key = `companion.memory.v1:${filename}`;
+      const t = setup({
+        home: 'desk',
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key, value: { filename, content: 'short note' }, revision: 2 },
+          ];
+          if (route.startsWith('/preferences?key=') && method === 'GET') {
+            return [{ key, value: { filename, content: 'short note' }, revision: 2 }];
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      const message = `EBUSY: resource busy, open '${filename}'`;
+      const error = errorShape === 'filesystem error'
+        ? Object.assign(new Error(message), { code: 'EBUSY' })
+        : createIpcError('INVALID_PARAMS', message);
+      vi.mocked(t.local.host.restoreMemory)
+        .mockImplementationOnce(async () => { throw error; })
+        .mockImplementation(async (_bot, file, raw) => { t.local.memories.set(file, raw); });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over will retry', {
+        actorId: 'actor-1', code: 'RESTORE_INCOMPLETE',
+      });
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(2);
+      expect(t.local.memories.get(filename)).toBe('short note');
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('blocks repeated oversized memory downloads and prompts for a model after the memory changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = 'companion.memory.v1:project_huge.md';
+      let memRevision = 17;
+      let memContent = 'x'.repeat(9032);
+      let storeBlobDownloads = 0;
+      const storeTransfer = {
+        putBlob: vi.fn(async () => {}),
+        getBlob: vi.fn(async () => {
+          storeBlobDownloads += 1;
+          return Buffer.from(JSON.stringify({ companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent } }));
+        }),
+      };
+      const t = setup({
+        home: 'desk',
+        store: { enabled: () => true, transfer: storeTransfer },
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+          }
+          if (route.startsWith('/preferences?key=') && method === 'GET') {
+            return [];
+          }
+          if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+            return {
+              entries: [{
+                key, revision: memRevision, cursor: String(memRevision), hash: 'h', size: 100, deleted: false, blob: true,
+              }],
+              cursor: String(memRevision),
+              hasMore: false,
+            };
+          }
+          if (route.startsWith('/companion-store/blob?key=') && method === 'GET') {
+            const bytes = Buffer.from(JSON.stringify({ companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent } }));
+            return { url: 'https://blob.invalid/huge', size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') };
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      vi.mocked(t.local.host.restoreMemory).mockImplementation(async (_bot, filename, raw) => {
+        if (filename === 'project_huge.md' && raw.length > 8192) {
+          throw createIpcError('INVALID_PARAMS', `memory:shard-too-large body ${raw.length} bytes > 硬上限 8192`);
+        }
+        t.local.memories.set(filename, raw);
+      });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.state.bot('bot_mia')?.restoreBlockedKeys).toContain(key);
+      expect(storeBlobDownloads).toBe(1);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(1);
+      expect(t.log.warn.mock.calls.filter(([msg]) => msg === 'Companion take-over blocked by oversized memory until cloud content changes')).toHaveLength(1);
+      expect(t.log.warn.mock.calls.filter(([msg]) => msg === 'Companion take-over will retry')).toHaveLength(0);
+
+      for (let i = 0; i < 3; i += 1) {
+        await vi.advanceTimersByTimeAsync(65_000);
+        await t.runtime.reconcile([]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(storeBlobDownloads).toBe(1);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(1);
+      expect(t.log.warn.mock.calls.filter(([msg]) => msg === 'Companion take-over will retry')).toHaveLength(0);
+
+      memRevision = 18;
+      memContent = 'short note';
+      vi.mocked(t.local.host.ensureCanonicalSession).mockRejectedValueOnce(Object.assign(
+        new SessionModelUnavailableError('???????????'),
+        { code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+      ));
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(storeBlobDownloads).toBe(2);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over waiting for a local model', {
+        actorId: 'actor-1', code: 'PROVIDER_ROUTE_UNAVAILABLE',
+      });
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+      expect(t.local.memories.get('project_huge.md')).toBe('short note');
+      expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('resumes automatically when cloud oversized memory is fixed mid-materialize without stalling on live re-read', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = 'companion.memory.v1:project_huge.md';
+      let memRevision = 17;
+      let memContent = 'x'.repeat(9032);
+      let changesCalls = 0;
+      const storeTransfer = {
+        putBlob: vi.fn(async () => {}),
+        getBlob: vi.fn(async () => Buffer.from(JSON.stringify({
+          companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent },
+        }))),
+      };
+      const t = setup({
+        home: 'desk',
+        store: { enabled: () => true, transfer: storeTransfer },
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+          }
+          if (route.startsWith('/preferences?key=') && method === 'GET') return [];
+          if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+            changesCalls += 1;
+            return {
+              entries: [{
+                key, revision: memRevision, cursor: String(memRevision), hash: 'h', size: 100, deleted: false, blob: true,
+              }],
+              cursor: String(memRevision),
+              hasMore: false,
+            };
+          }
+          if (route.startsWith('/companion-store/blob?key=') && method === 'GET') {
+            const bytes = Buffer.from(JSON.stringify({
+              companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent },
+            }));
+            return { url: 'https://blob.invalid/huge', size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') };
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      vi.mocked(t.local.host.restoreMemory).mockImplementation(async (_bot, filename, raw) => {
+        if (filename === 'project_huge.md' && raw.length > 8192) {
+          memRevision = 18;
+          memContent = 'trimmed note';
+          throw createIpcError('INVALID_PARAMS', `memory:shard-too-large body ${raw.length} bytes > 硬上限 8192`);
+        }
+        t.local.memories.set(filename, raw);
+      });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(changesCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+      expect(t.local.memories.get('project_huge.md')).toBe('trimmed note');
+      expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
   const largeFrontmatter = `---\r\nname: large\r\ndescription: ${'x'.repeat(71_560)}\r\n---\r\n\r\nsmall\r\n`;

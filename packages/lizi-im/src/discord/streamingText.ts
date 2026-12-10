@@ -136,6 +136,7 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       }
     }
     if (this.done || this.buffer === this.flushed) return;
+    if (!this.buffer.trim()) return;
     if (this.buffer.length > INTERMEDIATE_EDIT_LIMIT) return;
 
     const next = this.buffer;
