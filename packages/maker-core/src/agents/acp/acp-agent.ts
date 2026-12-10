@@ -599,8 +599,10 @@ export class AcpAgent extends BaseAgent {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
       this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
-      this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
-      session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      if (!hostProviderId) {
+        this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
+        session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      }
       return session;
     } catch (error) {
       disposeBridge();
