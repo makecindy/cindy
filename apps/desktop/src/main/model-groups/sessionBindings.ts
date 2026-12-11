@@ -42,6 +42,7 @@ export interface ModelGroupSessionBinding {
   taskEffortLevel?: string;
   alignment?: ModelGroupPendingAlignment;
   alignedAt?: number;
+  undoneAlignmentId?: string;
 }
 
 export interface ModelGroupPendingAlignment {
@@ -102,6 +103,8 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
         pickedKey,
         at,
         ...(alignment ? { alignment } : {}),
+        ...(typeof raw.undoneAlignmentId === 'string' && /^[a-f0-9]{64}$/.test(raw.undoneAlignmentId)
+          ? { undoneAlignmentId: raw.undoneAlignmentId } : {}),
         ...(alignedAt !== undefined ? { alignedAt } : {}),
         ...(raw.taskEffort === true ? { taskEffort: true as const } : {}),
         ...(taskEffortLevel ? { taskEffortLevel } : {}),
@@ -288,6 +291,7 @@ export function bindModelGroupSession(
     at: now,
     alignment,
     alignedAt,
+    ...(sameRoute && previous?.undoneAlignmentId ? { undoneAlignmentId: previous.undoneAlignmentId } : {}),
     ...(keepTaskEffort ? { taskEffort: true } : {}),
     ...(nextTaskEffortLevel ? { taskEffortLevel: nextTaskEffortLevel } : {}),
   });
@@ -308,6 +312,7 @@ export function setModelGroupAlignment(
   for (const move of moves) {
     const current = state.bindings.get(move.sessionId);
     if (!current || current.at !== move.from.at || current.pickedKey !== move.from.pickedKey || current.alignment
+      || current.undoneAlignmentId !== move.from.undoneAlignmentId
       || !sameModelGroupSelection(current.selection, move.from.selection)) return false;
     const next = binding({ ...current, alignment: move.alignment });
     if (!next?.alignment) return false;
@@ -344,7 +349,7 @@ export function clearModelGroupAlignments(routeId: string, id: string, sessionId
     if ((sessionId && key !== sessionId) || entry.alignment?.routeId !== routeId || entry.alignment.id !== id
       || applyingAlignments.get(alignmentClaimKey(file, key))?.id === id) continue;
     const { alignment: _cleared, ...next } = entry;
-    state.bindings.set(key, next);
+    state.bindings.set(key, { ...next, undoneAlignmentId: id });
     cleared.push(key);
   }
   if (!cleared.length) return 0;

@@ -19,6 +19,7 @@ export default {
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
+    'favorites-storage-unavailable': { about: 'A host storage failure does not look like an empty saved-team list' },
     'favorites-local': { about: 'Save and rename a local team, then reapply it after its folder changes projects' },
     'many-companions': { about: 'The last long-named Buddy is reachable in a short window', viewport: { width: 360, height: 600 } },
     keyboard: { about: 'Open by keyboard, keep the dialog during IME composition and restore focus on Escape', viewport: { width: 360, height: 600 } },
@@ -89,6 +90,14 @@ export default {
       assert.deepEqual(members.map(({ values }) => values.initialTask), ['Review the package changes.', '']);
       assert.equal(new Set(members.map(({ id }) => id)).size, 2);
       await ui.capture('template-two-members');
+      return;
+    }
+
+    if (ui.case === 'favorites-storage-unavailable') {
+      await dialog.getByRole('status').filter({ hasText: await ui.t('orca.teamView.favorites.unavailable') }).waitFor();
+      const nav = dialog.getByRole('navigation', { name: await ui.t('orca.teamView.favorites.navigation') });
+      assert.equal(await nav.getByText(await ui.t('orca.teamView.favorites.empty'), { exact: true }).count(), 0);
+      await ui.capture('storage-unavailable');
       return;
     }
 

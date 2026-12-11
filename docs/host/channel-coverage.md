@@ -668,7 +668,7 @@
 | `image-cache:cleanup-session` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `image-cache:from-buffer` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `image-cache:from-path` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `image-cache:read-base64` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
+| `image-cache:read-base64` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `input-handoff:picture` | invoke | C-专项设计（安全边界）（安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff）；方案出来前不动） | — | 0 | `maker-ipc/register.ts` |
 | `input-handoff:raise` | invoke | C-专项设计（安全边界）（安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff）；方案出来前不动） | — | 0 | `maker-ipc/register.ts` |
 | `input-handoff:submit` | invoke | C-专项设计（安全边界）（安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff）；方案出来前不动） | — | 0 | `maker-ipc/register.ts` |
@@ -1146,6 +1146,8 @@
 | `maker:navigate-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:open-session-in-new-window` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:open-session-in-new-window-if-dropped-outside` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
+| `maker:orca-saved-teams:apply` | invoke | contract | — | 0 | `maker-ipc/orcaSavedTeamsIpc.desktop.ts` 等 2 个文件 |
+| `maker:orca-saved-teams:get` | invoke | contract | — | 0 | `maker-ipc/orcaSavedTeamsIpc.desktop.ts` 等 2 个文件 |
 | `maker:orca:execution-devices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:orca:remote-worker:archive` | invoke | C-设备互联（两半已接通）（控制设备经设备互联向成员设备归档 Worker；Host receiver 由 createHostRemoteWorker 装配，本机窗口不按此名称调用。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts:293、apps/host/src/agent/orca-remote-worker.ts:40、apps/host/src/device-link.ts:1191、apps/host/src/main.ts:5633。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:bridge` | invoke | C-设备互联（两半已接通）（编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。） | — | 0 | `maker-ipc/register.ts` |
@@ -1332,7 +1334,7 @@
 | `maker:set-plan-mode` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:set-plugin-engine-prefs` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
 | `maker:set-plugin-engine-remote-use` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
-| `maker:set-session-model-pref` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:set-session-model-pref` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:set-thinking-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:set-writable-dirs` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:settings:navigate` | invoke | C-两段式（窗口做界面动作，数据调 Host）（远程设置导航的设备请求来自后台，实际跳转在窗口） | — | 0 | `settingsNavigationIpc.ts` |
@@ -1358,7 +1360,7 @@
 | `maker:switch-session-agent` | invoke | contract | — | 0 | `maker-ipc/sessionAgentSwitchHandler.ts` |
 | `maker:sync-new-maker-draft` | event | W（窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新） | 窗口本地照常处理 | 4 | `maker-ipc/register.ts` |
 | `maker:sync-provider-model-memory` | event | A（供应商与模型） | — | 1 | `maker-ipc/register.ts` |
-| `maker:sync-session-model-pref` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:sync-session-model-pref` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `host-platform/session-model-preference.desktop.ts` |
 | `maker:sync-worker-creation-prefs` | event | contract | — | 5 | `maker-ipc/workerCreationPrefsIpc.ts` 等 2 个文件 |
 | `maker:team:end` | invoke | C-设备互联（两半已接通）（远端 transport 有该方法；MCP 直接走 endTeam。共享处理器由 Host 编排注册器装入设备路由；本机停止协作走 disableOrca。 见 apps/host/src/agent/orca-mcp.ts:128、apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:350、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:turn-change-set:apply` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |

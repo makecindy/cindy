@@ -1,4 +1,4 @@
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
@@ -1295,8 +1295,13 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       await flush();
       expect(resume).toHaveBeenCalledOnce();
       expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({
+        type: 'user',
+        content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+      });
       expect(h.sendToAgent.mock.calls[0]?.[3]?.persistUserMessage).toMatchObject({
         clientId: 'manual-click', content: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        agentFacingWireContent: { type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT },
         origin: { kind: 'scheduler', runId: 'original-run' },
       });
       expect(h.coordinator.getProjection(sid)).toMatchObject({
@@ -15490,9 +15495,9 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
   });
 
   it.each([
-    ['app-exit continuation', CONTINUE_AFTER_APP_EXIT_PROMPT],
-    ['error continuation', CONTINUE_AFTER_ERROR_PROMPT],
-  ])('dispatches %s before an existing restored queue', async (_label, prompt) => {
+    ['app-exit continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`],
+    ['error continuation', CONTINUE_AFTER_ERROR_PROMPT, CONTINUE_AFTER_ERROR_PROMPT],
+  ])('dispatches %s before an existing restored queue', async (_label, prompt, agentText) => {
     const h = createHarness();
     const sid = `snapshot-restore-priority-${_label}`;
     h.setLoadQueueSnapshot(async () => [
@@ -15512,8 +15517,39 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     const projection = latestProjection(h.projections);
     expect(projection.queuePaused).toBe(false);
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
-    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: prompt });
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: agentText });
+    expect(h.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.content).toBe(prompt);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['r-1', 'r-2']);
+  });
+
+  it.each([undefined, 'remote-execution-device'])('adds guidance only to the outgoing app-exit retry for device %s', async agentDeviceId => {
+    const h = createHarness();
+    const sid = 'app-exit-guidance-retry';
+    const item = makeItem('q-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' });
+    if (agentDeviceId) item.createOpts.agentDeviceId = agentDeviceId;
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'dispatch rejected'));
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item);
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([
+      { clientId: item.clientId, text: CONTINUE_AFTER_APP_EXIT_PROMPT },
+    ]);
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    for (const [, message, createOpts, { persistUserMessage }] of h.sendToAgent.mock.calls) {
+      expect(createOpts?.agentDeviceId).toBe(agentDeviceId);
+      expect(message).toEqual({
+        type: 'user',
+        content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+      });
+      expect(persistUserMessage?.content).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+      expect(persistUserMessage?.agentFacingWireContent).toEqual({ type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT });
+    }
+    expect(item.text).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+    expect(item.chatMessage.content).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
   });
 
   it('projects a continuation as in-flight after it leaves the queue until the turn settles', async () => {
@@ -25421,5 +25457,227 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
 
     coordinator.onTurnEvent(sessionId, 'done');
     expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(false);
+  });
+
+  it('re-dispatches the original refused user prompt on retryLastError even when partial assistant progress was recorded', async () => {
+    const h = createHarness();
+    const sid = 'safety-refusal-retry-original';
+    const progressSpy = vi.fn(async () => true);
+    h.setHasAssistantProgressAfter(progressSpy);
+
+    h.coordinator.enqueue(sid, makeItem('u-refused', 'Audit the firewall rules carefully.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'This content was flagged for possible cybersecurity risk.',
+      { reason: 'provider-safety-refusal' },
+    );
+    await flush();
+
+    await h.coordinator.retryLastError(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+
+    const secondMessage = h.sendToAgent.mock.calls[1]![1];
+    const secondOpts = h.sendToAgent.mock.calls[1]![3];
+    expect(progressSpy).not.toHaveBeenCalled();
+    expect(secondMessage).toEqual({ type: 'user', content: 'Audit the firewall rules carefully.' });
+    expect(secondOpts?.retryUserClientId).toBe('u-refused');
+    expect(secondOpts?.cleanSafetyRebuild).toEqual({
+      retryClientId: 'u-refused',
+      refusedTurnClientId: 'u-refused',
+    });
+  });
+
+  it('re-dispatches the original refused prompt during automatic takeover even after state.error and errorReason are cleared', async () => {
+    const progressSpy = vi.fn(async () => true);
+    const snapshotSpy = vi.fn(async () => ({
+      contextTokens: 12_000,
+      contextWindow: 200_000,
+      progressCount: 2,
+      recentProgress: [{ role: 'assistant' as const, summary: 'partial refused snippet' }],
+    }));
+    const h = createHarness({
+      getRecoveryContextSnapshot: snapshotSpy,
+    });
+    h.setHasAssistantProgressAfter(progressSpy);
+    h.onResumableTurnError.mockReturnValue({
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      recoveryAction: 'switch-source',
+    });
+    const sid = 'safety-refusal-auto-takeover';
+
+    h.coordinator.enqueue(sid, makeItem('u-auto-refused', 'Inspect the security audit checklist.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Blocked by policy',
+      { sdkError: 'content_filter' },
+    );
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).error).toBeNull();
+    expect(h.coordinator.getProjection(sid).errorReason).toBeUndefined();
+    expect(h.coordinator.getProjection(sid).autoResumePending).toMatchObject({
+      sessionTotal: 1,
+      recoveryAction: 'switch-source',
+    });
+
+    const outcome = await h.coordinator.autoRetryLastError(sid, 1);
+    expect(outcome).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+
+    expect(progressSpy).not.toHaveBeenCalled();
+    expect(snapshotSpy).not.toHaveBeenCalled();
+    const secondMessage = h.sendToAgent.mock.calls[1]![1];
+    const secondOpts = h.sendToAgent.mock.calls[1]![3];
+    expect(secondMessage).toEqual({ type: 'user', content: 'Inspect the security audit checklist.' });
+    expect(secondOpts?.cleanSafetyRebuild).toEqual({
+      retryClientId: 'u-auto-refused',
+      refusedTurnClientId: 'u-auto-refused',
+    });
+  });
+
+  it('restores provider-safety-refusal errorReason when an abandoned automatic safety takeover surfaces its banner', async () => {
+    const h = createHarness();
+    h.onResumableTurnError.mockReturnValue({
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      recoveryAction: 'switch-source',
+    });
+    const sid = 'safety-refusal-auto-surface';
+
+    h.coordinator.enqueue(sid, makeItem('u-auto-surface', 'Audit policy settings.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Blocked by upstream policy',
+      { codexErrorInfo: 'cyberPolicy' },
+    );
+    await flush();
+
+    h.coordinator.abandonAutoResume(sid, 'Blocked by upstream policy', 1, 'err-persist-1', 'inst-1');
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.error).toBe('Blocked by upstream policy');
+    expect(projection.errorReason).toBe('provider-safety-refusal');
+  });
+
+  it('does not treat a subsequent unrelated failure on the replacement model as a safety-refusal retry', async () => {
+    const progressSpy = vi.fn(async () => true);
+    const snapshotSpy = vi.fn(async () => ({
+      contextTokens: 20_000,
+      contextWindow: 200_000,
+      progressCount: 3,
+      recentProgress: [{ role: 'assistant' as const, summary: 'replacement model progress' }],
+    }));
+    const h = createHarness({
+      getRecoveryContextSnapshot: snapshotSpy,
+    });
+    h.setHasAssistantProgressAfter(progressSpy);
+    h.onResumableTurnError
+      .mockReturnValueOnce({
+        attempt: 1,
+        maxAttempts: 3,
+        sessionTotal: 1,
+        reason: 'provider-safety-refusal',
+        error: 'Blocked by policy',
+        recoveryAction: 'switch-source',
+      })
+      .mockReturnValueOnce({
+        attempt: 2,
+        maxAttempts: 3,
+        sessionTotal: 2,
+        reason: 'upstream-overload',
+        error: '529 overloaded',
+        recoveryAction: 'retry-source',
+      });
+    const sid = 'safety-refusal-then-overload';
+
+    h.coordinator.enqueue(sid, makeItem('u-refused-first', 'Review the audit findings.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Blocked by policy', { reason: 'provider-safety-refusal' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 1)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    expect(h.sendToAgent.mock.calls[1]![3]?.cleanSafetyRebuild).toEqual({
+      retryClientId: 'u-refused-first',
+      refusedTurnClientId: 'u-refused-first',
+    });
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '529 overloaded', { reason: 'upstream-overload' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 2)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(3));
+
+    expect(progressSpy).toHaveBeenCalledTimes(1);
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+    const thirdMessage = h.sendToAgent.mock.calls[2]![1];
+    const thirdOpts = h.sendToAgent.mock.calls[2]![3];
+    expect(String((thirdMessage as { content?: unknown }).content)).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(thirdOpts?.cleanSafetyRebuild).toBeUndefined();
+  });
+
+  it('scopes cleanSafetyRebuild to the refused continuation turn instead of the earlier completed user turn', async () => {
+    const progressSpy = vi.fn(async () => true);
+    const h = createHarness();
+    h.setHasAssistantProgressAfter(progressSpy);
+    h.onResumableTurnError
+      .mockReturnValueOnce({
+        attempt: 1,
+        maxAttempts: 3,
+        sessionTotal: 1,
+        reason: 'upstream-overload',
+        error: '529 overloaded',
+        recoveryAction: 'retry-source',
+      })
+      .mockReturnValueOnce({
+        attempt: 2,
+        maxAttempts: 3,
+        sessionTotal: 2,
+        reason: 'provider-safety-refusal',
+        error: 'Blocked by policy',
+        recoveryAction: 'switch-source',
+      });
+    const sid = 'overload-continue-then-safety-refusal';
+
+    h.coordinator.enqueue(sid, makeItem('u-initial-work', 'Refactor auth module and run tests.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '529 overloaded', { reason: 'upstream-overload' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 1)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    const continuationClientId = h.sendToAgent.mock.calls[1]![3]?.persistUserMessage?.clientId;
+    expect(typeof continuationClientId).toBe('string');
+    expect(continuationClientId).not.toBe('u-initial-work');
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Blocked by policy', { reason: 'provider-safety-refusal' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 2)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(3));
+    expect(h.sendToAgent.mock.calls[2]![3]?.cleanSafetyRebuild).toEqual({
+      retryClientId: continuationClientId,
+      refusedTurnClientId: continuationClientId,
+    });
   });
 });

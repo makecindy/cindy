@@ -146,6 +146,41 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('session')?.alignedAt).toBeUndefined();
   });
 
+  it('does not invent an alignment when evaluating an unbound task with a route override', async () => {
+    const candidateFacts = vi.fn(async () => [from, to].map(item => ({
+      available: true, modelName: item.model, sourceName: item.providerId, windows: null,
+    })));
+    const clearAlignment = vi.fn();
+    expect(await evaluateModelGroupBeforeSend({
+      readBinding: () => null, config: () => config, now: () => now, candidateFacts, clearAlignment,
+    }, 'unbound', row, { overrideSelection: selection })).toMatchObject({ action: 'keep' });
+    expect(candidateFacts).toHaveBeenCalledTimes(1);
+    expect(clearAlignment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { storedWindow: undefined, currentWindow: 128_000 },
+    { storedWindow: 128_000, currentWindow: undefined },
+    { storedWindow: undefined, currentWindow: undefined },
+  ])('uses the available window or refuses a move if both are missing (%j)', async ({ storedWindow, currentWindow }) => {
+    prepare();
+    const clearAlignment = vi.fn();
+    const result = await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, config: () => config, now: () => now, clearAlignment,
+      candidateFacts: async () => [from, to].map(item => ({
+        available: true, modelName: item.model, sourceName: item.providerId, windows: null,
+        contextWindow: item === from ? currentWindow : 128_000,
+      })),
+    }, 'session', { ...row, contextTokens: 0, contextWindow: storedWindow });
+    if (storedWindow || currentWindow) {
+      expect(result).toMatchObject({ action: 'switch', cause: 'alignment', target: to });
+      expect(clearAlignment).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ action: 'keep' });
+      expect(clearAlignment).toHaveBeenCalledWith('session', alignment);
+    }
+  });
+
   it('clears an alignment to a text-only source on an image turn', async () => {
     prepare();
     const { run, applySameEngineRoute } = beforeSend(true, false, undefined, 128_000, false);
