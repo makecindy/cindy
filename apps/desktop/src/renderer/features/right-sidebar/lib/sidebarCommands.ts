@@ -4,6 +4,7 @@ export interface SidebarVisibilityRequestOptions {
   sessionId?: string;
   animate?: boolean;
   userInitiated?: boolean;
+  partnerScope?: boolean;
 }
 
 type Listener = (

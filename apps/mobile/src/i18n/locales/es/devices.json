@@ -638,6 +638,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Ajusta o restablece los filtros en la configuración de pantalla.",
       "filterTeammatesHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tareas de amigos",
       "filterAnySource": "Todo",
       "filterHideAutomations": "Ocultar tareas automatizadas",
       "filterHideAllTeammates": "Ocultar todo",

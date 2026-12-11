@@ -22,7 +22,7 @@
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | 修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前 | 路径 |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | 修改 `apps/desktop/src/main/localDb/`、schema 或 Drizzle migration 之前 | 路径 |
 | [Desktop 开发与验证](desktop-development.md) | 启动/重启/调试 Desktop 或修改 `ui:check` 工具之前 | 路径 |
-| [开发工作流与文档治理](development-workflow.md) | worktree 会话开发、准备提交/直推或修改规则文档之前 | 路径 |
+| [开发工作流与文档治理](development-workflow.md) | 新建 worktree（含对照检出）、worktree 会话开发、准备提交/直推或修改规则文档之前 | 路径 |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | 修改 Renderer、preload、BrowserWindow、WebView、IPC 授权、外链或新增独立辅助窗口之前 | 路径 |
 | [通用工程规范（不可约简判断）](engineering-conventions.md) | 新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前 | 主题 |
 | [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖或修改依赖配置之前 | 路径 |

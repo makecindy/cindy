@@ -25,6 +25,8 @@ import { syncBotLanePermission, syncBotLinkedLanePermissions } from '../botPermi
 import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } from '../sessionPermissionPersistence.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
+import { createDingTalkTurnPermissionPolicy } from '../../im/dingtalk/permissionPolicy.js';
+import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from '../../im/shared/temporaryTurnPermission.js';
 import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 
 function deferred() {
@@ -33,16 +35,16 @@ function deferred() {
   return { promise, resolve };
 }
 
-function welcomeRuntime() {
+function welcomeRuntime(id = 'chat', agentKind: 'claude-code' | 'codex' = 'claude-code') {
   const closed = deferred();
   const send = vi.fn(async (..._args: unknown[]) => {});
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({
-    id: 'chat', agentKind: 'claude-code', workDir: process.cwd(), permissionMode: 'ask',
-    capabilities: { permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true } } as never,
+    id, agentKind, workDir: process.cwd(), permissionMode: 'ask',
+    capabilities: { permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true }, ...(agentKind === 'codex' ? { turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: ['bypassPermissions'] } } : {}) } as never,
     logger, turnStallMs: 0,
     handle: {
-      id: 'welcome', agentKind: 'claude-code', send,
+      id: 'welcome', agentKind, send,
       async *events() { await closed.promise; },
       async abort() {}, async close() { closed.resolve(); },
       async setPermissionMode() {}, isTurnRunning: () => false,
@@ -101,6 +103,45 @@ describe('permission persistence without a live runtime', () => {
   });
 
   afterEach(() => { sqlite.close(); h.owner = null; });
+
+  it.each(['temporary Auto', 'untracked Auto', 'permission revision changed'] as const)(
+    'dispatches a DingTalk guest only with current permission authority (%s)', async mode => {
+      sqlite.exec(`UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'chat';
+        INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1);
+        INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','channel','im:dingtalk:connection:group:test');`);
+      const { session, send } = welcomeRuntime('lane', 'codex');
+      await session.setPermissionMode(mode === 'untracked Auto' ? 'auto' : 'bypassPermissions');
+      const policy = createDingTalkTurnPermissionPolicy('guest-input', false);
+      let guard!: () => void;
+      let cleanup: (() => void) | undefined;
+      session.setTurnLifecycleObserver({
+        beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+        onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+      });
+      send.mockImplementation(async () => { expect(session.stablePermissionModeState?.mode).toBe('auto'); });
+      try {
+        const result = withDingTalkPermissionAttempt(session, () => session.send('guest input', {
+          messageUuid: 'guest-input',
+          turnPermissionPolicy: policy,
+          afterTurnReserved: () => beginTemporaryImPermission(session, release => { cleanup = release; }, error => { throw error; }),
+          ...(mode === 'permission revision changed' ? { onAccepted: () => withBotPermissionChangeForBot('bot-1', async () => {}) } : {}),
+        }));
+        if (mode === 'temporary Auto') {
+          await expect(result).resolves.toMatchObject({ accepted: true });
+          expect(send).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ turnPermissionPolicy: policy }));
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+          expect(send).not.toHaveBeenCalled();
+        }
+        expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'lane'").pluck().get()).toBe('bypassPermissions');
+      } finally {
+        if (cleanup) {
+          cleanup();
+          await vi.waitFor(() => expect(session.stablePermissionModeState?.mode).toBe('bypassPermissions'));
+        }
+        await session.close();
+      }
+  });
 
   it('admits an ordinary input once after the writer releases its send fence', async () => {
     vi.useFakeTimers();
