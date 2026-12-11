@@ -2278,9 +2278,9 @@ SECTION 2: npm packages (948 packages)
 - @modelcontextprotocol/sdk@1.32.2 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
 - @monogrid/gainmap-js@3.4.0 — MIT — https://github.com/MONOGRID/gainmap-js
 - @mozilla/readability@0.6.0 — Apache-2.0 — https://github.com/mozilla/readability
-- @napi-rs/canvas@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-linux-arm64-gnu@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-linux-x64-gnu@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-linux-arm64-gnu@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-linux-x64-gnu@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
 - @napi-rs/woff-build@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-linux-arm64-gnu@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-linux-x64-gnu@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
@@ -2902,7 +2902,7 @@ SECTION 2: npm packages (948 packages)
 - path-key@3.1.1 — MIT — https://github.com/sindresorhus/path-key
 - path-scurry@1.11.1 — BlueOak-1.0.0 — https://github.com/isaacs/path-scurry
 - path-to-regexp@8.4.2 — MIT — https://github.com/pillarjs/path-to-regexp
-- pdfjs-dist@5.7.284 — Apache-2.0 — https://github.com/mozilla/pdf.js
+- pdfjs-dist@6.5.438 — Apache-2.0 — https://github.com/mozilla/pdf.js
 - picocolors@1.1.1 — ISC — https://github.com/alexeyraspopov/picocolors
 - picomatch@4.0.5 — MIT — https://github.com/micromatch/picomatch
 - pinyin-pro@3.29.5 — MIT — https://github.com/zh-lx/pinyin-pro
@@ -6906,7 +6906,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[48] Applies to: npm:@napi-rs/canvas@0.1.100
+[48] Applies to: npm:@napi-rs/canvas@1.2.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -6929,6 +6929,40 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+src/svg_doc/broken_image.png is Chromium's broken-image icon
+(third_party/blink/public/default_100_percent/blink/broken_image.png),
+used under the Chromium license:
+
+Copyright 2015 The Chromium Authors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
 [49] Applies to: npm:@noble/hashes@1.8.0
@@ -16732,7 +16766,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[333] Applies to: npm:pdfjs-dist@5.7.284
+[333] Applies to: npm:pdfjs-dist@6.5.438
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -20134,8 +20168,8 @@ Packages without a standalone license file (license per package.json):
 - npm:@koromix/koffi-linux-arm64@3.5.0 (MIT)
 - npm:@koromix/koffi-linux-x64@3.5.0 (MIT)
 - npm:@lit-labs/ssr-dom-shim@1.6.0 (BSD-3-Clause)
-- npm:@napi-rs/canvas-linux-arm64-gnu@0.1.100 (MIT)
-- npm:@napi-rs/canvas-linux-x64-gnu@0.1.100 (MIT)
+- npm:@napi-rs/canvas-linux-arm64-gnu@1.2.1 (MIT)
+- npm:@napi-rs/canvas-linux-x64-gnu@1.2.1 (MIT)
 - npm:@napi-rs/woff-build@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-linux-arm64-gnu@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-linux-x64-gnu@0.2.2 (MIT)
