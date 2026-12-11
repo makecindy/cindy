@@ -717,10 +717,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect(notices).toEqual([[topic, authNotice], [topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
       expect(mocks.persistDispatchError).not.toHaveBeenCalled();
       expect(createMessage.mock.calls.map(([id, row]) => [id, row.role, row.content])).toEqual([
-        [sessionId, 'error', { message: authNotice }],
-        [sessionId, 'error', { message: expectedNotice }],
-        [sessionId, 'error', { message: expectedNotice }],
-        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED' }],
+        [sessionId, 'error', { message: authNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: expectedNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: expectedNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED', occurredAtMs: expect.any(Number) }],
       ]);
       expect(createMessage.mock.calls.map(([, , options]) => options?.shouldBroadcast?.())).toEqual([true, true, true, true]);
       expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider detail');
@@ -5177,6 +5177,66 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(atProvider[2]).toEqual(expect.any(Number));
       expect(lockPolicies).toEqual([undefined, undefined, true]);
+    } finally {
+      await getRunner().disposeAllSessions();
+      delete runtime.claimQueuedInput;
+      delete runtime.persistQueuedClaim;
+      delete runtime.prepareDirectTurn;
+      vi.useRealTimers();
+    }
+  });
+
+  it('switches a claimed queued IM input to the fallback model when the provider rejects it before dispatch', async () => {
+    vi.useFakeTimers();
+    const runtime = readImRuntimePorts();
+    runtime.claimQueuedInput = () => () => true;
+    const dispatch = vi.fn();
+    runtime.persistQueuedClaim = () => dispatch;
+    runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
+      check?.();
+      markerWritten?.(1);
+    };
+    const first = createSessionHarness(async () => ({ accepted: true }));
+    const fallback = createSessionHarness(async () => ({ accepted: true }));
+    let active = first.session;
+    const maker = { ...createMakerHarness(first.session), getSessionCloseReason: () => 'agent-switch' };
+    maker.getSession.mockImplementation(() => active);
+    maker.createSession.mockImplementation(async () => active);
+    mocks.getMaker.mockReturnValue(maker);
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'queued-row' });
+    first.send.mockImplementation(async (_message, options) => {
+      await options?.afterTurnReserved?.();
+      await options?.beforeProviderStart?.();
+      await options?.onAccepted?.();
+      options?.onDispatching?.();
+      return first.send.mock.calls.length > 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429 }
+        : { accepted: true };
+    });
+    const tryModelGroupOverloadFallback = vi.fn(async () => {
+      active = fallback.session;
+      emitMakerEvent({ type: 'session:closed', sessionId: first.session.id, session: first.session, reason: 'agent-switch' });
+      return { outcome: 'switched' as const, sourceSwitch: { from: 'Primary', to: 'Backup' } };
+    });
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      canSwitchAccount: vi.fn(async () => false),
+      canUseModelGroupOverloadFallback: vi.fn(async () => true),
+      tryModelGroupOverloadFallback,
+    });
+    const reject = vi.fn((_reason: string, _notice: string) => false);
+    try {
+      await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
+      await runDefaultTurn(vi.fn(), { userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject });
+      first.emit({ type: 'done', data: {} });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(first.send).toHaveBeenCalledTimes(2);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
+        first.session.id,
+        expect.objectContaining({ retryClientId: 'queued-row' }),
+      );
+      expect(fallback.send).toHaveBeenCalledTimes(1);
+      expect(reject).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledTimes(1);
     } finally {
       await getRunner().disposeAllSessions();
       delete runtime.claimQueuedInput;

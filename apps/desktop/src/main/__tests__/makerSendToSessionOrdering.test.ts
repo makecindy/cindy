@@ -829,7 +829,7 @@ describe('sendToSession ordering', () => {
       'const storedExtraDirs = await readSessionExtraDirsFromDb(target.sessionId);',
       'const opts = buildCreateOptsWithStderr({',
     );
-    expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts);');
+    expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts, assertStartup);');
     expectOrder(
       resumeBranch,
       '...directoryGrantsForRuntime(storedExtraDirs),',
@@ -838,13 +838,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       resumeBranch,
       'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
-      'await bootstrapSession(opts);',
+      'await bootstrapSession(opts, assertStartup);',
     );
     expect(serviceDepsBlock).toContain('resumeWorkerSession: async (target) => {');
     expect(serviceDepsBlock).toContain('await orcaWorkerResumeScheduler.request(target);');
     expect(extractDesktopOrcaTeamBindingSource()).toContain(
-      'resumeFocusedWorker: target => orcaWorkerResumeScheduler.requestInBackground(target,',
+      'resumeFocusedWorker: (target, assertAccess) => orcaWorkerResumeScheduler.requestInBackground(target,',
     );
+    expect(extractDesktopOrcaTeamBindingSource()).toContain('assertStartup: assertAccess');
+    expect(switchFocusIpcBlock).toContain('deps.resumeFocusedWorker(target, access);');
     expect(switchFocusIpcBlock).toContain('deps.resumeFocusedWorker(target);');
     expect(switchFocusIpcBlock).not.toContain('await deps.resumeFocusedWorker');
     expect(switchFocusIpcBlock).not.toContain('await resumeOrcaWorkerSessionIfMissing(target)');
@@ -857,7 +859,7 @@ describe('sendToSession ordering', () => {
     expect(resumeBranch).toContain('throw err;');
     expectOrder(
       resumeBranch,
-      'const { session: resumedSession } = await bootstrapSession(opts);',
+      'const { session: resumedSession } = await bootstrapSession(opts, assertStartup);',
       "await closeResumedSession('assert-current-after-bootstrap');",
     );
     expectOrder(
