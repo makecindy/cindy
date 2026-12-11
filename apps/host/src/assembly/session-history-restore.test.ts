@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { bindSessionHistoryRestore } from './session-history-restore.js';
 import { bindHistoryRoot, digestHistoryBytes, type BoundHistoryRoot } from '../../../desktop/src/main/turn-change-set/workspaceHistoryWriteCore.js';
 import { applyHistoryPatch } from '../../../desktop/src/main/turn-change-set/turnChangeApplyCore.js';
@@ -15,14 +15,20 @@ import { readRewindHistoryState, tx } from '../../../desktop/src/main/localDb/wo
 import Database from 'better-sqlite3';
 import { openForkDatabase } from '../test-support/fork-receipt-fixture.js';
 
-function fixture(t: TestContext) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'history-restore-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+const testDirectories: string[] = [];
+
+after(() => {
+  for (const root of testDirectories) fs.rmSync(root, { recursive: true, force: true });
+});
+
+function fixture() {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'history-restore-')));
+  testDirectories.push(root);
   return root;
 }
 
-function patch(t: TestContext) {
-  const root = fixture(t);
+function patch() {
+  const root = fixture();
   const work = path.join(root, 'workspace');
   fs.mkdirSync(path.join(work, 'dir'), { recursive: true });
   const file = path.join(work, 'dir', 'file');
@@ -53,8 +59,8 @@ function patch(t: TestContext) {
   return { root, work, run, fail(value: boolean) { crash = value; }, counts: () => [commands, published] };
 }
 
-test('a restarted change completes publication after Git applied the patch exactly once', async t => {
-  const f = patch(t);
+test('a restarted change completes publication after Git applied the patch exactly once', async () => {
+  const f = patch();
   f.fail(true);
   await assert.rejects(f.run(), /lost state/);
   f.fail(false);
@@ -62,8 +68,8 @@ test('a restarted change completes publication after Git applied the patch exact
   assert.deepEqual(f.counts(), [1, 1]);
 });
 
-test('damaged stored action state cannot erase neighboring change sets', async t => {
-  const root = fixture(t);
+test('damaged stored action state cannot erase neighboring change sets', async () => {
+  const root = fixture();
   configureUserDataDir(root);
   const dir = path.join(root, 'turn-change-sets', 'source');
   fs.mkdirSync(dir, { recursive: true });
@@ -72,8 +78,8 @@ test('damaged stored action state cannot erase neighboring change sets', async t
   assert.equal(fs.readFileSync(path.join(dir, 'action-state.json'), 'utf8'), '{');
 });
 
-test('a replaced workspace parent blocks recovery even with identical file contents', async t => {
-  const f = patch(t);
+test('a replaced workspace parent blocks recovery even with identical file contents', async () => {
+  const f = patch();
   f.fail(true);
   await assert.rejects(f.run(), /lost state/);
   const parent = path.join(f.work, 'dir');
@@ -90,7 +96,7 @@ const args = { sessionId: 'source', targetMessageId: 'q', targetClientId: 'q', t
 
 for (const inline of [false, true]) {
   test('rewind validates writer, anchor and clear boundary inside SQLite, inline=' + inline, async t => {
-    const root = fixture(t);
+    const root = fixture();
     const f = openForkDatabase(root);
     t.after(() => f.close());
     const worker = inline ? new WorkerThreadTransport({ useInlineWorker: true, dbPath: path.join(root, 'sessions.db'), drizzleDir: root }) : null;
@@ -114,7 +120,7 @@ for (const inline of [false, true]) {
 
 test('conversation rewind skips files and refuses a delayed send after lease withdrawal', async t => {
   for (const revoke of [false, true]) {
-    const root = fixture(t);
+    const root = fixture();
     const f = openForkDatabase(root);
     t.after(() => f.close());
     const original = {};
@@ -138,7 +144,7 @@ test('conversation rewind skips files and refuses a delayed send after lease wit
 });
 
 function rewindHarness(t: TestContext) {
-  const root = fixture(t);
+  const root = fixture();
   const db = openForkDatabase(root);
   t.after(() => db.close());
   db.raw.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
@@ -292,7 +298,7 @@ test('retrying a dispatched rewind keeps it unreconciled even when the retry fai
 });
 
 test('the eligibility read sees one snapshot when a clear commits between its statements', async t => {
-  const root = fixture(t);
+  const root = fixture();
   const db = openForkDatabase(root);
   t.after(() => db.close());
   db.raw.pragma('journal_mode = WAL');
@@ -328,7 +334,7 @@ test('a writer withdrawn at the final send guard leaves no dispatch to reconcile
 });
 
 test('Host refuses native dispatch when history moved its clear boundary past the cached session', async t => {
-  const root = fixture(t);
+  const root = fixture();
   const f = openForkDatabase(root);
   t.after(() => f.close());
   f.raw.prepare('UPDATE sessions SET cleared_at = 10').run();
@@ -345,7 +351,7 @@ test('Host refuses native dispatch when history moved its clear boundary past th
 });
 
 function hostRewind(t: TestContext, clear: number | null) {
-  const root = fixture(t);
+  const root = fixture();
   const f = openForkDatabase(root);
   t.after(() => f.close());
   const counts = { stops: 0, sends: 0, publications: 0 };
@@ -397,7 +403,7 @@ test('a committed receipt from an older clear generation is never delivered agai
 
 test('a newer user message during stop or file restore stops the rewind before it acts', async t => {
   for (const phase of ['stop', 'restore'] as const) {
-    const root = fixture(t);
+    const root = fixture();
     const f = openForkDatabase(root);
     t.after(() => f.close());
     const acted = { stops: 0, writes: 0, sends: 0 };
@@ -447,7 +453,7 @@ test('a repeated rewind returns the committed receipt but reruns once the anchor
 });
 
 test('an engine without final dispatch admission cannot stop or stage a rewind', async t => {
-  const root = fixture(t);
+  const root = fixture();
   const f = openForkDatabase(root);
   t.after(() => f.close());
   const original = {};
@@ -460,8 +466,8 @@ test('an engine without final dispatch admission cannot stop or stage a rewind',
   assert.equal(f.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NOT NULL').pluck().get(), 0);
 });
 
-test('delayed stop cannot touch a replacement live session', async t => {
-  const root = fixture(t);
+test('delayed stop cannot touch a replacement live session', async () => {
+  const root = fixture();
   const original = {};
   let current = original;
   let stopped = 0;
@@ -477,8 +483,8 @@ test('delayed stop cannot touch a replacement live session', async t => {
   assert.equal(stopped, 0);
 });
 
-test('publishes a Git deletion that prunes the last file and its empty parent', async t => {
-  const root = fixture(t);
+test('publishes a Git deletion that prunes the last file and its empty parent', async () => {
+  const root = fixture();
   const work = path.join(root, 'workspace');
   fs.mkdirSync(path.join(work, 'nested'), { recursive: true });
   fs.writeFileSync(path.join(work, 'nested', 'x'), 'old\n');
