@@ -81,7 +81,7 @@
       "connect": "Ligar ao Bailian",
       "disconnect": "Desligar do Bailian",
       "cliMissing": "Instale a CLI oficial do Bailian (bl) para estabelecer ligação.",
-      "note": "Mostra a quota da conta do Bailian com sessão iniciada. A correspondência com a chave do modelo não é verificada. A autorização só se aplica a esta sessão.",
+      "note": "Mostra a quota da conta do Bailian autorizada para esta ligação. A correspondência com a chave do modelo não é verificada. Autorize novamente depois de sair da aplicação.",
       "error": {
         "no-credentials": "Ligue uma conta do Bailian para ver a respetiva quota.",
         "auth": "Não foi possível autorizar a sessão da CLI oficial do Bailian. Ligue novamente a conta.",
@@ -20780,7 +20780,6 @@
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em ficheiros que ainda não foram incluídas num commit. Por predefinição, são guardadas ao arquivar a tarefa e podem ser restauradas mais tarde na própria tarefa.",
         "unmergedWorktreeWarning": "Esta tarefa tem conflitos de fusão do Git por resolver. O arquivamento preserva o diretório do worktree para os poder resolver, ou selecione abaixo para descartar as alterações por confirmar.",
         "gitOperationWorktreeWarning": "Esta tarefa tem uma operação Git em curso ou conflitos por resolver. O arquivamento guarda este estado por predefinição para que o possa restaurar mais tarde a partir da tarefa.",
-        "timedOutWorktreeWarning": "Não foi possível verificar a tempo o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
         "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os ficheiros novos serão perdidos.",

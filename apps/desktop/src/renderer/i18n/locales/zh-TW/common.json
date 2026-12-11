@@ -81,7 +81,7 @@
       "connect": "連接百煉",
       "disconnect": "中斷百煉連線",
       "cliMissing": "請先安裝百煉官方 CLI（bl），再連接。",
-      "note": "顯示已登入的百煉帳號餘量，不驗證模型 Key 歸屬。退出應用程式後需重新授權。",
+      "note": "顯示為此連線授權的百煉帳號餘量，不驗證模型 Key 歸屬。退出應用程式後需重新授權。",
       "error": {
         "no-credentials": "請先連接百煉帳號以查看餘量。",
         "auth": "百煉官方 CLI 授權失敗，請重新連接百煉帳號。",
@@ -20450,7 +20450,6 @@
         "dirtyWorktreeWarning": "目前的任務有尚未提交的檔案變更。歸檔時預設會儲存這些變更，之後可在任務中還原。",
         "unmergedWorktreeWarning": "目前的任務存在未解決的 Git 合併衝突。歸檔時會保留該 worktree 目錄以便後續處理，也可以勾選下方選項捨棄未提交變更。",
         "gitOperationWorktreeWarning": "目前的任務有進行中的 Git 操作或未解決的衝突。歸檔時預設會儲存這些狀態，之後可在任務中還原。",
-        "timedOutWorktreeWarning": "未能及時確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
         "unknownWorktreeWarning": "無法確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
         "discardChanges": "捨棄未提交的變更",
         "discardWarning": "未提交的變更和新檔案將無法復原。",

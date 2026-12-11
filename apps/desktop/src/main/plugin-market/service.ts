@@ -1,3 +1,7 @@
+import { installedSourceProofOf, customSourceIdsOf, installedSourceIdFromProof, type CustomSourceIds } from './customMarketPackageCore.js';
+import { assertReviewedMarketDownload, recordFrom } from './marketReleaseCore.js';
+import { installedGhostMatchingMarketPlugin, selectMarketRemoval } from './marketRemovalCore.js';
+import { ownerMarketSources } from './marketLifecycleCore.js';
 import { assertDetailMatchesSummary, createOfficialModelPager } from './officialModelPageCore.js';
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
@@ -79,7 +83,6 @@ import {
   isPluginMarketSort,
   projectInstalledOperationAttribution,
   type InstalledInstanceFacts,
-  isPluginMarketSourceId,
   marketSourceKey,
   parseCustomMarketPluginId,
   PLUGIN_MARKET_CUSTOM_ICON_PROJECTION_TOKEN_LENGTH,
@@ -144,7 +147,6 @@ import {
 import {
   createPluginLogicalIdentity,
   deliveryNamespaceFields,
-  downloadIdentityMatchesPlugin,
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
@@ -203,7 +205,6 @@ import { MarketSourceManager } from './sources/index.js';
 import {
   createMarketSourceIdOf,
   SOURCE_ID_KEY_DIR,
-  SOURCE_ID_KEY_ID_PATTERN,
   type MarketSourceIdOf,
 } from './sources/sourceId.js';
 import { MarketSourceStore } from './sources/store.js';
@@ -307,25 +308,6 @@ function requirePluginVisibleForOwner(
 async function yieldMarketReconciliation(owner: ActiveAppSession): Promise<void> {
   await yieldToEventLoop();
   requireSameMarketOwner(owner);
-}
-
-function installedGhostMatchingMarketPlugin(
-  plugin: { ghostId: string; namespace?: string | null; scope?: string },
-  ghosts: readonly InstalledGhost[],
-): InstalledGhost | undefined {
-  if (!isValidGhostId(plugin.ghostId)) {
-    return ghosts.find((ghost) => ghost.manifest.id === plugin.ghostId);
-  }
-  const installed = findInstalledGhostByIdentity(
-    ghosts,
-    createPluginLogicalIdentity(
-      hasDeliveryNamespace(plugin) ? plugin.namespace : null,
-      plugin.ghostId,
-    ),
-  );
-  return installed ?? (isSimulatorMigrationTarget(plugin)
-    ? findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, LEGACY_SIMULATOR_ID))
-    : isLegacySimulatorListing(plugin) ? findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, SIMULATOR_ID)) : undefined);
 }
 
 function findCachedMarketInstallation(
@@ -466,31 +448,6 @@ function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePlug
   const installed = snapshotGhost(local, resolved);
   if (installed && installedGhostPhysicalRelId(installed) === target.ghostId) return target;
   return resolved;
-}
-
-function recordFrom(
-  plugin: VisiblePluginSummary | VisiblePluginDetail,
-  source: PluginMarketInstallationRecord['source'],
-  identity: InstalledMarketManifestIdentity,
-): PluginMarketInstallationRecord {
-  return {
-    pluginId: plugin.id,
-    ghostId: plugin.ghostId,
-    releaseId: plugin.currentRelease.id,
-    version: plugin.currentRelease.version,
-    sha256: plugin.currentRelease.sha256,
-    scope: plugin.scope,
-    organizationId: plugin.organizationId,
-    source,
-    ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
-    ...(['market', 'legacy-adopted'].includes(source) && plugin.scope === 'public' && plugin.organizationAdopted === true
-      ? { organizationAdopted: true as const } : {}),
-    installed: true,
-    updatedAt: new Date().toISOString(),
-    manifestDigest: identity.legacyManifestDigest,
-    rawManifestSha256: identity.rawManifestSha256,
-    ...deliveryNamespaceFields(plugin),
-  };
 }
 
 type ServerSourceReplacementMode =
@@ -702,59 +659,6 @@ function stageRemoteOperationBinding(
       approval: ghostInstallApprovalToken(installed.approval),
     },
   };
-}
-
-interface CustomSourceIds {
-  keyId: string | null;
-  localSourceIdOf: (sourceKey: string) => string | null;
-}
-
-function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
-  return { keyId: manager.sourceKeyId(), localSourceIdOf: (sourceKey) => manager.localSourceIdOf(sourceKey) };
-}
-
-type InstalledCustomSourceProof =
-  | { kind: 'verified'; sourceId: string }
-  | { kind: 'unverified'; localSourceId: string | null }
-  | { kind: 'receipt-mismatch' };
-
-function installedSourceIdFromProof(proof: InstalledCustomSourceProof): string | null {
-  if (proof.kind === 'verified') return proof.sourceId;
-  if (proof.kind === 'unverified') return proof.localSourceId;
-  return null;
-}
-
-function installedSourceProofOf(
-  record: PluginMarketInstallationRecord,
-  sourceIds: CustomSourceIds,
-  installed: Pick<InstalledGhost, 'approval'>,
-): InstalledCustomSourceProof {
-  const localFallback = (): string | null =>
-    record.source === 'local-market' && typeof record.sourceKey === 'string' && record.sourceKey
-      ? sourceIds.localSourceIdOf(record.sourceKey)
-      : null;
-  const binding: unknown = record.sourceIdBinding;
-  if (binding !== undefined) {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) {
-      return { kind: 'receipt-mismatch' };
-    }
-    const value = binding as Record<string, unknown>;
-    const currentApproval =
-      installed.approval?.state === 'approved' && installed.approval.revision
-        ? ghostInstallApprovalToken(installed.approval)
-        : null;
-    const bound = isPluginMarketSourceId(value.sourceId) &&
-      typeof value.keyId === 'string' && SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) &&
-      typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
-      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
-      typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
-    if (!bound) return { kind: 'receipt-mismatch' };
-    if (sourceIds.keyId && value.keyId === sourceIds.keyId) {
-      return { kind: 'verified', sourceId: value.sourceId as string };
-    }
-    return { kind: 'unverified', localSourceId: localFallback() };
-  }
-  return { kind: 'unverified', localSourceId: localFallback() };
 }
 
 interface CustomMarketEntry {
@@ -3041,29 +2945,9 @@ export class PluginMarketService {
       const roster = readInitializedGhostUninstallRoster();
       if (!roster) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
       const ledger = this.ledgerForOwner(owner);
-      const candidates = Object.values(ledger.read().installations).filter(
-        candidate => candidate.pluginId === pluginId && candidate.installed && (!confirmed || candidate.version === confirmed.version),
-      );
-      if (!candidates.length || (!confirmed && candidates.length > 1)) {
-        throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
-      }
-      const matching = confirmed && candidates.length > 1 ? candidates.filter(candidate => {
-        const installed = installedGhostMatchingMarketPlugin(candidate, roster);
-        return installed && installedGhostPhysicalRelId(installed) === confirmed.physicalId;
-      }) : candidates;
-      const record = matching.length === 1 ? ledger.installationForLocalUninstall({
-        ...matching[0]!, pluginId, version: confirmed?.version ?? matching[0]!.version,
-      }) : null;
-      if (!record) {
-        throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
-      }
+      const { record, installed } = selectMarketRemoval(ledger, roster, pluginId, confirmed);
       const installSubject = defaultInstallSubject(owner);
       requireSameMarketOwner(owner);
-      const installed = installedGhostMatchingMarketPlugin(record, roster);
-      if (confirmed && (!installed || installedGhostPhysicalRelId(installed) !== confirmed.physicalId ||
-          installed.manifest.version !== confirmed.version || ghostInstallApprovalToken(installed.approval) !== confirmed.approval)) {
-        throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
-      }
       if (installed) {
         await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
           skipMarketLedger: true, ...(confirmed ? { confirmed } : {}),
@@ -3879,11 +3763,8 @@ export class PluginMarketService {
 
   private sourceManagerForOwner(owner: ActiveAppSession): MarketSourceManager {
     requireSameMarketOwner(owner);
-    return new MarketSourceManager({
-      store: this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')),
-      cloneRoot: ownerScopedUserDataPath('plugin-market', 'sources'),
-      sourceIdOf: createMarketSourceIdOf(ownerScopedUserDataPath('plugin-market', SOURCE_ID_KEY_DIR)),
-    });
+    return ownerMarketSources(ownerScopedUserDataPath('plugin-market'),
+      this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')));
   }
 
   private async installDetail(
@@ -3983,17 +3864,7 @@ export class PluginMarketService {
     const verifiedServerRoot = downloadServerRoot === getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '')
       ? downloadServerRoot : undefined;
     requireSameMarketOwner(owner);
-    if (
-      download.sha256 !== plugin.currentRelease.sha256 ||
-      download.sizeBytes !== plugin.currentRelease.sizeBytes ||
-      !downloadIdentityMatchesPlugin(download, serverPlugin)
-    ) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin release metadata changed');
-    }
-    const expiresAt = Date.parse(download.expiresAt);
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throwIpcError('GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED', 'Plugin download authorization expired');
-    }
+    assertReviewedMarketDownload(download, serverPlugin);
 
     const tempPath = path.join(
       app.getPath('temp'),

@@ -1,10 +1,12 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 // @vitest-environment jsdom
 import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SharedTasksSection } from '../SharedTasksSection';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import { useSidebarScrollAnchor } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   devices: null as DeviceLinkDeviceView[] | null,
@@ -16,11 +18,12 @@ vi.mock('@/lib/sessionService', () => ({ get: state.getSession }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: state.mode }) }));
 vi.mock('../useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => state.devices }));
 vi.mock('@/features/cc-agent/sidebar/SessionCard', () => ({
-  SessionCard: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; sharedTaskRole?: 'owned' | 'joined' }) => {
+  SessionCard: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; scrollAnchorKey?: string }) => {
     state.row(props);
     return (
       <button
         data-testid="ordinary-list-row"
+        data-scroll-key={props.scrollAnchorKey}
         onClick={(e) => props.onClick(props.session.id, { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, button: e.button })}
       >
         {props.session.title}<span>{props.session.preview}</span>
@@ -29,11 +32,12 @@ vi.mock('@/features/cc-agent/sidebar/SessionCard', () => ({
   },
 }));
 vi.mock('@/features/cc-agent/sidebar/SessionItem', () => ({
-  SessionItem: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; sharedTaskRole?: 'owned' | 'joined' }) => {
+  SessionItem: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; scrollAnchorKey?: string }) => {
     state.row(props);
     return (
       <button
         data-testid="ordinary-text-row"
+        data-scroll-key={props.scrollAnchorKey}
         onClick={(e) => props.onClick(props.session.id, { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, button: e.button })}
       >
         {props.session.title}
@@ -102,6 +106,46 @@ it('uses the ordinary list row with the joined session preview and live status p
     session, navigationOnly: true, sharedTaskRole: 'joined', variant: 'list', isRunning: true, isAttached: true, hasAttentionNotification: true,
   }));
   expect(screen.getByRole('button', { name: 'sharedTask.title' })).toBeTruthy();
+});
+it.each(['list', 'text'] as const)('keeps joined tasks in view when new activity reorders the %s sidebar', async (mode) => {
+  function Sidebar() {
+    const listRef = useRef<HTMLDivElement>(null);
+    const tracker = useSidebarScrollAnchor(listRef, { disabled: false });
+    return <div ref={listRef} data-testid="scroll-list"><SharedTasksSection scrollAnchor={tracker} onSelect={vi.fn()} /></div>;
+  }
+  state.mode = mode;
+  state.sessions = Array.from({ length: 4 }, (_, index) => ({
+    ...guestTask,
+    id: `joined-${index}`,
+    title: `Joined task ${index}`,
+    userSendAt: `2026-09-22T0${4 - index}:00:00.000Z`,
+  }));
+  const page = render(<Sidebar />);
+  const list = screen.getByTestId('scroll-list');
+  const readingRow = await screen.findByText('Joined task 0');
+  const rowHeight = 40;
+  Object.defineProperties(list, {
+    clientHeight: { value: 2 * rowHeight },
+    scrollHeight: { value: 5 * rowHeight },
+  });
+  list.scrollTop = rowHeight;
+  const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: HTMLElement) {
+    if (this === list) return new DOMRect(0, 0, 300, list.clientHeight);
+    const index = Array.from(list.querySelectorAll('[data-scroll-key]')).indexOf(this);
+    return index < 0 ? new DOMRect() : new DOMRect(0, index * rowHeight - list.scrollTop, 300, rowHeight);
+  });
+  try {
+    expect(readingRow.getBoundingClientRect().top).toBe(0);
+    state.sessions = state.sessions.map(session => session.id === 'joined-3'
+      ? { ...session, userSendAt: '2026-09-22T05:00:00.000Z' }
+      : session);
+    page.rerender(<Sidebar />);
+
+    expect(list.scrollTop).toBe(2 * rowHeight);
+    expect(readingRow.getBoundingClientRect().top).toBe(0);
+  } finally {
+    layout.mockRestore();
+  }
 });
 it('uses the local session title and preview instead of device labels and follows the ordinary text mode', async () => {
   state.sessions = [];
@@ -299,10 +343,11 @@ it('opens joined and owned shared tasks in a new window on primary-mod click', a
   expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, 'host-task', undefined, undefined);
   expect(select).not.toHaveBeenCalled();
 });
-it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then recovers immediately on presence re-enable', async () => {
+it.each(['DEVICE_LINK_REMOTE_DISABLED', 'LINK_NOT_OPEN'])('cools down owner peers after %s and resumes on host recovery', async code => {
+  const transient = code === 'LINK_NOT_OPEN';
   vi.useFakeTimers();
   try {
-    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean; busy: boolean }) => void) | undefined;
     Object.assign(window, {
       electronAPI: {
         sharedTask: { account: state.account },
@@ -320,10 +365,10 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
     const healthyItem = { sharedTaskId: 'healthy-share', sessionId: 'healthy-task', ownerAccountId: 'guest', hostDeviceId: 'healthy-host', local: false, title: 'Healthy host share' };
     state.sessions = [];
     state.account.mockResolvedValue([disabledItem, healthyItem]);
-    let remoteDisabled = true;
+    let unavailable = true;
     state.invoke.mockImplementation(async (peer: string, _channel: string, [sessionId]: [string]) => {
-      if (peer === disabledItem.hostDeviceId && remoteDisabled) {
-        throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+      if (peer === disabledItem.hostDeviceId && unavailable) {
+        throw new Error('[' + code + '] peer unavailable');
       }
       return { id: sessionId, source: 'desktop' };
     });
@@ -339,16 +384,21 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
     expect(screen.queryByText(disabledItem.title)).toBeNull();
     expect(screen.getByText(healthyItem.title)).toBeTruthy();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    const online = { deviceId: disabledItem.hostDeviceId, online: true, remoteControlEnabled: true, busy: true };
+    if (transient) {
+      await act(async () => { presenceListener?.(online); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(transient ? 30_000 : 90_000); });
     await act(async () => { fireEvent(window, new Event('focus')); await Promise.resolve(); await Promise.resolve(); });
     expect(disabledCalls()).toBe(1);
     expect(healthyCalls()).toBe(1);
     expect(screen.queryByText(disabledItem.title)).toBeNull();
     expect(screen.getByText(healthyItem.title)).toBeTruthy();
 
-    remoteDisabled = false;
+    unavailable = false;
     await act(async () => {
-      presenceListener?.({ deviceId: disabledItem.hostDeviceId, online: true, remoteControlEnabled: true });
+      if (transient) presenceListener?.({ ...online, online: false });
+      presenceListener?.(online);
       await Promise.resolve();
       await Promise.resolve();
     });

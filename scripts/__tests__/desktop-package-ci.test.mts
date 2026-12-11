@@ -13,6 +13,7 @@ import {
 import {
   archiveDesktopPackage, DESKTOP_PACKAGE_INDEX, desktopPackageName, expectedPayloads, runWithPackageWatchdog, sha256, verifyDesktopPackage,
 } from '../../apps/desktop/scripts/desktop-package-ci.mts';
+import { tarExecutable } from '../shared/packaged-env.mts';
 
 test('CI Vite packaging serializes the actual Forge prePackage groups and preserves other modes', async () => {
   const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop vite groups '));
@@ -167,9 +168,9 @@ test('verification rejects tampered, mislabelled or non-runnable Desktop package
       const index = await rewriteIndex(f, () => undefined);
       const extracted = path.join(f.work, 'extra root');
       await mkdir(extracted);
-      run('tar', ['-xzf', path.join(f.output, index.archive.file)], extracted);
+      run(tarExecutable(), ['-xzf', path.join(f.output, index.archive.file)], extracted);
       await writeFile(path.join(extracted, 'second-root.txt'), 'extra');
-      run('tar', ['-czf', path.join(f.output, index.archive.file), index.entry.root, 'second-root.txt'], extracted);
+      run(tarExecutable(), ['-czf', path.join(f.output, index.archive.file), index.entry.root, 'second-root.txt'], extracted);
       await rewriteIndex(f, async next => { next.archive.sha256 = await sha256(path.join(f.output, next.archive.file)); });
     }, /Archive must contain only cindy-desktop-1\.2\.3-linux-x64-global\//],
   ];
@@ -266,4 +267,27 @@ test('packaged smoke resolves the same executable entry and fails before launchi
   } finally {
     await rm(empty, { recursive: true, force: true });
   }
+});
+
+test('Windows tar resolution prefers System32 tar.exe and falls back when absent', () => {
+  const seen: string[] = [];
+  assert.equal(tarExecutable('win32', { SystemRoot: 'D:\\WINNT' }, file => { seen.push(file); return true; }), 'D:\\WINNT\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SYSTEMROOT: 'E:\\Windows' }, file => { seen.push(file); return true; }), 'E:\\Windows\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: '   ', SYSTEMROOT: 'D:\\WINNT' }, file => { seen.push(file); return file === 'D:\\WINNT\\System32\\tar.exe'; }), 'D:\\WINNT\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: '   ', SYSTEMROOT: '\t', systemroot: '  F:\\Win  ' }, file => { seen.push(file); return file === 'F:\\Win\\System32\\tar.exe'; }), 'F:\\Win\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { systemroot: 'G:\\Win' }, file => { seen.push(file); return file === 'G:\\Win\\System32\\tar.exe'; }), 'G:\\Win\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', {}, file => { seen.push(file); return true; }), 'C:\\Windows\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: '  ' }, file => { seen.push(file); return true; }), 'C:\\Windows\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: 'C:\\Windows' }, () => false), 'tar');
+  assert.equal(tarExecutable('linux', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+  assert.equal(tarExecutable('darwin', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+  assert.deepEqual(seen, [
+    'D:\\WINNT\\System32\\tar.exe',
+    'E:\\Windows\\System32\\tar.exe',
+    'D:\\WINNT\\System32\\tar.exe',
+    'F:\\Win\\System32\\tar.exe',
+    'G:\\Win\\System32\\tar.exe',
+    'C:\\Windows\\System32\\tar.exe',
+    'C:\\Windows\\System32\\tar.exe',
+  ]);
 });

@@ -1,7 +1,11 @@
+import { EventEmitter } from 'node:events';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { registerHostIpcProxies } from '../../host-ipc-proxy.js';
 import { ipcMain } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  resolveIcon: vi.fn(),
   service: {
     reviewTarget: vi.fn(),
     reviews: vi.fn(),
@@ -10,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   assertTrustedAppRendererEvent: vi.fn(),
 }));
 
+vi.mock('../serverIconCacheHost.js', () => ({
+  pluginMarketServerIconCache: { resolve: mocks.resolveIcon },
+}));
 vi.mock('../service.js', () => ({
   getPluginMarketService: () => mocks.service,
 }));
@@ -61,6 +68,25 @@ describe('attached Host review IPC', () => {
     expect(mocks.service.reviewTarget).not.toHaveBeenCalled();
     expect(mocks.service.reviews).not.toHaveBeenCalled();
     expect(mocks.service.myReview).not.toHaveBeenCalled();
+
+    const channel = 'plugin-market:cached-server-icon';
+    const request = { sha256: 'a'.repeat(64), variant: 'thumb', fetch: true };
+    const embeddedHandler = handlers.get(channel)!;
+    expect(() => embeddedHandler(event, request)).toThrow(/served by the attached Host/);
+    const invoke = vi.fn().mockResolvedValue('icon-from-host');
+    const admit = vi.fn();
+    registerHostIpcProxies({
+      ipcMain: { handle: ipcMain.handle.bind(ipcMain), removeHandler: key => { handlers.delete(key); } },
+      proxy: { invoke, captureEvent: vi.fn(), invalidate: vi.fn() },
+      entries: [findHostIpcEntry(channel)!],
+      admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit, 'trusted-main-window-main-frame': admit },
+    });
+    const renderer = { sender: new EventEmitter() };
+    expect(await handlers.get(channel)!(renderer, request)).toBe('icon-from-host');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockRejectedValueOnce(new Error('Host disconnected'));
+    await expect(handlers.get(channel)!(renderer, request)).rejects.toThrow('Host disconnected');
+    expect(mocks.resolveIcon).not.toHaveBeenCalled();
   });
 
 });
