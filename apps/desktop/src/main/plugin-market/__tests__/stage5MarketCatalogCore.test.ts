@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, it } from 'vitest';
-import { createServerApiClient } from '../../serverApiClient.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import { PluginMarketApi, type Fetcher } from '../api.js';
 import { marketRequestOptions, runMarketOperation, type MarketScope } from '../stage5MarketCatalogCore.js';
 import { marketPackageReads } from '../stage5MarketShareCore.js';
@@ -66,6 +66,27 @@ it('reads a backup-only source list and legacy checkout without publishing a poi
     expect(fs.readdirSync(key)).toEqual(['v1']);
   } finally { releaseCachePath(slot); await settleCachePathRemovals(slot); }
 });
+it('rejects a linked Git version before opening a marketplace manifest', async () => {
+  const root = directory();
+  const source = { type: 'git' as const, url: 'https://fixture.invalid/catalog', sparsePaths: [] };
+  const store = new MarketSourceStore(path.join(root, 'sources.json'));
+  store.add({ name: 'fixture', source, addedAt: '2026-01-01', lastSyncedAt: null, lastRevision: null });
+  const cloneRoot = path.join(root, 'sources');
+  const slot = path.join(cloneRoot, marketCloneSlug('fixture', source));
+  fs.mkdirSync(path.join(slot, 'versions'), { recursive: true });
+  fs.writeFileSync(path.join(slot, 'current'), 'v1');
+  const fixture = directory();
+  manifest(fixture, 'sample');
+  fs.symlinkSync(fixture, path.join(slot, 'versions/v1'), process.platform === 'win32' ? 'junction' : 'dir');
+  const manager = new MarketSourceManager({ store, cloneRoot, readOnly: true,
+    discoveryReads: approved => marketPackageReads(approved, () => {}) });
+  const open = vi.spyOn(fs.promises, 'open');
+  try {
+    expect(await manager.discoverSource('fixture')).toMatchObject({ result: { ok: false } });
+    expect(open.mock.calls.some(([file]) => String(file).endsWith('marketplace.json'))).toBe(false);
+  } finally { open.mockRestore(); }
+});
+
 it('checks the declared path before discovery resolves it and rejects a replaced icon directory', async () => {
   const root = directory();
   const plugin = path.join(root, 'plugins/sample');
@@ -84,6 +105,28 @@ it('checks the declared path before discovery resolves it and rejects a replaced
   fs.mkdirSync(plugin);
   fs.writeFileSync(path.join(plugin, 'icon.png'), 'new');
   await expect(reads.read(path.join(plugin, 'icon.png'), 8)).rejects.toThrow();
+});
+
+it.each(['root', 'ancestor'])('accepts a saved source alias at the %s and rejects retargeting', async position => {
+  const root = directory();
+  const parent = path.join(root, 'physical');
+  const source = path.join(parent, 'catalog');
+  const alias = path.join(root, 'alias');
+  const target = position === 'root' ? source : parent;
+  const saved = position === 'root' ? alias : path.join(alias, 'catalog');
+  manifest(source, 'sample');
+  fs.mkdirSync(path.join(source, 'sample'));
+  fs.writeFileSync(path.join(source, 'sample', 'ghost.json'), JSON.stringify({ schemaVersion: 2, id: 'sample',
+    name: 'Sample', version: '1.0.0', entry: 'main.js', slots: ['notify'] }));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(target, alias, linkType);
+  const reads = marketPackageReads(saved, () => {});
+  expect(await discoverMarketplace(saved, reads)).toMatchObject({ marketplace: { plugins: [{ ghostId: 'sample' }] } });
+  const replacement = path.join(root, 'replacement');
+  fs.cpSync(target, replacement, { recursive: true });
+  fs.unlinkSync(alias);
+  fs.symlinkSync(replacement, alias, linkType);
+  expect(() => reads.directory(saved)).toThrow('Plugin directory changed');
 });
 
 it('binds custom detail markdown and images to the discovered package directory', async () => {
@@ -161,4 +204,54 @@ it.each([true, false])('refreshes authenticated review reads only through a capt
   else await expect(pending).rejects.toThrow();
   expect(tokens).toEqual(writer ? ['one', 'two'] : ['one']);
   expect(refreshes).toBe(writer ? 1 : 0);
+});
+
+it('retries the standalone Desktop catalog only under current authority', async () => {
+  const serverRoot = 'https://fixture.invalid';
+  const stamp: MarketScope = { owner: 'a:1', holdGeneration: 1, realm: 'global', serverRoot, document: 'original' };
+  let token = 'old';
+  const authorizations: (string | null)[] = [];
+  const unexpected = () => { throw new Error('unexpected implicit auth action'); };
+  const serverApiFetch = createServerApiClient({
+    auth: { getAccessToken: () => token, refresh: unexpected, invalidateSession: unexpected },
+    locale: () => 'zh-CN', log: { debug() {}, warn() {}, error() {} },
+    async fetch(_url, init) {
+      (init as RequestInit & { beforeDispatch?: () => void }).beforeDispatch?.();
+      const authorization = new Headers(init?.headers).get('Authorization');
+      authorizations.push(authorization);
+      return authorization === 'Bearer old'
+        ? Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 })
+        : Response.json({ schemaVersion: 2, plugins: [], currentOrganization: null, nextCursor: null, counts: null });
+    },
+  });
+  vi.doMock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
+  vi.doMock('../../authManager.js', () => ({ getAccessToken: () => token }));
+  vi.doMock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => serverRoot }));
+  vi.doMock('../../serverApiClient.desktop.js', () => ({ serverApiFetch, ServerApiError }));
+  vi.doMock('../objectUrlPolicy.js', () => ({ pluginObjectUrlOptions: () => undefined }));
+  try {
+    const { createDesktopPluginMarketApi } = await import('../api.desktop.js');
+    for (const mode of ['current', 'revoked', 'no-writer']) {
+      token = 'old';
+      authorizations.length = 0;
+      const refresh = vi.fn(async (check: () => void) => {
+        check();
+        token = 'fresh';
+        if (mode === 'revoked') stamp.holdGeneration = 2;
+        return true;
+      });
+      const result = runMarketOperation({ scope: () => stamp, assertCurrent() {}, refresh: mode === 'no-writer' ? undefined : refresh },
+        () => createDesktopPluginMarketApi().catalog({ query: 'sample' }));
+      if (mode === 'current') await expect(result).resolves.toMatchObject({ plugins: [] });
+      else await expect(result).rejects.toMatchObject({ code: mode === 'revoked' ? 'PRECONDITION_FAILED' : 'ACCOUNT_REAUTH_REQUIRED' });
+      expect(refresh).toHaveBeenCalledTimes(mode === 'no-writer' ? 0 : 1);
+      expect(authorizations).toEqual(mode === 'current' ? ['Bearer old', 'Bearer fresh'] : ['Bearer old']);
+    }
+  } finally {
+    vi.doUnmock('electron');
+    vi.doUnmock('../../authManager.js');
+    vi.doUnmock('../../clientEndpointsService.js');
+    vi.doUnmock('../../serverApiClient.desktop.js');
+    vi.doUnmock('../objectUrlPolicy.js');
+  }
 });

@@ -764,16 +764,18 @@ async function customMarketIconKey(
   let iconFingerprint: string;
   let projectionUncertain = false;
   try {
-    const realIconPath = await fs.promises.realpath(iconPath);
-    const relativeToPlugin = path.relative(plugin.dir, realIconPath);
-    if (
-      relativeToPlugin === '..' ||
-      relativeToPlugin.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relativeToPlugin)
-    ) {
-      return null;
+    const reads = discoveredPackageReads.get(plugin);
+    let stat: fs.BigIntStats;
+    if (reads) {
+      stat = reads.file(iconPath);
+    } else {
+      const realIconPath = await fs.promises.realpath(iconPath);
+      const relativeToPlugin = path.relative(plugin.dir, realIconPath);
+      if (relativeToPlugin === '..' || relativeToPlugin.startsWith(`..${path.sep}`) || path.isAbsolute(relativeToPlugin)) return null;
+      stat = openedIconStat ?? await fs.promises.lstat(iconPath, { bigint: true });
     }
-    const stat = openedIconStat ?? (await fs.promises.lstat(iconPath, { bigint: true }));
+    if (openedIconStat && (stat.dev !== openedIconStat.dev || stat.ino !== openedIconStat.ino ||
+        stat.ctimeNs !== openedIconStat.ctimeNs)) return null;
     iconFingerprint = `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   } catch (error) {
     projectionUncertain = !isDeterministicLocalIconReadFailure(error);
@@ -2759,8 +2761,13 @@ export class PluginMarketService {
                 continue;
               }
               try {
-                const read = marketOperation()
-                  ? await marketPackageReads(plugin.dir, () => requireSameMarketOwner(owner)).read(iconPath, GHOST_ICON_MAX_BYTES)
+                const reads = discoveredPackageReads.get(plugin);
+                if (marketOperation() && !reads) {
+                  results[entry.index] = localIconRetryable(entry.request);
+                  continue;
+                }
+                const read = reads
+                  ? await reads.read(iconPath, GHOST_ICON_MAX_BYTES)
                   : await readBoundedFileNoFollowWithStat(iconPath, GHOST_ICON_MAX_BYTES, {
                     containWithin: plugin.dir, nonBlocking: true, rejectHardLinks: true, verifyContentStability: true,
                   });

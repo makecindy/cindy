@@ -20,14 +20,20 @@ import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 
 export function marketPackageReads(root: string, check: () => void) {
   const directoryIds = new Map<string, { dev: bigint; ino: bigint }>();
-  const base = path.resolve(root);
-  function directory(target: string) {
-    check();
-    const relative = path.relative(base, target);
+  check();
+  const source = path.resolve(root);
+  const base = fs.realpathSync.native(source);
+  function physicalPath(target: string) {
+    const relative = path.relative(source, target);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
       throw new Error('Outside plugin directory');
     }
-    const absolute = path.resolve(target);
+    return path.join(base, relative);
+  }
+  function directory(target: string) {
+    check();
+    const absolute = physicalPath(target);
+    if (fs.realpathSync.native(source) !== base) throw new Error('Plugin directory changed');
     let current = path.parse(absolute).root;
     for (const part of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
       current = path.join(current, part);
@@ -41,18 +47,18 @@ export function marketPackageReads(root: string, check: () => void) {
   }
   function file(target: string) {
     directory(path.dirname(target));
-    const stat = fs.lstatSync(target, { bigint: true });
+    const stat = fs.lstatSync(physicalPath(target), { bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n) throw new Error('Invalid plugin file');
     return stat;
   }
-  directory(base);
+  directory(source);
   return {
     directory, file,
     async read(target: string, limit: number) {
       const parent = path.dirname(target);
       const initial = file(target);
       if (initial.size > BigInt(limit)) throw new Error('Invalid plugin file');
-      const data = await readBoundedFileNoFollowWithStat(target, limit, {
+      const data = await readBoundedFileNoFollowWithStat(physicalPath(target), limit, {
         containWithin: base, nonBlocking: true, rejectHardLinks: true, verifyContentStability: true,
         async attestOpenFile(fd) {
           directory(parent);
@@ -440,9 +446,15 @@ export function createLocalMarketSharing(ports: LocalMarketSharePorts) {
       }
       if (!operation.snapshot && !uploadConfirmed) return { confirmationRequired: true };
       if (!operation.snapshot) {
-        operation.uploading ??= upload(operation);
-        try { const snapshot = await operation.uploading; operation.access.assertCurrent(); operation.snapshot = snapshot; }
-        catch (error) { if (!operation.bundle) { operation.uploading = undefined; operation.preparing = undefined; } throw error; }
+        const uploading = operation.uploading ??= upload(operation);
+        try { const snapshot = await uploading; operation.access.assertCurrent(); operation.snapshot = snapshot; }
+        catch (error) {
+          if (operation.uploading === uploading) {
+            operation.uploading = undefined;
+            if (!operation.bundle) operation.preparing = undefined;
+          }
+          throw error;
+        }
         cleanup(operation);
       }
       operation.access.assertCurrent();
@@ -472,6 +484,7 @@ export function createLocalMarketSharing(ports: LocalMarketSharePorts) {
         throwIpcError('PRECONDITION_FAILED', 'Local plugin content changed; reopen sharing to check it again');
       }
       operation.access.assertCurrent();
+      if (isIpcError(error) && error.code === 'ACCOUNT_REAUTH_REQUIRED') throw error;
       throwIpcError('SHARE_READ_FAILED', 'Could not prepare this local plugin share');
     }
   }

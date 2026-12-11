@@ -182,8 +182,8 @@ function skippedBy(
 
 export interface MarketDiscoveryReads {
   directory(path: string): void;
-  file(path: string): void;
-  read(path: string, limit: number): Promise<{ bytes: Buffer }>;
+  file(path: string): fs.BigIntStats;
+  read(path: string, limit: number): Promise<{ bytes: Buffer; stat: fs.BigIntStats }>;
 }
 
 async function resolvePluginDir(

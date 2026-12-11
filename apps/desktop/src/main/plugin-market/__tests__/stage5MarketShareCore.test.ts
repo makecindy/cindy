@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
 import { ServerApiError } from '../../serverApiClient.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { runMarketOperation, type MarketScope } from '../stage5MarketCatalogCore.js';
 import { prepareMarketShare, createLocalMarketSharing, type MarketSharePorts, type LocalMarketSharePorts } from '../stage5MarketShareCore.js';
 
@@ -100,6 +101,7 @@ it.each([false, true])('isolates two documents and cleans only its frozen packag
   const resume = Promise.withResolvers<void>();
   let pause = true;
   let frozen = '';
+  let uploadFailure: 'reauth' | 'network' | undefined;
   let replacement: 'none' | 'copy' | 'edited' = 'none';
   const expiresAt = new Date(Date.now() + 3600000).toISOString();
   const ports: LocalMarketSharePorts = {
@@ -113,6 +115,7 @@ it.each([false, true])('isolates two documents and cleans only its frozen packag
         if (route.endsWith('/check')) return { status: 'upload_required', contentSha256: body.contentSha256 };
         if (route.endsWith('/uploads')) {
           frozen = path.join(root, (await fs.readdir(root)).find(name => name.startsWith('cindy-local-share-'))!);
+          if (uploadFailure === 'reauth') throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Expired token');
           if (replacement !== 'none') {
             const file = path.join(frozen, 'plugin.cindy');
             if (replacement === 'edited') await fs.writeFile(file, Buffer.alloc(body.sizeBytes));
@@ -130,6 +133,7 @@ it.each([false, true])('isolates two documents and cleans only its frozen packag
       } }),
     async put(handle, _upload, bytes, check) {
       if (pause) { entered.resolve(); await resume.promise; }
+      if (uploadFailure === 'network') throw new Error('Temporary upload failure');
       check(); expect((await handle.stat()).size).toBe(bytes); sends.push('PUT');
     },
   };
@@ -162,7 +166,15 @@ it.each([false, true])('isolates two documents and cleans only its frozen packag
     expect(await fs.readdir(root)).toEqual(['installed']);
     pause = false;
     await expect(prepare('first', true)).rejects.toThrow();
+    uploadFailure = 'reauth';
+    await expect(prepare('second', true)).rejects.toMatchObject({ code: 'ACCOUNT_REAUTH_REQUIRED' });
+    const originalPackage = frozen;
+    uploadFailure = 'network';
+    await expect(prepare('second', true)).rejects.toMatchObject({ code: 'SHARE_READ_FAILED' });
+    expect(frozen).toBe(originalPackage);
+    uploadFailure = undefined;
     await expect(prepare('second', true)).resolves.toMatchObject({ url: result.url });
+    expect(frozen).toBe(originalPackage);
     await expect(prepare('second', true)).resolves.toMatchObject({ url: result.url });
     expect(sends.filter(route => route === 'PUT')).toHaveLength(1);
     expect(sends.filter(route => route.endsWith('/commit'))).toHaveLength(1);

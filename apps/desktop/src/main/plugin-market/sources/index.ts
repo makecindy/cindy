@@ -204,13 +204,6 @@ export class MarketSourceManager {
     config: Pick<MarketSourceConfig, 'name' | 'source'>,
     fn: (dir: string | null) => Promise<T>,
   ): Promise<T> {
-    if (this.deps.readOnly) {
-      const root = this.resolveCurrentVersionSync(config);
-      const result = await fn(root);
-      this.deps.assertCurrent?.();
-      if (this.resolveCurrentVersionSync(config) !== root) throw new Error('Market source changed during discovery');
-      return result;
-    }
     const dir = this.acquireCurrentVersion(config);
     if (!dir) return fn(null);
     try {
@@ -622,7 +615,7 @@ export class MarketSourceManager {
     if (!config) {
       throwIpcError('NOT_FOUND', 'The marketplace source is not added');
     }
-    return this.withMarketRoot(config!, async (root) => {
+    return this.withMarketRoot(config!, async (root, reads) => {
       if (!root || !fs.existsSync(root)) {
         return fn({
           config: config!,
@@ -638,7 +631,7 @@ export class MarketSourceManager {
           throwIpcError('PRECONDITION_FAILED', 'The selected marketplace revision changed');
         this.deps.assertCurrent?.();
       }
-      const discovered = await discoverMarketplace(root, this.deps.discoveryReads?.(root));
+      const discovered = await discoverMarketplace(root, reads);
       return fn({
         config: config!,
         ...(await this.sourceFactsAt(config!, root, options?.verifyGitRevision ? config.lastRevision ?? undefined : undefined)),
@@ -676,7 +669,7 @@ export class MarketSourceManager {
   async forEachDiscoveredSource(fn: (entry: DiscoveredSource) => Promise<void>): Promise<void> {
     const configs = this.deps.store.list(this.deps.readOnly ? { repair: false } : undefined);
     for (const config of configs) {
-      await this.withMarketRoot(config, async (root) => {
+      await this.withMarketRoot(config, async (root, reads) => {
         if (!root || !fs.existsSync(root)) {
           await fn({
             config,
@@ -686,7 +679,7 @@ export class MarketSourceManager {
           });
           return;
         }
-        const discovered = await discoverMarketplace(root, this.deps.discoveryReads?.(root));
+        const discovered = await discoverMarketplace(root, reads);
         await fn({
           config,
           ...(await this.sourceFactsAt(config, root)),
@@ -706,7 +699,7 @@ export class MarketSourceManager {
     const configs = this.deps.store.list(this.deps.readOnly ? { repair: false } : undefined);
     const results: DiscoveredSource[] = [];
     for (const config of configs) {
-      await this.withMarketRoot(config, async (root) => {
+      await this.withMarketRoot(config, async (root, reads) => {
         if (!root || !fs.existsSync(root)) {
           results.push({
             config,
@@ -716,7 +709,7 @@ export class MarketSourceManager {
           });
           return;
         }
-        const discovered = await discoverMarketplace(root, this.deps.discoveryReads?.(root));
+        const discovered = await discoverMarketplace(root, reads);
         results.push({
           config,
           ...(await this.sourceFactsAt(config, root)),
@@ -733,9 +726,34 @@ export class MarketSourceManager {
     return results;
   }
 
+  private async readOnlyVersion(config: MarketSourceConfig, reads: MarketDiscoveryReads): Promise<string | null> {
+    const slot = this.cacheSlot(config);
+    const pointer = this.currentPointer(slot);
+    try {
+      reads.directory(slot);
+      for (const candidate of [pointer, pointer + '.bak']) {
+        let version: string;
+        try { version = (await reads.read(candidate, 4096)).bytes.toString('utf8').trim(); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+        if (!version || version === '.' || version === '..' || /[\\/]/.test(version)) return null;
+        const selected = path.join(this.versionsDir(slot), version);
+        reads.directory(selected);
+        return selected;
+      }
+      reads.directory(path.join(slot, '.agents'));
+      return slot;
+    } catch {
+      this.deps.assertCurrent?.();
+      return null;
+    }
+  }
+
   private async withMarketRoot<T>(
     config: MarketSourceConfig,
-    fn: (root: string | null) => Promise<T>,
+    fn: (root: string | null, reads?: MarketDiscoveryReads) => Promise<T>,
   ): Promise<T> {
     if (this.deps.readOnly) {
       const check = () => {
@@ -744,7 +762,20 @@ export class MarketSourceManager {
         if (!live || JSON.stringify(live) !== JSON.stringify(config)) throwIpcError('PRECONDITION_FAILED', 'Market source changed');
       };
       check();
-      const value = config.source.type === 'local' ? await fn(config.source.path) : await this.withCurrentVersion(config, fn);
+      const local = config.source.type === 'local' ? config.source.path : null;
+      let reads: MarketDiscoveryReads;
+      try {
+        if (!this.deps.discoveryReads) throw new Error('Protected source reads unavailable');
+        reads = this.deps.discoveryReads(local ?? path.dirname(this.deps.cloneRoot));
+      } catch {
+        check();
+        return fn(null);
+      }
+      const selectRoot = () => local !== null ? local : this.readOnlyVersion(config, reads);
+      const root = await selectRoot();
+      const value = await fn(root, reads);
+      if (root !== null) reads.directory(root);
+      if (await selectRoot() !== root) throw new Error('Market source changed during discovery');
       check();
       return value;
     }
