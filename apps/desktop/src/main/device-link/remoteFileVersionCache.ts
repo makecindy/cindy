@@ -53,7 +53,7 @@ export function remoteFileVersionCache(
     async invalidate(): Promise<void> {
       assertCurrent();
       if (!media) return removeVersionedRemoteFile(source, version);
-      const hit = await integrationCacheGet(key, db);
+      const hit = await integrationCacheGet(key, db, assertCurrent);
       assertCurrent();
       if (hit)
         await evictCacheBlobs(
@@ -75,7 +75,7 @@ export function remoteFileVersionCache(
         assertCurrent();
         return file;
       }
-      const hit = await integrationCacheGet(key, db);
+      const hit = await integrationCacheGet(key, db, assertCurrent);
       assertCurrent();
       if (!hit || (retained && url.startsWith('cindy-media://')
         && hit.hash !== url.split('/').pop()!.split('.')[0])) return null;

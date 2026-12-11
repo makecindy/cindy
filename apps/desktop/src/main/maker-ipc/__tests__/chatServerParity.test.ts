@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ upload: vi.fn(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[] }));
-vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
+const fixture = vi.hoisted(() => ({ shareFetch: vi.fn<typeof fetch>(), upload: vi.fn(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[] }));
+vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ ownerGeneration: 1, user: { id: 'account' }, mode: 'cloud' }), getActiveAuthRealm: () => 'cn', getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
+vi.mock('../../clientEndpointsService.js', () => ({ getBuildClientEndpoint: () => 'https://share.example.test', getClientEndpoint: () => 'https://chat.cindy.app' }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => ({ projectDir: '/group/project', plans: {} }), save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
+vi.mock('electron', () => ({ net: { fetch: fixture.shareFetch }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -63,7 +63,7 @@ vi.mock('ws', async () => {
   } };
 });
 import { refresh as mockAuthRefresh } from '../../authManager.js';
-import { withChatServer } from '../chatServer.js';
+import { withChatRoomAuthority, withChatServer } from '../chatServer.js';
 import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
 import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
@@ -104,6 +104,45 @@ describe('server group feature parity', () => {
       onChanged: vi.fn(),
     } as unknown as BotGroupChatServiceDeps;
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+  });
+  it('stops private invite share publication when the original room grant is lost during refresh', async () => {
+    let allowed = true;
+    const check = () => { if (!allowed) throw new Error('room retired'); };
+    const share = 's'.repeat(32);
+    fixture.shareFetch
+      .mockResolvedValueOnce(Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ schemaVersion: 1, kind: 'chat-invite', includeAttribution: true,
+        shareId: share, url: 'https://share.example.test/chat-invite/' + share }));
+    vi.mocked(mockAuthRefresh).mockImplementationOnce(async () => { allowed = false; return true; });
+    fixture.handle.mockImplementation((route: string) => {
+      if (route.endsWith('/snapshot')) return { body: {
+        room: room(roomId), members: [{ id: selfId, ownerActorId: selfId, role: 'owner', state: 'joined' }], messages: [], cursor: '1',
+      } };
+      if (route.endsWith('/invite-links')) return { body: { token: 't'.repeat(43), reusable: true, expiresAt: null } };
+      return response(route);
+    });
+    const publication = withChatRoomAuthority({ assertReadable: check, assertWritable: check }, roomId,
+      () => service.chatServer!.createInvite!({ groupId: roomId, clientId: execution.id }));
+    await expect(publication).rejects.toThrow('room retired');
+    expect(fixture.shareFetch).toHaveBeenCalledTimes(1);
+  });
+  it('refuses the retry when room write access is withdrawn during a token refresh', async () => {
+    const entered = Promise.withResolvers<void>();
+    const refreshed = Promise.withResolvers<boolean>();
+    vi.mocked(mockAuthRefresh).mockImplementationOnce(() => { entered.resolve(); return refreshed.promise; });
+    const route = '/public-addresses/join';
+    fixture.handle.mockImplementation((path: string) => path === route
+      ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } } : response(path));
+    let valid = true;
+    const authority = { assertReadable() {}, assertWritable() { if (!valid) throw new Error('grant retired'); } };
+    const joining = withChatRoomAuthority(authority, undefined, () => service.chatServer!.acceptInvite!({
+      link: 'cindy://public-group/example-room', clientId: execution.id,
+    }));
+    await entered.promise;
+    valid = false;
+    refreshed.resolve(true);
+    expect(await joining).toMatchObject({ ok: false });
+    expect(fixture.handle.mock.calls.filter(([path]) => path === route)).toHaveLength(1);
   });
   it('retains remote waiting and stopping executions in the group projection', async () => {
     fixture.handle.mockImplementation((route: string) => route.endsWith('/executions') ? { body: [
