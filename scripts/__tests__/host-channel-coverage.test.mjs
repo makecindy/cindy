@@ -18,6 +18,11 @@ import {
 
 const main = (file) => `apps/desktop/src/main/${file}`;
 
+test('invoke ownership has a single rule per channel', () => {
+  const keys = invokeOwnership.map(rule => rule.key);
+  assert.deepEqual(keys, [...new Set(keys)]);
+});
+
 test('Host debt baseline includes Host work and mirrored sync channels by kind', () => {
   const rows = [
     { kind: 'invoke', channel: 'a:new', category: 'A', file: main('a.ts'), line: 3 },
