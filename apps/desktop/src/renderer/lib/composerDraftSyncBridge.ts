@@ -321,6 +321,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
   const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; allowDuringIme: boolean; clearEpoch: number; localOwner?: DataOwnerGeneration }>();
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
+  const liveHostDraftFloorByRevKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
@@ -398,15 +399,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return `${adapter.getOwnerPrefix()}${localKey}`;
   }
 
+  function observeLiveHostDraft(revKey: string, revision: number): void {
+    if (revision <= (liveHostDraftFloorByRevKey.get(revKey) ?? -1)) return;
+    liveHostDraftFloorByRevKey.set(revKey, revision);
+    const consumed = consumedHostClearByRevKey.get(revKey);
+    if (consumed && consumed.revision < revision) consumedHostClearByRevKey.delete(revKey);
+  }
+
   function recordConsumedHostClear(revKey: string, revision: number, clearedAt: number): void {
     const consumed = consumedHostClearByRevKey.get(revKey);
-    if (consumed && (revision < consumed.revision || clearedAt < consumed.clearedAt)) return;
+    if (revision <= (liveHostDraftFloorByRevKey.get(revKey) ?? -1)) return;
+    if (consumed && revision < consumed.revision) return;
     consumedHostClearByRevKey.set(revKey, { revision, clearedAt });
   }
 
   function isHostClearConsumed(revKey: string, clearedAt: number): boolean {
-    const consumed = consumedHostClearByRevKey.get(revKey);
-    return consumed !== undefined && clearedAt <= consumed.clearedAt;
+    return consumedHostClearByRevKey.get(revKey)?.clearedAt === clearedAt;
   }
 
   function hostRevisionKey(key: string, remoteDeviceId?: string): string {
@@ -568,6 +576,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     lastRevisionByKey.set(revKey, record.revision);
+    if (!remoteDeviceId) observeLiveHostDraft(revKey, record.revision);
 
     if (remoteDeviceId || op !== 'hydrate') adapter.flushEditor(localKey);
     const localText = readLocalDraftText(localKey, key, revKey);
@@ -1431,6 +1440,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         return;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
+      if (res.applied && res.draft) observeLiveHostDraft(revKey, res.revision);
       if (res.applied && res.draft?.text === plain && JSON.stringify(docFromDraftRecord(res.draft)) === richKey) {
         confirmStaging?.();
         confirmedEdits.set(key, editAtDispatch);
@@ -2048,6 +2058,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     inFlightLocalClearsByKey.clear();
     localClearRevisionByKey.clear();
     consumedHostClearByRevKey.clear();
+    liveHostDraftFloorByRevKey.clear();
     inFlightTextByKey.clear();
     queuedLocalTextByKey.clear();
     inFlightAddIdsByKey.clear();

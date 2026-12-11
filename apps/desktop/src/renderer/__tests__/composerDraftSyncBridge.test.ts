@@ -312,6 +312,35 @@ describe('composerDraftSyncBridge', () => {
     );
   });
 
+  it('applies a reconnect clear stamped earlier than a consumed clear once a newer draft was rebuilt', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const { bridge, connect, reconnect } = connectableHostBridge();
+    localList.mockResolvedValueOnce({ revision: 1, clearedBySessionKey: {}, drafts: [
+      { sessionKey: 'kept', text: 'old', revision: 1, attachments: [], updatedAt: 1000 },
+    ] }).mockResolvedValue({ revision: 4, drafts: [], clearedBySessionKey: { kept: 1_700_000_002_000 } });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    localPushCb?.({
+      sessionKey: 'kept', op: 'clear', draft: null, revision: 2, updatedAt: 1_700_000_060_000, clearedAt: 1_700_000_060_000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get('kept')).toBeNull();
+    localPushCb?.({
+      sessionKey: 'kept', op: 'setText', revision: 3, updatedAt: 1_700_000_001_000,
+      draft: { sessionKey: 'kept', text: 'rebuilt', revision: 3, attachments: [], updatedAt: 1_700_000_001_000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(composerDocumentToPlainText(activeText.get('kept') ?? null)).toBe('rebuilt');
+    await reconnect(2);
+    expect(activeText.get('kept')).toBeNull();
+    const typed = plainTextToComposerDocument('after rollback');
+    activeText.set('kept', typed);
+    bridge.stageLocalTextEdit('kept', typed);
+    await bridge.pushText('kept', typed);
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'setText', text: 'after rollback', baseRevision: 4 }),
+      { dataOwnerId: ownerId, ownerGeneration: 1 },
+    );
+  });
+
   it('treats a persisted manual clear of an empty draft as consumed even when not applied', async () => {
     setDataOwnerGeneration(ownerId, 1);
     const { bridge, connect, reconnect } = connectableHostBridge();
