@@ -630,6 +630,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       assertCollabProjectEnabled({ ...lead, workingDir: real, workspaceKind: 'project' }, isPluginEnabled, () => false);
       return real;
     },
+    canonicalizeDirectory: (dir) => fs.realpath(dir).catch(() => dir),
     resolveWorkerWorktreeSource: (dir, source, leadDir) =>
       resolveWorkerWorktreeSourceSelection(dir, source, undefined, leadDir, getNewMakerWorktreeBranchPreference),
     getWorkerWorktree: getWorkerOwnedWorktree,
