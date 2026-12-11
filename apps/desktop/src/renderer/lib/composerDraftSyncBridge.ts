@@ -320,7 +320,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
   const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; allowDuringIme: boolean; clearEpoch: number; localOwner?: DataOwnerGeneration }>();
-  const consumedHostClearAtByRevKey = new Map<string, number>();
+  const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
@@ -396,6 +396,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function scopedKey(localKey: string): string {
     return `${adapter.getOwnerPrefix()}${localKey}`;
+  }
+
+  function recordConsumedHostClear(revKey: string, revision: number, clearedAt: number): void {
+    const consumed = consumedHostClearByRevKey.get(revKey);
+    if (consumed && (revision < consumed.revision || clearedAt < consumed.clearedAt)) return;
+    consumedHostClearByRevKey.set(revKey, { revision, clearedAt });
+  }
+
+  function isHostClearConsumed(revKey: string, clearedAt: number): boolean {
+    const consumed = consumedHostClearByRevKey.get(revKey);
+    return consumed !== undefined && clearedAt <= consumed.clearedAt;
   }
 
   function hostRevisionKey(key: string, remoteDeviceId?: string): string {
@@ -708,7 +719,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
       const key = scopedKey(fromHostDraftSessionKey(event.sessionKey));
       if ((lastRevisionByKey.get(hostRevisionKey(key)) ?? -1) >= event.revision) return;
-      if (event.op === 'clear' && event.clearedAt !== undefined) consumedHostClearAtByRevKey.set(hostRevisionKey(key), event.clearedAt);
+      if (event.op === 'clear' && event.clearedAt !== undefined) recordConsumedHostClear(hostRevisionKey(key), event.revision, event.clearedAt);
       if (event.op === 'clear' && !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey))) {
         retainLocalDraftOverClear(event.sessionKey, event.revision);
         return;
@@ -1200,10 +1211,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const key = fromHostDraftSessionKey(sessionKey);
         const revisionKey = hostRevisionKey(prefix + key);
         const seen = revisions.get(revisionKey);
-        if (consumedHostClearAtByRevKey.get(revisionKey) === clearedAt) continue;
+        if (isHostClearConsumed(revisionKey, clearedAt)) continue;
         if (seen !== undefined && seen === lastRevisionByKey.get(revisionKey) && seen <= listed.revision
           && local(sessionKey)) {
-          consumedHostClearAtByRevKey.set(revisionKey, clearedAt);
+          recordConsumedHostClear(revisionKey, listed.revision, clearedAt);
           if (canWithdrawProjection(key)) applyClearEvent(sessionKey, listed.revision);
           else retainLocalDraftOverClear(sessionKey, listed.revision);
         }
@@ -1710,7 +1721,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isMutationOwnerCurrent(ownerAtStart, generation, localOwner)) return;
       if (res) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
-        if (res.applied && res.clearedAt !== undefined) consumedHostClearAtByRevKey.set(revKey, res.clearedAt);
+        if (!res.draft && res.clearedAt !== undefined) recordConsumedHostClear(revKey, res.revision, res.clearedAt);
         if (res.applied) {
           localClearRevisionByKey.set(
             revKey,
@@ -2036,7 +2047,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     clearEpochByKey.clear();
     inFlightLocalClearsByKey.clear();
     localClearRevisionByKey.clear();
-    consumedHostClearAtByRevKey.clear();
+    consumedHostClearByRevKey.clear();
     inFlightTextByKey.clear();
     queuedLocalTextByKey.clear();
     inFlightAddIdsByKey.clear();
