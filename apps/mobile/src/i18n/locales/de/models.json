@@ -183,6 +183,8 @@
       "only": "Derzeit als einzige verfügbar",
       "soonest": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst",
       "soonestUntil": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst ({{reset}})",
+      "creditsFallback": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit Credits weiter",
+      "creditsFallbackSource": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit den Credits von {{source}} weiter",
       "cheapest": "Niedrigster Listenpreis",
       "cheapestFree": "Abo-Kontingent übrig, keine Zusatzkosten",
       "drain": "Wird weiter genutzt, bis ihr Kontingent aufgebraucht ist",
