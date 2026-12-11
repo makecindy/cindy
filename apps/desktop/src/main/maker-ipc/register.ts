@@ -1501,6 +1501,7 @@ import {
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   performSessionAgentSwitch,
+  prepareCleanSafetyRebuildForSession,
   projectPendingModelGroupTarget,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
@@ -20563,6 +20564,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       : recoveryState?.kind === 'queue-head'
         ? recoveryState.clientId
         : undefined;
+    const refusedTurnClientId = recoveryState?.kind === 'active-turn'
+      ? recoveryState.item.clientId
+      : undefined;
     const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
       retrySameSource: false,
       accountUnavailable: !hint.excludeCurrentModel,
@@ -20572,6 +20576,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
       ...(hint.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
       ...(retryClientId ? { retryClientId } : {}),
+      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
     }, hint.excludeCurrentModel ? 'provider_safety_refusal' : undefined).catch((error: unknown) => {
       log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
       return null;
@@ -22510,6 +22515,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentInputCoordinatorHolder?.setProviderGroupSendReconnect(sessionId, null);
       });
     },
+    prepareCleanSafetyRebuild: (sessionId, options) =>
+      prepareCleanSafetyRebuildForSession(agentSwitchDeps, sessionId, options),
     prepareUnhealthySession: prepareUnhealthySessionForSend,
     workdirDiagnostics: workdirLog,
     log,

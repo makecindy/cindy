@@ -363,6 +363,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) return null;
               const localAccount = step?.localAccount;
               const effectiveRetryClientId = retryClientId ?? groupRecovery?.retryClientId;
+              const effectiveRefusedTurnClientId = groupRecovery?.refusedTurnClientId;
               const switched = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId,
                 targetAgentKind: selected.agentKind,
@@ -377,6 +378,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 routeChangeAttribution,
                 ...(cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
                 ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
+                ...(effectiveRefusedTurnClientId ? { refusedTurnClientId: effectiveRefusedTurnClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
                     changes: localAccount.changes,

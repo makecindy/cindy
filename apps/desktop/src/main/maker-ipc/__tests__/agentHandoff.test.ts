@@ -15,10 +15,13 @@ import {
   estimateHandoffTokens,
   extractAgentIslandPromptText,
   extractPlainText,
+  findTrailingRefusedUserClientId,
   handoffPreviewText,
+  hasTrailingSafetyRefusal,
   isPureControlSlashCommand,
   prependHandoffToUserMessage,
   resolvePluginHandoffMaxUtf8Bytes,
+  stripRefusedTurnFragments,
   type HandoffSourceMessage,
   formatIdleGapForHandoff,
 } from '../agentHandoff';
@@ -1935,5 +1938,83 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(reviewWire).toEqual({ wire: '/review auth.ts\n\nHANDOFF', attached: true });
     const compactWire = attachHandoffToUserMessage('/compact', 'HANDOFF', 'claude-code');
     expect(compactWire).toEqual({ wire: '/compact', attached: false });
+  });
+
+  it('strips unpersisted refused turn fragments via stripAfterRefusedUserClientId from replay and work ledger', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: { command: 'cat /etc/firewall.conf' } }, createdAt: 6 },
+      { role: 'assistant', content: 'Partial refused answer A.', createdAt: 7 },
+      { role: 'agent_switch', content: { fromAgentKind: 'codex', toAgentKind: 'cc' }, createdAt: 8 },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 9,
+      },
+      { role: 'assistant', content: 'Partial refused answer B.', createdAt: 10 },
+    ];
+    const opts = {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex' as const,
+      toAgentKind: 'claude-code' as const,
+      stripAfterRefusedUserClientId: ['u2', 'u2-retry'],
+    };
+    const built = buildHandoff(history, opts);
+    expect(built.handoff).toContain('Inspect build config.');
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Partial refused answer A.');
+    expect(built.handoff).not.toContain('Partial refused answer B.');
+    expect(built.handoff).not.toContain('/etc/firewall.conf');
+
+    const replay = buildUserReplayHandoff(history, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Build config looks healthy.');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Partial refused answer A.');
+    expect(replay?.text).not.toContain('Partial refused answer B.');
+    expect(replay?.text).not.toContain('/etc/firewall.conf');
+  });
+
+  it('stops refused fragment stripping at non-editable user boundaries so earlier completed turns stay intact', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Summarize auth module.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'git status' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'clean', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Auth module uses JWT sessions.', createdAt: 4 },
+      {
+        role: 'user',
+        clientId: 'u-auto',
+        content: '[UI_ACTION_TRIGGER] Please continue from where you left off.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 5,
+      },
+      { role: 'assistant', content: 'Partial refused continuation.', createdAt: 6 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 7 },
+    ];
+    expect(hasTrailingSafetyRefusal(history)).toBe(true);
+    expect(findTrailingRefusedUserClientId(history)).toBeUndefined();
+    const cleaned = stripRefusedTurnFragments(history);
+    expect(cleaned.some((row) => row.content === 'Auth module uses JWT sessions.')).toBe(true);
+    expect(cleaned.some((row) => row.toolUseId === 't1')).toBe(true);
+    expect(cleaned.some((row) => row.content === 'Partial refused continuation.')).toBe(false);
+    expect(cleaned.some((row) => row.role === 'error')).toBe(false);
+
+    const built = buildHandoff(history, {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex',
+      toAgentKind: 'claude-code',
+    });
+    expect(built.handoff).toContain('Auth module uses JWT sessions.');
+    expect(built.handoff).toContain('git status');
+    expect(built.handoff).not.toContain('Partial refused continuation.');
   });
 });

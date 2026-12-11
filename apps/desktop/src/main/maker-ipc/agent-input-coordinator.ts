@@ -55,7 +55,9 @@ import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/m
 
 import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+  PROVIDER_SAFETY_REFUSAL_REASON,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
   parseAgentErrorCode,
   redactSensitiveText,
   requiresAgentErrorConfigurationChange,
@@ -285,6 +287,7 @@ export interface AgentInputSendOpts {
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
   readonly [AUTO_REVIEW_USER_INTENT]?: string;
@@ -976,6 +979,17 @@ interface SteerOptions {
   controlInput?: { fromQueue: boolean };
 }
 
+function isSafetyRefusalTurnFailure(
+  message: string | null | undefined,
+  signals?: Omit<InterruptedTurnErrorSignals, 'message'> & { stopReason?: string },
+): boolean {
+  return isSafetyRefusalStopReason(signals?.stopReason)
+    || signals?.sdkError === 'content_filter'
+    || signals?.codexErrorInfo === 'cyberPolicy'
+    || signals?.codexErrorInfo === 'misalignmentPolicyViolation'
+    || isProviderSafetyRefusalError(message ?? '', signals?.reason);
+}
+
 function isNoActiveTurnError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /\[NO_ACTIVE_TURN\]|no active .*turn|has no active turn/i.test(msg);
@@ -1337,6 +1351,8 @@ export class AgentInputCoordinator {
   private readonly lastQueueSnapshotJson = new Map<string, string>();
   private readonly pendingAutoResumeRecoveries = new Map<string, PendingAutoResumeRecovery>();
   private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
+  private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
+  private readonly safetyRefusalRetryMeta = new WeakMap<AgentInputQueuedMessage, { retryClientId?: string; refusedTurnClientId?: string }>();
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
   private readonly byokManualRetryRecoveries = new WeakMap<AgentInputQueuedMessage, Extract<AgentInputRecovery, { kind: 'active-turn' }>>();
   private readonly autoResumeDispatchAttempts = new Map<string, number>();
@@ -3747,7 +3763,10 @@ export class AgentInputCoordinator {
         + ' Some tools may already have executed on the task computer without their results reaching you.'
         + ' Check the current files, processes and external state before continuing; do not repeat side effects.';
     }
-    const isSafetyRefusalRetry = isProviderSafetyRefusalError(state.error ?? '', state.errorReason);
+    const isSafetyRefusalRetry =
+      this.safetyRefusalRecoveries.has(recovery)
+      || isProviderSafetyRefusalError(state.error ?? '', state.errorReason)
+      || isProviderSafetyRefusalError(previousAutoResumeInfo?.error ?? '', previousAutoResumeInfo?.reason);
     let recoveryCheckpoint: RecoveryCheckpoint | undefined;
     if (recovery.kind === 'active-turn') {
       let hasProgress = false;
@@ -3951,6 +3970,12 @@ export class AgentInputCoordinator {
       } else if (usageWait?.recoveryOwner !== 'provider-group') {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
+      if (isSafetyRefusalRetry) {
+        this.safetyRefusalRetryMeta.set(head, {
+          retryClientId: head.retrySourceClientId ?? head.clientId,
+          refusedTurnClientId: head.clientId,
+        });
+      }
     }
     if (waitingQueueHead && automaticResumeInfo) {
       state.pendingQueue[0].autoResumeInfo = automaticResumeInfo;
@@ -4035,6 +4060,12 @@ export class AgentInputCoordinator {
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
+      if (isSafetyRefusalRetry) {
+        this.safetyRefusalRetryMeta.set(item, {
+          retryClientId: item.retrySourceClientId ?? item.supersedesUserClientId,
+          refusedTurnClientId: recovery.item.clientId,
+        });
+      }
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       this.deps.onUiRetry?.(
@@ -5043,6 +5074,9 @@ export class AgentInputCoordinator {
         state.error = message ?? state.error;
         setErrorProjectionSignals(state, signals);
         this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
+          this.safetyRefusalRecoveries.add(state.recovery);
+        }
         if (this.tryHoldTurnForSleep(sessionId, state, directGroupOnlyItem, message, signals)) return;
         this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
         if (state.providerGroupSwitchHold) {
@@ -5084,6 +5118,9 @@ export class AgentInputCoordinator {
           this.terminalRecoveryOwners.set(state.recovery, {
             instanceId: meta.sessionInstanceId, generation: meta.sessionTurnGeneration,
           });
+        }
+        if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
+          this.safetyRefusalRecoveries.add(state.recovery);
         }
         if (outcome === 'dropped-scheduler') {
           state.error = message ?? state.error;
@@ -6580,6 +6617,7 @@ export class AgentInputCoordinator {
       };
       const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
       this.localAcpRetryGenerations.delete(head);
+      const safetyRebuildMeta = this.safetyRefusalRetryMeta.get(head);
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
@@ -6623,6 +6661,7 @@ export class AgentInputCoordinator {
           }
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
+        ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [HOST_WAKE_ROUTE]: items.length === 1 ? hostWakeRouteOf(head) : undefined,
         [ASYNC_QUESTION_ANSWER]: head.clientId.startsWith('question-reply:') ? true : undefined,
@@ -9889,6 +9928,7 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(state);
       state.errorInstanceId = errorInstanceId;
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
+      else if (state.recovery && this.safetyRefusalRecoveries.has(state.recovery)) state.errorReason = PROVIDER_SAFETY_REFUSAL_REASON;
     }
     const canBindPersistId = Boolean(
       persistId &&
@@ -10257,6 +10297,9 @@ export class AgentInputCoordinator {
           scheduledRestart,
         persistedFailure: true,
       });
+      if (state.recovery && isSafetyRefusalTurnFailure(terminalEvent.message, terminalEvent.signals)) {
+        this.safetyRefusalRecoveries.add(state.recovery);
+      }
       if (outcome === 'dropped-scheduler') {
         state.error = terminalEvent.message ?? state.error;
         if (deferredPersistSuppressed) {

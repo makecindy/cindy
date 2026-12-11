@@ -2752,6 +2752,9 @@ function CCAgentSessionContent({
     errorKey: string;
     model: string;
   } | null>(null);
+  const sessionPersistedSafetyCanonicalModel = session?.model?.trim()
+    ? (usageModelSelection(session.model).servingUsageId || session.model.trim().toLowerCase())
+    : null;
   const effectiveSafetyModelId =
     (safetyRefusalSwitchedModel &&
       safetyRefusalSwitchedModel.sessionId === sessionId &&
@@ -2781,19 +2784,21 @@ function CCAgentSessionContent({
     }
     setRefusedModelSnapshot((prev) => {
       if (prev && prev.sessionId === sessionId && prev.errorKey === activeSafetyRefusalKey) {
-        return prev.canonicalModel === null && currentSafetyCanonicalModel !== null
-          ? { ...prev, canonicalModel: currentSafetyCanonicalModel }
+        return prev.canonicalModel === null && sessionPersistedSafetyCanonicalModel !== null
+          ? { ...prev, canonicalModel: sessionPersistedSafetyCanonicalModel }
           : prev;
       }
-      return { sessionId, errorKey: activeSafetyRefusalKey, canonicalModel: currentSafetyCanonicalModel };
+      return { sessionId, errorKey: activeSafetyRefusalKey, canonicalModel: sessionPersistedSafetyCanonicalModel };
     });
-  }, [sessionId, activeSafetyRefusalKey, currentSafetyCanonicalModel]);
+  }, [sessionId, activeSafetyRefusalKey, sessionPersistedSafetyCanonicalModel]);
   const refusedCanonicalModel =
     refusedModelSnapshot &&
     refusedModelSnapshot.sessionId === sessionId &&
     refusedModelSnapshot.errorKey === activeSafetyRefusalKey
       ? refusedModelSnapshot.canonicalModel
-      : currentSafetyCanonicalModel;
+      : sessionPersistedSafetyCanonicalModel;
+  const refusedCanonicalModelRef = useRef<string | null>(refusedCanonicalModel);
+  refusedCanonicalModelRef.current = refusedCanonicalModel;
   const modelSwitchedSinceRefusal = Boolean(
     activeSafetyRefusalKey &&
       refusedModelSnapshot &&
@@ -6002,9 +6007,12 @@ function CCAgentSessionContent({
       return false;
     }
     if (hasPendingAgentSwitchOperation(sessionId)) return false;
+    if (pending.refusedCanonicalModel === null && refusedCanonicalModelRef.current !== null) {
+      pending.refusedCanonicalModel = refusedCanonicalModelRef.current;
+    }
     const latestModel = currentSafetyCanonicalModelRef.current;
     const switchedToDifferentModel = Boolean(
-      latestModel && (!pending.refusedCanonicalModel || latestModel !== pending.refusedCanonicalModel),
+      pending.refusedCanonicalModel && latestModel && latestModel !== pending.refusedCanonicalModel,
     );
     if (!switchedToDifferentModel) return false;
     pendingSafetySwitchRetryRef.current = null;
@@ -6026,7 +6034,7 @@ function CCAgentSessionContent({
     }
     if (taskModelGroupSwitchBusy) return;
     triggerPendingSafetySwitchRetry();
-  }, [activeSafetyRefusalKey, currentSafetyCanonicalModel, taskModelGroupSwitchBusy, triggerPendingSafetySwitchRetry]);
+  }, [activeSafetyRefusalKey, currentSafetyCanonicalModel, refusedCanonicalModel, taskModelGroupSwitchBusy, triggerPendingSafetySwitchRetry]);
   const handleModelPickerIdleClose = useCallback(() => {
     if (triggerPendingSafetySwitchRetry()) return;
     if (sessionId && hasPendingAgentSwitchOperation(sessionId)) return;

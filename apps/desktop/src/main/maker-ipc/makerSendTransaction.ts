@@ -76,6 +76,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -202,6 +203,7 @@ type MakerSendOptions = {
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
@@ -456,6 +458,12 @@ export interface MakerSendTransactionDeps {
     hasImages?: boolean;
     autoResume?: boolean;
   }): Promise<void>;
+  prepareCleanSafetyRebuild?(sessionId: string, options?: {
+    retryClientId?: string;
+    refusedTurnClientId?: string;
+    onlyIfTrailingRefusal?: boolean;
+    signal?: AbortSignal;
+  }): Promise<boolean | void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
   prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
@@ -1271,6 +1279,25 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
           busySessionIds: error.sessionIds,
         }));
+      }
+      const safetyRebuild = requestedSendOpts.cleanSafetyRebuild;
+      const isContinueAfterErrorPrompt =
+        !safetyRebuild
+        && (extractPlainText(nextInput).trim() === CONTINUE_AFTER_ERROR_PROMPT
+          || extractPlainText(requestedSendOpts.persistUserMessage?.content).trim() === CONTINUE_AFTER_ERROR_PROMPT);
+      if ((safetyRebuild || isContinueAfterErrorPrompt) && !requestedSendOpts.signal?.aborted) {
+        const retryClientId = typeof safetyRebuild === 'object'
+          ? safetyRebuild.retryClientId
+          : (requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId);
+        const refusedTurnClientId = typeof safetyRebuild === 'object'
+          ? safetyRebuild.refusedTurnClientId
+          : undefined;
+        await deps.prepareCleanSafetyRebuild?.(sessionId, {
+          ...(retryClientId ? { retryClientId } : {}),
+          ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
+          ...(isContinueAfterErrorPrompt ? { onlyIfTrailingRefusal: true as const } : {}),
+          ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
+        });
       }
       try {
         const promptPreparation = deps.prepareRuntimePrompt?.(sessionId);

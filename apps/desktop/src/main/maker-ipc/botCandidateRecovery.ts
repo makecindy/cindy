@@ -279,6 +279,7 @@ export interface ModelGroupRecovery {
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;
+  refusedTurnClientId?: string;
 }
 
 export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';

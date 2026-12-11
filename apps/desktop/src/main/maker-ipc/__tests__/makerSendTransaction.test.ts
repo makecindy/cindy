@@ -33,6 +33,7 @@ import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normaliz
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
@@ -7790,5 +7791,37 @@ describe('Orca roster notes at new turn dispatch', () => {
     });
     expect(h.lastInput()).toContain('当前名单（尚未完整确认）及已确认成员的变化');
     expect(h.lastInput()).toContain(first.workerId);
+  });
+
+  it('invokes prepareCleanSafetyRebuild for safety-refusal retries and error-tail continuations', async () => {
+    const { deps } = createDeps();
+    const prepareCleanSafetyRebuild = vi.fn(async () => true);
+    deps.prepareCleanSafetyRebuild = prepareCleanSafetyRebuild;
+    const transaction = createMakerSendTransaction(deps);
+
+    await transaction.sendToAgentAccepted(
+      'session-1',
+      { type: 'user', content: 'Audit the firewall rules.' },
+      undefined,
+      {
+        retryUserClientId: 'u-refused',
+        cleanSafetyRebuild: { retryClientId: 'u-refused', refusedTurnClientId: 'u-refused-2' },
+      },
+    );
+    expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
+      retryClientId: 'u-refused',
+      refusedTurnClientId: 'u-refused-2',
+    });
+
+    prepareCleanSafetyRebuild.mockClear();
+    await transaction.sendToAgentAccepted(
+      'session-1',
+      { type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT },
+      undefined,
+      {},
+    );
+    expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
+      onlyIfTrailingRefusal: true,
+    });
   });
 });

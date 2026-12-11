@@ -66,6 +66,7 @@ export interface BuildHandoffOptions {
   companion?: boolean;
   companionSessionIds?: readonly string[];
   companionSessionIdsTruncated?: boolean;
+  stripAfterRefusedUserClientId?: string | readonly string[];
 }
 
 export type HandoffCoverage = 'complete' | 'condensed';
@@ -747,13 +748,32 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
     || isProviderSafetyRefusalError(text, error?.reason);
 }
 
-function isHandoffTurnStart(row: HandoffSourceMessage): boolean {
+function isRefusalTurnBoundary(row: HandoffSourceMessage): boolean {
+  if (row.role === 'agent_switch') return true;
   if (row.role !== 'user') return false;
-  if (isRemoteExecBackgroundWakeupClientId(row.clientId)) return false;
-  return isEditableVisibleUserRow(row) || Boolean(answeredAsyncQuestionRequestId(row.clientId));
+  return !hasSubagentParent({ agentMeta: asRecord(parseJsonObjectString(row.agentMeta)) });
 }
 
-function refusedTurnFragmentSet(messages: HandoffSourceMessage[]): Set<HandoffSourceMessage> {
+function normalizeRefusedUserClientIds(
+  clientIds?: string | readonly string[],
+): string[] {
+  if (!clientIds) return [];
+  const raw = typeof clientIds === 'string' ? [clientIds] : clientIds;
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const id of raw) {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
+function refusedTurnFragmentSet(
+  messages: HandoffSourceMessage[],
+  stripAfterRefusedUserClientId?: string | readonly string[],
+): Set<HandoffSourceMessage> {
   const dropped = new Set<HandoffSourceMessage>();
   for (let i = 0; i < messages.length; i++) {
     if (!isHandoffSafetyRefusal(messages[i]!)) continue;
@@ -761,36 +781,64 @@ function refusedTurnFragmentSet(messages: HandoffSourceMessage[]): Set<HandoffSo
     for (let j = i - 1; j >= 0; j--) {
       const row = messages[j]!;
       if (dropped.has(row)) continue;
-      if (isHandoffTurnStart(row)) break;
+      if (isRefusalTurnBoundary(row)) break;
+      dropped.add(row);
+    }
+  }
+  for (const targetClientId of normalizeRefusedUserClientIds(stripAfterRefusedUserClientId)) {
+    let userIndex = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const row = messages[i]!;
+      if (row.role === 'user' && row.clientId === targetClientId) {
+        userIndex = i;
+        break;
+      }
+    }
+    if (userIndex < 0) continue;
+    for (let j = userIndex + 1; j < messages.length; j++) {
+      const row = messages[j]!;
+      if (isRefusalTurnBoundary(row)) break;
       dropped.add(row);
     }
   }
   return dropped;
 }
 
-export function stripRefusedTurnFragments(messages: HandoffSourceMessage[]): HandoffSourceMessage[] {
-  const dropped = refusedTurnFragmentSet(messages);
+export function stripRefusedTurnFragments(
+  messages: HandoffSourceMessage[],
+  stripAfterRefusedUserClientId?: string | readonly string[],
+): HandoffSourceMessage[] {
+  const dropped = refusedTurnFragmentSet(messages, stripAfterRefusedUserClientId);
   return dropped.size > 0 ? messages.filter((row) => !dropped.has(row)) : messages;
 }
 
-export function findTrailingRefusedUserClientId(messages: HandoffSourceMessage[]): string | undefined {
-  let refusalIndex = -1;
+function findTrailingSafetyRefusalIndex(messages: HandoffSourceMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const row = messages[i]!;
-    if (isHandoffSafetyRefusal(row)) {
-      refusalIndex = i;
-      break;
-    }
+    if (isHandoffSafetyRefusal(row)) return i;
     if (row.role === 'assistant' && isHostInternalAssistantMeta(asRecord(parseJsonObjectString(row.agentMeta)))) {
       continue;
     }
-    return undefined;
+    return -1;
   }
+  return -1;
+}
+
+export function hasTrailingSafetyRefusal(messages: HandoffSourceMessage[]): boolean {
+  return findTrailingSafetyRefusalIndex(messages) >= 0;
+}
+
+export function findTrailingRefusedUserClientId(messages: HandoffSourceMessage[]): string | undefined {
+  const refusalIndex = findTrailingSafetyRefusalIndex(messages);
   if (refusalIndex < 0) return undefined;
   for (let j = refusalIndex - 1; j >= 0; j--) {
     const row = messages[j]!;
-    if (isHandoffTurnStart(row)) {
-      return isEditableVisibleUserRow(row) && typeof row.clientId === 'string' && row.clientId.trim().length > 0
+    if (isRefusalTurnBoundary(row)) {
+      return row.role === 'user'
+        && isEditableVisibleUserRow(row)
+        && !isRemoteExecBackgroundWakeupClientId(row.clientId)
+        && typeof row.clientId === 'string'
+        && row.clientId.trim().length > 0
         ? row.clientId
         : undefined;
     }
@@ -1343,7 +1391,7 @@ export function buildHandoff(
     ? options.workStateMessages
     : messages;
   const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
-  const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope);
+  const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope, options.stripAfterRefusedUserClientId);
   const cleanedWorkStateMessages = options.workStateMessages
     ? (droppedRefusalFragments.size > 0
       ? options.workStateMessages.filter((row) => !droppedRefusalFragments.has(row))
@@ -1446,21 +1494,23 @@ export function buildUserReplayHandoff(
 ): UserReplayHandoff | undefined {
   if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
   const dropScope = options.workStateMessages ?? source;
-  const dropped = refusedTurnFragmentSet(dropScope);
+  const dropped = refusedTurnFragmentSet(dropScope, options.stripAfterRefusedUserClientId);
   const cleanedSource = dropped.size > 0 ? source.filter((row) => !dropped.has(row)) : source;
   const cleanedWorkState = options.workStateMessages
     ? (dropped.size > 0 ? options.workStateMessages.filter((row) => !dropped.has(row)) : options.workStateMessages)
     : undefined;
+  const replayOptions: BuildHandoffOptions = {
+    ...options,
+    stripAfterRefusedUserClientId: undefined,
+    ...(cleanedWorkState
+      ? { workStateMessages: cleanedWorkState.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId) }
+      : {}),
+  };
   return {
     userClientId,
     text: buildHandoff(
       cleanedSource.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
-      cleanedWorkState
-        ? {
-            ...options,
-            workStateMessages: cleanedWorkState.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
-          }
-        : options,
+      replayOptions,
     ).handoff,
   };
 }
@@ -1734,7 +1784,7 @@ function assembleHandoffSections(
   }
 
   const workSource = opts.workStateMessages ?? messages;
-  const work = extractWorkState(stripRefusedTurnFragments(workSource));
+  const work = extractWorkState(stripRefusedTurnFragments(workSource, opts.stripAfterRefusedUserClientId));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];

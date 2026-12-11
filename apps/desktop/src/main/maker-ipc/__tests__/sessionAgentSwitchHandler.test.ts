@@ -10,6 +10,7 @@ import {
   applySetModelThenCancelAgentSwitchIntent,
   createPendingAgentSwitchRegistry,
   performSessionAgentSwitch,
+  prepareCleanSafetyRebuildForSession,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
   settleSystemRouteSwitchIntent,
@@ -807,6 +808,109 @@ describe('same-harness native relocation', () => {
     expect(call[1]).not.toContain('Partial refused output.');
     expect(call[3]?.userClientId).toBe('u2');
     expect(call[3]?.text).not.toContain('Refused request.');
+  });
+
+  it('skips relocateNativeHistory and strips unpersisted refused fragments on same-engine cross-computer cleanSafetyRebuild', async () => {
+    const relocateNativeHistory = vi.fn(async () => 'transferred-native-id');
+    const { deps } = makeDeps({
+      relocateNativeHistory,
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.3',
+        providerId: 'openai',
+        workingDir: '/project',
+        sdkSessionId: 'codex-thread-with-refusal',
+        agentDeviceId: null,
+      })),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal earlier task.', createdAt: 1 },
+        { role: 'assistant', content: 'Normal earlier reply.', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused question.', createdAt: 3 },
+        { role: 'assistant', content: 'Suppressed refusal partial output.', createdAt: 4 },
+      ]),
+    });
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: 'studio-mac',
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    });
+    expect(result.switched).toBe(true);
+    expect(relocateNativeHistory).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      sdkSessionId: null,
+      agentDeviceId: 'studio-mac',
+    }));
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Normal earlier reply.');
+    expect(call[1]).not.toContain('Suppressed refusal partial output.');
+    expect(call[3]?.userClientId).toBe('u2');
+    expect(call[3]?.text).toContain('Normal earlier reply.');
+    expect(call[3]?.text).not.toContain('Refused question.');
+    expect(call[3]?.text).not.toContain('Suppressed refusal partial output.');
+  });
+
+  it('rebuilds same-engine sessions cleanly via prepareCleanSafetyRebuildForSession and skips when already clean or non-refusal', async () => {
+    const history = [
+      { role: 'user', clientId: 'u1', content: 'Normal turn.', createdAt: 1 },
+      { role: 'assistant', content: 'Normal answer.', createdAt: 2 },
+      { role: 'user', clientId: 'u2', content: 'Refused prompt.', createdAt: 3 },
+      { role: 'assistant', content: 'Leaked partial refusal.', createdAt: 4 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 5 },
+    ];
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        sdkSessionId: 'old-codex-thread',
+      })),
+      listMessagesForHandoff: vi.fn(async () => history),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+
+    const rebuilt = await prepareCleanSafetyRebuildForSession(deps, 's1', {
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    });
+    expect(rebuilt).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      sdkSessionId: null,
+    }));
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Normal answer.');
+    expect(call[1]).not.toContain('Leaked partial refusal.');
+    expect(call[3]?.userClientId).toBe('u2');
+    expect(call[3]?.text).not.toContain('Refused prompt.');
+
+    const { deps: alreadyPendingDeps } = makeDeps({
+      peekPendingHandoff: vi.fn(async () => 'already-built'),
+    });
+    expect(await prepareCleanSafetyRebuildForSession(alreadyPendingDeps, 's1', { retryClientId: 'u2' })).toBe(false);
+    expect(alreadyPendingDeps.closeSession).not.toHaveBeenCalled();
+
+    const { deps: nonRefusalDeps } = makeDeps({
+      getLiveSession: vi.fn(() => undefined),
+      getSessionRow: vi.fn(async () => makeRow({ sdkSessionId: 'native-1' })),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Hi', createdAt: 1 },
+        { role: 'error', content: { reason: 'upstream-overload', message: '529 overloaded' }, createdAt: 2 },
+      ]),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+    expect(await prepareCleanSafetyRebuildForSession(nonRefusalDeps, 's1', { onlyIfTrailingRefusal: true })).toBe(false);
+    expect(nonRefusalDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('strips refused turn fragments while preserving normal history for later independent work', async () => {

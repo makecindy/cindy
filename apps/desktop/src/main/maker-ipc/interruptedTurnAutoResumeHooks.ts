@@ -24,7 +24,10 @@ import {
   isRemoteLocationUnavailableError, isStartupTakeoverReason,
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  isProviderSafetyRefusalError,
+} from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
@@ -189,7 +192,11 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
-      const resumeReason = autoResumeReasonForSignals(signals);
+      const rawResumeReason = autoResumeReasonForSignals(signals);
+      const resumeReason =
+        groupScope === 'safety-refusal' && !isProviderSafetyRefusalError('', rawResumeReason)
+          ? PROVIDER_SAFETY_REFUSAL_REASON
+          : rawResumeReason;
       const acpTransientRebuild =
         resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON ||
         resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
@@ -313,6 +320,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     ...(groupScope === 'safety-refusal' ? {
                       excludeCurrentModel: true as const,
                       retryClientId: item.retrySourceClientId ?? item.clientId,
+                      refusedTurnClientId: item.clientId,
                     } : {}),
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
                     ...(signals.providerGroupMemberBlocked ? { providerGroupMemberBlocked: true as const } : {}),
