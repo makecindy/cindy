@@ -2872,9 +2872,9 @@
           "hint": "Die Touch ID-Taste und ⌃⌘Q öffnen ebenfalls zuerst den Sichtschutz. Drücke erneut, um zu sperren.",
           "change": "Ändern",
           "set": "Tastenkürzel festlegen",
-          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen.",
+          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen",
           "grant": "Zugriff erlauben",
-          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist."
+          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist"
         }
       }
     },
@@ -4217,6 +4217,7 @@
     "providers": {
       "imagesOnly": "Nur Bilder",
       "tasksInUse": {
+        "nextTurnTarget": "Nächster Zug → {{target}}",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",
@@ -7520,6 +7521,7 @@
         "description": "Verbinde Slack, Telegram, Feishu / Lark und weitere Kanäle mit derselben Cindy. Nachrichten werden an dieses Gerät weitergeleitet und nutzen dessen Projektliste und Aufgabenausführung; Modell und Berechtigungen eines Projekts gelten für alle Kanäle gemeinsam, nur die Kontoverknüpfung bleibt je Kanal getrennt.",
         "slackDescription": "Verknüpfe Slack-Workspaces und übergib Cindy Aufgaben aus Slack.",
         "slackDisabledHint": "Aktiviere den Schalter, um die Slack-Autorisierung zu starten. Nach der Verknüpfung kannst du Aufgaben aus Slack übermitteln.",
+        "slackPluginHint": "Um Slack-Nachrichten auf mehreren Computern zu durchsuchen, zu lesen oder zu senden, ohne den Bot zu übernehmen, installiere das eigenständige Slack-Plugin unter „Plugins“.",
         "slackBoundHint": "Verknüpfung abgeschlossen. Durch Ausschalten des Schalters wird die Verknüpfung dieses Geräts aufgehoben. Zum Wiedereinschalten ist eine erneute Autorisierung erforderlich.",
         "lifecycleAnnouncement": {
           "label": "Online-/Offline-Benachrichtigungen",
@@ -9208,7 +9210,7 @@
       "items": {
         "away-guard": {
           "label": "Sichtschutz öffnen",
-          "description": "Verdeckt sofort alle Bildschirme. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac."
+          "description": "Verdeckt sofort alle Bildschirme, während die KI weiterarbeitet; ein Tastendruck oder Klick sperrt den Mac"
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -9743,7 +9745,7 @@
       },
       "openCompanion": {
         "label": "Chat mit dem Freund öffnen",
-        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld."
+        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld"
       },
       "quickSwitchRange": {
         "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
@@ -19227,6 +19229,10 @@
         "labelNeutral": "Erneut verbinden",
         "labelUsageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
         "labelNetworkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
+        "labelStreamInterrupted": "Antwort mittendrin abgebrochen — automatisch fortgesetzt",
+        "labelNoResponse": "Längere Zeit keine Antwort — automatisch fortgesetzt",
+        "labelServerError": "Vorübergehender Dienstfehler — automatisch fortgesetzt",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Unterbrechungsgrund",
           "attempt": "Versuch {{attempt}}/{{total}}",

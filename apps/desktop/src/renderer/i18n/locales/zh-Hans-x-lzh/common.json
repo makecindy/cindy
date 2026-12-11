@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 键与 ⌃⌘Q 亦先启隐私画面；再按方锁屏。",
           "change": "更易",
           "set": "设捷键",
-          "permissionMissing": "隐私画面须辅助功能之权。",
+          "permissionMissing": "隐私画面须辅助功能之权",
           "grant": "往授之",
-          "inactive": "启「以隐私画面代锁屏」后方生效。"
+          "inactive": "启「以隐私画面代锁屏」后方生效"
         }
       }
     },
@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "唯生图",
       "tasksInUse": {
+        "nextTurnTarget": "次轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -7458,6 +7459,7 @@
         "description": "将 Slack、Telegram、飞书 / Lark 诸渠道接入同一 Cindy：讯皆派至此台设备，共用此间案之清单与差事；每案之模型与权限，诸渠道共用一份，名籍绑定依渠道各自隔离。",
         "slackDescription": "绑定 Slack workspace，于 Slack 中 @Cindy 派差事。",
         "slackDisabledHint": "开此开关即发起 Slack 授权，绑定毕即可于 Slack 中派活。",
+        "slackPluginHint": "若但欲于多机查阅、检索或传书 Slack 而不代掌 Bot 言谈，可于「法器」装独立 Slack 法器。",
         "slackBoundHint": "绑定已毕。关此开关将解除绑定，重开须再授权。",
         "lifecycleAnnouncement": {
           "label": "上下线之告",
@@ -9146,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "启隐私画面",
-          "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏。"
+          "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏"
         },
         "region-screenshot": {
           "label": "截图",
@@ -9681,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "启同伴之谈",
-        "description": "启此同伴主谈，置游标于书讯处。"
+        "description": "启此同伴主谈，置游标于书讯处"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
@@ -19153,6 +19155,10 @@
         "labelNeutral": "重连",
         "labelUsageReset": "耗用已复，已自续",
         "labelNetworkRecovered": "网络已复，已自续",
+        "labelStreamInterrupted": "答中途中断，已自续",
+        "labelNoResponse": "久未得答，已自续",
+        "labelServerError": "服务暂误，已自续",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断之由",
           "attempt": "此番再试 {{attempt}}/{{total}}",

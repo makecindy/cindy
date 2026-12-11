@@ -2872,9 +2872,9 @@
           "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
           "change": "Change",
           "set": "Set shortcut",
-          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "permissionMissing": "The privacy screen needs Accessibility permission",
           "grant": "Grant access",
-          "inactive": "Works while “Use privacy screen instead of locking” is on."
+          "inactive": "Works while “Use privacy screen instead of locking” is on"
         }
       }
     },
@@ -4217,6 +4217,7 @@
     "providers": {
       "imagesOnly": "Images only",
       "tasksInUse": {
+        "nextTurnTarget": "Next turn → {{target}}",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -7519,6 +7520,7 @@
         "description": "Connect Slack, Telegram, Feishu / Lark and other channels to the same Cindy. Messages are dispatched to this device and share its project list and session runner; every project’s model and permissions are shared by all channels, while each channel keeps its own account link.",
         "slackDescription": "Bind Slack workspaces and dispatch sessions to Cindy from Slack.",
         "slackDisabledHint": "Turn on the switch to start Slack authorization; once bound you can dispatch sessions from Slack.",
+        "slackPluginHint": "To search, read, or post Slack messages across computers without taking over the Bot, install the standalone Slack plugin under Plugins.",
         "slackBoundHint": "Binding complete. Turning the switch off unbinds this device; turning it back on requires authorizing again.",
         "lifecycleAnnouncement": {
           "label": "Online/Offline Notifications",
@@ -9207,7 +9209,7 @@
       "items": {
         "away-guard": {
           "label": "Open privacy screen",
-          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
+          "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -9742,7 +9744,7 @@
       },
       "openCompanion": {
         "label": "Open Buddy chat",
-        "description": "Open this Buddy’s main conversation and focus the message box."
+        "description": "Open this Buddy’s main conversation and focus the message box"
       },
       "quickSwitchRange": {
         "label": "Quick switch to visible sessions 1–9",
@@ -19262,6 +19264,10 @@
         "labelNeutral": "Reconnect",
         "labelUsageReset": "Usage reset, continued automatically",
         "labelNetworkRecovered": "Network restored — continued automatically",
+        "labelStreamInterrupted": "Reply cut off mid-stream — continued automatically",
+        "labelNoResponse": "No response for a while — continued automatically",
+        "labelServerError": "Service error — continued automatically",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Interruption reason",
           "attempt": "Attempt {{attempt}}/{{total}}",

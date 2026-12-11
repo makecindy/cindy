@@ -2869,9 +2869,9 @@
           "hint": "Tombol Touch ID dan ⌃⌘Q juga membuka penutup layar terlebih dahulu. Tekan lagi untuk mengunci.",
           "change": "Ubah",
           "set": "Atur pintasan",
-          "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas.",
+          "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas",
           "grant": "Beri izin",
-          "inactive": "Aktif saat “Pakai penutup layar alih-alih mengunci” menyala."
+          "inactive": "Aktif saat “Pakai penutup layar alih-alih mengunci” menyala"
         }
       }
     },
@@ -4214,6 +4214,7 @@
     "providers": {
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
+        "nextTurnTarget": "Giliran berikutnya → {{target}}",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
@@ -7505,6 +7506,7 @@
         "description": "Hubungkan Slack, Telegram, Feishu / Lark, dan kanal lain ke Cindy yang sama: semua pesan dikirim ke perangkat ini dan memakai daftar proyek serta penjalan tugas di sini; model dan izin tiap proyek dipakai bersama semua kanal, sedangkan tautan akun disimpan terpisah per kanal.",
         "slackDescription": "Hubungkan Slack workspace dan kirim tugas ke Cindy dari Slack.",
         "slackDisabledHint": "Nyalakan sakelar untuk memulai otorisasi Slack; setelah terhubung, tugas bisa dikirim dari Slack.",
+        "slackPluginHint": "Untuk mencari, membaca, atau mengirim pesan Slack di beberapa komputer tanpa mengambil alih Bot, pasang plugin Slack mandiri di bagian Plugin.",
         "slackBoundHint": "Penghubungan selesai. Mematikan sakelar akan memutus perangkat ini; menyalakannya lagi perlu otorisasi ulang.",
         "lifecycleAnnouncement": {
           "label": "Pemberitahuan online/offline",
@@ -9193,7 +9195,7 @@
       "items": {
         "away-guard": {
           "label": "Buka Layar privasi",
-          "description": "Langsung tutupi semua layar. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac."
+          "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
         },
         "region-screenshot": {
           "label": "Tangkapan layar",
@@ -9728,7 +9730,7 @@
       },
       "openCompanion": {
         "label": "Buka percakapan rekan",
-        "description": "Buka percakapan utama rekan ini dan letakkan kursor di kolom pesan."
+        "description": "Buka percakapan utama rekan ini dan letakkan kursor di kolom pesan"
       },
       "quickSwitchRange": {
         "label": "Beralih cepat ke Tugas yang terlihat 1–9",
@@ -19246,6 +19248,10 @@
         "labelNeutral": "Sambungkan lagi",
         "labelUsageReset": "Penggunaan direset, dilanjutkan otomatis",
         "labelNetworkRecovered": "Jaringan pulih — dilanjutkan otomatis",
+        "labelStreamInterrupted": "Balasan terputus di tengah — dilanjutkan otomatis",
+        "labelNoResponse": "Tidak ada balasan cukup lama — dilanjutkan otomatis",
+        "labelServerError": "Layanan sempat error — dilanjutkan otomatis",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Alasan terputus",
           "attempt": "Percobaan {{attempt}}/{{total}}",

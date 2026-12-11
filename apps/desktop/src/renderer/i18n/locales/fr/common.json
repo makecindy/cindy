@@ -2920,9 +2920,9 @@
           "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
           "change": "Modifier",
           "set": "Définir un raccourci",
-          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité",
           "grant": "Autoriser",
-          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé"
         }
       }
     },
@@ -4276,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Images uniquement",
       "tasksInUse": {
+        "nextTurnTarget": "Prochain tour → {{target}}",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -7604,6 +7605,7 @@
         "description": "Connectez Slack, Telegram, Feishu / Lark et d'autres canaux au même Cindy. Les messages sont transmis à cet appareil et partagent sa liste de projets et son exécuteur de tâches ; le modèle et les autorisations de chaque projet sont partagés par tous les canaux, et chaque canal conserve sa propre liaison de compte.",
         "slackDescription": "Associez des espaces de travail Slack et confiez des tâches à Cindy depuis Slack.",
         "slackDisabledHint": "Activez l'interrupteur pour lancer l'autorisation Slack ; une fois l'association faite, vous pourrez envoyer des tâches depuis Slack.",
+        "slackPluginHint": "Pour rechercher, lire ou envoyer des messages Slack sur plusieurs ordinateurs sans reprendre le bot, installez le plugin Slack autonome dans « Plugins ».",
         "slackBoundHint": "Association terminée. Désactiver l'interrupteur dissocie cet appareil ; le réactiver nécessite une nouvelle autorisation.",
         "lifecycleAnnouncement": {
           "label": "Notifications en ligne/hors ligne",
@@ -9303,7 +9305,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
+          "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -9838,7 +9840,7 @@
       },
       "openCompanion": {
         "label": "Ouvrir la conversation de l’ami",
-        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie"
       },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",
@@ -19430,6 +19432,10 @@
         "labelNeutral": "Reconnexion",
         "labelUsageReset": "Limite d'utilisation réinitialisée, reprise automatique",
         "labelNetworkRecovered": "Réseau rétabli — repris automatiquement",
+        "labelStreamInterrupted": "Réponse interrompue en cours de route — reprise automatique",
+        "labelNoResponse": "Aucune réponse depuis un moment — reprise automatique",
+        "labelServerError": "Erreur temporaire du service — reprise automatique",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motif de l'interruption",
           "attempt": "Tentative {{attempt}}/{{total}}",

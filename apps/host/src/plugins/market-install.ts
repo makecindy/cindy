@@ -70,11 +70,18 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
     if (sourceChanged && !options.allowSourceReplacement) throwIpcError('ALREADY_EXISTS', 'Replacing this Plugin requires confirmation');
     if (existing && ((!sourceChanged && compareCindyVersions(next.version, existing.manifest.version) === -1) ||
         options.expectedInstalledApproval !== ghostInstallApprovalToken(existing.approval))) changed();
-    if (inspected.canonicalManifest.network?.secrets?.some(secret => secret.oauth?.tokenBroker !== undefined) &&
-        !authorizeGhostTokenBroker(next.ghostId, runtime.identity.loadFirstPartyFacts(next.ghostId, 'install', {
-          namespace: target.namespace, legacyFirstPartyEligible: false,
-          marketRecord: { ...next, approvedPackageSha256: inspected.packageSha256 }, trustedSource: null,
-        }))) throwIpcError('PERMISSION_DENIED', 'Plugin is not authorized to use the token broker');
+    const brokerSlugs = (inspected.canonicalManifest.network?.secrets ?? [])
+      .map(secret => secret.oauth?.tokenBroker)
+      .filter((slug): slug is string => slug !== undefined);
+    if (brokerSlugs.length > 0) {
+      const facts = runtime.identity.loadFirstPartyFacts(next.ghostId, 'install', {
+        namespace: target.namespace, legacyFirstPartyEligible: false,
+        marketRecord: { ...next, approvedPackageSha256: inspected.packageSha256 }, trustedSource: null,
+      });
+      if (brokerSlugs.some(slug => !authorizeGhostTokenBroker(next.ghostId, facts, slug))) {
+        throwIpcError('PERMISSION_DENIED', 'Plugin is not authorized to use the token broker');
+      }
+    }
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', prompt, origin: custom ? 'custom-market' : 'market',
       originSource, originLabel: custom?.marketName, communityMarket: communityMarket || undefined, trust: inspected.trust.level,
       ...(sourceChanged ? { originSourceChanged: true, force: true, freshGrant: true } : {}),

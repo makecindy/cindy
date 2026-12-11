@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 鍵和 ⌃⌘Q 也會先開啟隱私畫面，再按一次才鎖定。",
           "change": "變更",
           "set": "設定快速鍵",
-          "permissionMissing": "隱私畫面需要輔助使用權限。",
+          "permissionMissing": "隱私畫面需要輔助使用權限",
           "grant": "前往授權",
-          "inactive": "開啟「用隱私畫面取代鎖定」後生效。"
+          "inactive": "開啟「用隱私畫面取代鎖定」後生效"
         }
       }
     },
@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "僅生圖",
       "tasksInUse": {
+        "nextTurnTarget": "下一輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -7458,6 +7459,7 @@
         "description": "把 Slack、Telegram、飛書 / Lark 等渠道接入同一個 Cindy：訊息都會派發到這臺裝置，共用這裡的專案清單和任務；每個專案的模型和權限所有渠道共用一份，帳號繫結按渠道分開保存。",
         "slackDescription": "繫結 Slack workspace，在 Slack 裡 @Cindy 派發任務。",
         "slackDisabledHint": "開啟開關即發起 Slack 授權，繫結完成後即可在 Slack 裡派活。",
+        "slackPluginHint": "如只需在多台電腦搜尋、閱讀或傳送 Slack 訊息而不接管 Bot 對話，可在「插件」中安裝獨立的 Slack 插件。",
         "slackBoundHint": "已完成繫結。關閉開關將解除繫結，重新開啟需再次授權。",
         "lifecycleAnnouncement": {
           "label": "上下線通知",
@@ -9146,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "開啟隱私畫面",
-          "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定。"
+          "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9681,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "開啟夥伴對話",
-        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框。"
+        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框"
       },
       "quickSwitchRange": {
         "label": "快速切換至第 1–9 個可見任務",
@@ -19161,6 +19163,10 @@
         "labelNeutral": "重新連線",
         "labelUsageReset": "用量已恢復，已自動繼續",
         "labelNetworkRecovered": "網路已恢復，已自動繼續",
+        "labelStreamInterrupted": "回覆中途中斷，已自動繼續",
+        "labelNoResponse": "長時間沒有回覆，已自動繼續",
+        "labelServerError": "服務暫時出錯，已自動繼續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷原因",
           "attempt": "本次重試 {{attempt}}/{{total}}",

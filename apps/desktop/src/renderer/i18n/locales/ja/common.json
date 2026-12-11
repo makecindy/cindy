@@ -2834,9 +2834,9 @@
           "hint": "Touch ID ボタンや ⌃⌘Q でも、まずプライバシースクリーンが開きます。もう一度押すとロックします。",
           "change": "変更",
           "set": "ショートカットを設定",
-          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です。",
+          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です",
           "grant": "許可する",
-          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます。"
+          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます"
         }
       }
     },
@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "画像生成のみ",
       "tasksInUse": {
+        "nextTurnTarget": "次のターン → {{target}}",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
@@ -7458,6 +7459,7 @@
         "description": "Slack、Telegram、Feishu / Lark などを同じ Cindy に接続します。メッセージはこのデバイスに送られ、プロジェクト一覧とタスク実行基盤を共有します。各プロジェクトのモデルと権限は全チャンネル共通で、アカウント連携だけがチャンネルごとに分かれます。",
         "slackDescription": "Slack ワークスペースを連携し、Slack から Cindy にタスクを依頼できます。",
         "slackDisabledHint": "スイッチをオンにすると Slack 認証が始まります。連携が完了すると Slack からタスクを依頼できます。",
+        "slackPluginHint": "Bot の受信を切り替えずに複数デバイスで Slack の検索・閲覧・送信を行いたい場合は、「プラグイン」から独立した Slack プラグインをインストールしてください。",
         "slackBoundHint": "連携が完了しました。スイッチをオフにすると連携が解除され、再びオンにするには再認証が必要です。",
         "lifecycleAnnouncement": {
           "label": "オンライン・オフライン通知",
@@ -9146,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "プライバシースクリーンを開く",
-          "description": "すぐにすべての画面を覆います。AI は作業を続け、キー入力かクリックで Mac がロックされます。"
+          "description": "すぐにすべての画面を覆って AI の作業を続け、キー入力かクリックで Mac をロックします"
         },
         "region-screenshot": {
           "label": "スクリーンショット",
@@ -9681,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "仲間との会話を開く",
-        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します"
       },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
@@ -19162,6 +19164,10 @@
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
         "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
+        "labelStreamInterrupted": "応答が途中で中断したため、自動で続行しました",
+        "labelNoResponse": "しばらく応答がなかったため、自動で続行しました",
+        "labelServerError": "サービスで一時的なエラーが発生したため、自動で続行しました",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",

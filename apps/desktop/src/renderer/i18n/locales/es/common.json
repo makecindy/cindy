@@ -2920,9 +2920,9 @@
           "hint": "El botón Touch ID y ⌃⌘Q también abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear.",
           "change": "Cambiar",
           "set": "Configurar atajo",
-          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad.",
+          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad",
           "grant": "Dar acceso",
-          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado."
+          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado"
         }
       }
     },
@@ -4276,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Solo imágenes",
       "tasksInUse": {
+        "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} en ejecución",
           "running_one": "{{count}} en ejecución",
@@ -7604,6 +7605,7 @@
         "description": "Conecta Slack, Telegram, Feishu / Lark y otros canales al mismo Cindy. Los mensajes se envían a este dispositivo y comparten su lista de proyectos y su ejecutor de tareas; el modelo y los permisos de cada proyecto se comparten entre todos los canales, y cada canal conserva su propia vinculación de cuenta.",
         "slackDescription": "Vincula espacios de trabajo de Slack y asigna tareas a Cindy desde Slack.",
         "slackDisabledHint": "Activa el interruptor para iniciar la autorización de Slack; una vez vinculado, podrás enviar tareas desde Slack.",
+        "slackPluginHint": "Para buscar, leer o enviar mensajes de Slack en varios ordenadores sin asumir el bot, instala el complemento independiente de Slack en «Complementos».",
         "slackBoundHint": "Vinculación completa. Al desactivar el interruptor se desvincula este dispositivo; al volver a activarlo tendrás que autorizar de nuevo.",
         "lifecycleAnnouncement": {
           "label": "Notificaciones de conexión/desconexión",
@@ -9303,7 +9305,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
-          "description": "Cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac."
+          "description": "Cubre al instante todas las pantallas mientras la IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac"
         },
         "region-screenshot": {
           "label": "Captura de pantalla",
@@ -9838,7 +9840,7 @@
       },
       "openCompanion": {
         "label": "Abrir el chat del amigo",
-        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje."
+        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje"
       },
       "quickSwitchRange": {
         "label": "Cambio rápido a tareas visibles 1–9",
@@ -19430,6 +19432,10 @@
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Uso restablecido; se continuó automáticamente",
         "labelNetworkRecovered": "Red restablecida; continuado automáticamente",
+        "labelStreamInterrupted": "Respuesta interrumpida a mitad; continuado automáticamente",
+        "labelNoResponse": "Sin respuesta durante un tiempo; continuado automáticamente",
+        "labelServerError": "Error temporal del servicio; continuado automáticamente",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motivo de la interrupción",
           "attempt": "Intento {{attempt}}/{{total}}",

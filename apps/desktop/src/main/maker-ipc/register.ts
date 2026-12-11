@@ -65,7 +65,6 @@ import {
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
-  readSessionBoundPluginEngineAccount,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
@@ -108,10 +107,12 @@ import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryRead
 import {
   createVoiceSessionController,
   summarizeInteractionRequestForVoice,
-  VOICE_OPEN_TASK_SQL,
-  VOICE_VISIBLE_SESSIONS_SQL,
-  type VoiceVisibleSessionRow,
 } from './voiceSessionController.js';
+import {
+  queryFollowingSessionIds,
+  queryVisibleOpenSessionTarget,
+  queryVisibleTaskInboxRows,
+} from '../localDb/taskInboxViewCore.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
@@ -1780,6 +1781,7 @@ import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
   pickModelGroupRoute,
+  readDesktopModelGroupTaskAccount,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
@@ -6782,11 +6784,7 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
 function routedLocalAccountStep(
   sessionId: string, providerId: string, accountId: string | undefined, changes = false, commitRoute?: () => void,
 ) {
-  const bound = accountId
-    ? (pluginEngineKeyFromProviderId(providerId)
-        ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-        : readSessionBoundSubscriptionAccount(sessionId, providerId))
-    : undefined;
+  const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
   return {
     changes: moves,
@@ -8416,6 +8414,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -14252,7 +14251,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
             turnChangeSetStarted = true;
             if (gitSnapshotCoordinator) {
-              await gitSnapshotCoordinator.onTurnStart(session.id, signal);
+              await gitSnapshotCoordinator.onTurnStart(session.id, signal, anchorClientId ? { anchor: anchorClientId } : undefined);
               baselineStarted = true;
             }
           },
@@ -21772,10 +21771,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerStoredControlMessage,
     moveStoredControlMessage,
-    queryVisibleSessions: async () =>
-      getDbClient().query<VoiceVisibleSessionRow>(
-        VOICE_VISIBLE_SESSIONS_SQL,
-      ),
+    queryVisibleSessions: () => queryVisibleTaskInboxRows(getDbClient().drizzle),
+    queryFollowingSessionIds: () => queryFollowingSessionIds(getDbClient().drizzle),
+    isProjectMuted: isSessionProjectMutedSync,
     createBatchActivityReader: (persisted, rows) => {
       const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
       return createCanonicalSessionActivityBatchReader(persisted, async (sessionId) => {
@@ -21783,13 +21781,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return createdAt == null ? undefined : { status: 'error', createdAt };
       });
     },
-    getVisibleSessionTarget: async (sessionId) => {
-      const row = await getDbClient().queryOne<{ id: string; title: string | null }>(
-        VOICE_OPEN_TASK_SQL,
-        [sessionId],
-      );
-      return row ?? null;
-    },
+    getVisibleSessionTarget: (sessionId) => queryVisibleOpenSessionTarget(getDbClient().drizzle, sessionId),
     openSessionWindow: (sessionId) => openMainWindowSession(sessionId, { focus: true }),
     getPendingInteractionSummary: (sessionId) => {
       for (const entry of getPendingInteractionsForSession(sessionId)) {

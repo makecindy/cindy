@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 버튼이나 ⌃⌘Q를 눌러도 먼저 프라이버시 화면이 열립니다. 한 번 더 누르면 잠깁니다.",
           "change": "변경",
           "set": "단축키 설정",
-          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다.",
+          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다",
           "grant": "권한 허용",
-          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다."
+          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다"
         }
       }
     },
@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "이미지 전용",
       "tasksInUse": {
+        "nextTurnTarget": "다음 턴 → {{target}}",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",
@@ -7458,6 +7459,7 @@
         "description": "Slack, Telegram, Feishu / Lark 등을 하나의 Cindy에 연결합니다. 메시지는 이 기기로 전달되며 프로젝트 목록과 작업 실행기를 공유합니다. 각 프로젝트의 모델과 권한은 모든 채널이 함께 쓰고, 계정 연동만 채널별로 분리됩니다.",
         "slackDescription": "Slack 워크스페이스를 연결하고 Slack에서 Cindy에게 작업을 맡기세요.",
         "slackDisabledHint": "스위치를 켜면 Slack 인증이 시작됩니다. 연결이 완료되면 Slack에서 작업을 맡길 수 있습니다.",
+        "slackPluginHint": "Bot 수신을 넘겨받지 않고 여러 기기에서 Slack 메시지를 검색·조회·전송하려면 「플러그인」에서 독립 Slack 플러그인을 설치하세요.",
         "slackBoundHint": "연결이 완료되었습니다. 스위치를 끄면 연결이 해제되며 다시 켜려면 재인증이 필요합니다.",
         "lifecycleAnnouncement": {
           "label": "온라인/오프라인 알림",
@@ -9146,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "프라이버시 화면 열기",
-          "description": "즉시 모든 화면을 가립니다. AI는 계속 작업하며, 키를 누르거나 클릭하면 Mac이 잠깁니다."
+          "description": "즉시 모든 화면을 가려 AI가 계속 작업하도록 하고, 키를 누르거나 클릭하면 Mac을 잠급니다"
         },
         "region-screenshot": {
           "label": "스크린샷",
@@ -9681,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "동반자 대화 열기",
-        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다."
+        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다"
       },
       "quickSwitchRange": {
         "label": "표시된 작업 1–9로 빠르게 전환",
@@ -19162,6 +19164,10 @@
         "labelNeutral": "다시 연결",
         "labelUsageReset": "사용량이 복구되어 자동으로 계속했습니다",
         "labelNetworkRecovered": "네트워크가 복구되어 자동으로 계속했습니다",
+        "labelStreamInterrupted": "응답이 도중에 끊겨 자동으로 계속했습니다",
+        "labelNoResponse": "한동안 응답이 없어 자동으로 계속했습니다",
+        "labelServerError": "서비스에 일시적인 오류가 있어 자동으로 계속했습니다",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "중단 원인",
           "attempt": "이번 재시도 {{attempt}}/{{total}}",

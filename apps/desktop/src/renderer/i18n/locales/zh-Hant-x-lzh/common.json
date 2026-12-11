@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 鍵與 ⌃⌘Q 亦先啟隱私畫面；再按方鎖屏。",
           "change": "更易",
           "set": "設捷鍵",
-          "permissionMissing": "隱私畫面須輔助使用之權。",
+          "permissionMissing": "隱私畫面須輔助使用之權",
           "grant": "往授之",
-          "inactive": "啟「以隱私畫面代鎖屏」後方生效。"
+          "inactive": "啟「以隱私畫面代鎖屏」後方生效"
         }
       }
     },
@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "唯生圖",
       "tasksInUse": {
+        "nextTurnTarget": "次輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -7458,6 +7459,7 @@
         "description": "將 Slack、Telegram、飛書 / Lark 諸渠道接入同一 Cindy：訊皆派至此臺裝置，共用此間案之清單與差事；每案之模型與權限，諸渠道共用一份，名籍繫結依渠道各自隔離。",
         "slackDescription": "繫結 Slack workspace，於 Slack 中 @Cindy 派差事。",
         "slackDisabledHint": "開此開關即發起 Slack 授權，繫結畢即可於 Slack 中派活。",
+        "slackPluginHint": "若但欲於多機查閱、檢索或傳書 Slack 而不代掌 Bot 言談，可於「法器」裝獨立 Slack 法器。",
         "slackBoundHint": "繫結已畢。關此開關將解除繫結，重開須再授權。",
         "lifecycleAnnouncement": {
           "label": "上下線之告",
@@ -9146,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "啟隱私畫面",
-          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏。"
+          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9681,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "啟同伴之談",
-        "description": "啟此同伴主談，置游標於書訊處。"
+        "description": "啟此同伴主談，置游標於書訊處"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可見差事",
@@ -19153,6 +19155,10 @@
         "labelNeutral": "重連",
         "labelUsageReset": "耗用已復，已自續",
         "labelNetworkRecovered": "網路已復，已自續",
+        "labelStreamInterrupted": "答中途中斷，已自續",
+        "labelNoResponse": "久未得答，已自續",
+        "labelServerError": "服務暫誤，已自續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷之由",
           "attempt": "此番再試 {{attempt}}/{{total}}",
