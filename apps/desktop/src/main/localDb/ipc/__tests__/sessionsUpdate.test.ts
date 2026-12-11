@@ -658,6 +658,8 @@ it.each(['active', 'archived'])('rejects a queued close retry after a replacemen
 });
 
 it('makes a follow-up independently visible only when its worker exists', async () => {
+  const db = h.sqlite!;
+  Object.assign(h.client!, { tx: createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }).tx });
   h.sqlite!.exec(`
     INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
@@ -674,6 +676,25 @@ it('makes a follow-up independently visible only when its worker exists', async 
   });
   const raw = h.sqlite!.prepare("SELECT source, side_chat_promoted FROM sessions WHERE id = 'codex-local'").get();
   expect(raw).toEqual({ source: 'side-chat', side_chat_promoted: 1 });
+});
+
+it('does not promote a side-chat Lead when the Worker lease expires inside the route lock wait', async () => {
+  h.sqlite!.exec(`
+    UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local' WHERE id = 'codex-local';
+    INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
+    INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team');
+  `);
+  let current = true;
+  setSessionRouteLockImplementation(async (_id, task) => {
+    current = false;
+    return task();
+  });
+
+  await expect(promoteSideChatLeadInDb('codex-local', 'team', 'worker', async () => {
+    if (!current) throw Error('lease revoked');
+  })).rejects.toThrow('lease revoked');
+  const promoted = h.sqlite!.prepare("SELECT side_chat_promoted FROM sessions WHERE id = 'codex-local'").pluck().get();
+  expect(promoted).toBe(0);
 });
 
 it('recovers route attribution through single-session read after restart', async () => {
@@ -2991,19 +3012,21 @@ describe('terminal intent during session creation', () => {
       onApplied: wake,
       persistRoute,
     });
+    const onAdmission = vi.fn((id: string) => { expect(credential.has(id)).toBe(true); });
     setSessionRuntimeCleanup(createSessionRuntimeCleanup({
       cancelPendingRemoteStart: () => {},
       discardWorkingDirectoryRecovery: () => {},
       clearDeferredCredentialSelection: id => credential.clearDeferredSelection(id),
       broadcastSessionRuntimeProjection: async () => {},
       log: { debug() {} },
-    }));
+    }), onAdmission);
     credential.register(sessionId, {
       model: 'next', providerId: 'next-source', agentKind: 'codex',
       deferredSelection: { agentKind: 'codex', effort: 'high', fastMode: true, clearScheduledBaseline: false },
     });
     try {
       expect((await patchSessionMetaInDb(sessionId, { status })).status).toBe(status);
+      expect(onAdmission).toHaveBeenCalledExactlyOnceWith(sessionId);
       expect(credential.has(sessionId)).toBe(false);
       await credential.onTurnSettled(sessionId);
       expect(persistRoute).not.toHaveBeenCalled();
@@ -3014,6 +3037,8 @@ describe('terminal intent during session creation', () => {
   });
 
   it('patch-meta checks authorization before cancelling a held creation', async () => {
+    const onAdmission = vi.fn();
+    setSessionRuntimeCleanup(h.runtimeCleanup, onAdmission);
     const f = creationFixture(); let failure: unknown, denied: unknown;
     const opening = f.start().catch(error => { failure = error; });
     await vi.waitFor(() => expect(f.entered).toHaveLength(1), { interval: 1 });
@@ -3022,6 +3047,7 @@ describe('terminal intent during session creation', () => {
     }).catch(error => { denied = error; });
     try {
       await vi.waitFor(() => expect(String(denied)).toContain('not authorized'), { interval: 1, timeout: 100 });
+      expect(onAdmission).not.toHaveBeenCalled();
       expect(failure).toBeUndefined();
       expect(h.runtimeCleanup).not.toHaveBeenCalled();
     } finally { f.holds.get('codex-local')!.resolve(); await Promise.all([opening, terminal]); }

@@ -16,14 +16,17 @@ import type {
 } from '@cindy/mcps';
 import type { CapturedAgentRequest } from '../maker-ipc/forwardedRequest.js';
 import {
+  assertRemoteTaskActionReceiptCurrent,
+  confirmRemoteTaskActionReceiptAdmission,
   issueRemoteTaskActionReceipt,
   releaseRemoteTaskActionReceipt,
 } from '../maker-ipc/remoteTaskActionReceipt.js';
+import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
 import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
 } from '../maker-ipc/taskActionAuthorization.js';
-import { readTaskMovedTo, type RemoteSessionHandoffRequest, type TaskMovedTo } from './sessionHandoffRemote.js';
+import { LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, readTaskMovedTo, type RemoteSessionHandoffRequest, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
 
 export interface RemoteSessionControlDeps {
   captureAccess(): () => void;
@@ -33,6 +36,7 @@ export interface RemoteSessionControlDeps {
     target?: { sessionId?: string },
   ) => Promise<CapturedAgentRequest>;
   resolveSender(callerSessionId?: string): Promise<RemoteSessionHandoffRequest['sender']>;
+  inboundAccessBlock?(deviceId: string): ReplyAccessBlock | null;
   invoke(
     deviceId: string,
     channel: string,
@@ -201,7 +205,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       requireCapabilities?: readonly RemoteSessionControlCapability[];
       read?: boolean;
     } = {},
-  ): Promise<{ ok: true; plainRequestBody: boolean } | Failure> {
+  ): Promise<{ ok: true; plainRequestBody: boolean; taskActionLease: boolean } | Failure> {
     let actionExpiredBeforeSend = false;
     try {
       const support = await deps.invoke(
@@ -231,6 +235,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         sessionControlVersion?: unknown;
         sessionControlModelGroup?: unknown;
         taskActionVersion?: unknown;
+        taskActionLease?: unknown;
         plainRequestBody?: unknown;
         pluginCaller?: unknown;
       } | null;
@@ -271,7 +276,11 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           message: '目标电脑不支持插件身份发起跨电脑控制，请更新目标电脑。',
         };
       }
-      return { ok: true, plainRequestBody: capability.plainRequestBody === 1 };
+      return {
+        ok: true,
+        plainRequestBody: capability.plainRequestBody === 1,
+        taskActionLease: capability.taskActionLease === TASK_ACTION_LEASE_VERSION,
+      };
     } catch (error) {
       if (actionExpiredBeforeSend) {
         return {
@@ -366,7 +375,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     requireSessionControlModelGroup?: boolean;
     requireCapabilities?: readonly RemoteSessionControlCapability[];
     allowPartialInternalData?: boolean;
-    buildPayload(plainRequestBody: boolean, assertCurrent: () => void): Promise<
+    buildPayload(plainRequestBody: boolean, assertCurrent: () => void, lease: boolean): Promise<
       | { ok: true; wire: Record<string, unknown>; receiptId?: string; releaseOnSuccess?: boolean }
       | Failure
     >;
@@ -393,6 +402,9 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       requireCapabilities: params.requireCapabilities,
     });
     if (!probe.ok) return probe;
+    if (params.requireTaskAction && !probe.taskActionLease && deps.inboundAccessBlock?.(params.deviceId)) {
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE };
+    }
 
     try {
       await assertTaskActionCurrent();
@@ -401,12 +413,20 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: '当前任务操作授权已失效，操作未发出。' };
     }
 
-    const built = await params.buildPayload(probe.plainRequestBody, assertCurrent);
+    const built = await params.buildPayload(probe.plainRequestBody, assertCurrent, probe.taskActionLease);
     if (!built.ok) return built;
     const receiptId = built.receiptId;
     const releaseReceipt = () => {
       if (receiptId) releaseRemoteTaskActionReceipt(receiptId);
     };
+    if (receiptId && probe.taskActionLease) {
+      try {
+        await assertRemoteTaskActionReceiptCurrent(receiptId);
+      } catch {
+        releaseReceipt();
+        return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: '当前任务操作授权已失效，操作未发出。' };
+      }
+    }
 
     let response: InvokeResultPayload;
     let accessAbortedBeforeSend = false;
@@ -521,6 +541,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     const parsed = params.validateResult(raw);
     if (!parsed) return unknownWriteFailure(unknownKind);
     if (built.releaseOnSuccess) releaseReceipt();
+    else if (receiptId) confirmRemoteTaskActionReceiptAdmission(receiptId);
     return parsed;
   }
 
@@ -731,7 +752,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         unknownKind: 'steer',
         requireTaskAction: true,
         requirePluginCaller: isPlugin,
-        buildPayload: async (plainRequestBody, assertCurrent) => {
+        buildPayload: async (plainRequestBody, assertCurrent, lease) => {
           let captured: CapturedAgentRequest | undefined;
           if (senderSessionId && deps.captureRequest) {
             try {
@@ -755,10 +776,12 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 operation: 'steer',
               },
               assertCurrent,
+              { lease },
             );
           } catch {
             return { ok: false, errorCode: 'HOST_NOT_READY', message: '跨电脑任务操作回执已满，请稍后重试。' };
           }
+          const replyUnavailable = !isPlugin && deps.inboundAccessBlock?.(params.deviceId);
           return {
             ok: true,
             receiptId,
@@ -770,8 +793,9 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
               ...(source && (source.plainBody ? source.delegatedText !== undefined : source.userText != null)
                 ? { requestSource: source }
                 : {}),
-              sender,
+              sender: replyUnavailable ? { ...sender, replyUnavailable: true } : sender,
               taskActionReceipt: receiptId,
+              ...(lease ? { taskActionLease: TASK_ACTION_LEASE_VERSION } : {}),
             },
           };
         },
@@ -805,7 +829,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         sessionId: params.sessionId,
         requireTaskAction: true,
         requirePluginCaller: isPlugin,
-        buildPayload: async (plainRequestBody, assertCurrent) => {
+        buildPayload: async (plainRequestBody, assertCurrent, lease) => {
           let captured: CapturedAgentRequest | undefined;
           if (senderSessionId && deps.captureRequest) {
             try {
@@ -829,6 +853,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 operation: `queue-update:${params.queuedMessageId}`,
               },
               assertCurrent,
+              { lease },
             );
           } catch {
             return { ok: false, errorCode: 'HOST_NOT_READY', message: '跨电脑任务操作回执已满，请稍后重试。' };
@@ -845,8 +870,11 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
               ...(source && (source.plainBody ? source.delegatedText !== undefined : source.userText != null)
                 ? { requestSource: source }
                 : {}),
-              sender,
+              sender: lease && !isPlugin && deps.inboundAccessBlock
+                ? { ...sender, replyUnavailable: Boolean(deps.inboundAccessBlock(params.deviceId)) }
+                : sender,
               taskActionReceipt: receiptId,
+              ...(lease ? { taskActionLease: TASK_ACTION_LEASE_VERSION } : {}),
             },
           };
         },

@@ -33,8 +33,14 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
+    '给另一个任务插话', '给已有任务插话', '向任务插话', '给任务插嘴',
     '任务发消息', '会话发消息', '跨任务发送', '跨会话发送',
     '给伙伴发消息', 'send to session', 'message another task', 'send a message to another task', 'send a message to another session',
+    'steer another task', 'steer a task',
+  ],
+  'native.list_dispatched_tasks': [
+    '派出的任务', '派出去的任务', '我派出的任务', '派出任务一览', '新建的任务怎么样了', '派出去的任务怎么样了',
+    'dispatched tasks', 'tasks I created', 'delegated tasks status',
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
@@ -55,7 +61,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   setting('models.subagents', 'models', '子代理模型', '子代理模型与 Codex 智能调配。', 'subagent-models', ['subagent', '子代理', '智能调配']),
   setting('models.auxiliary', 'models', '辅助模型', '辅助模型优先与备用。', 'auxiliary-models', ['auxiliary', '辅助模型']),
   helper('models.configuration', 'models', '模型与供应商配置', '本机 API 连接、媒体能力声明与调用 Guide、安全密钥输入、型号发现；型号参数、供应商启停及 Claude/Codex 多订阅账号。', ['list_model_providers', 'get_model_configuration', 'set_model_configuration', 'configure_model_provider', 'configure_model_connection', 'manage_media_guide'], ['model', 'provider', '模型', '供应商', '媒体', '图片', '视频', 'guide', '上下文', '压缩', '价格', '订阅', '账号', 'Claude', 'Codex', '负载均衡']),
-  helper('models.custom-routes', 'models', '智能模型与智能供应商', '查看、新建、修改、删除本机的智能路由（智能模型的名称、用途说明、选法、推理强度、来源、出错自动换来源与例外；智能供应商的选法、自动换来源、成员与隐藏）。改的是全局路由定义，影响所有使用它的任务与默认设置。', ['manage_custom_routes'], ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '智能路由', '模型组', '路由备注', '用途说明', '新建路由', '删除路由', '路由来源', '合并供应商', '自动换来源', 'custom route', 'model group', 'route note', 'smart route'], '把当前任务、Worker、新任务默认模型或伙伴模型切到某条智能模型或智能供应商时，请先查 list_available_models 或 get_app_default_model，再调用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile；只让某个任务退出智能路由用 set_session_runtime 的 model_group=null。'),
+  helper('models.custom-routes', 'models', '智能模型与智能供应商', '查看、新建、修改、删除本机的智能路由（智能模型的名称、用途说明、选法、推理强度、来源、出错自动换来源与例外；智能供应商的名称、选法、自动换来源、成员与隐藏）。改的是全局路由定义，影响所有使用它的任务与默认设置。', ['manage_custom_routes'], ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '智能路由', '模型组', '路由备注', '用途说明', '新建路由', '删除路由', '路由来源', '合并供应商', '自动换来源', 'custom route', 'model group', 'route note', 'smart route'], '把当前任务、Worker、新任务默认模型或伙伴模型切到某条智能模型或智能供应商时，请先查 list_available_models 或 get_app_default_model，再调用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile；只让某个任务退出智能路由用 set_session_runtime 的 model_group=null。'),
   helper('models.provider-settings', 'models', '供应组与供应商开关', '查看和修改供应组（账号池）的选法、自动换台、Fast、成员加入/移出/暂停/并发上限/权重/顺序，以及供应商级「允许使用 Fast」与分享成员可见额度/用量；与设置页同规则，是供应商所在电脑的全局设置。读后提交，被改过时不写入；默认本机，可指定同账号已授权电脑。', ['configure_provider_group', 'configure_provider_policy'], ['供应组', '账号池', '供应商组', '允许使用 Fast', 'Fast', '分享可见', '暂停成员', '并发上限', '权重', 'provider group', 'account pool', 'allowFast']),
   setting('models.codex-compaction', 'models', 'Codex 服务器压缩', 'Codex 是否使用服务器端上下文压缩（全局）。按型号的自动压缩阈值见 models.configuration。', 'codex-compaction', ['codex 压缩', '服务器压缩', 'server compaction', '上下文压缩']),
   setting('models.teammate-default', 'models', '伙伴默认模型', '没有单独设置模型的伙伴使用的默认模型（全局）；单个伙伴见 teammates.profile。', 'teammate-default-model', ['伙伴默认模型', '伙伴的模型', 'buddy default model', 'teammate default model']),

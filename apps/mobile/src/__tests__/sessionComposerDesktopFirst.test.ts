@@ -244,6 +244,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('composerActivityMetaText');
     expect(source).toContain('composerActivityFrame');
     expect(source).toContain('marginTop: spacing.lg');
+    expect(source).not.toMatch(/styles\.composerActivityFrame,\s*\{\s*paddingHorizontal:[^}]*minHeight:\s*44/s);
     expect(activityPillSource).toMatch(/composerActivityStatus: \{[^}]*minHeight: 44/s);
     expect(source).toContain('composerActivityStatusText');
     expect(source).toContain('composerActivityProgressText');
@@ -713,12 +714,13 @@ describe('mobile session composer desktop-first surface', () => {
     );
     expect(voiceSource).toContain('voiceStartupInFlightRef.current = false;');
     expect(voiceSource).toContain('if (selection) input?.rememberSelection(text, selection);');
-    expect(voiceSource).toContain('writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement });');
+    expect(voiceSource).toContain('writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement, voiceRun });');
     expect(source).toContain('draft.slice(0, voiceDraftInsertionEnd)');
     expect(source).toContain('draft.slice(voiceDraftInsertionEnd)');
     expect(source).toContain('caret.measureLayout(block, (x, y) => {');
     expect(source).toContain('viewRef={voiceDraftCaretRef}');
-    expect(source).toContain('useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) =>');
+    expect(source).toContain('const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (\n'
+      + '    { voiceRun, ...update }: ComposerVoiceDraftUpdate & { voiceRun: ComposerVoiceDictationRun },');
     expect(voiceSource).toContain('isMobileRealtimeAudioAvailable()');
     expect(voiceSource.indexOf('isMobileRealtimeAudioAvailable()')).toBeLessThan(
       voiceSource.indexOf('resolveMobileVoiceRecordingPermission({'),

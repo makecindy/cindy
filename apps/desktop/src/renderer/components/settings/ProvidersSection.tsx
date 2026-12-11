@@ -97,6 +97,8 @@ import { isSubscriptionProvider, type SubscriptionPoolView } from '../../../shar
 import type { SubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { ProviderAccountUsageModule } from './ProviderAccountUsageModule';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
+import { isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
+import { GoogleGeminiDetailPlanRow, isGoogleGeminiApiProvider } from './GoogleAiPlanBanner';
 import type { WizardEntry } from './AddProviderWizard';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
 import { OllamaProviderDetail } from './OllamaProviderDetail';
@@ -2498,7 +2500,7 @@ function ListRow({
 
 const PROVIDER_PAGE_TARGET_PARAMS = [
   'connect', 'wizard', 'import', 'model', 'agent', 'section',
-  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route',
+  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route', 'buddyDevice',
 ] as const;
 
 export function ProvidersSection({ routing = false, onRoutingChange }: {
@@ -2510,6 +2512,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const navigate = useNavigate();
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
   const [routingRouteFocus, setRoutingRouteFocus] = useState<{ routeId: string; at: number } | null>(null);
+  const [routingBuddyFocus, setRoutingBuddyFocus] = useState<{ deviceId: string } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
     if (providerId) setRoutingFocus({ providerId, at: Date.now() });
     onRoutingChange?.(true);
@@ -2914,6 +2917,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       next.delete('section');
       next.set('tab', 'model-groups');
     }
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, routing]);
+  useEffect(() => {
+    const deviceId = searchParams.get('buddyDevice');
+    if (!routing || !deviceId) return;
+    setRoutingBuddyFocus({ deviceId });
+    const next = new URLSearchParams(searchParams);
+    next.delete('buddyDevice');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, routing]);
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
@@ -3885,7 +3896,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus} providerOpener={providerOpener} />
+                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                    focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
                 </Suspense>
               </div>
             </Activity>
@@ -4106,6 +4118,30 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           disabled={rediscovering}
                         />}
                       </div>
+                    )}
+                  {target.kind === 'local' &&
+                    !effectiveSelected.suspended &&
+                    isGoogleGeminiApiProvider(effectiveSelected) && (
+                      <GoogleGeminiDetailPlanRow
+                        antigravityInstalled={pluginEngines.some(
+                          (engine) => isAntigravityPluginId(engine.ghostId) || isAntigravityPluginName(engine.name),
+                        )}
+                        onOpenExternal={(url) => pageApi.openExternal(url)}
+                        onOpenAntigravity={
+                          (() => {
+                            const existingEngine = pluginEngines.find(
+                              (engine) => isAntigravityPluginId(engine.ghostId) || isAntigravityPluginName(engine.name),
+                            );
+                            if (existingEngine) {
+                              return () => selectEngine(existingEngine.key);
+                            }
+                            if (can('setup')) {
+                              return () => setWizard({ entry: { kind: 'google-gemini-subscription' } });
+                            }
+                            return undefined;
+                          })()
+                        }
+                      />
                     )}
                   {can('remoteAccess') && remoteControlEnabled !== null &&
                     ((!effectiveSelected.suspended &&

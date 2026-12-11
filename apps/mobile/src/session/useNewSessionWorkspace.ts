@@ -35,6 +35,14 @@ import {
   type NewSessionDefaultProfileKey,
   type NewSessionDefaults,
 } from "./newSessionDefaults";
+import {
+  canAutoRefreshProjectCatalog,
+  canManuallyRetryProjectCatalog,
+  createProjectCatalogReadPacing,
+  noteProjectCatalogReadSettled,
+  type ProjectCatalogReadPacing,
+} from "./projectCatalogReadPacing";
+import { recordProjectCatalogReadFailureDiagnostic } from "../debug/structuredDiagnosticEvents";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
 
@@ -108,6 +116,40 @@ interface WorkspaceIdentity {
   loadBrowsePath: (path: string) => Promise<void>;
 }
 
+export function useStableNewSessionDefaultDeviceOptions(input: {
+  routeDeviceOptions: NewSessionDeviceOption[];
+  deviceOptions: NewSessionDeviceOption[];
+  newSessionPreferencesLoaded: boolean;
+  scopeKey: string;
+}): NewSessionDeviceOption[] {
+  const frozenRef = useRef<{
+    scopeKey: string;
+    options: NewSessionDeviceOption[];
+  }>({ scopeKey: input.scopeKey, options: [] });
+  if (
+    frozenRef.current.scopeKey !== input.scopeKey ||
+    input.routeDeviceOptions.length > 0
+  ) {
+    frozenRef.current = { scopeKey: input.scopeKey, options: [] };
+  }
+  if (input.routeDeviceOptions.length > 0) {
+    return input.routeDeviceOptions;
+  }
+  if (
+    input.newSessionPreferencesLoaded &&
+    frozenRef.current.options.length === 0 &&
+    input.deviceOptions.length > 0
+  ) {
+    frozenRef.current = {
+      scopeKey: input.scopeKey,
+      options: input.deviceOptions,
+    };
+  }
+  return frozenRef.current.options.length > 0
+    ? frozenRef.current.options
+    : input.deviceOptions;
+}
+
 export interface NewSessionWorkspacePreferencesInput extends Pick<
   WorkspaceIdentity,
   | "selectedDeviceId"
@@ -129,11 +171,10 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   routeDeviceId: string;
   routeDeviceName: string;
   routeDeviceExplicit: boolean;
-  deviceOptions: NewSessionDeviceOption[];
+  devicePickerOpen: boolean;
   appliedDefaultDeviceKeyRef: RefObject<string | null>;
   setSelectedDeviceId: Setter<string>;
   setSelectedDeviceName: Setter<string>;
-  setDevicePickerOpen: Setter<boolean>;
   defaultsEditedRef?: RefObject<boolean>;
   originProfile?: NewSessionDefaultProfileKey;
 }
@@ -159,12 +200,11 @@ export function useNewSessionWorkspacePreferences(
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
+    devicePickerOpen,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
-    setDevicePickerOpen,
     originProfile,
   } = input;
   const appliedInitialWorkspaceKindRef = useRef(false);
@@ -196,7 +236,7 @@ export function useNewSessionWorkspacePreferences(
   }, []);
   const appliedDeviceDefaultsRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!newSessionPreferencesLoaded || deferDefaultDevice) return;
+    if (!newSessionPreferencesLoaded || deferDefaultDevice || devicePickerOpen) return;
     if (userTouchedDeviceRef.current) return;
     const defaultsKey = JSON.stringify(newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS);
     const previousDefaults = appliedDeviceDefaultsRef.current;
@@ -215,7 +255,7 @@ export function useNewSessionWorkspacePreferences(
       initialWorkingDir ?? "",
       routeDeviceExplicit ? "explicit" : "default",
       newSessionPreferences?.device?.deviceId ?? "",
-      deviceOptions.map((option) => option.deviceId).join(","),
+      preferredDefaultDevice?.deviceId ?? "",
     ].join("|");
     if (appliedDefaultDeviceKeyRef.current === key) return;
     appliedDefaultDeviceKeyRef.current = key;
@@ -223,10 +263,9 @@ export function useNewSessionWorkspacePreferences(
     setSelectedDeviceName(
       preferredDefaultDevice?.name ?? preferredDefaultDevice?.deviceId ?? "",
     );
-    setDevicePickerOpen(false);
   }, [
     deferDefaultDevice,
-    deviceOptions,
+    devicePickerOpen,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,
     newSessionDefaults,
@@ -490,8 +529,27 @@ export interface RegisteredProjectsCatalog {
   allRows: RemoteRecentWorkdirRow[];
   authoritative: boolean;
   settled: boolean;
+  incomplete: boolean;
+  refreshing: boolean;
   refresh: () => void;
+  refreshOnOpen: () => void;
+  retry: () => void;
   removeLocalRow: (path: string) => void;
+}
+
+interface RegisteredProjectsState {
+  deviceId: string;
+  rows: RegisteredProjectRow[];
+  allRows: RemoteRecentWorkdirRow[];
+  authoritative: boolean;
+  settled: boolean;
+  lastReadFailed: boolean;
+  unsupported: boolean;
+}
+
+interface RegisteredProjectsSnapshot {
+  rows: RegisteredProjectRow[];
+  allRows: RemoteRecentWorkdirRow[];
 }
 
 function parseStrictHostRecentWorkdirs(value: unknown): { ok: true; rows: RemoteRecentWorkdirRow[] } | { ok: false } {
@@ -521,20 +579,37 @@ export function useRegisteredProjects(
   availability?: boolean | null,
   connectionEpoch?: number,
 ): RegisteredProjectsCatalog {
-  const [state, setState] = useState<{
-    deviceId: string;
-    rows: RegisteredProjectRow[];
-    allRows: RemoteRecentWorkdirRow[];
-    authoritative: boolean;
-    settled: boolean;
-  } | null>(null);
+  const [state, setState] = useState<RegisteredProjectsState | null>(null);
   const unresponsiveDevices = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
   );
   const breakerOpen = deviceId ? unresponsiveDevices.has(deviceId) : false;
   const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
+  const pacingRef = useRef(new Map<string, ProjectCatalogReadPacing>());
+  const lastCompleteRef = useRef(new Map<string, RegisteredProjectsSnapshot>());
   const [refreshToken, setRefreshToken] = useState(0);
+  const pacingFor = useCallback((id: string): ProjectCatalogReadPacing => {
+    let pacing = pacingRef.current.get(id);
+    if (!pacing) {
+      pacing = createProjectCatalogReadPacing();
+      pacingRef.current.set(id, pacing);
+    }
+    return pacing;
+  }, []);
+  const keepPreviousRows = useCallback((
+    previous: RegisteredProjectsState | null,
+    id: string,
+    lastReadFailed: boolean,
+  ): RegisteredProjectsState => {
+    if (previous?.deviceId === id) {
+      return { ...previous, settled: true, lastReadFailed: lastReadFailed || previous.lastReadFailed };
+    }
+    const lastComplete = lastCompleteRef.current.get(id);
+    return lastComplete
+      ? { deviceId: id, ...lastComplete, authoritative: true, settled: true, lastReadFailed, unsupported: false }
+      : { deviceId: id, rows: [], allRows: [], authoritative: false, settled: true, lastReadFailed, unsupported: false };
+  }, []);
   const refresh = useCallback(() => {
     if (!deviceId) return;
     const current = readsRef.current.get(deviceId);
@@ -545,8 +620,33 @@ export function useRegisteredProjects(
     readsRef.current.delete(deviceId);
     setRefreshToken((token) => token + 1);
   }, [deviceId]);
+  const requestRead = useCallback((manual: boolean) => {
+    if (!deviceId || availability === false || breakerOpen) return;
+    const current = readsRef.current.get(deviceId);
+    if (current && !current.done) return;
+    const pacing = pacingFor(deviceId);
+    const now = Date.now();
+    if (manual) {
+      if (!canManuallyRetryProjectCatalog(pacing, now)) return;
+      pacing.lastManualAt = now;
+    } else if (!canAutoRefreshProjectCatalog(pacing, now)) {
+      return;
+    }
+    pacing.lastStartedAt = now;
+    readsRef.current.delete(deviceId);
+    setRefreshToken((token) => token + 1);
+  }, [availability, breakerOpen, deviceId, pacingFor]);
+  const refreshOnOpen = useCallback(() => requestRead(false), [requestRead]);
+  const retry = useCallback(() => requestRead(true), [requestRead]);
   const removeLocalRow = useCallback((path: string) => {
     if (!deviceId) return;
+    const lastComplete = lastCompleteRef.current.get(deviceId);
+    if (lastComplete) {
+      lastCompleteRef.current.set(deviceId, {
+        rows: lastComplete.rows.filter((row) => !workspacePathsEqual(row.path, path)),
+        allRows: lastComplete.allRows.filter((row) => !workspacePathsEqual(row.path, path)),
+      });
+    }
     setState((previous) => (
       previous?.deviceId === deviceId
         ? {
@@ -570,9 +670,7 @@ export function useRegisteredProjects(
         stale.cancelled = true;
         readsRef.current.delete(deviceId);
       }
-      setState((previous) => previous?.deviceId === deviceId
-        ? { ...previous, settled: true }
-        : { deviceId, rows: [], allRows: [], authoritative: false, settled: true });
+      setState((previous) => keepPreviousRows(previous, deviceId, false));
       return;
     }
     let disposed = false;
@@ -583,6 +681,10 @@ export function useRegisteredProjects(
       ? cached
       : null;
     let read = reusable;
+    if (!read && breakerOpen) {
+      setState((previous) => keepPreviousRows(previous, deviceId, false));
+      return;
+    }
     if (!read) {
       setState((previous) => (
         previous?.deviceId === deviceId && previous.settled
@@ -596,6 +698,9 @@ export function useRegisteredProjects(
         epoch: connectionEpoch ?? 0,
         cancelled: false,
       };
+      const pacing = pacingFor(deviceId);
+      const startedAt = Date.now();
+      pacing.lastStartedAt = startedAt;
       created.promise = withTransientRemoteRetry(
         async () => {
           if (unmountedRef.current || created.cancelled) throw new Error("registered projects read abandoned");
@@ -604,8 +709,22 @@ export function useRegisteredProjects(
         { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
       );
       created.promise.then(
-        () => { created.done = true; },
-        () => { created.done = true; created.failed = true; },
+        () => {
+          created.done = true;
+          noteProjectCatalogReadSettled(pacing, true);
+        },
+        (error: unknown) => {
+          created.done = true;
+          created.failed = true;
+          if (created.cancelled || unmountedRef.current) return;
+          noteProjectCatalogReadSettled(pacing, false);
+          if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) return;
+          recordProjectCatalogReadFailureDiagnostic({
+            error,
+            durationMs: Date.now() - startedAt,
+            consecutiveFailures: pacing.consecutiveFailures,
+          });
+        },
       );
       readsRef.current.set(deviceId, created);
       read = created;
@@ -622,61 +741,86 @@ export function useRegisteredProjects(
       (result) => {
         if (!disposed) {
           const strict = parseStrictHostRecentWorkdirs(result);
-          setState(
-            strict.ok
-              ? {
-                  deviceId,
-                  rows: parseRegisteredProjects(strict.rows),
-                  allRows: strict.rows,
-                  authoritative: true,
-                  settled: true,
-                }
-              : {
-                  deviceId,
-                  rows: parseRegisteredProjects(result),
-                  allRows: [],
-                  authoritative: false,
-                  settled: true,
-                },
-          );
+          if (strict.ok) {
+            const complete = { rows: parseRegisteredProjects(strict.rows), allRows: strict.rows };
+            lastCompleteRef.current.set(deviceId, complete);
+            setState({ deviceId, ...complete, authoritative: true, settled: true, lastReadFailed: false, unsupported: false });
+          } else {
+            setState({
+              deviceId,
+              rows: parseRegisteredProjects(result),
+              allRows: [],
+              authoritative: false,
+              settled: true,
+              lastReadFailed: false,
+              unsupported: false,
+            });
+          }
         }
         followUpIfDirty();
       },
       (error) => {
         if (disposed) return;
         if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) {
-          setState({ deviceId, rows: [], allRows: [], authoritative: false, settled: true });
+          setState({
+            deviceId,
+            rows: [],
+            allRows: [],
+            authoritative: false,
+            settled: true,
+            lastReadFailed: false,
+            unsupported: true,
+          });
           followUpIfDirty();
           return;
         }
-        setState((previous) => previous?.deviceId === deviceId
-          ? { ...previous, settled: true }
-          : { deviceId, rows: [], allRows: [], authoritative: false, settled: true });
+        setState((previous) => keepPreviousRows(previous, deviceId, true));
         followUpIfDirty();
       },
     );
     return () => {
       disposed = true;
     };
-  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken]);
+  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken, keepPreviousRows, pacingFor]);
   if (!state || state.deviceId !== deviceId) {
+    const settled = !deviceId || availability === false;
     return {
       rows: NO_REGISTERED_PROJECTS,
       allRows: NO_HOST_RECENT_WORKDIRS,
       authoritative: false,
-      settled: !deviceId || availability === false,
+      settled,
+      incomplete: false,
+      refreshing: !settled,
       refresh,
+      refreshOnOpen,
+      retry,
       removeLocalRow,
     };
   }
+  const reachable = availability !== false && !breakerOpen;
   return {
     rows: state.rows,
     allRows: state.allRows,
     authoritative: state.authoritative,
     settled: state.settled,
+    incomplete: reachable
+      && !state.unsupported
+      && (!state.authoritative || state.lastReadFailed),
+    refreshing: !state.settled,
     refresh,
+    refreshOnOpen,
+    retry,
     removeLocalRow,
   };
+}
+
+export function useRefreshProjectsWhenPickerOpens(open: boolean, refreshOnOpen: () => void): void {
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    const opened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (opened) refreshOnOpen();
+  }, [open, refreshOnOpen]);
 }
 
 export function useNewSessionInitialWorkspace(

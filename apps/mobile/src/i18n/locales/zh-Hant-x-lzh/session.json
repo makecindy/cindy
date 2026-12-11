@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 連結",
     "moveUp": "上移",
-    "strip": "此差事所繫之 PR"
+    "strip": "此差事所繫之 PR",
+    "capsule": {
+      "short": {
+        "failed": "查驗未成",
+        "conflict": "有衝突",
+        "pending": "查驗方行",
+        "passed": "查驗已過",
+        "open": "開放",
+        "draft": "草",
+        "unavailable": "尚未取狀態",
+        "merged": "已併",
+        "closed": "已闔"
+      },
+      "pendingProgress": "查驗方行 {{completed}}/{{total}}",
+      "all": {
+        "failed": "查驗皆未成",
+        "conflict": "皆有衝突",
+        "pending": "查驗方行",
+        "passed": "查驗皆過",
+        "open": "皆開放",
+        "draft": "皆為草",
+        "unavailable": "尚未取狀態",
+        "merged": "皆已併",
+        "closed": "皆已闔"
+      },
+      "count": {
+        "failed": "{{count}} 個查驗未成",
+        "conflict": "{{count}} 個有衝突",
+        "pending": "{{count}} 個查驗方行",
+        "passed": "{{count}} 個查驗已過",
+        "open": "{{count}} 個開放",
+        "draft": "{{count}} 個草",
+        "unavailable": "{{count}} 個未取狀態",
+        "merged": "{{count}} 個已併",
+        "closed": "{{count}} 個已闔"
+      },
+      "accessibilityLabel_one": "{{count}} 個 PR，{{summary}}",
+      "accessibilityLabel_other": "{{count}} 個 PR，{{summary}}",
+      "expandHint": "展 PR 卡片",
+      "collapse": "收 PR 卡片"
+    }
   },
   "paneResize": {
     "label": "分欄之寬",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "欲自此機近錄去「{{name}}」乎？既有任務及磁碟檔案皆無損。",
     "removeRecentDirAction": "去之",
     "removeRecentDirFailed": "去近錄未成",
+    "projectListIncomplete": "案錄或有闕遺",
+    "projectListRetry": "再試",
+    "projectListRetryLabel": "復讀案錄",
     "recentDirRemoved": "已自近錄去之",
     "defaults": {
       "open": "新建差事預設",
@@ -697,6 +740,8 @@
       "taskCost": "本差事費用",
       "actualCost": "實費",
       "estimatedValue": "估值",
+      "partialEstimate": "部分用量未估",
+      "estimateUnavailable": "暫無估值",
       "tokenUnit": "token",
       "totalTokens": "累計 Token",
       "seeDetails": "察明細",
@@ -799,6 +844,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 返異（HTTP {{status}}），此覆未竟。",
     "modelAccessDenied": "今所用模型供方帳號無權用此型。請更他型，或向供方核權",
     "modelAccessDeniedWithProvider": "今所用 {{provider}} 帳號無權用此型。請更他型，或核其權限",
+    "requestBudgetExceeded": "此請逾可用之資。宜簡其請，或擇資裕之模型再試。",
     "providerQuotaExhausted": "模型供方帳中限額或餘資不足，請察供方帳戶",
     "providerQuotaExhaustedWithProvider": "{{provider}} 帳中限額或餘資不足，請察帳戶",
     "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限"
@@ -821,6 +867,7 @@
     "legacyPlanRecovery": "此機暫不支援於計畫模式下復原待遣之訊。請闔計畫模式，或更新機上之 Cindy 後再試",
     "creationRecoveryRequired": "請先重試立差事，再刪首訊；此訊尚存後續諸訊所需之差事復原資訊。",
     "confirmationRequired": "此機暫不能確認是否收得此訊。請核對訊之記錄，或更新機上之 Cindy 後再試。",
+    "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
     "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
     "taskInactive": "此差事今不能收訊。",
     "inputNotSupported": "此機尚不能向此差事傳此類之訊。",
@@ -832,6 +879,7 @@
     "taskAlreadyCreated": "機上已立此差事，已存之訊將於原差事中續遣。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "請擇視窗已驗之型號，或於執行任務之電腦設定此型號之視窗，復選此型號，再傳原信。",
     "REMOTE_AGENT_GROUP_FULL": "可行此務之帳號或電腦，並行皆已至上限。俟運行之務畢，或於供應商設定中增其上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "可行此務之帳號或電腦，並行皆已至上限。俟運行之務畢，或於供應商設定中增其上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暫不支援切換 Harness。請擇當前 Harness 下之模型，或以所需 Harness 另立新 SSH 差事。",
@@ -1072,6 +1120,8 @@
     "restore": "復預設"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "移至組中 {{label}} 續行",
+    "pluginSwitchUnavailable": "此機暫不可用，請復試。",
     "title": "改至 {{label}} 續之？",
     "body": "為均耗各名籍之限額，宜將此訊改由 {{label}} 遣出（{{quota}}）。改則承其言談之脈，舊訊或約，原錄猶存。",
     "quota": "尚餘 {{left}}%",
@@ -1124,6 +1174,7 @@
     "failures": {
       "gone": "所復之分支已不存，不能於產品內復之",
       "noWorktree": "此差事無可復之 worktree",
+      "referencesUnverified": "未能查明他務是否仍用此 worktree",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之謬"
     },

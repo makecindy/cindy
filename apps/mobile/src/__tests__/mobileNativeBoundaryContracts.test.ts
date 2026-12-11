@@ -148,6 +148,7 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('.allowBluetoothA2DP');
     expect(iosModule).toContain('ownedSessionMode');
     expect(iosModule).toContain('AVAudioEngineConfigurationChange');
+    expect(iosModule).toMatch(/guard self\.capture\.enqueuePlaybackItemId\([^\n]+\) else \{\s*self\.emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*self\.stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
     expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
     expect(iosModule).toContain('.shouldResume');
     expect(iosModule).toContain('chunkIndexBase');
@@ -216,6 +217,54 @@ describe('mobile native boundary contracts', () => {
     const installTapIndex = watchAudio.indexOf('inputNode.installTap(onBus: 0');
     expect(removeTapIndex).toBeGreaterThan(-1);
     expect(installTapIndex).toBeGreaterThan(removeTapIndex);
+    expect(watchAudio).toContain('engine.isRunning,');
+    expect(watchAudio).toContain('engine.attachedNodes.contains(player)');
+    expect(watchAudio).toContain('forName: .AVAudioEngineConfigurationChange');
+
+    const audioCaptureObjC = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtAudioCapture.m'),
+      'utf8',
+    );
+    expect(audioCaptureObjC).toContain('AudioCaptureExceptionError(NSException *exception)');
+    expect(audioCaptureObjC).toContain('_player.engine != _engine');
+    expect(audioCaptureObjC).toContain('_cuePlayer.engine != _engine');
+    expect(audioCaptureObjC).toContain('if (!marker) return NO;');
+    expect((audioCaptureObjC.match(/@catch \(NSException \*exception\)/g) ?? []).length).toBeGreaterThanOrEqual(8);
+
+    const holdToTalkSpeech = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/HoldToTalkSpeech.swift'),
+      'utf8',
+    );
+    const holdToTalkPodspec = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalk.podspec'),
+      'utf8',
+    );
+    const holdToTalkObjCHeader = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.h'),
+      'utf8',
+    );
+    const holdToTalkObjCImpl = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.m'),
+      'utf8',
+    );
+    expect(holdToTalkPodspec).toContain("s.source_files = '**/*.{h,m,swift}'");
+    expect(holdToTalkPodspec).toContain("'DEFINES_MODULE' => 'YES'");
+    expect(holdToTalkObjCHeader).toContain('+ (BOOL)tryExecute:');
+    expect(holdToTalkObjCImpl).toContain('@catch (NSException *exception)');
+    const holdRemoveTap = holdToTalkSpeech.indexOf('input.removeTap(onBus: 0)');
+    const holdInstallTap = holdToTalkSpeech.indexOf('input.installTap(onBus: 0');
+    expect(holdRemoveTap).toBeGreaterThan(-1);
+    expect(holdInstallTap).toBeGreaterThan(holdRemoveTap);
+    expect(holdToTalkSpeech).toContain('CindyHoldToTalkObjCException.tryExecute');
+
+    const expoUiPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/@expo__ui@58.0.27.patch'),
+      'utf8',
+    );
+    expect(expoUiPatch).toContain('FormInitialScrollCoordinator');
+    expect(expoUiPatch).toContain('scrollCoordinator.cancel()');
+    expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
+    expect(expoUiPatch).toContain('transaction.animation = nil');
 
     const incomingShare = readFileSync(
       resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),

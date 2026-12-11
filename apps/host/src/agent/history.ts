@@ -317,10 +317,12 @@ export async function dismissHostErrorMessage(
   clientId: unknown,
   publish?: (message: Message) => void,
   waitForErrorPersisted?: (sessionId: string, clientId: string) => Promise<void>,
+  assertCommit?: () => void,
 ): Promise<Message> {
   const sid = requireString(sessionId, 'sessionId');
   const cid = requireString(clientId, 'clientId');
   await waitForErrorPersisted?.(sid, cid);
+  assertCommit?.();
   const ownerScope = captureDataOwnerBroadcastScope();
   const dbClient = getDbClient();
   if (!dbClient) throw new Error('DbClient not ready');
@@ -330,7 +332,7 @@ export async function dismissHostErrorMessage(
     .where(and(eq(messageTable.sessionId, sid), eq(messageTable.clientId, cid)))
     .limit(1);
   if (!row || row.role !== 'error') throwIpcError('NOT_FOUND', 'Error message 不存在');
-  const updatedRow = await writeMessageContentRow(dbClient, sid, cid, mergeDismissedIntoErrorContent(row.content));
+  const updatedRow = await writeMessageContentRow(dbClient, sid, cid, mergeDismissedIntoErrorContent(row.content), undefined, assertCommit);
   if (!updatedRow) throwIpcError('NOT_FOUND', 'Error message 不存在');
   const updated = messageToCamel(updatedRow);
   if (isDataOwnerBroadcastScopeCurrent(ownerScope)) publish?.(updated);

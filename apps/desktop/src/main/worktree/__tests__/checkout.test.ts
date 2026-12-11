@@ -316,3 +316,49 @@ it('populates linkedWorktrees with managed flag, dirtyFiles count, and external 
   const targeted = await service.status(repo, 'feat/pay');
   expect(targeted.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
 });
+
+it('disables fsmonitor and trips consecutive timeout circuit on linked worktree dirty probes without disabling main checkout fsmonitor', async () => {
+  const repo = makeRepoDir();
+  const linkedDirs = Array.from({ length: 12 }, (_, index) => {
+    const dir = path.join(repo, '.cindy-worktrees', `linked-${String(index).padStart(2, '0')}`);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  });
+
+  const porcelainList = [
+    `worktree ${repo}\0HEAD aaaa\0branch refs/heads/main\0`,
+    ...linkedDirs.map((dir, index) => `worktree ${dir}\0HEAD bbbb\0branch refs/heads/feat/linked-${index}\0`),
+    '',
+  ].join('\0');
+
+  let mainStatusOpts: { disableFsMonitor?: boolean } | undefined;
+  const linkedStatusCalls: Array<{ cwd?: string; opts?: { disableFsMonitor?: boolean } }> = [];
+
+  mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string, opts?: { disableFsMonitor?: boolean }) => {
+    const gitDir = path.join(repo, '.git');
+    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
+    if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
+    if (args[0] === 'status') {
+      if (cwd === repo) {
+        mainStatusOpts = opts;
+        return { stdout: '', stderr: '' };
+      }
+      linkedStatusCalls.push({ cwd, opts });
+      await Promise.resolve();
+      throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 1500ms', timedOut: true });
+    }
+    return { stdout: '', stderr: '' };
+  });
+
+  const service = createCheckoutService(async () => []);
+  const status = await service.status(repo);
+
+  expect(mainStatusOpts?.disableFsMonitor).toBeUndefined();
+  expect(linkedStatusCalls.length).toBeLessThanOrEqual(4);
+  expect(linkedStatusCalls.every((call) => call.opts?.disableFsMonitor === true)).toBe(true);
+  expect(status.linkedWorktrees).toHaveLength(12);
+  expect(status.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
+});

@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import { expect, it } from 'vitest';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests } from '../schema';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
 import { selectSessionListRows, selectOrdinarySessionListRows, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
 import type { DbClient } from '../client/DbClient';
 
@@ -52,6 +52,19 @@ it('pages the actual list query across tied timestamps without skipping or repea
     sqlite.exec(`UPDATE sessions SET orca_role='worker' WHERE id='active';
       INSERT INTO orca_teams(id,lead_session_id,status) VALUES ('team','lead','active');
       INSERT INTO orca_workers(session_id,team_id) VALUES ('active','team');`);
+    for (const table of [schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec(`UPDATE sessions SET source='scheduler' WHERE id IN ('s0506','s0505');
+      INSERT INTO schedules(id,name,source) VALUES ('weekly','Weekly','user'),('private','Weekly','bot');
+      INSERT INTO schedule_runs(id,schedule_id,session_id) VALUES ('latest','weekly','s0506'),('hidden','private','s0505');
+      INSERT INTO schedule_session_latest_runs(session_id,run_id) VALUES ('s0506','latest'),('s0505','hidden');`);
+    const page = await selectOrdinarySessionListRows(db, { cap: 2, statusFilter: 'archived' });
+    expect(page.map(row => projectSessionReadResult(flattenSessionReadRow(row)))).toMatchObject([
+      { id: 's0506', archivedSchedule: { id: 'weekly', name: 'Weekly' } },
+      { id: 's0505', archivedSchedule: null },
+    ]);
     const [workerRow] = await selectOrdinarySessionListRows(db, { cap: 1, statusFilter: 'active' });
     expect(projectSessionReadResult(flattenSessionReadRow(workerRow)).orcaLeadSessionId).toBe('lead');
     const first = await selectSessionListRows(db, eq(sessions.status, 'archived'), 1);

@@ -12,7 +12,7 @@ import {
   isAskUserDecisionCancelled,
   normalizeAskSkippedKeys,
 } from '@cindy/maker-shared/interaction';
-import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { createHostTurnTracker, normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import {
   createContext,
   createElement,
@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from 'react';
 import { PausableSubscriptions } from './pausableSubscriptions';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import {
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
@@ -47,6 +48,7 @@ import {
   sessionRowMessagePreview,
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
+import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -74,6 +76,7 @@ import {
   replaceCachedSessionMessages,
 } from '@/session/mobileSessionMessageCache';
 import { readComposerDocumentDraftSync, readComposerDraftSync } from '@/session/composerDraftStore';
+import { hasSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
 import { composerDocumentHasContent } from '@/session/composerDocument';
 import { getQuotes } from '@/session/chatQuoteStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '@/session/companionReplyQuote';
@@ -215,6 +218,33 @@ const shards = new Map<string, DeviceShard>();
 const deviceSessionListMutationEpochs = new Map<string, number>();
 let deviceSessionListMutationEpochFloor = 0;
 let nextDeviceSessionListMutationEpoch = 0;
+const deviceSessionListMembershipEpochs = new Map<string, number>();
+let deviceSessionListMembershipEpochFloor = 0;
+let nextDeviceSessionListMembershipEpoch = 0;
+
+const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
+  'status',
+  'archivedAt',
+  'hiddenAt',
+  'pinnedAt',
+  'snoozedUntil',
+  'snoozedAt',
+  'source',
+  'orcaRole',
+  'sideChatPromoted',
+  'tags',
+  'workingDir',
+  'projectDir',
+  'remoteHostId',
+  'canonicalDeviceId',
+]);
+
+function sessionPatchAffectsListMembership(patch: Record<string, unknown>): boolean {
+  for (const key of Object.keys(patch)) {
+    if (SESSION_LIST_MEMBERSHIP_PATCH_KEYS.has(key)) return true;
+  }
+  return false;
+}
 
 function bumpDeviceSessionListMutationEpoch(deviceId: string): void {
   if (!deviceId) return;
@@ -223,6 +253,15 @@ function bumpDeviceSessionListMutationEpoch(deviceId: string): void {
 
 function readDeviceSessionListMutationEpoch(deviceId: string): number {
   return deviceSessionListMutationEpochs.get(deviceId) ?? deviceSessionListMutationEpochFloor;
+}
+
+function bumpDeviceSessionListMembershipEpoch(deviceId: string): void {
+  if (!deviceId) return;
+  deviceSessionListMembershipEpochs.set(deviceId, ++nextDeviceSessionListMembershipEpoch);
+}
+
+function readDeviceSessionListMembershipEpoch(deviceId: string): number {
+  return deviceSessionListMembershipEpochs.get(deviceId) ?? deviceSessionListMembershipEpochFloor;
 }
 const newMakerWorktreePreferences = new Map<string, RemoteNewMakerWorktreePreference>();
 const orcaWorkerActivityHosts = new Set<string>();
@@ -881,6 +920,7 @@ function clearStreamingAssistantState(sessionId: string): boolean {
 
 const sessionGoalStatus = new Map<string, MobileGoalStatusPayload | null>();
 const sessionMakerTurnRunning = new Map<string, boolean>();
+const sessionHostTurns = createHostTurnTracker();
 const sessionDeviceIndex = new Map<string, string>();
 const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
@@ -1054,7 +1094,51 @@ function deletePendingInteractionState(sessionId: string): boolean {
   return changed;
 }
 
+const errorLiveActivityExpiresAt = new Map<string, number>();
+const MAX_ERROR_LIVE_ACTIVITY_TIMER_MS = 2_147_483_647;
+let errorLiveActivityExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearErrorLiveActivityExpiryTimer(): void {
+  if (errorLiveActivityExpiryTimer === null) return;
+  clearTimeout(errorLiveActivityExpiryTimer);
+  errorLiveActivityExpiryTimer = null;
+}
+
+function expireStaleErrorLiveActivities(now: number = Date.now()): void {
+  clearErrorLiveActivityExpiryTimer();
+  let changed = false;
+  for (const [sessionId, expiresAt] of [...errorLiveActivityExpiresAt]) {
+    if (expiresAt > now) continue;
+    errorLiveActivityExpiresAt.delete(sessionId);
+    const current = sessionLiveActivity.get(sessionId);
+    if (current?.phase === 'error' && current.attention === true) {
+      changed = true;
+    }
+  }
+  scheduleErrorLiveActivityExpiryTimer();
+  if (changed) {
+    bumpHomeStatusVersion();
+    emit();
+  }
+}
+
+function scheduleErrorLiveActivityExpiryTimer(): void {
+  clearErrorLiveActivityExpiryTimer();
+  if (errorLiveActivityExpiresAt.size === 0) return;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const expiresAt of errorLiveActivityExpiresAt.values()) {
+    if (expiresAt < earliest) earliest = expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  const delay = Math.min(MAX_ERROR_LIVE_ACTIVITY_TIMER_MS, Math.max(0, earliest - Date.now()));
+  errorLiveActivityExpiryTimer = setTimeout(() => {
+    errorLiveActivityExpiryTimer = null;
+    expireStaleErrorLiveActivities();
+  }, delay);
+}
+
 function deleteSessionLiveActivity(sessionId: string): boolean {
+  if (errorLiveActivityExpiresAt.delete(sessionId)) scheduleErrorLiveActivityExpiryTimer();
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -1186,6 +1270,7 @@ function hasComposerDraft(sessionId: string): boolean {
   if ((readComposerDraftSync(sessionId) ?? '').trim().length > 0) return true;
   const document = readComposerDocumentDraftSync(sessionId);
   if (document && composerDocumentHasContent(document)) return true;
+  if (hasSyncedComposerDraftSync(sessionId)) return true;
   return getQuotes(sessionId).length > 0;
 }
 
@@ -1247,6 +1332,7 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     deleteSessionLiveActivity(sessionId);
     writeSessionRunStatus(sessionId, EMPTY_SESSION_RUN_STATUS);
     writeMakerTurnRunning(sessionId, false);
+    sessionHostTurns.forget(sessionId);
     sessionMakerActivityEpochs.delete(sessionId);
     sessionTurnBoundaryEpochs.delete(sessionId);
   }
@@ -1345,6 +1431,7 @@ function removeSessionRuntimeState(sessionId: string): void {
   sessionMakerActivityEpochs.delete(sessionId);
   sessionTurnBoundaryEpochs.delete(sessionId);
   sessionMakerTurnRunning.delete(sessionId);
+  sessionHostTurns.forget(sessionId);
   sessionMessageLifecycle.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
   sessionDeviceIndex.delete(sessionId);
@@ -1892,6 +1979,16 @@ function recomputeSessions(): void {
     if (!same) pendingMessagePreviewSessionIds.add(session.id);
     next.push(same ? prev : projected);
     sessionDeviceIndex.set(session.id, physicalDeviceId);
+    const activity = sessionLiveActivity.get(session.id);
+    if (activity?.phase === 'error' && activity.attention && sessionRuntimeSources.get(session.id) === physicalDeviceId) {
+      const errorAttention = reconcileLegacySessionErrorDeadline(activity.errorAttention, session);
+      if (errorAttention !== activity.errorAttention) {
+        const updated = { ...activity, errorAttention };
+        sessionLiveActivity.set(session.id, updated);
+        syncLiveActivityErrorExpiry(session.id, updated);
+        bumpHomeStatusVersion();
+      }
+    }
   }
   for (const sessionId of [...sessionLiveActivity.keys()]) {
     if (!sessionDeviceIndex.has(sessionId)) deleteSessionLiveActivity(sessionId);
@@ -1958,6 +2055,15 @@ function reconcileVisibleSessions(): void {
 
 function stamp(session: RemoteSession, deviceId: string, deviceName: string): RemoteSession {
   return { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName };
+}
+
+function resolveStoredDeviceName(deviceId: string, incoming: string, existing?: string): string {
+  const incomingKnown = knownMobileDeviceName(deviceId, incoming);
+  if (incomingKnown) return incomingKnown;
+  return knownMobileDeviceName(deviceId, existing)
+    ?? knownMobileDeviceName(deviceId, deviceDirectory?.devices.find((device) => device.deviceId === deviceId)?.name)
+    ?? knownMobileDeviceName(deviceId, deviceList?.find((device) => device.deviceId === deviceId)?.name)
+    ?? '';
 }
 
 function dropPendingTitlePreview(sessionId: string): void {
@@ -3079,11 +3185,7 @@ function mergeRemoteTextEvent(
       : data?.isFullText === true
         ? text
         : existing && currentText
-        ? (text.startsWith(currentText)
-          ? text
-          : currentText.startsWith(text)
-            ? currentText
-            : `${currentText}${text}`)
+        ? (text.startsWith(currentText) ? text : currentText)
         : text)
     : reconcileRemoteText(currentText, text, { snapshot: isFullText, durable: matchedExistingIsPersisted,
       truncated: hasDeviceLinkTruncationMarker(event) || hasDeviceLinkTruncationMarker(data) });
@@ -3441,6 +3543,7 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   let messageStateChanged = invalidateSessionMessageWindowState(sessionId, false);
   messageStateChanged = releaseSessionDetailProjections(sessionId) || messageStateChanged;
   sessionMessageLifecycle.forget(sessionId);
+  sessionHostTurns.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
   clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
@@ -3645,8 +3748,9 @@ export const remoteSessionStore = {
       sessionListRefreshArmed.delete(deviceId);
       for (const listener of sessionListRefreshListeners) listener(deviceId);
     }
-    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, deviceName));
     const existing = shards.get(deviceId);
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, existing?.deviceName);
+    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, resolvedDeviceName));
     if (existing) {
       const localById = new Map(existing.sessions.map((session) => [session.id, session]));
       nextSessions = nextSessions.map((session) => preserveSessionRuntimeFields(
@@ -3689,12 +3793,12 @@ export const remoteSessionStore = {
     }
     if (
       existing
-      && existing.deviceName === deviceName
+      && existing.deviceName === resolvedDeviceName
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
     recomputeSessions();
   },
 
@@ -3706,7 +3810,7 @@ export const remoteSessionStore = {
     const missing = rawSessions.filter((session) => !existingIds.has(session.id)
       && sessionPendingWrites.pendingFields(session.id).length === 0);
     if (missing.length === 0) return;
-    const currentDeviceName = existing?.deviceName ?? deviceName;
+    const currentDeviceName = resolveStoredDeviceName(deviceId, existing?.deviceName ?? '', deviceName);
     shards.set(deviceId, {
       deviceId,
       deviceName: currentDeviceName,
@@ -3717,8 +3821,9 @@ export const remoteSessionStore = {
   },
 
   upsertDeviceSession(deviceId: string, deviceName: string, rawSession: RemoteSession): void {
-    let stamped = stamp(rawSession, deviceId, deviceName);
     const shard = shards.get(deviceId);
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, shard?.deviceName);
+    let stamped = stamp(rawSession, deviceId, resolvedDeviceName);
     const existing = shard?.sessions.find((s) => s.id === rawSession.id);
     const pendingFields = sessionPendingWrites.pendingFields(rawSession.id);
     if (pendingFields.length > 0) {
@@ -3740,7 +3845,7 @@ export const remoteSessionStore = {
       }
     }
     if (!shard) {
-      shards.set(deviceId, { deviceId, deviceName, sessions: [stamped] });
+      shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: [stamped] });
       recomputeSessions();
       return;
     }
@@ -3748,35 +3853,41 @@ export const remoteSessionStore = {
     stamped = preserveSessionRuntimeFields(stamped, existing);
     if (
       existing
-      && shard.deviceName === deviceName
+      && shard.deviceName === resolvedDeviceName
       && remoteSessionEqual(existing, stamped)
       && shard.sessions[0]?.id === rawSession.id
     ) {
       return;
     }
-    shard.deviceName = deviceName;
-    shard.sessions = [stamped, ...next];
+    const nameChanged = shard.deviceName !== resolvedDeviceName;
+    shard.deviceName = resolvedDeviceName;
+    shard.sessions = [
+      stamped,
+      ...(nameChanged ? next.map((session) => stamp(session, deviceId, resolvedDeviceName)) : next),
+    ];
     recomputeSessions();
   },
 
   renameDevice(deviceId: string, deviceName: string): void {
+    const normalizedName = knownMobileDeviceName(deviceId, deviceName);
+    if (!normalizedName) return;
     let directoryChanged = false;
-    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== deviceName)) {
+    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== normalizedName)) {
       deviceDirectory = {
         ...deviceDirectory,
         devices: deviceDirectory.devices.map((device) =>
-          device.deviceId === deviceId ? { ...device, name: deviceName } : device,
+          device.deviceId === deviceId ? { ...device, name: normalizedName } : device,
         ),
       };
       directoryChanged = true;
     }
     const shard = shards.get(deviceId);
-    if (!shard || shard.deviceName === deviceName) {
+    if (!shard || shard.deviceName === normalizedName) {
       if (directoryChanged) emit();
       return;
     }
-    shard.deviceName = deviceName;
-    shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, deviceName));
+    shard.deviceName = normalizedName;
+    shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, normalizedName));
     recomputeSessions();
   },
 
@@ -3836,7 +3947,7 @@ export const remoteSessionStore = {
     intent: RemoteAttentionReadIntent,
   ): { cleared: boolean; previous: RemoteSessionLiveActivity | null; incomingEpoch: number; receiptVersion?: number } {
     const incomingEpoch = sessionActivityIncomingEpochs.get(sessionId) ?? 0;
-    const previous = sessionLiveActivity.get(sessionId) ?? null;
+    const previous = this.getSessionLiveActivity(sessionId);
     const suppression = createRemoteAttentionSuppression(
       previous ? { ...previous, attention: previous.attention === true } : null,
       intent,
@@ -3918,7 +4029,12 @@ export const remoteSessionStore = {
   },
 
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
-    if (patch.status === 'deleted' || patch.status === 'archived') bumpDeviceSessionListMutationEpoch(deviceId);
+    if (patch.status === 'deleted' || patch.status === 'archived') {
+      bumpDeviceSessionListMutationEpoch(deviceId);
+    }
+    if (sessionPatchAffectsListMembership(patch as Record<string, unknown>)) {
+      bumpDeviceSessionListMembershipEpoch(deviceId);
+    }
     const shard = shards.get(deviceId);
     const idx = shard?.sessions.findIndex((s) => s.id === sessionId) ?? -1;
     if (!shard || idx === -1) {
@@ -4698,6 +4814,10 @@ export const remoteSessionStore = {
     return readDeviceSessionListMutationEpoch(deviceId) === epoch;
   },
 
+  captureDeviceSessionListMembershipEpoch(deviceId: string): number {
+    return readDeviceSessionListMembershipEpoch(deviceId);
+  },
+
   setActiveSessionSnapshots(
     deviceId: string,
     response: unknown,
@@ -4713,6 +4833,8 @@ export const remoteSessionStore = {
       running: boolean;
       activityPhase: string | null;
       activityAttention: unknown;
+      activityLastActivityAtMs: unknown;
+      activityStartedAtMs: unknown;
       activityCompletionToken: string | null;
     }>();
     for (const item of list) {
@@ -4725,12 +4847,14 @@ export const remoteSessionStore = {
           running: item.isTurnRunning,
           activityPhase: readString(item, 'activityPhase'),
           activityAttention: item.activityAttention,
+          activityLastActivityAtMs: item.worktreeProvisioningStatus === 'failed' ? undefined : item.activityLastActivityAtMs,
+          activityStartedAtMs: item.activityStartedAtMs,
           activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -4782,6 +4906,9 @@ export const remoteSessionStore = {
               workingPhase: previous?.phase === activityPhase ? previous.workingPhase : undefined,
               interactionKind: previous?.phase === activityPhase ? previous.interactionKind : undefined,
               attention: activityAttention,
+            }, {
+              occurredAtMs: activityLastActivityAtMs,
+              turnStartedAtMs: activityStartedAtMs ?? (scope?.freshSessions.get(sessionId) ?? sessionById(sessionId))?.activeTurnStartedAt,
             });
             if (activityChanged) bumpSessionActivityIncomingEpoch(deviceId, sessionId);
             changed = activityChanged || changed;
@@ -4966,6 +5093,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'local-db:sessions:created') {
       bumpDeviceSessionListMutationEpoch(deviceId);
+      bumpDeviceSessionListMembershipEpoch(deviceId);
       reseedHandlers.get(deviceId)?.forEach((handler) => handler());
       return;
     }
@@ -4975,6 +5103,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'local-db:task-tags:changed' && isRecord(payload)) {
       bumpDeviceSessionListMutationEpoch(deviceId);
+      bumpDeviceSessionListMembershipEpoch(deviceId);
       const shard = shards.get(deviceId);
       if (!shard) return;
       const catalog = normalizeTaskTags(payload.tags, 256);
@@ -4992,6 +5121,9 @@ export const remoteSessionStore = {
         applyMobileSessionRebalancePreferencePatch(deviceId, sessionId, patch);
         bumpDeviceSessionListMutationEpoch(deviceId);
         const localRow = shards.get(deviceId)?.sessions.find((s) => s.id === sessionId);
+        if (!localRow || sessionPatchAffectsListMembership(patch)) {
+          bumpDeviceSessionListMembershipEpoch(deviceId);
+        }
         const filtered = sessionPendingWrites.filterPatch(
           sessionId,
           patch,
@@ -5286,7 +5418,10 @@ export const remoteSessionStore = {
             : deleteSessionLiveActivity(sessionId)) || changed;
         } else {
           suppressedSessionActivity.delete(sessionId);
-          changed = writeSessionLiveActivity(sessionId, candidate) || changed;
+          changed = writeSessionLiveActivity(sessionId, candidate, {
+            occurredAtMs: payload.lastActivityAtMs,
+            turnStartedAtMs: sessionById(sessionId)?.activeTurnStartedAt,
+          }) || changed;
           bumpSessionActivityIncomingEpoch(deviceId, sessionId);
         }
       } else {
@@ -5326,7 +5461,20 @@ export const remoteSessionStore = {
     if (type === 'error' && event.turnScope === 'background' && !isTerminalMakerErrorEvent(event)) return;
     if ((type === 'status' || type === 'done' || type === 'error')
       && !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
-    markSessionMakerActivity(sessionId);
+    const turnBoundaryEvent = isProductTurnDoneEvent(event)
+      || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event));
+    const endsHostTurn = turnBoundaryEvent || (type === 'status' && isRecord(event.data)
+      && event.data.isRunning === false && !isTurnContinuationBoundaryEvent(event));
+    const hostTurn = event.turnScope === 'background'
+      ? 'unstamped'
+      : sessionHostTurns.observe(sessionId, event, endsHostTurn);
+    const staleHostTurn = hostTurn === 'stale';
+    if (staleHostTurn && !turnBoundaryEvent) return;
+    const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
+    const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
+    const hostTurnReset = newHostTurn
+      && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced', isTurnContinuationBoundaryEvent(event));
+    if (!staleHostTurn) markSessionMakerActivity(sessionId);
     const hasRetryRecoveryOutput = readSessionRunStatus(sessionId).reconnectAttempt && event.turnScope !== 'background' && (
       ((type === 'text' || type === 'thinking') && !!readString(event.data, 'text')?.trim())
       || (type === 'tool_use' && !readString(event.data, 'toolName')?.startsWith('collab:'))
@@ -5350,16 +5498,17 @@ export const remoteSessionStore = {
       return;
     }
 
-    if (
-      isProductTurnDoneEvent(event)
-      || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
-    ) {
+    if (turnBoundaryEvent) {
       let terminalPlanChanged = false;
       const acpPlan = readAcpPlanTerminal(event);
-      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))) {
-        const data = isRecord(event.data) ? event.data : null;
-        const rawTurn = isRecord(data?.raw) ? data.raw : null;
-        const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+      const data = isRecord(event.data) ? event.data : null;
+      const rawTurn = isRecord(data?.raw) ? data.raw : null;
+      const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+      if (
+        fullMessageWriteAllowed
+        && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))
+        && (!staleHostTurn || turnId)
+      ) {
         const turnStatus = acpPlan?.status ?? readString(rawTurn, 'status');
         const turnCancelled = data?.cancelled === true;
         const currentMessages = messages.get(sessionId) ?? [];
@@ -5395,7 +5544,7 @@ export const remoteSessionStore = {
             );
           }
         }
-      } else if (fullMessageWriteAllowed && readString(event, 'source') === 'codex') {
+      } else if (!staleHostTurn && fullMessageWriteAllowed && readString(event, 'source') === 'codex') {
         const currentMessages = messages.get(sessionId) ?? [];
         const failed = markCodexPlanTurnFailed(currentMessages);
         terminalPlanChanged = failed.changed;
@@ -5410,7 +5559,7 @@ export const remoteSessionStore = {
           }
         }
       }
-      const terminalErrorChanged = isTerminalMakerErrorEvent(event)
+      const terminalErrorChanged = !staleHostTurn && isTerminalMakerErrorEvent(event)
         && writeSessionRunStatus(sessionId, {
           ...readSessionRunStatus(sessionId),
           hasTerminalError: true,
@@ -5418,15 +5567,17 @@ export const remoteSessionStore = {
             ? { clientId: persistId, message: readString(event.data, 'message')! }
             : null,
         });
-      this.setSessionRunning(
-        sessionId,
-        false,
-        isRecord(event.agentMeta) ? event.agentMeta : null,
-      );
+      if (!staleHostTurn) {
+        this.setSessionRunning(
+          sessionId,
+          false,
+          isRecord(event.agentMeta) ? event.agentMeta : null,
+        );
+      }
       if (terminalPlanChanged) {
         bumpMessageVersion(sessionId);
       }
-      if (terminalPlanChanged || terminalErrorChanged) emit();
+      if (terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
       return;
     }
 
@@ -5434,20 +5585,27 @@ export const remoteSessionStore = {
     if (type === 'error') {
       const data = isRecord(event.data) ? event.data : null;
       const current = readSessionRunStatus(sessionId);
-      if (!current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) return;
+      if (!newHostTurn && !current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) {
+        if (hostTurnReset || textFlushed) emit();
+        return;
+      }
       const retry = readModelRequestRetry(data);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
       const reconnectAttempt = data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
+      const opensHostTurn = newHostTurn || hostTurn === 'first';
+      const turnOpened = opensHostTurn && writeMakerTurnRunning(sessionId, true);
+      const taskUpdatesCleared = turnOpened && newHostTurn && previousTurnEndSeen && sweepStaleTaskUpdates(sessionId);
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
+        ...(opensHostTurn ? { runtimeTurnRunning: true } : {}),
         reconnectAttempt,
         startedAt: current.startedAt ?? Date.now(),
       });
-      if (changed || textFlushed) emit();
+      if (changed || turnOpened || taskUpdatesCleared || textFlushed || hostTurnReset) emit();
       return;
     }
     if (type === 'tool_use') {
@@ -5547,12 +5705,13 @@ export const remoteSessionStore = {
       }
       const isRunning = typeof data?.isRunning === 'boolean' ? data.isRunning : current.isRunning;
       if (!isRunning && isTurnContinuationBoundaryEvent(event)) {
-        if (textFlushed || reconnectCleared) emit();
+        if (textFlushed || reconnectCleared || hostTurnReset) emit();
         return;
       }
       const rawTokenUsage = readNumber(data, 'tokenUsage');
       const rawStatus = readString(data, 'status');
-      const isTurnStart = isRunning && sessionMakerTurnRunning.get(sessionId) !== true;
+      const isTurnStart = isRunning
+        && (hostTurn === 'replaced' || hostTurn === 'next' || sessionMakerTurnRunning.get(sessionId) !== true);
       const turnBoundaryChanged = writeMakerTurnRunning(sessionId, isRunning);
       const tokenUsage = rawTokenUsage !== null && rawTokenUsage > 0
         ? rawTokenUsage
@@ -5581,7 +5740,7 @@ export const remoteSessionStore = {
       const tokenSpeed = receiveTokenSpeedSnapshot(data?.tokenSpeed, isTurnStart ? undefined : current.tokenSpeed)
         ?? (isTurnStart || data?.generationReliable === false ? undefined : current.tokenSpeed);
       let taskUpdatesCleared = false;
-      if (isTurnStart) {
+      if (isRunning && previousTurnEndSeen) {
         taskUpdatesCleared = sweepStaleTaskUpdates(sessionId);
       }
       let streamingChanged = false;
@@ -5617,10 +5776,11 @@ export const remoteSessionStore = {
         || textFlushed
         || streamingChanged
         || reconnectCleared
+        || hostTurnReset
       ) emit();
       return;
     }
-    if (textFlushed || reconnectCleared) emit();
+    if (textFlushed || reconnectCleared || hostTurnReset) emit();
   },
 
   markDeviceOffline(deviceId: string): void {
@@ -5637,6 +5797,7 @@ export const remoteSessionStore = {
     void clearHistoryDisk(deviceId);
     clearRemoteHistoryViews(deviceId);
     bumpDeviceSessionListMutationEpoch(deviceId);
+    bumpDeviceSessionListMembershipEpoch(deviceId);
     const hadShard = shards.delete(deviceId);
     const hadWorktreePreference = newMakerWorktreePreferences.delete(deviceId);
     const hadWorktreeBranchPreferences = newMakerWorktreeBranchPreferences.delete(deviceId);
@@ -5710,6 +5871,8 @@ export const remoteSessionStore = {
     clearRemoteHistoryViews();
     deviceSessionListMutationEpochFloor = ++nextDeviceSessionListMutationEpoch;
     deviceSessionListMutationEpochs.clear();
+    deviceSessionListMembershipEpochFloor = ++nextDeviceSessionListMembershipEpoch;
+    deviceSessionListMembershipEpochs.clear();
     shards.clear();
     newMakerWorktreePreferences.clear();
     orcaWorkerActivityHosts.clear();
@@ -5740,6 +5903,8 @@ export const remoteSessionStore = {
       sessionRunning.clear();
       bumpHomeStatusVersion();
     }
+    errorLiveActivityExpiresAt.clear();
+    clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
     sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
@@ -5764,6 +5929,7 @@ export const remoteSessionStore = {
     pendingTextDeltaBatches.clear();
     clearTextDeltaFlushTimer();
     sessionMakerTurnRunning.clear();
+    sessionHostTurns.clear();
     sessionParkedTaskUpdates.clear();
     sessionMessageLifecycle.reset();
     sessionLastAccessOrder.clear();
@@ -6022,7 +6188,13 @@ export const remoteSessionStore = {
 
   getSessionLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null {
     if (!sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)) return null;
-    return sessionLiveActivity.get(sessionId) ?? null;
+    const activity = sessionLiveActivity.get(sessionId) ?? null;
+    if (!activity) return null;
+    if (activity.phase === 'error' && activity.attention === true) {
+      const expiresAt = activity.errorAttention?.expiresAtMs;
+      if (expiresAt !== undefined && expiresAt <= Date.now()) return null;
+    }
+    return activity;
   },
 
   isSessionRunning(sessionId: string, deviceId?: string): boolean {
@@ -6242,6 +6414,27 @@ function clearLiveGenerationOnWideRunStart(
   };
 }
 
+function resetRunStateForNewHostTurn(
+  sessionId: string,
+  previousEndMissed: boolean,
+  continuesTurn: boolean,
+): boolean {
+  const previousStillOpen = previousEndMissed && sessionMakerTurnRunning.get(sessionId) === true;
+  const turnClosed = previousStillOpen && !continuesTurn && writeMakerTurnRunning(sessionId, false);
+  const { tokenSpeed: _previousTokenSpeed, ...current } = readSessionRunStatus(sessionId);
+  return writeSessionRunStatus(sessionId, {
+    ...current,
+    hasTerminalError: false,
+    terminalError: null,
+    tokenUsage: 0,
+    outputTokens: 0,
+    generationDurationMs: 0,
+    generationActive: false,
+    generationReliable: true,
+    startedAt: previousStillOpen ? (continuesTurn ? Date.now() : null) : current.startedAt,
+  }) || turnClosed;
+}
+
 function writeMakerTurnRunning(sessionId: string, running: boolean): boolean {
   const prev = sessionMakerTurnRunning.get(sessionId) === true;
   if (!running) activePendingHostAnchorRoundIds.delete(sessionId);
@@ -6292,8 +6485,15 @@ function sessionMessageSyncMarkersEqual(
   return marker.messageCount === next.messageCount;
 }
 
-function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActivity): boolean {
+function writeSessionLiveActivity(
+  sessionId: string,
+  next: RemoteSessionLiveActivity,
+  evidence: Parameters<typeof resolveSessionErrorAttentionDeadline>[0] = {},
+): boolean {
   const current = sessionLiveActivity.get(sessionId);
+  if (next.phase === 'error' && next.attention === true && !next.errorAttention) {
+    next = { ...next, errorAttention: resolveSessionErrorAttentionDeadline(evidence, next.errorAttention ?? current?.errorAttention) };
+  }
   if (current && shallowRecordEqual(
     current as unknown as Record<string, unknown>,
     next as unknown as Record<string, unknown>,
@@ -6301,8 +6501,19 @@ function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActi
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
+  syncLiveActivityErrorExpiry(sessionId, next);
   bumpHomeStatusVersion();
   return true;
+}
+
+function syncLiveActivityErrorExpiry(sessionId: string, next: RemoteSessionLiveActivity): void {
+  const expiresAt = next.errorAttention?.expiresAtMs;
+  if (next.phase === 'error' && next.attention === true && expiresAt !== undefined && expiresAt > Date.now()) {
+    errorLiveActivityExpiresAt.set(sessionId, expiresAt);
+    scheduleErrorLiveActivityExpiryTimer();
+  } else if (errorLiveActivityExpiresAt.delete(sessionId)) {
+    scheduleErrorLiveActivityExpiryTimer();
+  }
 }
 
 function isRemoteSessionLiveActivityPhase(value: string | null): value is SessionActivityPayload['phase'] {

@@ -39,7 +39,6 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/plugins/usage-widgets/**",
 	"apps/mobile/assets/app-icons/**",
 	"apps/mobile/assets/icon.png",
-	"apps/mobile/assets/bot-presets/cindy.png",
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
@@ -78,6 +77,7 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/durableOutboxDelivery.ts",
 	"apps/mobile/src/session/outboxHistoryConfirmation.ts",
 	"apps/mobile/src/session/newSessionWorktree.ts",
+	"apps/mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts",
 	"apps/mobile/src/session/sessionLinks.ts",
 	"apps/mobile/src/session/messageMarkdown.ts",
 	"apps/mobile/src/session/markdownRegexSearch.ts",
@@ -96,6 +96,7 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/lib/memorySettingsStore.ts",
 	"apps/desktop/src/renderer/lib/userPreferences.types.ts",
 	"apps/desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts",
+	"apps/desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
 	"apps/desktop/src/renderer/i18n/locales/**",
@@ -156,9 +157,13 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/**",
 	"apps/desktop/package.json",
 	"apps/desktop/src/main/bootstrap-electron.ts",
+	"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+	"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	"apps/desktop/src/main/localDb/nativeAbiProbe.ts",
 	"apps/desktop/src/shared/pluginPageManual.mjs",
 	"apps/mobile/eas.json",
 	"apps/host/scripts/host-package-inputs.ts",
+	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",
@@ -519,7 +524,10 @@ export function classifyCiChanges(files, options = {}) {
 				if (matchesAny(file, CROSS_APP_HOST_TO_MOBILE_PATTERNS)) {
 					requireMobileFull();
 				}
-			} else if (file.startsWith("apps/host/scripts/")) {
+			} else if (
+				file.startsWith("apps/host/scripts/") ||
+				file === "apps/host/src/plugins/plugin-storage-lock.test.ts"
+			) {
 				guardWorkspacesNeeded.add("apps/desktop");
 			}
 			continue;

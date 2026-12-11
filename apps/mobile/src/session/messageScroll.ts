@@ -4,11 +4,30 @@ import {
   isNearMessageListBottom,
   type MessageScrollMetrics,
 } from '@cindy/maker-shared/message-window';
+import {
+  DEFAULT_TURN_TOP_PADDING_PX,
+  evaluateMobileTurnTopAnchor,
+  findLatestTurnReplyKey,
+  shouldResetTurnTopOverride,
+  type MobileTurnTopAnchorDecision,
+  type MobileTurnTopAnchorInput,
+  type TurnReplyCandidate,
+  type TurnReplyItemKind,
+} from '@cindy/maker-shared/turn-top-anchor';
 import type {
   MobileMessageRenderItem,
   MobileWorkChildItem,
 } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+
+export {
+  DEFAULT_TURN_TOP_PADDING_PX,
+  evaluateMobileTurnTopAnchor,
+  findLatestTurnReplyKey,
+  shouldResetTurnTopOverride,
+  type MobileTurnTopAnchorDecision,
+  type MobileTurnTopAnchorInput,
+};
 
 export {
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
@@ -347,4 +366,269 @@ function findClientIdInRenderItem(
 
 function mobileMessageClientId(message: NormalizedRemoteMessage): string {
   return message.source.clientId || message.source.id || message.key;
+}
+
+export type MobileTurnReplyLike = MobileMessageRenderItem;
+
+function extractMessageBody(item: MobileMessageRenderItem): string {
+  if (item.type !== 'message' || !item.message) return '';
+  if (typeof item.message.body === 'string') return item.message.body;
+  const content = (item.message as unknown as { content?: unknown })?.content;
+  if (typeof content === 'string') return content;
+  if (content && typeof content === 'object' && typeof (content as { text?: unknown }).text === 'string') {
+    return (content as { text: string }).text;
+  }
+  return '';
+}
+
+function isMessageSyntheticTrigger(message: NormalizedRemoteMessage | undefined): boolean {
+  if (!message) return false;
+  if (message.isSyntheticTrigger === true) return true;
+  const role = message.role ?? message.kind;
+  if (role === 'user') {
+    if ((message as any).isSynthetic === true || (message.source as any)?.synthetic === true) return true;
+    if ((message.source as any)?.agentMeta?.synthetic === true || (message as any).agentMeta?.synthetic === true) return true;
+  }
+  const text = typeof message.body === 'string' ? message.body : typeof (message as any).content === 'string' ? (message as any).content : '';
+  if (typeof text === 'string' && (text.startsWith('[UI_ACTION_TRIGGER]') || text.startsWith('remote-exec-bg:'))) return true;
+  return false;
+}
+
+function isNewTurnAssistant(message: NormalizedRemoteMessage | undefined, previousCompleted: boolean): boolean {
+  if (!message) return false;
+  if (previousCompleted) return true;
+  if ((message as any).isSynthetic === true || (message.source as any)?.synthetic === true) return true;
+  if ((message.source as any)?.agentMeta?.synthetic === true || (message as any).agentMeta?.synthetic === true) return true;
+  return false;
+}
+
+export function findMobileLatestTurnReply(
+  items: readonly MobileMessageRenderItem[],
+): { key: string; index: number; textLength: number; lineCount: number; imageCount?: number } | null {
+  const candidates: TurnReplyCandidate[] = [];
+  let hasSeenAssistantInTurn = false;
+  let previousAssistantWasCompleted = false;
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
+    let kind: TurnReplyItemKind = 'other';
+    let hasContent = false;
+    if (item.type === 'pending_send') {
+      kind = 'user';
+      hasSeenAssistantInTurn = false;
+      previousAssistantWasCompleted = false;
+    } else if (
+      item.type === 'work_group'
+      || item.type === 'tool_group'
+      || item.type === 'subagent_group'
+      || item.type === 'agent_task'
+      || item.type === 'thinking'
+      || (item as any).type === 'todo'
+      || (item as any).type === 'todo_card'
+      || (item as any).type === 'agent_plan'
+      || (item as any).type === 'plan'
+      || (item as any).type === 'interaction'
+      || (item as any).type === 'ask_user'
+      || (item as any).type === 'plan_review'
+    ) {
+      kind = 'work';
+      hasSeenAssistantInTurn = false;
+      previousAssistantWasCompleted = false;
+    } else if (item.type === 'tool_media') {
+      if (item.key?.startsWith('turn-end-media-')) {
+        kind = 'other';
+      } else {
+        kind = 'work';
+        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
+      }
+    } else if (item.type === 'message') {
+      const role = item.message?.role;
+      const messageKind = item.message?.kind;
+      const isSynthetic = isMessageSyntheticTrigger(item.message);
+      const assistantPhase = (item.message as any)?.assistantPhase
+        ?? (item.message as any)?.source?.agentMeta?.assistantPhase
+        ?? (item.message as any)?.agentMeta?.assistantPhase;
+      const isCommentary = assistantPhase === 'commentary';
+      if (role === 'user' || messageKind === 'user' || isSynthetic) {
+        kind = 'user';
+        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
+      } else if (
+        role === 'tool_use'
+        || role === 'tool_result'
+        || role === 'thinking'
+        || role === 'ask_user'
+        || role === 'plan_review'
+        || messageKind === 'tool'
+        || messageKind === 'thinking'
+        || messageKind === 'ask_user'
+        || messageKind === 'plan_review'
+        || isCommentary
+      ) {
+        kind = 'work';
+        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
+      } else if (
+        (role === 'assistant' || messageKind === 'assistant')
+        && !item.message?.systemCardType
+      ) {
+        const body = extractMessageBody(item);
+        if (body.trim().length > 0) {
+          if (isNewTurnAssistant(item.message, previousAssistantWasCompleted)) {
+            candidates.push({ key: `synthetic-turn-boundary-${key}`, kind: 'user', hasContent: false });
+          }
+          kind = 'assistant';
+          hasContent = true;
+          hasSeenAssistantInTurn = true;
+          previousAssistantWasCompleted = Boolean(
+            item.message?.turnCompleted === true || item.message?.isTurnFinalAssistant === true,
+          );
+        }
+      }
+    }
+    candidates.push({ key, kind, hasContent });
+  }
+
+  const replyKey = findLatestTurnReplyKey(candidates);
+  if (!replyKey) return null;
+
+  const index = items.findIndex((it, i) => (typeof it.key === 'string' && it.key.length > 0 ? it.key : String(i)) === replyKey);
+  if (index < 0) return null;
+
+  let textLength = 0;
+  let lineCount = 0;
+  let wrappedLineCount = 0;
+  let imageCount = 0;
+  for (let j = index; j < items.length; j += 1) {
+    const cur = items[j];
+    if (j > index) {
+      if (cur.type !== 'message' || !cur.message) break;
+      const role = cur.message.role ?? cur.message.kind;
+      if (role !== 'assistant' || cur.message.systemCardType) break;
+      const curPhase = (cur.message as any)?.assistantPhase
+        ?? (cur.message as any)?.source?.agentMeta?.assistantPhase
+        ?? (cur.message as any)?.agentMeta?.assistantPhase;
+      if (curPhase === 'commentary') break;
+      const prev = items[j - 1];
+      if (
+        prev.type === 'message'
+        && prev.message
+        && (prev.message.turnCompleted === true || prev.message.isTurnFinalAssistant === true)
+      ) {
+        break;
+      }
+      if (
+        (cur.message as any).isSynthetic === true
+        || (cur.message.source as any)?.synthetic === true
+        || (cur.message.source as any)?.agentMeta?.synthetic === true
+      ) {
+        break;
+      }
+    }
+    const body = extractMessageBody(cur);
+    const visibleText = visibleMarkdownTextForHeightEstimate(body);
+    textLength += visibleText.length;
+    lineCount += visibleText ? visibleText.split('\n').length : 0;
+    const bodyWithoutCode = body.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, '');
+    const imgMatches = bodyWithoutCode.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
+    if (imgMatches) {
+      imageCount += imgMatches.length;
+    }
+  }
+
+  const result: { key: string; index: number; textLength: number; lineCount: number; imageCount?: number } = {
+    key: replyKey,
+    index,
+    textLength,
+    lineCount,
+  };
+  if (imageCount > 0) {
+    result.imageCount = imageCount;
+  }
+  return result;
+}
+
+export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
+  if (!markdown) return '';
+  const withoutCindyUi = markdown.replace(/```cindy-ui\n([\s\S]*?)(?:\n```|$)/g, (_, body) => {
+    const lines: string[] = [];
+    for (const rawLine of body.split('\n')) {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const op = JSON.parse(trimmed);
+        const text = op.props?.text ?? op.props?.markdown ?? op.text;
+        if (typeof text === 'string') lines.push(text);
+      } catch { }
+    }
+    return lines.length > 0 ? lines.join('\n') : '\n[cindy-ui]\n';
+  });
+  const codeBlocks: string[] = [];
+  const withoutCode = withoutCindyUi.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, (match) => {
+    codeBlocks.push(match);
+    return `__CODE_BLOCK_${codeBlocks.length - 1}__`;
+  });
+  const strippedProse = withoutCode
+    .replace(/^\s*\[[^\]\n]+\]:\s*\S+.*$/gm, '')
+    .replace(/!\[([^\]\n]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+    .replace(/<((?:https?|mailto):[^\s>]+)>/g, '$1')
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        return trimmed.slice(0, 40);
+      }
+      return line;
+    })
+    .join('\n');
+  return strippedProse.replace(/__CODE_BLOCK_(\d+)__/g, (_, idx) => codeBlocks[Number(idx)] ?? '');
+}
+
+export function doesMobileReplyOverflowViewport(input: {
+  textLength: number;
+  lineCount: number;
+  imageCount?: number;
+  viewportHeight: number;
+  contentHeight: number;
+  replyGrowthDeltaPx?: number;
+  topInsetPx?: number;
+  bottomInsetPx?: number;
+  measuredReplyHeightPx?: number | null;
+  text?: string;
+}): boolean {
+  const topInset = typeof input.topInsetPx === 'number' && Number.isFinite(input.topInsetPx) ? Math.max(0, input.topInsetPx) : 0;
+  const bottomInset = typeof input.bottomInsetPx === 'number' && Number.isFinite(input.bottomInsetPx) ? Math.max(0, input.bottomInsetPx) : 0;
+  const unobscuredHeight = Math.max(0, input.viewportHeight - topInset - bottomInset);
+
+  if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight || unobscuredHeight <= 0) {
+    return false;
+  }
+  if (typeof input.measuredReplyHeightPx === 'number' && Number.isFinite(input.measuredReplyHeightPx) && input.measuredReplyHeightPx > 0) {
+    return input.measuredReplyHeightPx > Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
+  }
+  const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
+  let wrappedLineCount = 0;
+  if (typeof input.text === 'string' && input.text.length > 0) {
+    for (const line of input.text.split('\n')) {
+      if (!line) {
+        wrappedLineCount += 1;
+        continue;
+      }
+      let w = 0;
+      for (let i = 0; i < line.length; i += 1) {
+        w += line.charCodeAt(i) > 127 ? 2 : 1;
+      }
+      wrappedLineCount += Math.max(1, Math.ceil(w / 24));
+    }
+  }
+  const effectiveLines = Math.max(input.lineCount, wrappedLineCount);
+  const estimatedLines = Math.max(effectiveLines, Math.ceil(input.textLength / (input.textLength > 0 && input.lineCount > 0 ? Math.min(22, Math.max(12, Math.round(input.textLength / (input.lineCount * 1.8)))) : 22)));
+  const imagesHeight = typeof input.imageCount === 'number' && Number.isFinite(input.imageCount) && input.imageCount > 0
+    ? input.imageCount * 113
+    : 0;
+  const estimatedHeight = estimatedLines * 26 + imagesHeight;
+  return estimatedHeight > threshold;
 }

@@ -34,7 +34,7 @@ vi.mock('@/components/ui/tooltip', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { loading: vi.fn(), dismiss: vi.fn(), success: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('@/lib/logger', () => ({

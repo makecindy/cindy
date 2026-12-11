@@ -185,6 +185,12 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     if (path !== undefined && (typeof path !== 'string' || !path || path.length > MAX_CONTEXT_PATH_LENGTH || !r.resourceViewId))
       throwIpcError('INVALID_PARAMS', 'Invalid plugin resource working directory');
     const resource = parsePluginResource(r);
+    const hasTarget = r.targetSessionId !== undefined || r.targetDeviceId !== undefined;
+    if (hasTarget && (typeof r.targetSessionId !== 'string' || !r.targetSessionId
+      || r.targetSessionId.length > 512 || (r.targetDeviceId !== null &&
+        (typeof r.targetDeviceId !== 'string' || !r.targetDeviceId || r.targetDeviceId.length > 512)))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid embedded plugin task target');
+    }
     const activation = parsePluginViewUsageActivation(r.usageActivation);
     const owner = getActiveDataOwnerPushStamp();
     const acceptedActivation = activation?.kind === 'task-view' && activation.instanceId === resource.instanceId &&
@@ -192,6 +198,7 @@ function parseCommand(raw: unknown): RsbWindowCommand {
       activation.owner.ownerGeneration === owner.ownerGeneration ? activation : undefined;
     return { type: 'open-plugin-task', sessionId: r.sessionId, ...resource,
       ...(path === undefined ? {} : { resourceWorkingDir: path }),
+      ...(hasTarget ? { targetSessionId: r.targetSessionId as string, targetDeviceId: r.targetDeviceId as string | null } : {}),
       ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}) };
   }
   if (r.type === 'open-background-tasks-tab') {

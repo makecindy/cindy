@@ -56,6 +56,53 @@ export function mapVisibleQueueTargetIndex(
   return rawIndex >= 0 ? rawIndex : fullQueue.length;
 }
 
+export type QueueMoveAnchor = { beforeClientId: string } | { afterClientId: string };
+
+export const QUEUE_MOVE_ANCHOR_STALE = 'QUEUE_MOVE_ANCHOR_STALE';
+
+export function isQueueMoveAnchorStaleError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.includes(QUEUE_MOVE_ANCHOR_STALE);
+}
+
+function validQueueMoveAnchorId(value: unknown): string | undefined {
+  const id = sanitizeSourceMessageClientId(value);
+  return id && id === value ? id : undefined;
+}
+
+export function queueMoveAnchor(
+  fullQueue: readonly { clientId: string }[],
+  clientId: string,
+  targetIndex: number,
+): QueueMoveAnchor | undefined {
+  const fromIndex = fullQueue.findIndex((item) => item.clientId === clientId);
+  if (fromIndex < 0 || !Number.isFinite(targetIndex)) return undefined;
+  const insertIndex = Math.max(0, Math.min(Math.trunc(targetIndex), fullQueue.length));
+  if (insertIndex < fromIndex) {
+    const before = validQueueMoveAnchorId(fullQueue[insertIndex]?.clientId);
+    return before ? { beforeClientId: before } : undefined;
+  }
+  if (insertIndex > fromIndex + 1) {
+    const after = validQueueMoveAnchorId(fullQueue[insertIndex - 1]?.clientId);
+    return after ? { afterClientId: after } : undefined;
+  }
+  return undefined;
+}
+
+export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' | undefined {
+  if (!opts || typeof opts !== 'object') return undefined;
+  const hasBefore = Object.hasOwn(opts, 'beforeClientId') && (opts as { beforeClientId?: unknown }).beforeClientId !== undefined;
+  const hasAfter = Object.hasOwn(opts, 'afterClientId') && (opts as { afterClientId?: unknown }).afterClientId !== undefined;
+  if (!hasBefore && !hasAfter) return undefined;
+  if (hasBefore && hasAfter) return 'invalid';
+  const value = hasBefore
+    ? (opts as { beforeClientId?: unknown }).beforeClientId
+    : (opts as { afterClientId?: unknown }).afterClientId;
+  const id = validQueueMoveAnchorId(value);
+  if (!id) return 'invalid';
+  return hasBefore ? { beforeClientId: id } : { afterClientId: id };
+}
+
 export interface QueueProjectionLike {
   error: string | null;
   errorRetryText: string | null;

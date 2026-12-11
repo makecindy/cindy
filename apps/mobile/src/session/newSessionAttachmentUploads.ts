@@ -1,7 +1,7 @@
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { formatRemoteError } from '@/device-link/remoteStatus';
-import { attachmentUploadFailureKey } from './attachmentUploadFailure';
+import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from './attachmentUploadFailure';
 import type { DurableOutboxRecord, DurableUpload } from './durableOutbox';
 import { withDurableUpload } from './durableOutbox';
 import { durableOutboxUploadUri } from './durableOutboxFiles';
@@ -9,6 +9,7 @@ import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile } from 
 import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAttachment } from './attachments';
 import type { RemoteSerializedAttachment } from './types';
 import type { MobileAttachmentHandoff, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
+import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
 export async function handoffNewSessionAttachments<T>(
   begin: () => Promise<MobileAttachmentHandoff>,
@@ -130,6 +131,16 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
           if (isOwnerChanged) {
             if (firstFailure === null) firstFailure = new Error('OUTBOX_OWNER_CHANGED');
             return;
+          }
+          const diagnostic = attachmentFailureDiagnostic(error, (key) => i18n.t(key));
+          if (diagnostic.report && isUploadCurrent()) {
+            recordMediaUploadFailureDiagnostic({
+              error: diagnostic.error,
+              uploadKind: source.kind,
+              mimeType: source.mimeType,
+              sizeBytes: source.size,
+              stage: 'outbox',
+            });
           }
           const key = attachmentUploadFailureKey(error);
           const formatted = new Error(i18n.t('session.screen.fileUploadFailed', {
