@@ -3392,6 +3392,57 @@ describe('provider group "switch to another computer" for shared users', () => {
   );
 
   it.each([
+    { signal: 'poll failure', outcome: 'unconfirmed', reason: 'read-failed' },
+    { signal: 'bare EOF', outcome: 'unconfirmed', reason: 'ended' },
+    { signal: 'executor error', outcome: 'failed', reason: 'error' },
+    { signal: 'executor close', outcome: 'closed', reason: 'controller-disconnected' },
+    { signal: 'poll failure after done', outcome: 'completed', reason: 'read-failed' },
+  ])('records $outcome for a relayed replacement after $signal', async ({ signal, outcome, reason }) => {
+    const rows: Record<string, unknown>[] = [];
+    let stopPolling = false;
+    const env = setup({
+      owner: { relaySwitchLog: (_message, fields) => rows.push(fields) },
+      plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }, { kind: 'member', ...MEMBER_STUDIO }],
+      intercept: async (device, request, forward) => {
+        if (!stopPolling || device !== MEMBER_STUDIO.agentDeviceId || request.op !== 'poll') return forward();
+        if (signal !== 'bare EOF') throw new Error('the relay could not read the executor stream');
+        const runs = request.runs as { runId: string; cursor: number }[];
+        return { runs: runs.map(entry => ({ ...entry, done: true })) };
+      },
+    });
+    try {
+      const original = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+      await waitFor(() => switchTokenIn(original.stream) !== undefined);
+      const token = switchTokenIn(original.stream)!;
+      await original.client.close('close', 'navigation');
+      const opened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+      try {
+        const executor = env.memberStarted.studio[0];
+        if (signal === 'executor error') executor.end(new Error('executor stream failed'));
+        else if (signal === 'executor close') await env.members.studio.abortAll('navigation');
+        else {
+          if (signal === 'poll failure after done') {
+            await opened.client.call('send', [{ type: 'user', content: 'finish before losing the link' }]);
+            executor.emit({ type: 'done', source: 'claude-code', data: {} });
+            await waitFor(() => opened.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+          }
+          stopPolling = true;
+          executor.emit({ type: 'status', source: 'claude-code', data: { status: 'wake-poll' } });
+        }
+        await waitFor(() => opened.isClosed());
+        expect(opened.closedReason()).toBe(reason);
+        expect(rows.filter(row => row.stage === 'terminal')).toEqual([expect.objectContaining({
+          runRef: opened.client.runId.slice(0, 13), target: 'other-device', outcome,
+        })]);
+      } finally { await opened.client.close('close', 'navigation'); }
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each([
     { fallback: null, error: 'the agent could not start' },
     { fallback: { kind: 'unavailable', full: true } as const, error: 'REMOTE_AGENT_GROUP_FULL' },
   ])('records a failed Host replacement when the guest receives $error', async ({ fallback, error }) => {

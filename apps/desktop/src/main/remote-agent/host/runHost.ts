@@ -3066,8 +3066,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             for (const fn of queue) fn();
           });
       };
+      let reportedCloseOutcome: 'failed' | 'closed' | undefined;
       const relayClosed = (reason: string, error?: RemoteAgentErrorInfo, idleReclaimed = false) => {
-        trace?.record('terminal', error ? 'failed' : 'closed');
+        trace?.record('terminal', reportedCloseOutcome ?? 'unconfirmed');
         const finish = () => {
           if (run.closing) return;
           if (idleReclaimed) run.idleReclaimed = true;
@@ -3176,6 +3177,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           emit(() => {
             if (!run.closing) append(run, { ...item, connId });
           });
+        },
+        onRemoteClosed: ({ error }) => {
+          reportedCloseOutcome = error ? 'failed' : 'closed';
         },
         onClosed: (reason, error, idleReclaimed) => {
           if (run.relay !== backend || run.closing) return;
