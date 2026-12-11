@@ -228,6 +228,7 @@ export async function switchPersonalBotReplyTarget(
 export async function adoptPersonalBot(
   input: BotImAdoptPersonalBotInput,
   assertCurrent: () => void = () => {},
+  assertCommittedOwner?: () => void,
 ): Promise<BotImConnectionAddResult> {
   assertDesktopImWritable(input.channel);
   const current = deps;
@@ -253,9 +254,6 @@ export async function adoptPersonalBot(
     const snapshot = snapshotPersonalSecrets(input.channel);
     const personal = current.personal[input.channel];
     if (!personal) throwIpcError('PRECONDITION_FAILED', 'PERSONAL_BOT_NOT_CONFIGURED');
-    const restartPersonal = () => personal.start().catch((err: unknown) => {
-      log.warn(`personal ${input.channel} bot restart after a lost write lease failed: ${String(err)}`);
-    });
     await personal.stop();
     assertLease();
     let result: BotImConnectionAddResult;
@@ -290,12 +288,21 @@ export async function adoptPersonalBot(
       );
       throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
     }
-    if (!leaseHeld()) {
+    const canCleanUp = () => {
+      assertCommittedOwner?.();
+      try { assertLease(); return true; } catch (error) {
+        if (!assertCommittedOwner) throw error;
+        return false;
+      }
+    };
+    try {
+      if (!canCleanUp()) return result;
+    } catch (error) {
+      if (assertCommittedOwner) throw error;
       await removeBotImConnection(result.connection.id).catch((err: unknown) => {
         log.warn(`withdraw connection ${result.connection.id} after a lost write lease failed: ${String(err)}`);
       });
-      assertLease();
-      await restartPersonal();
+      throw error;
     }
     purgePersonalSecrets(input.channel);
     if (isPersonalChannel(input.channel)) {
@@ -307,7 +314,8 @@ export async function adoptPersonalBot(
         log.warn(`clear personal channel state after adoption failed: ${String(err)}`);
       }
     }
-    assertLease();
+    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+    if (!canCleanUp()) return result;
     try {
       await personal.clear();
     } catch (err) {

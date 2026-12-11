@@ -76,7 +76,7 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
     const runId = (payload as { runId?: unknown } | null)?.runId;
     const run = current;
     if (!run || run.owner !== ports.ownerKey()) return { ok: true };
-    if (typeof runId === 'number' && run.runId !== undefined && run.runId !== runId) return { ok: true };
+    if (typeof runId === 'number' && run.runId !== runId) return { ok: true };
     current = null;
     cancelWecomConnectionRegistration(typeof runId === 'number' ? runId : run.runId);
     return { ok: true };

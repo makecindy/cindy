@@ -71,7 +71,12 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
     admission: () => admission,
     holder: () => ({ ownerId: state.ownerId, holdGeneration: state.holdGeneration }),
     connections: () => state.successor ?? connections,
-    adoption: () => ({ listAdoptable: async () => ({ bots: [] }), adopt: async (_payload, guard) => { guard(); state.onAdopt(); return { ok: true }; } }),
+    adoption: () => ({ listAdoptable: async () => ({ bots: [] }), adopt: async (_payload, guard, assertCommittedOwner) => {
+      guard();
+      state.onAdopt();
+      assertCommittedOwner();
+      return { ok: true };
+    } }),
     wecom: () => wecom[state.wecomSwapped ? 'successor' : 'original'],
     sessionAuth: () => ({
       config: () => ({}) as never,

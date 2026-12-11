@@ -49,7 +49,7 @@ describe('WeCom registration landing (T3)', () => {
       onStatus: (owner, status) => { f.statuses.push([owner, status.status]); },
       log: { warn: vi.fn() },
     };
-    return { f, core: createWecomRegistration(ports) };
+    return { f, ports, core: createWecomRegistration(ports) };
   }
   const success = { status: 'success', result: { botId: 'wb-1', secret: 's-1' } };
   const land = async (f: ReturnType<typeof fixture>['f'], before: () => void) => {
@@ -80,6 +80,23 @@ describe('WeCom registration landing (T3)', () => {
     const { f, core } = fixture();
     await core.begin({ botId: 'bot-1' });
     await land(f, () => { f.writable = false; });
+    expect(f.added).toHaveLength(0);
+  });
+
+  it('keeps a new run cancellable when an old run is cancelled before the new QR arrives', async () => {
+    const { f, ports, core } = fixture();
+    const first = await core.begin({ botId: 'bot-1' });
+    const request = ports.request;
+    const pending = deferred<Awaited<ReturnType<typeof request>>>();
+    ports.request = () => pending.promise;
+    const next = core.begin({ botId: 'bot-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.statuses).toEqual([['owner-a', 'cancelled']]);
+    core.cancel({ runId: first.runId });
+    pending.resolve(await request());
+    const second = await next;
+    await land(f, () => core.cancel({ runId: second.runId }));
+    expect(f.statuses).toEqual([['owner-a', 'cancelled'], ['owner-a', 'cancelled']]);
     expect(f.added).toHaveLength(0);
   });
 

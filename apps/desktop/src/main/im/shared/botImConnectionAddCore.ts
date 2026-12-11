@@ -210,10 +210,14 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
     }
     const rollback = async (reason: string | null, error?: unknown): Promise<never> => {
       const failed = error ?? createIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
-      if (options.canRollback && !options.canRollback()) throw failed;
-      if (transport.kind === 'imessage') await transport.im.clearCredentials().catch(() => undefined);
+      const assertRollback = () => { if (options.canRollback && !options.canRollback()) throw failed; };
+      assertRollback();
+      if (transport.kind === 'imessage') {
+        await transport.im.clearCredentials(assertRollback).catch(() => undefined);
+        assertRollback();
+      }
       await ports.release(record.id);
-      if (options.canRollback && !options.canRollback()) throw failed;
+      assertRollback();
       ports.purgeSecrets(record);
       return discard(failed);
     };

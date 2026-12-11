@@ -51,7 +51,7 @@ export interface ImTeammateHolder {
 
 export interface ImTeammateAdoption {
   listAdoptable(): Promise<unknown>;
-  adopt(payload: unknown, assertCurrent: () => void): Promise<unknown>;
+  adopt(payload: unknown, assertCurrent: () => void, assertCommittedOwner: () => void): Promise<unknown>;
 }
 
 export interface ImTeammateStage5Ports {
@@ -195,7 +195,7 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     },
     'botImConnection:adopt': async ([payload]) => {
       const guard = enter();
-      const adopted = await available(ports.adoption()).adopt(payload, guard);
+      const adopted = await available(ports.adoption()).adopt(payload, guard, guard.sameOwner);
       guard.sameOwner();
       return adopted;
     },

@@ -273,6 +273,39 @@ describe('iMessage config update (T4)', () => {
   });
 });
 
+describe('iMessage add rollback', () => {
+  it.each(['dispose', 'GET', 'DELETE', 'held'])('rechecks the original writer during %s', async (stage) => {
+    const f = await fixture();
+    const { BlueBubblesIM, BLUEBUBBLES_SECRET_KEYS } = await import('@cindy/im');
+    const { BlueBubblesApi } = await import('../../../../../../../packages/lizi-im/src/bluebubbles/api.js');
+    const secrets = new Map<string, string>(BLUEBUBBLES_SECRET_KEYS.map(key => [key, 'mock-value']));
+    const url = 'http://127.0.0.1:4321/hook';
+    const requests: string[] = [];
+    let held = true;
+    const api = new BlueBubblesApi(f.config.serverUrl, 'mock-password', async (_url, init) => {
+      const method = init?.method ?? 'GET';
+      requests.push(method);
+      if (stage === method) held = false;
+      return new Response(JSON.stringify({ status: 200, data: [{ id: 1, url }] }));
+    });
+    const im = new BlueBubblesIM({
+      secrets: { read: (key: string) => secrets.get(key) ?? null, write: () => true, remove: (key: string) => { secrets.delete(key); }, isAvailable: () => true },
+      createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn(), fatal: vi.fn() }),
+    } as never, { secretPrefix: '' } as never);
+    Object.assign(im, { api, webhookUrl: url, listener: { close: async () => { if (stage === 'dispose') held = false; } } });
+    vi.spyOn(im, 'saveCredentials').mockRejectedValueOnce(new Error('save failed'));
+    f.ports.instantiate = () => ({ kind: 'imessage', im, orchestrator: {} as never });
+    const purgeSecrets = vi.spyOn(f.ports, 'purgeSecrets');
+    await expect(createBotImConnectionAdd(f.ports).add({ ...f.config, botId: 'bot-1', channel: 'imessage', password: 'mock-password' }, {
+      canRollback: () => held,
+    })).rejects.toThrow('save failed');
+    expect(requests).toEqual(stage === 'dispose' ? [] : stage === 'GET' ? ['GET'] : ['GET', 'DELETE']);
+    expect(secrets.size).toBe(stage === 'held' ? 0 : BLUEBUBBLES_SECRET_KEYS.length);
+    expect(f.records.size).toBe(stage === 'held' ? 0 : 1);
+    expect(purgeSecrets).toHaveBeenCalledTimes(stage === 'held' ? 1 : 0);
+  });
+});
+
 describe('personal bot adoption across the lease boundary (T2)', () => {
   const personal = { identity: () => '@bot', stop: vi.fn(async () => {}), start: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
   beforeEach(() => {
@@ -306,6 +339,37 @@ describe('personal bot adoption across the lease boundary (T2)', () => {
     await expect(adoptPersonalBot({ botId: 'bot-1', channel: 'telegram' })).rejects.toThrow('OWNER_SCOPE_CHANGED');
     expect(h.secrets.get('owner-b/telegram-bot-token')).toBe('owner-b-token');
     expect(h.clearChoice).not.toHaveBeenCalled();
+    expect(personal.clear).not.toHaveBeenCalled();
+  });
+
+  it('returns a committed Host adoption after a hold renewal without withdrawing or clearing', async () => {
+    let renewed = false;
+    h.onAdd = () => { renewed = true; };
+    await expect(adoptPersonalBot({ botId: 'bot-1', channel: 'telegram' }, () => {
+      if (renewed) throw new Error('IM hold changed');
+    }, () => {})).resolves.toMatchObject({ connection: { id: 'bic_adopted' } });
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.secrets.get('owner-a/telegram-bot-token')).toBe('owner-a-token');
+    expect(h.clearChoice).not.toHaveBeenCalled();
+    expect(personal.clear).not.toHaveBeenCalled();
+  });
+
+  it('rejects a committed Host adoption when its actual admission is retired', async () => {
+    let retired = false;
+    const assertAdmission = () => { if (retired) throw new Error('admission retired'); };
+    h.onAdd = () => { retired = true; };
+    await expect(adoptPersonalBot({ botId: 'bot-1', channel: 'telegram' }, assertAdmission, assertAdmission)).rejects.toThrow('admission retired');
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.secrets.get('owner-a/telegram-bot-token')).toBe('owner-a-token');
+    expect(personal.clear).not.toHaveBeenCalled();
+  });
+
+  it('does not purge personal credentials when the Desktop lease returns during withdrawal', async () => {
+    h.onAdd = () => { h.writable = false; };
+    h.remove.mockImplementationOnce(async () => { h.writable = true; return {}; });
+    await expect(adoptPersonalBot({ botId: 'bot-1', channel: 'telegram' })).rejects.toThrow('lease revoked');
+    expect(h.remove).toHaveBeenCalledWith('bic_adopted');
+    expect(h.secrets.get('owner-a/telegram-bot-token')).toBe('owner-a-token');
     expect(personal.clear).not.toHaveBeenCalled();
   });
 
