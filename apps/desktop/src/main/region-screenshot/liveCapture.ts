@@ -156,6 +156,8 @@ export async function captureLiveRegion(display: Display, selection: RegionRect,
 export class RegionVideoCapture {
   private native: NativeDesktopCapture | null = null;
   private generation = 0;
+  private linuxOutputSize: { width: number; height: number } | null = null;
+  private linuxFallback = false;
   constructor(private readonly helper: SnapshotHelper) {}
 
   async frame(display: Display, selection: RegionRect, mode: 'video' | 'gif'): Promise<RegionScreenshotBitmap> {
@@ -166,15 +168,19 @@ export class RegionVideoCapture {
       if (generation !== this.generation) throw new Error('Region capture unavailable');
       return result;
     }
-    if (isLinuxX11SnapshotSupported()) {
+    if (!this.linuxFallback && isLinuxX11SnapshotSupported()) {
       const rect = toPhysicalRegionRect(display, selection);
       if (rect) {
         const nativeFrame = mode === 'video'
           ? await this.helper.capture(rect, edge, false, { even: true })
           : await this.helper.capture(rect, edge);
         if (generation !== this.generation) throw new Error('Region capture unavailable');
-        if (nativeFrame) return nativeFrame;
+        if (nativeFrame && (!this.linuxOutputSize || (nativeFrame.width === this.linuxOutputSize.width && nativeFrame.height === this.linuxOutputSize.height))) {
+          this.linuxOutputSize ??= { width: nativeFrame.width, height: nativeFrame.height };
+          return nativeFrame;
+        }
       }
+      this.linuxFallback = true;
     }
     if (!this.native) {
       this.native = new NativeDesktopCapture({ encodeOnRequest: true });
@@ -185,7 +191,8 @@ export class RegionVideoCapture {
     const mapping = regionSelectionToImageCrop(selection, display.bounds, source.getSize(), display.scaleFactor);
     if (!mapping) throw new Error('Invalid capture region');
     const ratio = Math.min(1, edge / Math.max(mapping.output.width, mapping.output.height));
-    const output = { width: Math.max(1, Math.round(mapping.output.width * ratio)), height: Math.max(1, Math.round(mapping.output.height * ratio)) };
+    const computed = { width: Math.max(1, Math.round(mapping.output.width * ratio)), height: Math.max(1, Math.round(mapping.output.height * ratio)) };
+    const output = process.platform === 'linux' ? (this.linuxOutputSize ??= computed) : computed;
     let image = source.crop(mapping.crop);
     if (image.getSize().width !== output.width || image.getSize().height !== output.height) image = image.resize(output);
     const pixels = image.toBitmap();
