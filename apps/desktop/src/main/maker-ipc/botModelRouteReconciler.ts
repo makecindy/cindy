@@ -14,6 +14,12 @@ interface RuntimeRoute {
   fastMode: boolean | 'ultrafast';
 }
 
+interface BotModelGroupPick {
+  route: RuntimeRoute;
+  commit(): void;
+  reportSwitch?(sessionId: string, from: RuntimeRoute): Promise<void>;
+}
+
 interface BotRouteState {
   chain: BotModelRoute[];
   current: RuntimeRoute;
@@ -112,7 +118,7 @@ export function createBotModelRouteReconciler(deps: {
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
   pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean }):
-    Promise<{ route: RuntimeRoute; commit(): void } | null>;
+    Promise<BotModelGroupPick | null>;
 }) {
   let owner: string | undefined;
   const configured = new Map<string, string>();
@@ -122,13 +128,13 @@ export function createBotModelRouteReconciler(deps: {
     route: RuntimeRoute | null,
     chain: readonly BotModelRoute[],
     localOnly: boolean | undefined,
-    picked?: (commit: () => void) => void,
+    picked?: (pick: BotModelGroupPick) => void,
   ): Promise<RuntimeRoute | null> => {
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return route;
     const pick = await deps.pickModelGroup(groupId, route, { dryRun: !picked, ...(localOnly ? { localOnly } : {}) });
     if (!pick) return route;
-    picked?.(pick.commit);
+    picked?.(pick);
     return pick.route;
   };
   const resolveConfiguredRoute = async (
@@ -136,7 +142,7 @@ export function createBotModelRouteReconciler(deps: {
     state: BotRouteState,
     previous: string | undefined,
     chain = state.chain,
-    picked?: (commit: () => void) => void,
+    picked?: (pick: BotModelGroupPick) => void,
   ) => {
     const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state.localOnly, picked);
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
@@ -190,8 +196,8 @@ export function createBotModelRouteReconciler(deps: {
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
         if (appliedRouteUnavailable) return;
-        let commitPick: (() => void) | undefined;
-        const route = await resolveConfiguredRoute(sessionId, state, previous, undefined, (commit) => { commitPick = commit; });
+        let modelGroupPick: BotModelGroupPick | undefined;
+        const route = await resolveConfiguredRoute(sessionId, state, previous, undefined, (pick) => { modelGroupPick = pick; });
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (state.isReadOnlyCopy?.()) return;
@@ -217,9 +223,13 @@ export function createBotModelRouteReconciler(deps: {
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
-        commitPick?.();
+        modelGroupPick?.commit();
         configured.set(sessionId, key);
         await deps.applied?.set(sessionId, key).catch(() => {});
+        if (previous && previous !== key && !sameRoute(route, current)
+          && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
+          await modelGroupPick?.reportSwitch?.(sessionId, current);
+        }
         return;
       }
     };
@@ -265,7 +275,7 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
       let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state.localOnly, (commit) => { commitPick = commit; });
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state.localOnly, (pick) => { commitPick = pick.commit; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       const key = configuredKey(state);
