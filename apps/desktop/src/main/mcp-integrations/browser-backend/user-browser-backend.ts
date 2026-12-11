@@ -293,7 +293,6 @@ export class UserBrowserBackend implements BrowserBackend {
         s.running && s.hasWindow === false;
       const prepare = async (): Promise<string | undefined> => {
         const startupWaitMs = this.opts.startupWaitMs ?? 35_000;
-        let authenticationDeadline: number | undefined;
         const readConnection = async () => {
           const status = await control.bridge.status();
           if (!stillCurrent() || !status.ok) return { state: 'unavailable' } as const;
@@ -308,8 +307,7 @@ export class UserBrowserBackend implements BrowserBackend {
         const readAfterAuthentication = async () => {
           let connection = await readConnection();
           if (connection.state !== 'authenticating') return connection;
-          authenticationDeadline ??= now() + startupWaitMs;
-          const deadline = authenticationDeadline;
+          const deadline = now() + startupWaitMs;
           while (stillCurrent() && connection.state === 'authenticating' && now() < deadline) {
             await sleep(Math.min(250, deadline - now()));
             if (!stillCurrent()) return { state: 'unavailable' } as const;

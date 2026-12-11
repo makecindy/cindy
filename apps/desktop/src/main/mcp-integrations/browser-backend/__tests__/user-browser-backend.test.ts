@@ -1146,6 +1146,30 @@ describe('UserBrowserBackend · 读取与动作', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('gives a new handshake during reconnect its own wait after the previous client disappears', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      const pending = { ...ready.clients[0], trusted: false, connected: false, authenticationPending: true };
+      vi.spyOn(fake.control.bridge, 'status')
+        .mockResolvedValueOnce({ ...ready, clients: [{ ...pending, id: 'previous-client' }] })
+        .mockResolvedValueOnce({ ...ready, hadConnectedClient: true, clients: [] })
+        .mockResolvedValueOnce({ ...ready, clients: [pending] })
+        .mockResolvedValue(ready);
+      const startBrowser = vi.fn(async () => {});
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, startupWaitMs: 500, logger: { info: vi.fn(), warn: vi.fn() } });
+      const result = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(750);
+      clients.push(ready.clients[0].id);
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await result).ok).toBe(true);
+      expect(startBrowser).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('reports a pending handshake timeout and allows a new launch after the client disappears', async () => {
     vi.useFakeTimers();
     try {
