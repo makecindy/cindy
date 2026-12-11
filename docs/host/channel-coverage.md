@@ -595,7 +595,7 @@
 | `ghosts:setup-status` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:start-task:route` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:take-pending-install` | invoke | C-两段式（窗口半段）（窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道） | 窗口本地照常处理 | 1 | `cindy-brain/index.ts` |
-| `ghosts:task-archive-status` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:task-archive-status` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:ui-prompts` | invoke | contract | — | 19 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` 等 2 个文件 |
@@ -1455,12 +1455,12 @@
 | `plugin-contributions:releases` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:review-updates` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:set-anonymity` | invoke | legacy（预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283）） | — | 0 | `plugin-contributions/registerIpc.ts` |
-| `plugin-contributions:status` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
+| `plugin-contributions:status` | invoke | contract | — | 0 | `plugin-contributions/registerIpc.ts` 等 2 个文件 |
 | `plugin-contributions:submission` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:submit` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:author-usage` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:cached-server-icon` | invoke | A（缩略图已代理，等待同一 profile 的写权交接） | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:cancel-official-model-plugins` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:delete-my-review` | invoke | legacy（预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283）） | — | 0 | `plugin-market/registerIpc.ts` |
@@ -1497,7 +1497,7 @@
 | `plugin-publisher:cancel` | invoke | legacy（预载公开 transferId 取消；窗口有发布、状态及确认流程。未见调用该取消桥；保留取消执行者。 见 apps/desktop/src/main/plugin-publisher/registerIpc.ts:62。） | — | 0 | `plugin-publisher/registerIpc.ts` |
 | `plugin-publisher:resolve-confirm` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-publisher/registerIpc.ts` |
 | `plugin-publisher:start-installed` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-publisher/registerIpc.ts` |
-| `plugin-publisher:status` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-publisher/registerIpc.ts` |
+| `plugin-publisher:status` | invoke | contract | — | 0 | `plugin-publisher/registerIpc.ts` 等 2 个文件 |
 | `process-monitor:subscribe` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 1 | `process-monitor/ipc.ts` |
 | `process-monitor:terminate-agent` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `process-monitor/ipc.ts` |
 | `process-monitor:unsubscribe` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 1 | `process-monitor/ipc.ts` |
