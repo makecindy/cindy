@@ -47,6 +47,7 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupSourceKey,
+  modelGroupUsesAlignment,
   modelGroupWeight,
   sourceRouteModelShown,
   type ModelGroupException,
@@ -979,7 +980,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const credits = sourceCreditsStatus(options, source);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
-                const offHint = !route.auto ? null
+                const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
+                  ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
                   : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))
                     ? t('modelGroups.settings.sourceOffHint')

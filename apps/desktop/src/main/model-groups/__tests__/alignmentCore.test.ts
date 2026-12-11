@@ -140,6 +140,13 @@ describe('model group distribution alignment', () => {
     expect(plan.blocked).toEqual([]);
   });
 
+  it.each(['rotate', 'weighted'] as const)('drains the last task from a turned-off source in %s mode', strategy => {
+    const pool = [{ key: 'a', weight: 10, retiring: true as const }, sources[1]];
+    const plan = planModelGroupAlignment(pool, [task('last')], strategy, now);
+    expect(plan.sources.map(item => [item.actual, item.target, item.projected])).toEqual([[1, 0, 0], [0, 1, 1]]);
+    expect(plan.moves.map(item => [item.sessionId, item.to])).toEqual([['last', 'b']]);
+  });
+
   it('explains infeasible alignment instead of using running tasks or a smaller window', () => {
     const plan = planModelGroupAlignment(sources, [task('running', { running: true }),
       task('engine', { targets: [], blocked: [{ source: 'b', reason: 'engine' }] }),

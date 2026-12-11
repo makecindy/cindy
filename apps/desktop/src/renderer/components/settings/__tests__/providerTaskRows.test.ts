@@ -118,7 +118,7 @@ describe('provider tasks in use', () => {
     expect(next('remote')).toBeUndefined();
   });
 
-  it('reports a disabled current source without guessing a destination or changing route weights', () => {
+  it('does not predict a switch from a healthy disabled source or change route weights', () => {
     const key = providerTaskKey(null, 'openai');
     const index = localProviderTaskIndex(providers, key, 'self');
     const parent = { id: 'auto:openai', name: 'OpenAI' };
@@ -134,7 +134,9 @@ describe('provider tasks in use', () => {
     } });
     const config = { routes: [child] };
     const before = JSON.stringify(config);
-    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toEqual({ kind: 'sourceDisabled', modelName: 'OpenAI child', routeId: child.id });
+    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(bound, index, { routes: [{ ...child, strategy: 'order' }] }, null))
+      .toEqual({ kind: 'sourceDisabled', modelName: 'OpenAI child', routeId: child.id });
     expect(JSON.stringify(config)).toBe(before);
     expect(resolveProviderTaskNextTurn(bound, index, {
       routes: [{ ...child, candidates: child.candidates.map(candidate => ({ ...candidate, off: true })) }],
@@ -171,7 +173,7 @@ describe('provider tasks in use', () => {
     );
     expect(resolved()).toEqual({ kind: 'sourceDisabled', modelName: 'gpt-5.4', routeId: overnight.id });
     expect(resolved(overnight, tuesdayMorning)?.modelName).toBe('gpt-5.4');
-    expect(resolved(overnight, tuesdayDaytime)?.modelName).toBe('GPT-5.5');
+    expect(resolved(overnight, tuesdayDaytime)).toBeUndefined();
     expect(resolved({ ...overnight, candidates: [...overnight.candidates, { ...current, providerId: 'other' }] })).toBeUndefined();
     expect(resolved({ ...overnight, candidates: [current] })).toBeUndefined();
     expect(resolved({ ...overnight, candidates: [] })).toBeUndefined();
@@ -182,7 +184,7 @@ describe('provider tasks in use', () => {
     const candidate = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
     const parent = { id: 'auto:openai', name: 'OpenAI' };
     const route = {
-      id: 'src:accounts', name: 'GPT-5.5', parent, strategy: 'rotate' as const,
+      id: 'src:accounts', name: 'GPT-5.5', parent, strategy: 'order' as const,
       candidates: [{ ...candidate, accountId: 'disabled', off: true }, { ...candidate, accountId: 'enabled' }],
     };
     const resolved = (currentAccountId?: string) => resolveProviderTaskNextTurn(task('bound', { modelGroupBinding: {

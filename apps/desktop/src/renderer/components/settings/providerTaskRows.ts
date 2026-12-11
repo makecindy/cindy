@@ -242,6 +242,7 @@ export function resolveProviderTaskNextTurn(
   const nextTurn = disabledModelGroupNextTurn(config, selection, { ...current, agentDeviceId: currentDeviceId,
     accountId: binding?.currentAccountId }, now, index.selfDeviceId);
   if (!nextTurn) return undefined;
+  if (!currentDeviceId && !session.remoteHostId && nextTurn.target.via.length === 0 && (nextTurn.target.route.strategy === 'weighted' || nextTurn.target.route.strategy === 'rotate')) return undefined;
   const { route, target, alternatives } = nextTurn;
   const next = alternatives[0];
   if (!next) return undefined;

@@ -27413,6 +27413,7 @@
       "allowCredits": "配額用完後用 credits 繼續",
       "poolCreditsNote": "帳號群組依群組內的規則使用 credits，無法在這裡單獨設定",
       "useSource": "讓這個路由使用 {{name}}",
+      "sourceOffAlignmentHint": "關閉後，新任務不再使用。使用中的任務會等到套用對齊才換；來源無法使用時仍會自動切換。",
       "sourceOffHint": "關掉後，新任務不再用它；正在用它的任務不會被打斷，從下一則訊息起自動換到別的來源。",
       "sourceOffHintNoAlternative": "現在沒有別的來源能接替它。關掉後，正在用它的任務會先繼續用它，等有別的來源可用了再自動換走；新任務會用你原來選的模型。",
       "try": {

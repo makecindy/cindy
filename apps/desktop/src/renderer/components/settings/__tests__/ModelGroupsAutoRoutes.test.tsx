@@ -1408,28 +1408,27 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     for (const title of ['Selected directly', 'Other route', 'Detached from routing', 'Remote route with same ID']) {
       expect(within(dialog).queryByText(title)).toBeNull();
     }
-    await waitFor(() => expect(managedTaskDetails(dialog).nextTurn).toBe('settings.providers.tasksInUse.nextTurnTarget:Route catalog model'));
+    expect(managedTaskDetails(dialog).nextTurn).toBeUndefined();
     const routingLabel = { name: 'settings.providers.tasksInUse.smartRouting' };
     const labels = within(taskRow(dialog)).getAllByRole('button', routingLabel);
-    expect(labels).toHaveLength(2);
-    expect(labels[0].className).toBe(labels[1].className);
+    expect(labels).toHaveLength(1);
     expect(within(dialog).getByText('settings.providers.tasksInUse.hint')).toBeTruthy();
     const routeRowMarkup = taskRow(dialog).innerHTML;
-    const sourceDisabledDetails = managedTaskDetails(dialog);
+    const stayingDetails = managedTaskDetails(dialog);
     const pendingDetails = managedTaskDetails(dialog, 'Managed pending');
     expect(pendingDetails).toEqual({
       status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for local', engine: 'Codex',
       nextTurn: 'settings.providers.tasksInUse.nextTurnTarget:Catalog model for account-pool · account-pool',
     });
-    fireEvent.click(labels[1]);
+    fireEvent.click(labels[0]);
     expect(new URLSearchParams(screen.getByTestId('route-task-location').textContent!).get('route')).toBe('src:child');
     view.rerender(<MemoryRouter key="supplier"><LocationSearch /><SupplierPanelDialog /></MemoryRouter>);
     const localProviderDialog = await screen.findByRole('dialog');
     expect(taskRow(localProviderDialog).innerHTML).toEqual(routeRowMarkup);
     expect(within(localProviderDialog).getByText('settings.providers.tasksInUse.hint')).toBeTruthy();
-    fireEvent.click(within(taskRow(localProviderDialog)).getAllByRole('button', routingLabel)[1]);
+    fireEvent.click(within(taskRow(localProviderDialog)).getAllByRole('button', routingLabel)[0]);
     expect(new URLSearchParams(screen.getByTestId('route-task-location').textContent!).get('route')).toBe('src:child');
-    expect(managedTaskDetails(localProviderDialog)).toEqual(sourceDisabledDetails);
+    expect(managedTaskDetails(localProviderDialog)).toEqual(stayingDetails);
     expect(managedTaskDetails(localProviderDialog, 'Managed pending')).toEqual(pendingDetails);
     expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBeUndefined();
     act(() => makerChatStore.noteAgentSwitchIntent('Selected directly', 'codex', { model: 'gpt-6.2-sol', providerId: account.id }));

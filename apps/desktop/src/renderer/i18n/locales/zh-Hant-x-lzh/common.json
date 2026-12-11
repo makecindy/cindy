@@ -27414,6 +27414,7 @@
       "allowCredits": "額盡則以 credits 續之",
       "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
+      "sourceOffAlignmentHint": "閉則新事不用；舊事待調齊而換。源不可用，則仍自換。",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {

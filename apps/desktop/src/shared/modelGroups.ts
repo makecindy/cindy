@@ -690,6 +690,10 @@ export function resolveModelGroupCandidateEffort(
     .find((value) => supportedEfforts.includes(value));
 }
 
+export function modelGroupUsesAlignment(strategy: ModelGroupStrategy): boolean {
+  return strategy === 'weighted' || strategy === 'rotate';
+}
+
 export function modelGroupWeight(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
   return Math.min(MODEL_GROUP_LIMITS.weight, Math.max(1, Math.round(value)));

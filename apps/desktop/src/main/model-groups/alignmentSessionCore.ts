@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import {
   expandMergedSources, findModelGroupRoute, modelGroupCandidateAccountId, modelGroupCandidateKey, modelGroupCandidateRowKey,
-  modelGroupSourceKey, modelGroupWeight, promptCacheTtlMsForProvider,
+  modelGroupSourceKey, modelGroupUsesAlignment, modelGroupWeight, promptCacheTtlMsForProvider,
   type ModelGroupAlignmentDetails, type ModelGroupAlignmentStayReason, type ModelGroupAlignmentTaskView,
   type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig,
 } from '../../shared/modelGroups.js';
@@ -40,12 +40,14 @@ function routeScope(config: ModelGroupsConfig, routeId: string) {
   const strategy = parent?.strategy ?? direct?.strategy;
   if (!strategy) throwIpcError('PRECONDITION_FAILED', 'Model group no longer exists');
   const sourceKey = parent ? modelGroupSourceKey : modelGroupCandidateRowKey;
+  const supportsAlignment = modelGroupUsesAlignment(strategy);
   const rawSources = parent
-    ? parent.sources.filter(source => !source.agentDeviceId && !source.off).map(source => ({
-        key: modelGroupSourceKey(source), weight: modelGroupWeight(source.weight),
+    ? parent.sources.filter(source => !source.agentDeviceId && (!source.off || supportsAlignment)).map(source => ({
+        key: modelGroupSourceKey(source), weight: modelGroupWeight(source.weight), ...(source.off ? { retiring: true as const } : {}),
       }))
-    : expandMergedSources(direct!, config).candidates.filter(source => !source.agentDeviceId && !source.off).map(source => ({
+    : expandMergedSources(direct!, config).candidates.filter(source => !source.agentDeviceId && (!source.off || supportsAlignment)).map(source => ({
         key: modelGroupCandidateRowKey(source), weight: modelGroupWeight(source.via?.weight ?? source.weight),
+        ...(source.off ? { retiring: true as const } : {}),
       }));
   return { strategy, sourceKey, sources: [...new Map(rawSources.map(source => [source.key, source])).values()] };
 }
@@ -219,9 +221,10 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       const planned = binding.alignment && !pendingTarget && !row.pendingChoice
         ? modelGroupAlignmentTarget(config, binding.selection, binding.alignment.targetKey, now)
         : null;
-      const currentDisabled = disabledModelGroupNextTurn(config, binding.selection, current, now);
+      const retiring = currentCandidate?.off && modelGroupUsesAlignment(effective.strategy);
+      const currentDisabled = !retiring && disabledModelGroupNextTurn(config, binding.selection, current, now);
       const nextCandidate = pendingTarget ? effective.candidates.find(candidate => modelGroupSourceMatches(candidate, pendingTarget))
-        : planned ?? (!currentDisabled && !row.pendingChoice && !currentCandidate?.off ? currentCandidate : undefined);
+        : planned ?? (!currentDisabled && !row.pendingChoice && (!currentCandidate?.off || retiring) ? currentCandidate : undefined);
       const nextKey = nextCandidate ? route.sourceKey(nextCandidate) : null;
       const currentWindow = Math.max(row.contextWindow, facts[currentIndex]?.contextWindow ?? 0);
       const targets: AlignmentTask['targets'][number][] = [];

@@ -605,8 +605,9 @@ test('Host alignment scopes time, archive and execution location before computin
   });
   const plan = await runtime.plan(selection.id);
   assert.equal(plan.total, 2);
-  assert.equal(plan.unassigned, 1);
-  assert.deepEqual(plan.sources.map(source => source.actual), [1, 0]);
+  assert.equal(plan.unassigned, 0);
+  assert.deepEqual(plan.sources.map(source => source.actual), [1, 0, 1]);
+  assert.equal(plan.moves.some(move => move.sessionId === 'alignment-off'), true);
   assert.equal((await runtime.plan(other.id)).total, 1);
 });
 
@@ -646,7 +647,8 @@ test('Host alignment refuses stale decisions and reports blocked targets without
   assert.equal(choices.moves.length, 1);
   const displaced = choices.moves[0].sessionId;
   assert.ok(ids.slice(0, 4).includes(displaced));
-  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b)]);
+  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b), modelGroupCandidateKey(off)]);
+  assert.ok(choices.moves.every(move => move.to !== modelGroupCandidateKey(off)));
 
   assert.equal(bindModelGroupSession(displaced, selection, modelGroupCandidateKey(b)), true);
   await assert.rejects(runtime.apply(selection.id, choices.planId), { code: 'PRECONDITION_FAILED' });
