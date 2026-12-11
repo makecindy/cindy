@@ -5,6 +5,7 @@ import {
   PINNED_AGENT_FAILED_CODE,
   SSH_AGENT_UNAVAILABLE_CODE,
   SSH_CONFIG_AUTH_UNSUPPORTED_CODE,
+  SSH_AUTH_TIMEOUT_CODE,
   SSH_CONNECT_TIMEOUT_CODE,
   SSH_HANDSHAKE_TIMEOUT_CODE,
 } from '@cindy/maker-remote-ssh';
@@ -65,6 +66,10 @@ describe('classifyConnectFailure', () => {
       code: SSH_HANDSHAKE_TIMEOUT_CODE,
     });
     expect(classifyConnectFailure(afterTcp).code).toBe('SSH_HANDSHAKE_TIMEOUT');
+    const afterHandshake = Object.assign(new Error('SSH authentication with 203.0.113.10:2222 timed out after the handshake completed'), {
+      code: SSH_AUTH_TIMEOUT_CODE,
+    });
+    expect(classifyConnectFailure(afterHandshake).code).toBe('SSH_AUTH_TIMEOUT');
   });
 
   it('falls back to SSH_CONNECT_FAILED for network/handshake errors', () => {

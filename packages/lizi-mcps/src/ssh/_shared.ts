@@ -36,6 +36,7 @@ export type SshErrorCode =
   | 'SSH_CONFIG_AUTH_UNSUPPORTED'
   | 'SSH_CONNECT_TIMEOUT'
   | 'SSH_HANDSHAKE_TIMEOUT'
+  | 'SSH_AUTH_TIMEOUT'
   | 'SSH_CONNECT_FAILED'
   | 'EXEC_TIMEOUT'
   | 'PLUGIN_DISABLED'
@@ -211,6 +212,11 @@ export function classifySshError(
       return {
         errorCode: 'SSH_HANDSHAKE_TIMEOUT',
         hint: `TCP 已经连上，但目标端口没有完成 SSH 握手（服务端未发版本行或握手停住）：${detail}。请确认该端口上确实是 sshd、服务未过载；排查方向与 TCP 连不上不同。`,
+      };
+    case 'SSH_AUTH_TIMEOUT':
+      return {
+        errorCode: 'SSH_AUTH_TIMEOUT',
+        hint: `TCP 与 SSH 握手都已完成，超时发生在认证阶段：${detail}。请检查本机 ssh-agent 是否在等待确认或缺少密钥、以及服务端认证（如 LDAP/2FA）是否响应缓慢；这不是端口或版本行问题。`,
       };
     default:
       return {

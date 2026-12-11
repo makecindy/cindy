@@ -20,6 +20,7 @@ export type {
 } from './RemoteHost.js';
 
 export {
+  SSH_AUTH_TIMEOUT_CODE,
   SSH_CONNECT_TIMEOUT_CODE,
   SSH_HANDSHAKE_TIMEOUT_CODE,
   dialTimeoutError,
