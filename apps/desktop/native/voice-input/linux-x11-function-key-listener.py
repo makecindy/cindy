@@ -109,7 +109,9 @@ class PressStateMachine:
             return None
         return None
 
-    def on_target_keyup(self) -> Optional[bool]:
+    def on_target_keyup(self, is_repeat: bool = False) -> Optional[bool]:
+        if is_repeat:
+            return None
         prev = self.state
         self.state = TargetPress.IDLE
         if prev == TargetPress.ACTIVE:
@@ -138,10 +140,16 @@ def function_key_keysym(number: int) -> int:
     return XK_F1 + (number - 1)
 
 
+def is_supported_xinput2_version(major: int, minor: int) -> bool:
+    return (major, minor) >= (2, 1)
+
+
 def resolve_local_x11_socket(env: dict[str, str]) -> Optional[str]:
-    if env.get("WAYLAND_DISPLAY") or env.get("XDG_SESSION_TYPE") == "wayland":
+    if (env.get("WAYLAND_DISPLAY") or "").strip():
         return None
-    match = LOCAL_DISPLAY_PATTERN.match(env.get("DISPLAY") or "")
+    if (env.get("XDG_SESSION_TYPE") or "").strip().lower() == "wayland":
+        return None
+    match = LOCAL_DISPLAY_PATTERN.match((env.get("DISPLAY") or "").strip())
     if not match:
         return None
     return f"/tmp/.X11-unix/X{int(match.group(1))}"
@@ -381,6 +389,19 @@ def open_verified_x11_session() -> Tuple[ctypes.CDLL, ctypes.CDLL, c_void_p, int
     if not display:
         raise RuntimeError("Could not connect to the X11 display.")
 
+    xwayland_opcode = c_int(0)
+    xwayland_first_event = c_int(0)
+    xwayland_first_error = c_int(0)
+    if x11.XQueryExtension(
+        display,
+        b"XWAYLAND",
+        byref(xwayland_opcode),
+        byref(xwayland_first_event),
+        byref(xwayland_first_error),
+    ):
+        x11.XCloseDisplay(display)
+        raise RuntimeError("XWayland is not supported; native local X11 session is required.")
+
     opcode = c_int(0)
     first_event = c_int(0)
     first_error = c_int(0)
@@ -391,10 +412,12 @@ def open_verified_x11_session() -> Tuple[ctypes.CDLL, ctypes.CDLL, c_void_p, int
         raise RuntimeError("XInput2 extension is not available.")
 
     major = c_int(2)
-    minor = c_int(0)
-    if xi.XIQueryVersion(display, byref(major), byref(minor)) != 0 or major.value < 2:
+    minor = c_int(1)
+    if xi.XIQueryVersion(display, byref(major), byref(minor)) != 0 or not is_supported_xinput2_version(
+        int(major.value), int(minor.value)
+    ):
         x11.XCloseDisplay(display)
-        raise RuntimeError("XInput2 >= 2.0 is required.")
+        raise RuntimeError("XInput2 >= 2.1 is required.")
 
     return x11, xi, display, int(opcode.value)
 
@@ -531,7 +554,7 @@ def run_listener(code: str) -> int:
                         if emitted is not None:
                             emit_json({"type": "pressed", "pressed": emitted})
                     elif evtype == XI_RAW_KEY_RELEASE:
-                        emitted = machine.on_target_keyup()
+                        emitted = machine.on_target_keyup(is_repeat)
                         if emitted is not None:
                             emit_json({"type": "pressed", "pressed": emitted})
                 finally:
@@ -550,10 +573,19 @@ def run_self_test() -> int:
     assert function_key_keysym(1) == 0xFFBE
     assert function_key_keysym(24) == 0xFFD5
 
+    assert is_supported_xinput2_version(2, 0) is False
+    assert is_supported_xinput2_version(1, 9) is False
+    assert is_supported_xinput2_version(2, 1) is True
+    assert is_supported_xinput2_version(2, 3) is True
+    assert is_supported_xinput2_version(3, 0) is True
+
     assert resolve_local_x11_socket({"DISPLAY": ":0"}) == "/tmp/.X11-unix/X0"
+    assert resolve_local_x11_socket({"DISPLAY": " :0 "}) == "/tmp/.X11-unix/X0"
     assert resolve_local_x11_socket({"DISPLAY": ":99.0"}) == "/tmp/.X11-unix/X99"
     assert resolve_local_x11_socket({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}) is None
+    assert resolve_local_x11_socket({"DISPLAY": ":0", "WAYLAND_DISPLAY": " wayland-0 "}) is None
     assert resolve_local_x11_socket({"DISPLAY": ":0", "XDG_SESSION_TYPE": "wayland"}) is None
+    assert resolve_local_x11_socket({"DISPLAY": ":0", "XDG_SESSION_TYPE": "Wayland"}) is None
     assert resolve_local_x11_socket({"DISPLAY": "192.168.1.2:0"}) is None
     assert resolve_local_x11_socket({}) is None
 
@@ -568,6 +600,8 @@ def run_self_test() -> int:
     m = PressStateMachine(target_already_down=False)
     assert m.on_target_keydown(exact_chord=True) is True
     assert m.on_target_keydown(exact_chord=True, is_repeat=True) is None
+    assert m.on_target_keyup(is_repeat=True) is None
+    assert m.state == TargetPress.ACTIVE
     assert m.on_target_keydown(exact_chord=True, is_repeat=False) is None
     assert m.on_target_keyup() is False
     assert m.state == TargetPress.IDLE

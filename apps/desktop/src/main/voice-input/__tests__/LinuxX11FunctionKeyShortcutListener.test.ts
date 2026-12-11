@@ -282,4 +282,22 @@ describe('LinuxX11FunctionKeyShortcutListener', () => {
     expect(onRestartLimitReached).toHaveBeenCalledTimes(1);
     listener.stop();
   });
+
+  it('ends an active hold immediately when the listener crashes or loses X11 while pressed', async () => {
+    vi.useFakeTimers();
+    const onTrigger = vi.fn();
+    const listener = new LinuxX11FunctionKeyShortcutListener({
+      onTrigger,
+      env: () => x11Env,
+    });
+    const child = await startReady(listener);
+
+    child.stdoutData('{"type":"pressed","pressed":true}\n');
+    vi.advanceTimersByTime(100);
+    child.handlers.get('exit')?.(null, 'SIGKILL');
+
+    expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
+    expect(listener.isReady()).toBe(false);
+    listener.stop();
+  });
 });

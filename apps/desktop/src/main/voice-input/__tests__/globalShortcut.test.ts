@@ -2418,6 +2418,13 @@ describe('voice input global shortcut registration', () => {
     const originalWayland = process.env.WAYLAND_DISPLAY;
     const originalSessionType = process.env.XDG_SESSION_TYPE;
 
+    beforeEach(async () => {
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+    });
+
     afterEach(() => {
       if (originalDisplay === undefined) delete process.env.DISPLAY;
       else process.env.DISPLAY = originalDisplay;
@@ -2533,6 +2540,133 @@ describe('voice input global shortcut registration', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'failed' });
       expect((result as { error?: string }).error).not.toContain('/internal/secret/path');
       expect(mocks.registeredShortcuts.has('F6')).toBe(false);
+    });
+
+    it('clears stale Linux X11 reservation when switching bare F-keys fails and previous restore also fails', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+      const f6Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F6',
+        key: 'F6',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.registeredShortcuts.has('F5')).toBe(true);
+
+      mocks.linuxX11SetShortcut
+        .mockResolvedValueOnce({ ok: false, error: 'f6 start failed' })
+        .mockResolvedValueOnce({ ok: false, error: 'f5 restore failed' });
+      mocks.setStoredShortcut(f6Shortcut);
+      const failed = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f6Shortcut);
+      expect(failed).toMatchObject({ ok: false, errorCode: 'failed' });
+      expect(mocks.registeredShortcuts.has('F6')).toBe(false);
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+    });
+
+    it('replaces an active Electron globalShortcut callback with a no-op reservation when Linux X11 listener takes over the same F-key', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      setPlatform('freebsd' as NodeJS.Platform);
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+
+      setPlatform('linux');
+      mocks.linuxX11IsReady.mockReturnValue(false);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.linuxX11SetShortcut).toHaveBeenCalledWith(f5Shortcut);
+
+      mocks.focusedWindow.webContents.send.mockClear();
+      mocks.registeredShortcuts.get('F5')?.();
+      expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
+    });
+
+    it('stops Linux X11 listener on combo switch, disable, and quit, and notifies registration listeners on restart-limit abandon', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents.js');
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      const onChanged = vi.fn();
+      const unsubscribe = onVoiceShortcutRegistrationChanged(onChanged);
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+
+      onChanged.mockClear();
+      mocks.linuxX11ListenerOptions.onRestartLimitReached?.();
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+      expect(onChanged).toHaveBeenCalledTimes(1);
+
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      mocks.linuxX11Stop.mockClear();
+      mocks.setStoredShortcut(ctrlShiftSpace);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.linuxX11Stop).toHaveBeenCalledTimes(1);
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      mocks.linuxX11Stop.mockClear();
+      mocks.setStoredShortcut(null);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, null)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.linuxX11Stop).toHaveBeenCalledTimes(1);
+
+      mocks.linuxX11Stop.mockClear();
+      mocks.quitDisposers.find((entry) => entry.name === 'voice-input-global-shortcut')?.fn();
+      expect(mocks.linuxX11Stop).toHaveBeenCalledTimes(1);
+      unsubscribe();
     });
   });
 });
