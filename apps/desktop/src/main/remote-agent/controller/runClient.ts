@@ -83,6 +83,7 @@ export interface RemoteAgentRunHandlers {
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest, signal: AbortSignal): Promise<RemoteAgentReply>;
   onWs(item: Extract<RemoteAgentStreamItem, { t: 'ws' }>): void;
+  onRemoteClosed?(item: Extract<RemoteAgentStreamItem, { t: 'closed' }>): void;
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   holdsRemote?(): boolean;
   walkApproval?(): RemoteAgentWalkApproval | undefined;
@@ -538,6 +539,7 @@ export class RemoteAgentRunClient implements PolledRun {
         this.handlers.onWs(item);
         return;
       case 'closed':
+        this.handlers.onRemoteClosed?.(item);
         this.finish(item.reason, item.error, item.idleReclaimed === true);
         return;
     }

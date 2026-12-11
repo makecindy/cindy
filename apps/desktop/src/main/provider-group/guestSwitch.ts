@@ -42,13 +42,19 @@ export function createProviderGroupGuestSwitch(now: () => number = Date.now): Pr
 
     hasOffer(sessionId) {
       const entry = offered.get(sessionId);
-      return entry !== undefined && now() - entry.at <= PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+      if (!entry) return false;
+      const usable = now() - entry.at <= PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+      if (!usable) entry.trace?.record('handoff', 'abandoned', 'invalid-offer');
+      return usable;
     },
 
     claim(sessionId) {
       const entry = offered.get(sessionId);
       offered.delete(sessionId);
-      if (!entry || now() - entry.at > PROVIDER_GROUP_SWITCH_OFFER_TTL_MS) return false;
+      if (!entry || now() - entry.at > PROVIDER_GROUP_SWITCH_OFFER_TTL_MS) {
+        entry?.trace?.record('handoff', 'abandoned', 'invalid-offer');
+        return false;
+      }
       armed.set(sessionId, { token: entry.token, at: now(), trace: entry.trace });
       return true;
     },
@@ -57,6 +63,7 @@ export function createProviderGroupGuestSwitch(now: () => number = Date.now): Pr
       const entry = armed.get(sessionId);
       if (!entry) return undefined;
       if (now() - entry.at > PROVIDER_GROUP_SWITCH_ARMED_TTL_MS) {
+        entry.trace?.record('handoff', 'abandoned', 'invalid-offer');
         armed.delete(sessionId);
         return undefined;
       }

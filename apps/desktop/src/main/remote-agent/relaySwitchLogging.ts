@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { createLogger } from '../logger';
-import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, type ProviderGroupFailurePhase } from '../provider-group/failurePolicy';
+import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, REMOTE_AGENT_CLOSED_REASON, type ProviderGroupFailurePhase } from '../provider-group/failurePolicy';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume';
 import { claudeSubscriptionUnavailableReason } from './subscriptionAccountRejection';
 
@@ -28,9 +28,10 @@ export function relaySwitchReason(
   failure: InterruptedTurnErrorSignals & { code?: string; name?: string },
   phase: ProviderGroupFailurePhase,
 ): SwitchReason {
-  const { code, name, message = '' } = failure;
+  const observed: typeof failure = failure.reason === REMOTE_AGENT_CLOSED_REASON ? { reason: failure.reason } : failure;
+  const { code, name, message = '' } = observed;
   const signals = providerGroupFailureSignals({
-    ...failure,
+    ...observed,
     message: code && !message.startsWith('[') ? `[${code}] ${message}` : message,
     ...(name === 'AgentNotAuthenticatedError' ? { sdkError: 'authentication_failed' } : {}),
   });

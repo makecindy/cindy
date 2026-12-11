@@ -6,7 +6,7 @@ import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
-import { readRemoteProviderGroupUsageLimit } from '../../provider-group/failurePolicy.js';
+import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -66,7 +66,7 @@ import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcp
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
-import { relayRunFailureOf } from '../host/groupRelay';
+import { isUnexpectedRelayClose, relayRunFailureOf } from '../host/groupRelay';
 import type {
   RemoteAgentOpenPayload,
   RemoteAgentWireAncestorFile,
@@ -864,6 +864,7 @@ async function prepareAndStartRemoteAgentSession(
       && payload.acceptsGroupSwitch && !payload.groupAssigned;
     const probeScope = sharedReconnectQuotaProbe.getStore();
     const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
+    const traceGroupSwitch = kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned;
     let startupSwitchToken: string | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
     const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
@@ -909,7 +910,7 @@ async function prepareAndStartRemoteAgentSession(
             sessionId: opts.sessionId,
             phase: quotaProbe || (captureReconnectOffer && !opened) ? 'reconnect' : 'run',
           });
-          if (kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned) {
+          if (traceGroupSwitch) {
             offeredTrace = new RelaySwitchTrace('visitor', runId, 'other', deps.relaySwitchLog);
             offeredTrace.record('credential', 'received');
           }
@@ -981,6 +982,13 @@ async function prepareAndStartRemoteAgentSession(
         if (!isCurrent()) return;
         if (relay) relay.handle(item);
         else if (item.kind === 'open') void client.push([{ connId: item.connId, kind: 'close' }]).catch(() => undefined);
+      },
+      onRemoteClosed: ({ reason, idleReclaimed }) => {
+        if (!traceGroupSwitch || !isCurrent() || !opened || idleReclaimed || !isUnexpectedRelayClose(reason)
+          || (!offeredTrace && !controller?.hasActiveTurn())) return;
+        const cause = relaySwitchReason({ reason: REMOTE_AGENT_CLOSED_REASON }, 'run');
+        const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, cause, deps.relaySwitchLog);
+        trace.record('rejection', 'classified', cause);
       },
       onClosed: (reason, error, idleReclaimed) => {
         if (active !== client || linkState === 'releasing' || linkState === 'closed') return;
@@ -1120,8 +1128,7 @@ async function prepareAndStartRemoteAgentSession(
             || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
       replacementTrace?.record('startup', !remoteStarted && error instanceof RemoteAgentRemoteError
         && error.phase === 'start' ? 'failed' : 'unconfirmed');
-      if (kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned
-        && expectedResume && error instanceof RemoteAgentRemoteError) {
+      if (traceGroupSwitch && expectedResume && error instanceof RemoteAgentRemoteError) {
         if (accountStartupStopped || claudeSubscriptionUnavailableReason(error.info) === 'member-unavailable') {
           const reason = relaySwitchReason(error.info, 'start');
           const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, reason, deps.relaySwitchLog);

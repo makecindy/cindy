@@ -9,6 +9,7 @@ import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejec
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
+import { createProviderGroupGuestSwitch } from '../../provider-group/guestSwitch';
 import { createProviderGroupExternalLoad } from '../../provider-group/externalLoad';
 import type { ProviderGroupRouter } from '../../provider-group/router';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
@@ -16,6 +17,7 @@ import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
 import { RemoteAgentPoller, type RemoteAgentInvoke } from '../controller/poller';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandlers } from '../controller/runClient';
 import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
+import { startRemoteAgentSession, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
 import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
@@ -390,6 +392,77 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  it.each([
+    { label: 'issues a credential', hasReplacement: true },
+    { label: 'declines a credential', hasReplacement: false },
+  ])('logs a common cause after the executor disconnects and the Host $label', async ({ hasReplacement }) => {
+    const rows: Record<string, unknown>[] = [];
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        ...(hasReplacement ? [{ kind: 'member' as const, ...MEMBER_STUDIO }, { kind: 'member' as const, ...MEMBER_STUDIO }] : []),
+      ],
+      owner: { relaySwitchLog: (_message, row) => rows.push(row) },
+      mini: { onSend: item => { item.running = true; } },
+    });
+    const switches = createProviderGroupGuestSwitch();
+    const opts = { sessionId: SESSION, workingDir: root, model: 'claude-opus', providerId: 'shared-provider' };
+    const deps: StartRemoteAgentDeps = {
+      invoke: async args => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))),
+      rgPath: path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg'),
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      isGitRepo: async () => false,
+      newId: runId,
+      relaySwitchLog: (_message, row) => rows.push(row),
+    };
+    try {
+      const first = await startRemoteAgentSession('claude-code', opts, {
+        ...deps, groupSwitch: { offer: (token, trace) => switches.offer(SESSION, token, trace) },
+      });
+      try {
+        await first.send({ type: 'user', content: 'only on the initial executor' });
+        expect(env.memberStarted.mini[0].sends).toHaveLength(1);
+        env.memberStarted.mini[0].end();
+        for await (const _event of first.events()) {}
+        const rejection = rows.find(row => row.role === 'host' && row.stage === 'rejection');
+        expect(rejection).toMatchObject({ reason: 'connection-unavailable' });
+        expect(rows).toContainEqual(expect.objectContaining({
+          role: 'host', stage: 'credential', outcome: hasReplacement ? 'issued' : 'abandoned',
+          reason: hasReplacement ? 'connection-unavailable' : 'no-candidate',
+        }));
+        expect(rows).toContainEqual(expect.objectContaining({
+          role: 'visitor', stage: 'rejection', runRef: rejection?.runRef, reason: rejection?.reason,
+        }));
+        expect(switches.claim(SESSION)).toBe(hasReplacement);
+        if (!hasReplacement) {
+          expect(env.memberStarted.studio).toHaveLength(0);
+          expect(rows.filter(row => row.role === 'visitor').map(row => row.stage)).toEqual(['rejection']);
+          return;
+        }
+        const token = switches.takeForOpen(SESSION);
+        expect(token).toBeTypeOf('string');
+        const trace = switches.traceForOpen(SESSION, token!);
+        const next = await startRemoteAgentSession('claude-code', opts, {
+          ...deps, groupSwitch: { token, trace, offer: () => {} },
+        });
+        try {
+          expect(env.memberStarted.studio).toHaveLength(1);
+          const start = rows.find(row => row.role === 'visitor' && row.stage === 'startup');
+          expect(start).toMatchObject({
+            outcome: 'started', previousRunRef: rejection?.runRef, reason: rejection?.reason,
+          });
+          expect(rows).toContainEqual(expect.objectContaining({
+            role: 'host', stage: 'startup', runRef: start?.runRef, reason: rejection?.reason,
+          }));
+        } finally { await next.close({ reason: 'navigation' }); }
+      } finally { await first.close({ reason: 'navigation' }); }
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it('keeps a relay transport failure with account text unconfirmed after the executor received the send', async () => {
     const message = { type: 'user', content: 'accepted before the reply was lost' };
     const diagnostic = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';

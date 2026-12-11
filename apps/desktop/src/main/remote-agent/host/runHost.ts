@@ -84,6 +84,7 @@ import {
   relayKeyFor,
   relayMemberConnId,
   relayRunFailureOf,
+  isUnexpectedRelayClose,
   relaySessionIdFor,
   isRelaySessionId,
   reshareKeyForGuest,
@@ -92,7 +93,7 @@ import {
 import { PROVIDER_GROUP_LOCAL_MEMBER_KEY, type ProviderGroupUsageLimit } from '../../../shared/providerGroup';
 import { planGroupReplacement, sameRelayMember } from '../../provider-group/guestRelay';
 import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, isRemovedClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
-import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError } from '../../provider-group/failurePolicy';
+import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
 import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js';
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
 import { projectPathText } from '../executor/workspace';
@@ -164,7 +165,6 @@ const GROUP_SWITCH_ROUND_MS = 30 * 60_000;
 const RELAY_CLOSE_WAIT_MS = 5_000;
 const RELAY_SLOW_PUSH_MS = 2_000;
 const FORGET_RETRY_MS = 10 * 60_000;
-const INTENTIONAL_RELAY_CLOSE_REASONS = new Set(['superseded', 'controller-disconnected']);
 const UPLOAD_IDLE_MS = 2 * 60_000;
 const MAX_STAGED_BYTES_PER_CONTROLLER = REMOTE_AGENT_MAX_PAYLOAD_BYTES * 2;
 const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
@@ -2506,7 +2506,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (run.acceptsGroupSwitch && !run.closing && midTurn && !groupTurnFailed && !run.accountFailure) {
       const info = streamFailed ? remoteAgentErrorInfo(streamError) : RELAY_UNAVAILABLE_ERROR;
       const token = await groupSwitchOfferFor(run, localGroupMember(run.providerId!), {
-        reason: 'remote_agent_closed',
+        reason: REMOTE_AGENT_CLOSED_REASON,
         message: info.message,
       }, handle.model).catch(() => null);
       if (!run.closing) {
@@ -3081,9 +3081,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return;
         }
         const unexpected = run.activeTurn === true
-          && !INTENTIONAL_RELAY_CLOSE_REASONS.has(reason);
+          && isUnexpectedRelayClose(reason);
         if (unexpected && !held) {
-          holdForGroupSwitch({ reason: 'remote_agent_closed', ...(error?.message ? { message: error.message } : {}) }, finish);
+          holdForGroupSwitch({ reason: REMOTE_AGENT_CLOSED_REASON, ...(error?.message ? { message: error.message } : {}) }, finish);
           return;
         }
         emit(finish);
