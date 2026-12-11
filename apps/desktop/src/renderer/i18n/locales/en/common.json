@@ -19262,6 +19262,10 @@
         "labelNeutral": "Reconnect",
         "labelUsageReset": "Usage reset, continued automatically",
         "labelNetworkRecovered": "Network restored — continued automatically",
+        "labelStreamInterrupted": "Reply cut off mid-stream — continued automatically",
+        "labelNoResponse": "No response for a while — continued automatically",
+        "labelServerError": "Service error — continued automatically",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Interruption reason",
           "attempt": "Attempt {{attempt}}/{{total}}",

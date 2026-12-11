@@ -19153,6 +19153,10 @@
         "labelNeutral": "重連",
         "labelUsageReset": "耗用已復，已自續",
         "labelNetworkRecovered": "網路已復，已自續",
+        "labelStreamInterrupted": "答中途中斷，已自續",
+        "labelNoResponse": "久未得答，已自續",
+        "labelServerError": "服務暫誤，已自續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷之由",
           "attempt": "此番再試 {{attempt}}/{{total}}",

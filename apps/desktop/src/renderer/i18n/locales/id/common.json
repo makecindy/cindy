@@ -19246,6 +19246,10 @@
         "labelNeutral": "Sambungkan lagi",
         "labelUsageReset": "Penggunaan direset, dilanjutkan otomatis",
         "labelNetworkRecovered": "Jaringan pulih — dilanjutkan otomatis",
+        "labelStreamInterrupted": "Balasan terputus di tengah — dilanjutkan otomatis",
+        "labelNoResponse": "Tidak ada balasan cukup lama — dilanjutkan otomatis",
+        "labelServerError": "Layanan sempat error — dilanjutkan otomatis",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Alasan terputus",
           "attempt": "Percobaan {{attempt}}/{{total}}",

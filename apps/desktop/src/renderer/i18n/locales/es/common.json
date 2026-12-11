@@ -19430,6 +19430,10 @@
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Uso restablecido; se continuó automáticamente",
         "labelNetworkRecovered": "Red restablecida; continuado automáticamente",
+        "labelStreamInterrupted": "Respuesta interrumpida a mitad; continuado automáticamente",
+        "labelNoResponse": "Sin respuesta durante un tiempo; continuado automáticamente",
+        "labelServerError": "Error temporal del servicio; continuado automáticamente",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motivo de la interrupción",
           "attempt": "Intento {{attempt}}/{{total}}",
