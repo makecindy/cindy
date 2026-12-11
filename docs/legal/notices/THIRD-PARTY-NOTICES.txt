@@ -6980,7 +6980,7 @@ SECTION 2: npm packages (1736 packages)
 - github-from-package@0.0.0 — MIT — https://github.com/substack/github-from-package
 - github-slugger@2.0.0 — ISC — https://github.com/Flet/github-slugger
 - glob@10.5.0 — ISC — https://github.com/isaacs/node-glob
-- glob@13.0.6 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
+- glob@13.0.7 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
 - glob@7.2.3 — ISC — https://github.com/isaacs/node-glob
 - google-auth-library@10.5.0 — Apache-2.0 — https://github.com/googleapis/google-auth-library-nodejs
 - google-auth-library@10.9.0 — Apache-2.0 — https://github.com/googleapis/google-cloud-node
@@ -37030,7 +37030,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[300] Applies to: npm:chownr@3.0.0, npm:glob@13.0.6, npm:package-json-from-dist@1.0.1, npm:yallist@5.0.0
+[300] Applies to: npm:chownr@3.0.0, npm:glob@13.0.7, npm:package-json-from-dist@1.0.1, npm:yallist@5.0.0
 ------------------------------------------------------------------------------
 All packages under `src/` are licensed according to the terms in
 their respective `LICENSE` or `LICENSE.md` files.
