@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,6 +126,48 @@ describe('skillhub/snapshot', () => {
       expect(diff.hasSnapshot).toBe(true);
       expect(diff.changes.map((change) => change.path)).toEqual(['.cca-bindings.json']);
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a regular publish file through a non-blocking open', async () => {
+    const dir = makeTmpDir();
+    const openSync = vi.spyOn(fs, 'openSync');
+    try {
+      writeFile(dir, 'SKILL.md', 'publish me');
+      const root = fs.realpathSync.native(dir);
+      const { readPublishFile } = await import('../snapshot');
+      const file = path.join(root, 'SKILL.md');
+      expect(readPublishFile(root, file).toString('utf-8')).toBe('publish me');
+      const publishOpen = openSync.mock.calls.find(([target]) => target === file);
+      const flags = Number(publishOpen?.[1]);
+      const nonBlocking = fs.constants.O_NONBLOCK ?? 0;
+      expect(flags & nonBlocking).toBe(nonBlocking);
+      expect(flags & fs.constants.O_RDONLY).toBe(fs.constants.O_RDONLY);
+    } finally {
+      openSync.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a FIFO swapped in after lstat without blocking the Host thread', async () => {
+    const dir = makeTmpDir();
+    const root = fs.realpathSync.native(dir);
+    writeFile(root, 'SKILL.md', 'skill');
+    const fifo = path.join(root, 'swapped.md');
+    execFileSync('mkfifo', [fifo]);
+    const regularEntry = fs.lstatSync(path.join(root, 'SKILL.md'), { bigint: true });
+    const lstatSync = vi.spyOn(fs, 'lstatSync').mockImplementationOnce((() => regularEntry) as unknown as typeof fs.lstatSync);
+    const lateWriter = spawn(process.execPath, ['-e', `setTimeout(() => require('node:fs').openSync(${JSON.stringify(fifo)}, 'w'), 1500)`], { stdio: 'ignore' });
+    try {
+      await once(lateWriter, 'spawn');
+      const { readPublishFile } = await import('../snapshot');
+      const startedAt = Date.now();
+      expect(() => readPublishFile(root, fifo)).toThrow('Skill file changed');
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+    } finally {
+      lateWriter.kill('SIGKILL');
+      lstatSync.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
