@@ -35,12 +35,18 @@ class HtmlAppSurfaceTest {
     val second = HtmlAppSlot(root.context, appContext).apply { surfaceId = host.surfaceId }
     val page = WebView(root.context)
     host.content.addView(page)
+    val sibling = View(root.context)
+    host.content.addView(sibling)
     root.addView(first)
     repeat(2) {
       root.addView(second)
       assertSame(second, host.content.parent)
       root.startViewTransition(second)
       second.startViewTransition(host.content)
+      if (it == 0) {
+        host.content.startViewTransition(page)
+        host.content.startViewTransition(sibling)
+      }
       root.removeView(second)
       root.endViewTransition(second)
       assertSame(first, host.content.parent)
@@ -56,6 +62,9 @@ class HtmlAppSurfaceTest {
     assertNull(host.content.parent)
     assertSame(host.content, page.parent)
     host.content.removeView(page)
+    assertNull(page.parent)
+    host.content.removeViewAt(0)
+    assertNull(sibling.parent)
     page.destroy()
   }
 

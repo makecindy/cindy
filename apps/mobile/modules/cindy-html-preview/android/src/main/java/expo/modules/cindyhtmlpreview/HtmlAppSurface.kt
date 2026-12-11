@@ -1,6 +1,7 @@
 package expo.modules.cindyhtmlpreview
 
 import android.content.Context
+import android.view.View
 import android.view.ViewGroup
 import android.view.View.MeasureSpec
 import android.widget.FrameLayout
@@ -28,7 +29,12 @@ internal object HtmlAppSurfaces {
 }
 
 class HtmlAppHost(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
-  val content = FrameLayout(context)
+  val content: FrameLayout = object : FrameLayout(context) {
+    override fun onViewRemoved(child: View) {
+      super.onViewRemoved(child)
+      if (child.parent === this && indexOfChild(child) == -1) endViewTransition(child)
+    }
+  }
   private var updatingContentParent = false
   private var updateRequested = false
   internal fun updateContentParent() {
