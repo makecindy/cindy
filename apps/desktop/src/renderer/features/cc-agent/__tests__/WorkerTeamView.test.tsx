@@ -83,13 +83,14 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
   directory?: string;
   directoryDeviceId?: string;
+  worktreeChecked?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -100,7 +101,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
         initialTask: 'Draft: ',
         ...(directory && (directoryDeviceId
           ? { executionDeviceId: directoryDeviceId, remoteDirMode: 'path', remoteDir: directory }
-          : { project: { target: { directory }, worktreeChecked: false, sourceBranch: '' } })),
+          : { project: { target: { directory }, worktreeChecked, sourceBranch: '' } })),
       } },
       { id: 'second', values: { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask: 'Check the patch.' } },
     ],
@@ -252,13 +253,14 @@ function setUpFavoriteStorage() {
     workerPrefsOwnerScopeKey: dataOwnerStorageKey,
     localDb: { orcaWorkflows: { projectContext } },
     worktreeListBranches: vi.fn(async () => ({ branches: ['main', 'release'] })),
+    getNewMakerWorktreeBranchPreference: vi.fn(async () => null),
   });
   return projectContext;
 }
 
 function openFavorites(
   context: WorkerTeamFavoritesContext = localFavoriteContext,
-  options: { devices?: readonly WorkerTeamDevice[]; directory?: string; directoryDeviceId?: string } = {},
+  options: { devices?: readonly WorkerTeamDevice[]; directory?: string; directoryDeviceId?: string; worktreeChecked?: boolean } = {},
 ) {
   const submit = vi.fn<(members: readonly WorkerMemberDraft[]) => void>();
   const result = render(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={context} {...options} />);
@@ -1118,6 +1120,32 @@ describe('team favorites', () => {
         .toBe('orca.teamView.favorites.fix.worktree');
       expect(submit).not.toHaveBeenCalled();
     }
+  });
+
+  it('restores an unsent task with the worktree source resolved when saving the favorite', async () => {
+    setUpFavoriteStorage();
+    const { submit } = openFavorites(localFavoriteContext, { directory: '/repo', worktreeChecked: true });
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[1]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Build the release.' } });
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    const [favorite] = listOrcaTeamFavorites(ownerId);
+    const sourceBranch = favorite.members[0].worktree?.sourceBranch;
+    expect(sourceBranch).toBe('main');
+    expect(nav.queryByText('orca.teamView.favorites.modified')).toBeNull();
+
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    expect(submit.mock.calls[0]?.[0][0]?.values).toMatchObject({
+      initialTask: 'Build the release.',
+      project: { worktreeChecked: true, sourceBranch },
+    });
   });
 
   it('keeps the detached worktree commit until creation can reject the exact saved commit', async () => {

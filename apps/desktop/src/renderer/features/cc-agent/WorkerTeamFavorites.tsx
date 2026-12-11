@@ -312,19 +312,28 @@ export function useWorkerTeamFavorites({
         setFailure(result.reason);
         return;
       }
+      const withSavedWorktreeSource = (member: WorkerMemberDraft) => {
+        const saved = byId.get(member.id);
+        const sourceBranch = saved?.snapshot.worktree?.sourceBranch;
+        if (!saved || !sourceBranch || member.values.project.sourceBranch
+          || favoriteFieldValue(saved.values, 'worktree') !== favoriteFieldValue(member.values, 'worktree')) return member;
+        return { ...member, values: { ...member.values, project: { ...member.values.project, sourceBranch } } };
+      };
       updateMembers((current) => current.map((member) => {
         const saved = byId.get(member.id);
         if (!saved || favoriteFieldValue(saved.values, 'project') !== favoriteFieldValue(member.values, 'project')) return member;
         const favoriteProject = favoriteProjectOf(saved.snapshot, snapshotWorkerTeamMember(saved.values).workingDir);
-        return favoriteProject || member.favoriteProject ? { ...member, favoriteProject } : member;
+        const next = withSavedWorktreeSource(member);
+        return favoriteProject || member.favoriteProject ? { ...next, favoriteProject } : next;
       }));
+      const savedDraft = target.map(withSavedWorktreeSource);
       updateMemory((memory) => ({
         ...memory,
         unsavedDraft: !matched && hasEdits(target) ? undefined : memory.unsavedDraft,
         favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, result.value.id),
         selection: latest.current.members.length ? {
-          favoriteId: result.value.id, signature: draftSignature(target, false),
-          justSavedSignature: draftSignature(target),
+          favoriteId: result.value.id, signature: draftSignature(savedDraft, false),
+          justSavedSignature: draftSignature(savedDraft),
         } : undefined,
       }));
       setMarked((previous) => {
