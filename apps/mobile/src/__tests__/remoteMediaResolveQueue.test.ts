@@ -27,6 +27,10 @@ function imageRequest(name: string): RemoteMediaRequest {
   return { kind: 'image', url: `xdt-image://cache/${name}` };
 }
 
+function fileRequest(url: string): RemoteMediaRequest {
+  return { kind: 'file', url };
+}
+
 function manualResolver() {
   const pending: Array<{
     media: RemoteMediaRequest;
@@ -205,6 +209,37 @@ describe('remoteMediaResolveQueue', () => {
     expect(queue.peekFresh('xdt-image://cache/a.png')).toBeNull();
     await queue.request(imageRequest('a.png'));
     expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('reclassifies a cached file result when the same image is requested for comparison', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const url = 'xdt-file://open?path=%2Ftmp%2Fphoto.png';
+
+    const file = queue.request(fileRequest(url));
+    await flush();
+    pending[0]?.resolve(resolvedMedia('photo.png', { previewable: false }));
+    await expect(file).resolves.toMatchObject({ mimeType: 'image/png', previewable: false });
+
+    const image = await queue.request({ kind: 'image', url });
+    expect(image).toMatchObject({ mimeType: 'image/png', previewable: true });
+    expect(image).not.toBe(await file);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies shared in-flight results for each requesting media kind', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const url = 'xdt-file://open?path=%2Ftmp%2Fphoto.png';
+
+    const file = queue.request(fileRequest(url));
+    const image = queue.request({ kind: 'image', url });
+    await flush();
+    expect(resolve).toHaveBeenCalledTimes(1);
+    pending[0]?.resolve(resolvedMedia('photo.png', { previewable: false }));
+
+    await expect(file).resolves.toMatchObject({ previewable: false });
+    await expect(image).resolves.toMatchObject({ mimeType: 'image/png', previewable: true });
   });
 
   it('rejects all waiters on failure and negative-caches within errorTtlMs', async () => {

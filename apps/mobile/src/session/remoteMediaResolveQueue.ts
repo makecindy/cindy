@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n';
 import {
+  canPreviewResolvedRemoteMedia,
   isResolvedRemoteMediaFresh,
   type MobileResolvedRemoteMedia,
 } from '@/session/remoteMedia';
@@ -57,6 +58,7 @@ const DEFAULT_MAX_CACHE_BYTES = 32 * 1024 * 1024;
 interface QueueEntry {
   media: RemoteMediaRequest;
   waiters: Array<{
+    kind: RemoteMediaRequest['kind'];
     resolve: (media: MobileResolvedRemoteMedia) => void;
     reject: (err: unknown) => void;
     signal?: AbortSignal;
@@ -65,6 +67,11 @@ interface QueueEntry {
   inFlight: boolean;
   skipCache: boolean;
   forcedFollowUp?: QueueEntry['waiters'];
+}
+
+function classifyResolvedMedia(media: MobileResolvedRemoteMedia, kind: RemoteMediaRequest['kind']): MobileResolvedRemoteMedia {
+  const previewable = canPreviewResolvedRemoteMedia(kind, media.mimeType);
+  return media.previewable === previewable ? media : { ...media, previewable };
 }
 
 export function createRemoteMediaResolveQueue(
@@ -142,7 +149,7 @@ export function createRemoteMediaResolveQueue(
     entries.delete(key);
     for (const waiter of entry.waiters) {
       detachWaiter(entry, waiter);
-      if (result) waiter.resolve(result);
+      if (result) waiter.resolve(classifyResolvedMedia(result, waiter.kind));
       else waiter.reject(err);
     }
     entry.waiters.length = 0;
@@ -239,7 +246,7 @@ export function createRemoteMediaResolveQueue(
     const cached = cache.get(key);
     if (cached && !opts.forceRefresh && isFresh(cached, now())) {
       touchCacheEntry(key, cached);
-      return Promise.resolve(cached);
+      return Promise.resolve(classifyResolvedMedia(cached, media.kind));
     }
     if (opts.cachedOnly) {
       if (opts.front) promoteQueued(key);
@@ -269,7 +276,7 @@ export function createRemoteMediaResolveQueue(
       }
       if (opts.front) promoteQueued(key);
 
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal };
+      const waiter: QueueEntry['waiters'][number] = { kind: media.kind, resolve, reject, signal: opts.signal };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);
