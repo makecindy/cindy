@@ -13212,6 +13212,7 @@
       "hintWork": "跑完后 {{appName}} 会自动接着完成任务",
       "hintService": "服务会一直运行，不会自动结束",
       "hintEnded": "{{appName}} 已收到这个结果",
+      "outputMissingRecord": "这条命令缺少可供读取输出的任务记录。",
       "outputUnavailableTitle": "暂时看不到输出"
     },
     "resourceUsage": {

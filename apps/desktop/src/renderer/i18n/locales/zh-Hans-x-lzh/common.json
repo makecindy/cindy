@@ -13212,6 +13212,7 @@
       "hintWork": "毕则 {{appName}} 自续此差事",
       "hintService": "常役长行，不自止",
       "hintEnded": "{{appName}} 已得此果",
+      "outputMissingRecord": "此令无可据以读所出之录。",
       "outputUnavailableTitle": "暂不可见所出"
     },
     "resourceUsage": {

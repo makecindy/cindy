@@ -13394,6 +13394,7 @@
       "hintWork": "Quando terminar, o {{appName}} continua a tarefa automaticamente",
       "hintService": "Os serviços continuam em execução e não terminam sozinhos",
       "hintEnded": "O {{appName}} recebeu este resultado",
+      "outputMissingRecord": "Não há um registo de tarefa disponível para ler a saída deste comando.",
       "outputUnavailableTitle": "Saída indisponível"
     },
     "resourceUsage": {

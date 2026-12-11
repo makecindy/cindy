@@ -13212,6 +13212,7 @@
       "hintWork": "끝나면 {{appName}}이(가) 자동으로 작업을 이어갑니다",
       "hintService": "서비스는 스스로 종료되지 않습니다",
       "hintEnded": "{{appName}}이(가) 이 결과를 받았습니다",
+      "outputMissingRecord": "이 명령의 출력을 읽을 수 있는 작업 기록이 없습니다.",
       "outputUnavailableTitle": "출력을 볼 수 없음"
     },
     "resourceUsage": {

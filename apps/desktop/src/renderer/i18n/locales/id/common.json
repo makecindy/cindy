@@ -13263,6 +13263,7 @@
       "hintWork": "Setelah selesai, {{appName}} akan melanjutkan tugas secara otomatis",
       "hintService": "Layanan tetap berjalan dan tidak berhenti sendiri",
       "hintEnded": "{{appName}} sudah menerima hasil ini",
+      "outputMissingRecord": "Tidak ada catatan tugas untuk membaca output perintah ini.",
       "outputUnavailableTitle": "Output tidak tersedia"
     },
     "resourceUsage": {

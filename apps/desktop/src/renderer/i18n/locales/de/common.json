@@ -13279,6 +13279,7 @@
       "hintWork": "Danach setzt {{appName}} die Aufgabe automatisch fort",
       "hintService": "Dienste laufen weiter und enden nicht von selbst",
       "hintEnded": "{{appName}} hat dieses Ergebnis erhalten",
+      "outputMissingRecord": "Für diese Befehlsausgabe ist kein Aufgabeneintrag verfügbar.",
       "outputUnavailableTitle": "Ausgabe nicht verfügbar"
     },
     "resourceUsage": {

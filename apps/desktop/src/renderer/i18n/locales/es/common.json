@@ -13394,6 +13394,7 @@
       "hintWork": "Al terminar, {{appName}} continuará la tarea automáticamente",
       "hintService": "Los servicios siguen activos y no terminan por sí solos",
       "hintEnded": "{{appName}} ya recibió este resultado",
+      "outputMissingRecord": "No hay un registro de tarea disponible para leer la salida de este comando.",
       "outputUnavailableTitle": "Salida no disponible"
     },
     "resourceUsage": {
