@@ -39,6 +39,8 @@ describe('refusedPrReadChannel', () => {
 
 describe('createPrReadSupport', () => {
   const refusal = "[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely";
+  const refsChannel = 'git-context:pr-refs:list';
+  const readSuccessfully = async () => [];
 
   it('stops asking a computer that refused the read until its link changes', async () => {
     const support = createPrReadSupport();
@@ -48,8 +50,8 @@ describe('createPrReadSupport', () => {
       code: 'CHANNEL_NOT_ALLOWED',
     });
     expect(read).toHaveBeenCalledTimes(1);
-    expect(support.isRefused('host', 'a', 'git-context:pr-status')).toBe(false);
-    expect(support.isRefused('other', 'a', 'git-context:pr-refs:list')).toBe(false);
+    await expect(support.guard('host', 'a', 'git-context:pr-status', readSuccessfully)).resolves.toEqual([]);
+    await expect(support.guard('other', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
 
     read.mockResolvedValueOnce([] as never);
     await expect(support.guard('host', 'b', 'git-context:pr-refs:list', read)).resolves.toEqual([]);
@@ -67,34 +69,59 @@ describe('createPrReadSupport', () => {
   it('ignores a refusal that was asked on a link that has since been replaced', async () => {
     const support = createPrReadSupport();
     let refuse!: (error: Error) => void;
-    const stale = support.guard('host', 'a', 'git-context:pr-status', () => new Promise((_, reject) => {
+    const stale = support.guard('host', 'a', refsChannel, () => new Promise((_, reject) => {
       refuse = reject;
     }));
-    expect(support.isRefused('host', 'b', 'git-context:pr-status')).toBe(false);
-    refuse(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-status' not allowed remotely"));
-    await expect(stale).rejects.toThrow('not allowed remotely');
-    expect(support.isRefused('host', 'b', 'git-context:pr-status')).toBe(false);
+    await expect(support.guard('host', 'b', refsChannel, readSuccessfully)).resolves.toEqual([]);
+    refuse(new Error(refusal));
+    await expect(stale).rejects.toThrow(refusal);
+    await expect(support.guard('host', 'b', refsChannel, readSuccessfully)).resolves.toEqual([]);
   });
 
-  it('ignores a refusal that lands after the computer was forgotten', () => {
+  it.each(['host', undefined])('ignores a late refusal after forgetting %s and reusing the generation', async (deviceId) => {
     const support = createPrReadSupport();
-    expect(support.isRefused('host', 'a', 'git-context:pr-status')).toBe(false);
-    expect(support.forget('host')).toBe(false);
-    expect(support.noteFailure('host', 'a', new Error(refusal))).toBe('git-context:pr-refs:list');
-    expect(support.isRefused('host', 'a', 'git-context:pr-refs:list')).toBe(false);
+    let refuse!: (error: Error) => void;
+    const stale = support.guard('host', 'a', refsChannel, () => new Promise((_, reject) => {
+      refuse = reject;
+    }));
+    support.forget(deviceId);
+    await expect(support.guard('host', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
+    refuse(new Error(refusal));
+    await expect(stale).rejects.toThrow(refusal);
+    await expect(support.guard('host', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
   });
 
-  it('forgets one computer or every computer', () => {
+  it('forgets refusals for one computer or every computer', async () => {
     const support = createPrReadSupport();
-    support.isRefused('host', 'a', 'git-context:pr-refs:list');
-    support.isRefused('other', 'a', 'git-context:pr-refs:list');
-    support.noteFailure('host', 'a', new Error(refusal));
-    support.noteFailure('other', 'a', new Error(refusal));
-    expect(support.forget('host')).toBe(true);
-    expect(support.isRefused('host', 'a', 'git-context:pr-refs:list')).toBe(false);
-    expect(support.isRefused('other', 'a', 'git-context:pr-refs:list')).toBe(true);
-    expect(support.forget()).toBe(true);
-    expect(support.isRefused('other', 'a', 'git-context:pr-refs:list')).toBe(false);
+    const read = async () => { throw new Error(refusal); };
+    await expect(support.guard('host', 'a', refsChannel, read)).rejects.toThrow(refusal);
+    await expect(support.guard('other', 'a', refsChannel, read)).rejects.toThrow(refusal);
+    support.forget('host');
+    await expect(support.guard('host', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
+    await expect(support.guard('other', 'a', refsChannel, readSuccessfully)).rejects.toThrow(refusal);
+    support.forget();
+    await expect(support.guard('other', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
+  });
+
+  it('evicts least recently read computers without reviving their old refusals', async () => {
+    const support = createPrReadSupport();
+    const read = async () => { throw new Error(refusal); };
+    let refuse!: (error: Error) => void;
+    const stale = support.guard('pending', 'a', refsChannel, () => new Promise((_, reject) => {
+      refuse = reject;
+    }));
+    await expect(support.guard('recent', 'a', refsChannel, read)).rejects.toThrow(refusal);
+    await expect(support.guard('old', 'a', refsChannel, read)).rejects.toThrow(refusal);
+    await expect(support.guard('recent', 'a', refsChannel, readSuccessfully)).rejects.toThrow(refusal);
+    for (let index = 0; index < 199; index += 1) {
+      await support.guard(String(index), 'a', refsChannel, readSuccessfully);
+    }
+    await expect(support.guard('recent', 'a', refsChannel, readSuccessfully)).rejects.toThrow(refusal);
+    await expect(support.guard('old', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
+    await expect(support.guard('pending', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
+    refuse(new Error(refusal));
+    await expect(stale).rejects.toThrow(refusal);
+    await expect(support.guard('pending', 'a', refsChannel, readSuccessfully)).resolves.toEqual([]);
   });
 
   it('passes other channels straight through', async () => {

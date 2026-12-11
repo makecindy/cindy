@@ -2,6 +2,7 @@ const PR_REFS_READ_CHANNEL = 'git-context:pr-refs:list';
 const PR_STATUS_READ_CHANNEL = 'git-context:pr-status';
 const MR_STATUS_READ_CHANNEL = 'git-context:mr-status';
 const GITHUB_READ_CHANNEL = 'git-context:github-read';
+const MAX_PR_READ_DEVICES = 200;
 
 const PR_READ_CHANNELS = new Set<string>([
   PR_REFS_READ_CHANNEL,
@@ -54,51 +55,42 @@ function refusalFor(channel: PrReadChannel): Error & { code: string } {
 }
 
 export interface PrReadSupport {
-  isRefused(deviceId: string, linkGeneration: string, channel: PrReadChannel): boolean;
-  noteFailure(deviceId: string, linkGeneration: string, error: unknown): PrReadChannel | null;
   guard<T>(deviceId: string, linkGeneration: string, channel: string, read: () => Promise<T>): Promise<T>;
-  forget(deviceId?: string): boolean;
+  forget(deviceId?: string): void;
+}
+
+interface DevicePrReadState {
+  linkGeneration: string;
+  refused: Set<PrReadChannel>;
 }
 
 export function createPrReadSupport(): PrReadSupport {
-  const refused = new Map<string, Set<PrReadChannel>>();
-  const generations = new Map<string, string>();
-  const observe = (deviceId: string, linkGeneration: string): void => {
-    if (generations.get(deviceId) === linkGeneration) return;
-    generations.set(deviceId, linkGeneration);
-    refused.delete(deviceId);
-  };
-  const support: PrReadSupport = {
-    isRefused(deviceId, linkGeneration, channel) {
-      observe(deviceId, linkGeneration);
-      return refused.get(deviceId)?.has(channel) === true;
-    },
-    noteFailure(deviceId, linkGeneration, error) {
-      const channel = refusedPrReadChannel(error);
-      if (!channel || generations.get(deviceId) !== linkGeneration) return channel;
-      const channels = refused.get(deviceId) ?? new Set<PrReadChannel>();
-      channels.add(channel);
-      refused.set(deviceId, channels);
-      return channel;
-    },
+  const devices = new Map<string, DevicePrReadState>();
+  return {
     guard(deviceId, linkGeneration, channel, read) {
       if (!isPrReadChannel(channel)) return read();
-      if (support.isRefused(deviceId, linkGeneration, channel)) return Promise.reject(refusalFor(channel));
+      const previous = devices.get(deviceId);
+      const state = previous?.linkGeneration === linkGeneration
+        ? previous
+        : { linkGeneration, refused: new Set<PrReadChannel>() };
+      devices.delete(deviceId);
+      devices.set(deviceId, state);
+      if (devices.size > MAX_PR_READ_DEVICES) {
+        const oldest = devices.keys().next().value;
+        if (oldest !== undefined) devices.delete(oldest);
+      }
+      if (state.refused.has(channel)) return Promise.reject(refusalFor(channel));
       return read().catch((error: unknown) => {
-        support.noteFailure(deviceId, linkGeneration, error);
+        if (devices.get(deviceId) === state) {
+          const refusedChannel = refusedPrReadChannel(error);
+          if (refusedChannel) state.refused.add(refusedChannel);
+        }
         throw error;
       });
     },
     forget(deviceId) {
-      if (deviceId === undefined) {
-        const held = refused.size > 0;
-        refused.clear();
-        generations.clear();
-        return held;
-      }
-      generations.delete(deviceId);
-      return refused.delete(deviceId);
+      if (deviceId === undefined) devices.clear();
+      else devices.delete(deviceId);
     },
   };
-  return support;
 }
