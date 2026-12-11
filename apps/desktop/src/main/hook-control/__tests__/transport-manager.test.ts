@@ -26,6 +26,7 @@ import {
   HOOK_FEATURE_SESSION_PICKER,
   HOOK_FEATURE_SESSION_NEW,
   HOOK_FEATURE_SESSION_RESULT,
+  HOOK_FEATURE_SLACK_SEND_APPROVAL,
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
@@ -2129,6 +2130,7 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(telegramHello.payload.features).toContain(HOOK_FEATURE_SESSION_RESULT);
     expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_MULTI_TEAM);
     expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_IM_QUESTIONS);
+    expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_SLACK_SEND_APPROVAL);
     telegram.sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'telegram-server', features: TELEGRAM_FEATURES }),
@@ -2147,6 +2149,7 @@ describe('Telegram provider capability, binding and prefs', () => {
     if (slackHello.type !== 'hello') throw new Error('unreachable');
     expect(slackHello.payload.features).toContain(HOOK_FEATURE_MULTI_TEAM);
     expect(slackHello.payload.features).toContain(HOOK_FEATURE_SESSION_RESULT);
+    expect(slackHello.payload.features).toContain(HOOK_FEATURE_SLACK_SEND_APPROVAL);
     expect(slackHello.payload.features).not.toContain(HOOK_FEATURE_PROVIDER_BIND);
     slack.sock.send(
       serializeHookMessage(makeWelcome({ serverName: 'slack-server', features: [] })),
@@ -4338,6 +4341,7 @@ describe('refreshHello(工作目录变更在线重报, 不重建连接)', () => 
     const second = server.frames.filter((f) => f.type === 'hello').at(-1);
     if (second?.type !== 'hello') throw new Error('unreachable');
     expect([...second.payload.workspaces].sort()).toEqual(['blog', 'chat', 'xdmaker']);
+    expect(second.payload.features).toContain(HOOK_FEATURE_SLACK_SEND_APPROVAL);
     expect(closed).toBe(false);
     expect(manager.snapshot().status).toBe('connected');
   });

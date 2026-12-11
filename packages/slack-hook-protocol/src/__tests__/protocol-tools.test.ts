@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+  HOOK_FEATURE_SLACK_SEND_APPROVAL,
   HOOK_FEATURE_SLACK_TOOLS,
+  makeHello,
   makeToolRequest,
   makeToolResponse,
   makeWelcome,
@@ -126,5 +128,19 @@ describe('能力协商', () => {
   it('HOOK_FEATURE_SLACK_TOOLS 常量进 welcome.features 后 round-trip', () => {
     expect(HOOK_FEATURE_SLACK_TOOLS).toBe('slack-tools');
     roundTrip(makeWelcome({ serverName: 'test', features: [HOOK_FEATURE_SLACK_TOOLS] }));
+  });
+
+  it('HOOK_FEATURE_SLACK_SEND_APPROVAL 常量进 hello / welcome.features 后 round-trip', () => {
+    expect(HOOK_FEATURE_SLACK_SEND_APPROVAL).toBe('slack-send-approval-v1');
+    roundTrip(
+      makeHello({
+        deviceId: 'dev-1',
+        deviceName: 'Mac',
+        workspaces: ['demo'],
+        agents: ['codex'],
+        features: [HOOK_FEATURE_SLACK_SEND_APPROVAL],
+      }),
+    );
+    roundTrip(makeWelcome({ serverName: 'test', features: [HOOK_FEATURE_SLACK_SEND_APPROVAL] }));
   });
 });
