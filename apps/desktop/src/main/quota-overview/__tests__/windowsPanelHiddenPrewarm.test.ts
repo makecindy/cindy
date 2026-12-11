@@ -106,7 +106,10 @@ import { TRAY_EVENT } from '../../../shared/quotaTray.js';
 import { WindowsQuotaPanel } from '../windowsPanel.js';
 
 type FakeWindow = EventEmitter & {
-  webContents: { isDestroyed: () => boolean };
+  webContents: EventEmitter & { isDestroyed: () => boolean };
+  show: ReturnType<typeof vi.fn>;
+  showInactive: ReturnType<typeof vi.fn>;
+  focus: ReturnType<typeof vi.fn>;
   isVisible: () => boolean;
   isDestroyed: () => boolean;
   destroy: ReturnType<typeof vi.fn>;
@@ -180,6 +183,66 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
     ipc({ sender: win.webContents }, 'painted');
     expect(win.isVisible()).toBe(true);
     expect(mocks.created).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each(['did-fail-load', 'ready timeout'])('cold recovery after %s', failure => {
+    function hover() {
+      panel.hover({ x: 1690, y: 940, width: 20, height: 20 }, { x: 1700, y: 950 });
+      vi.advanceTimersByTime(100);
+    }
+
+    function replaceFirstWindow() {
+      const first = mocks.getWindow() as FakeWindow;
+      if (failure === 'ready timeout') vi.advanceTimersByTime(5000);
+      else first.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true);
+      expect(first.isDestroyed()).toBe(true);
+      expect(mocks.created).toHaveBeenCalledTimes(2);
+      return mocks.getWindow() as FakeWindow;
+    }
+
+    function finishLoading(win: FakeWindow) {
+      const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
+      ipc({ sender: win.webContents }, 'ready');
+      ipc({ sender: win.webContents }, 'painted');
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      panel.start();
+    });
+
+    it('cancels the replacement on tray leave and allows a later hover', () => {
+      hover();
+      const replacement = replaceFirstWindow();
+      panel.leaveTray();
+      finishLoading(replacement);
+      expect(replacement.show).not.toHaveBeenCalled();
+      expect(replacement.showInactive).not.toHaveBeenCalled();
+      expect(replacement.focus).not.toHaveBeenCalled();
+      hover();
+      expect(replacement.showInactive).toHaveBeenCalledOnce();
+      expect(replacement.focus).not.toHaveBeenCalled();
+    });
+
+    it('shows the replacement without focus while the hover continues', () => {
+      hover();
+      const replacement = replaceFirstWindow();
+      finishLoading(replacement);
+      expect(replacement.showInactive).toHaveBeenCalledOnce();
+      expect(replacement.show).not.toHaveBeenCalled();
+      expect(replacement.focus).not.toHaveBeenCalled();
+    });
+
+    it('shows and focuses the replacement for an explicit open', () => {
+      panel.open();
+      const replacement = replaceFirstWindow();
+      panel.leaveTray();
+      finishLoading(replacement);
+      expect(replacement.show).toHaveBeenCalledOnce();
+      expect(replacement.focus).toHaveBeenCalledOnce();
+      expect(replacement.showInactive).not.toHaveBeenCalled();
+    });
   });
 
   it('destroys hidden, hovering and visible cards and rebuilds without accumulating timers or IPC listeners', () => {
