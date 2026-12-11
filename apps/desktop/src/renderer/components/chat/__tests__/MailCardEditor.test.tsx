@@ -740,3 +740,91 @@ it('preserves zero-second countdown text and aria-label when theme switches afte
     vi.useRealTimers();
   }
 });
+
+it('does not overwrite status with stale countdown text when transitioning from pendingSend to draft or sending', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(3_000_000);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    vi.stubGlobal('electronAPI', {
+      ghosts: { dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }), ...hostReports },
+    });
+    const baseMail: MailCardData = {
+      accountId: 'account',
+      draftId: 'draft',
+      key: '80000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+      attachments: [],
+      state: 'draft',
+      status: 'Synced to Gmail',
+      sendLabel: 'Send',
+      fromLabel: 'From',
+    };
+    const pendingMail: MailCardData = {
+      ...baseMail,
+      state: 'sending',
+      status: '5 秒后发送',
+      pendingSend: {
+        deadline: Date.now() + 5_000,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    const props = {
+      callId: 'countdown-cancel-card',
+      ghostId: 'xd-sites',
+      toolName: 'gmail',
+      toolInput: {},
+      height: 96,
+      running: false,
+      sessionId: 'countdown-cancel-session',
+    };
+    const view = render(<GhostToolCard {...props} html={renderMailCard(pendingMail)} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open();
+    frame.contentDocument!.write(frame.srcdoc);
+    frame.contentDocument!.close();
+    fireEvent.load(frame);
+
+    const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!;
+    expect(status().textContent).toBe('5 秒后发送');
+
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    expect(status().textContent).toBe('3 秒后发送');
+
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(baseMail)} />);
+    expect(status().textContent).toBe('Synced to Gmail');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const secondPending: MailCardData = {
+      ...baseMail,
+      state: 'sending',
+      status: '4 秒后发送',
+      pendingSend: {
+        deadline: Date.now() + 4_000,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(secondPending)} />);
+    expect(status().textContent).toBe('4 秒后发送');
+    await act(async () => { vi.advanceTimersByTime(4_000); });
+    expect(status().textContent).toBe('0 秒后发送');
+
+    const sendingWithoutCountdown: MailCardData = {
+      ...baseMail,
+      state: 'sending',
+      status: '正在发送…',
+      cancelLabel: '撤销',
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(sendingWithoutCountdown)} />);
+    expect(status().textContent).toBe('正在发送…');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});

@@ -288,7 +288,9 @@ function GhostCardCanvas({
   formState.current.values = mergeGhostCardFormValues(formState.current.values, formState.current.base, incoming);
   formState.current.base = incoming;
   const syncPendingSendCountdownRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
+  const activeMailCountdownRef = useRef({ mail, busyActionId: busy?.actionId });
+  activeMailCountdownRef.current = { mail, busyActionId: busy?.actionId };
+  useLayoutEffect(() => {
     if (!mail?.pendingSend || busy?.actionId === `mail:now:${mail.key}`) {
       syncPendingSendCountdownRef.current = null;
       return;
@@ -315,7 +317,14 @@ function GhostCardCanvas({
 
     const sync = () => {
       clearTimer();
-      if (disposed || !shown) return;
+      if (
+        disposed ||
+        !shown ||
+        activeMailCountdownRef.current.mail !== mail ||
+        activeMailCountdownRef.current.busyActionId === `mail:now:${mail.key}`
+      ) {
+        return;
+      }
       const now = Date.now();
       const remainingMs = Math.max(0, pendingSend.deadline - now);
       const statusText = mailCardStatus(mail, now);
