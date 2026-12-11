@@ -2478,6 +2478,7 @@
         "connectFailed": "Verbindung fehlgeschlagen",
         "connectTimeout": "TCP-Verbindung zu {{target}} nicht möglich. Prüfen Sie Host und Port, Firewall- oder Sicherheitsgruppen-Regeln und ob die Adresse dieses Rechners vom Server blockiert wird.",
         "handshakeTimeout": "TCP zu {{target}} ist offen, aber der SSH-Handshake wurde nicht abgeschlossen. Prüfen Sie, ob der SSH-Dienst auf diesem Port läuft und nicht überlastet ist.",
+        "authTimeout": "TCP und der SSH-Handshake waren erfolgreich, aber die Authentifizierung bei {{target}} wurde nicht rechtzeitig abgeschlossen. Prüfen Sie, ob der lokale SSH-Agent auf eine Bestätigung wartet oder den Schlüssel nicht kennt und ob die serverseitige Authentifizierung (etwa LDAP oder 2FA) langsam antwortet.",
         "disconnectFailed": "Trennen fehlgeschlagen",
         "removeFailed": "Entfernen fehlgeschlagen",
         "autoConnectFailed": "Einstellung für automatische Verbindung konnte nicht gespeichert werden",

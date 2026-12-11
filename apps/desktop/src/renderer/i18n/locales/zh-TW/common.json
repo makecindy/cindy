@@ -2440,6 +2440,7 @@
         "connectFailed": "連線失敗",
         "connectTimeout": "無法建立到 {{target}} 的 TCP 連線。請檢查主機與連接埠、防火牆或安全群組規則，以及本機出口位址是否被伺服器封鎖。",
         "handshakeTimeout": "已建立到 {{target}} 的 TCP 連線，但 SSH 握手沒有完成。請檢查該連接埠上的 SSH 服務是否在執行、是否過載。",
+        "authTimeout": "TCP 與 SSH 握手都已完成，但到 {{target}} 的認證未在逾時內結束。請檢查本機 ssh-agent 是否在等待確認或缺少金鑰，以及伺服器端認證（如 LDAP、兩步驗證）是否回應緩慢。",
         "disconnectFailed": "斷開失敗",
         "removeFailed": "移除失敗",
         "autoConnectFailed": "儲存自動連線設定失敗",

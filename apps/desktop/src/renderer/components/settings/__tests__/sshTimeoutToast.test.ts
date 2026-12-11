@@ -6,6 +6,7 @@ describe('sshTimeoutToastKey', () => {
   it('routes each dial timeout stage to its own copy', () => {
     expect(sshTimeoutToastKey('SSH_CONNECT_TIMEOUT')).toBe('settings.remote.toast.connectTimeout');
     expect(sshTimeoutToastKey('SSH_HANDSHAKE_TIMEOUT')).toBe('settings.remote.toast.handshakeTimeout');
+    expect(sshTimeoutToastKey('SSH_AUTH_TIMEOUT')).toBe('settings.remote.toast.authTimeout');
   });
 
   it('leaves unrelated failures on the existing copy', () => {
@@ -23,6 +24,9 @@ describe('sshTimeoutTarget', () => {
     )).toBe('203.0.113.10:2222');
     expect(sshTimeoutTarget(
       'SSH handshake with example.internal:22 timed out after the TCP connection opened',
+    )).toBe('example.internal:22');
+    expect(sshTimeoutTarget(
+      'SSH authentication with example.internal:22 timed out after the handshake completed',
     )).toBe('example.internal:22');
   });
 

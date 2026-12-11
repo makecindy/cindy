@@ -2478,6 +2478,7 @@
         "connectFailed": "Connection failed",
         "connectTimeout": "Could not reach {{target}} over TCP. Check the host and port, firewall or security group rules, and whether this computer's address is blocked by the server.",
         "handshakeTimeout": "TCP to {{target}} is open, but the SSH handshake did not complete. Check that the SSH service on that port is running and not overloaded.",
+        "authTimeout": "TCP and the SSH handshake succeeded, but authentication with {{target}} did not finish in time. Check whether the local SSH agent is waiting for a confirmation or lacks the key, and whether server-side authentication (for example LDAP or 2FA) is responding slowly.",
         "disconnectFailed": "Disconnect failed",
         "removeFailed": "Remove failed",
         "autoConnectFailed": "Failed to save auto-connect setting",

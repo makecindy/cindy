@@ -1325,6 +1325,7 @@ export class RemoteHost {
     const handshake = new AbortController();
     let accepted = false;
     let tcpConnected = false;
+    let handshakeCompleted = false;
     const canVerify = () => {
       if (!isCurrentAttempt() || this.client !== client) return false;
       if (accepted) return true;
@@ -1395,6 +1396,7 @@ export class RemoteHost {
         const dialTimeout = dialTimeoutError({
           cause: err,
           tcpConnected,
+          handshakeCompleted,
           host: attemptConfig.hostname,
           port: attemptConfig.port,
         });
@@ -1475,6 +1477,7 @@ export class RemoteHost {
         tcpConnected = true;
       });
       client.on('handshake', () => {
+        handshakeCompleted = true;
         if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
       });
       client.on('ready', onReady);

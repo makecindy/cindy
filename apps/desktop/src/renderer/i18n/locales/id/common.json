@@ -2475,6 +2475,7 @@
         "connectFailed": "Koneksi gagal",
         "connectTimeout": "Tidak dapat terhubung ke {{target}} lewat TCP. Periksa host dan port, aturan firewall atau grup keamanan, serta apakah alamat komputer ini diblokir oleh server.",
         "handshakeTimeout": "TCP ke {{target}} sudah terbuka, tetapi handshake SSH tidak selesai. Periksa apakah layanan SSH pada port itu berjalan dan tidak kelebihan beban.",
+        "authTimeout": "TCP dan handshake SSH berhasil, tetapi autentikasi ke {{target}} tidak selesai tepat waktu. Periksa apakah ssh-agent lokal menunggu konfirmasi atau tidak memiliki kuncinya, serta apakah autentikasi di server (misalnya LDAP atau 2FA) lambat merespons.",
         "disconnectFailed": "Gagal memutuskan sambungan",
         "removeFailed": "Gagal menghapus",
         "autoConnectFailed": "Gagal menyimpan pengaturan sambung otomatis",

@@ -2440,6 +2440,7 @@
         "connectFailed": "연결 실패",
         "connectTimeout": "{{target}} 로의 TCP 연결을 맺지 못했습니다. 호스트와 포트, 방화벽 또는 보안 그룹 규칙, 이 컴퓨터의 주소가 서버에서 차단되었는지 확인하세요.",
         "handshakeTimeout": "{{target}} 로의 TCP 연결은 열렸지만 SSH 핸드셰이크가 끝나지 않았습니다. 해당 포트의 SSH 서비스가 실행 중인지, 과부하 상태가 아닌지 확인하세요.",
+        "authTimeout": "TCP 와 SSH 핸드셰이크는 완료되었지만 {{target}} 인증이 제때 끝나지 않았습니다. 로컬 ssh-agent 가 확인을 기다리거나 키를 갖고 있지 않은지, 서버 측 인증(예: LDAP, 2FA)이 느리게 응답하는지 확인하세요.",
         "disconnectFailed": "끊기 실패",
         "removeFailed": "제거 실패",
         "autoConnectFailed": "자동 연결 설정 저장 실패",

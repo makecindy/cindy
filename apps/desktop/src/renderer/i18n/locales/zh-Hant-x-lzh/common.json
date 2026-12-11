@@ -2440,6 +2440,7 @@
         "connectFailed": "連線未成",
         "connectTimeout": "未能通 {{target}} 之 TCP。請查主機與埠、防火牆或安全群組之限，及本機出口是否為伺服器所禁。",
         "handshakeTimeout": "至 {{target}} 之 TCP 已通，然 SSH 握手未成。請查其埠之 SSH 服務在否、是否過載。",
+        "authTimeout": "TCP 與 SSH 握手俱成，然至 {{target}} 之認證未及逾時而畢。請查本機 ssh-agent 是在待確認否、或缺其鑰，及伺服器認證（如 LDAP、兩步之驗）是否遲回。",
         "disconnectFailed": "斷開未成",
         "removeFailed": "移除未成",
         "autoConnectFailed": "自動連線設定存之未成",

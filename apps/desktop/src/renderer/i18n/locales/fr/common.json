@@ -2526,6 +2526,7 @@
         "connectFailed": "Échec de la connexion",
         "connectTimeout": "Connexion TCP vers {{target}} impossible. Vérifiez l’hôte et le port, les règles de pare-feu ou de groupe de sécurité, et si l’adresse de cet ordinateur est bloquée par le serveur.",
         "handshakeTimeout": "Le TCP vers {{target}} est ouvert, mais la poignée de main SSH ne s’est pas terminée. Vérifiez que le service SSH sur ce port fonctionne et n’est pas surchargé.",
+        "authTimeout": "Le TCP et la poignée de main SSH ont abouti, mais l’authentification auprès de {{target}} ne s’est pas terminée à temps. Vérifiez si l’agent SSH local attend une confirmation ou n’a pas la clé, et si l’authentification côté serveur (par exemple LDAP ou 2FA) répond lentement.",
         "disconnectFailed": "Échec de la déconnexion",
         "removeFailed": "Échec du retrait",
         "autoConnectFailed": "Impossible d'enregistrer le paramètre de connexion automatique",

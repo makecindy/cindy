@@ -1,9 +1,11 @@
 export const SSH_CONNECT_TIMEOUT_CODE = 'SSH_CONNECT_TIMEOUT';
 export const SSH_HANDSHAKE_TIMEOUT_CODE = 'SSH_HANDSHAKE_TIMEOUT';
+export const SSH_AUTH_TIMEOUT_CODE = 'SSH_AUTH_TIMEOUT';
 
 export type SshDialTimeoutCode =
   | typeof SSH_CONNECT_TIMEOUT_CODE
-  | typeof SSH_HANDSHAKE_TIMEOUT_CODE;
+  | typeof SSH_HANDSHAKE_TIMEOUT_CODE
+  | typeof SSH_AUTH_TIMEOUT_CODE;
 
 type SshDialTimeoutError = Error & { code: SshDialTimeoutCode };
 
@@ -17,6 +19,7 @@ function timeoutError(code: SshDialTimeoutCode, message: string, cause: unknown)
 export function dialTimeoutError(input: {
   cause: unknown;
   tcpConnected: boolean;
+  handshakeCompleted: boolean;
   host: string;
   port: number;
 }): SshDialTimeoutError | null {
@@ -30,9 +33,16 @@ export function dialTimeoutError(input: {
       input.cause,
     );
   }
+  if (!input.handshakeCompleted) {
+    return timeoutError(
+      SSH_HANDSHAKE_TIMEOUT_CODE,
+      `SSH handshake with ${target} timed out after the TCP connection opened`,
+      input.cause,
+    );
+  }
   return timeoutError(
-    SSH_HANDSHAKE_TIMEOUT_CODE,
-    `SSH handshake with ${target} timed out after the TCP connection opened`,
+    SSH_AUTH_TIMEOUT_CODE,
+    `SSH authentication with ${target} timed out after the handshake completed`,
     input.cause,
   );
 }

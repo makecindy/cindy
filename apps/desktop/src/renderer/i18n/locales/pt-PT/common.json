@@ -2526,6 +2526,7 @@
         "connectFailed": "Falha na ligação",
         "connectTimeout": "Não foi possível estabelecer a ligação TCP a {{target}}. Verifique o anfitrião e a porta, as regras de firewall ou grupo de segurança e se o servidor bloqueia o endereço deste computador.",
         "handshakeTimeout": "A ligação TCP a {{target}} está aberta, mas o handshake SSH não foi concluído. Verifique se o serviço SSH nessa porta está a funcionar e não está sobrecarregado.",
+        "authTimeout": "O TCP e o handshake SSH foram concluídos, mas a autenticação com {{target}} não terminou a tempo. Verifique se o ssh-agent local está à espera de confirmação ou não tem a chave, e se a autenticação no servidor (por exemplo LDAP ou 2FA) está lenta.",
         "disconnectFailed": "Falha ao desligar",
         "removeFailed": "Falha ao remover",
         "autoConnectFailed": "Falha ao guardar a definição de ligação automática",
