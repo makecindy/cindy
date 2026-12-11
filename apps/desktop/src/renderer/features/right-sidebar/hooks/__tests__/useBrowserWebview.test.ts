@@ -331,7 +331,9 @@ describe('useBrowserWebview', () => {
     expect(comment!.mode).toBe('off');
   });
 
-  it('restores the real webview URL when an optimistic navigation is aborted', () => {
+  it('restores the real webview URL when an optimistic navigation is aborted', async () => {
+    const pending = Promise.withResolvers<void>();
+    mockWebview.loadURL.mockReturnValueOnce(pending.promise);
     let result: UseBrowserWebviewResult | null = null;
     const current = () => {
       if (result === null) throw new Error('hook result was not captured');
@@ -349,6 +351,10 @@ describe('useBrowserWebview', () => {
     act(() => {
       mockWebview.dispatch('did-fail-load', { errorCode: -3 });
     });
+    expect(current().url).toBe('https://www.google.com/');
+    expect(current().isLoading).toBe(true);
+
+    await act(async () => pending.reject(new Error('ERR_ABORTED (-3) loading requested URL')));
 
     expect(current().url).toBe('https://www.taptap.cn/');
     expect(current().isLoading).toBe(false);
@@ -813,6 +819,38 @@ describe('useBrowserWebview', () => {
     expect(result!.isLoading).toBe(false);
     expect(mockWebview.setAttribute).not.toHaveBeenCalled();
   });
+
+  it.each(['reload', 'src fallback'])(
+    'does not let an unowned failure settle a load during %s',
+    async (recovery) => {
+      const pending = Promise.withResolvers<void>();
+      mockWebview.loadURL.mockReturnValueOnce(pending.promise);
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+      act(() => result!.navigate('https://example.com/requested'));
+
+      if (recovery === 'reload') {
+        act(() => result!.reload());
+        await act(async () => pending.reject(new Error('ERR_ABORTED (-3) loading superseded URL')));
+      } else {
+        await act(async () => pending.reject(new Error('Invalid guestInstanceId: 7')));
+        expect(mockWebview.setAttribute).toHaveBeenCalledExactlyOnceWith('src', 'https://example.com/requested');
+        act(() => mockWebview.dispatch('did-start-loading'));
+      }
+
+      const activeUrl = result!.url;
+      act(() => mockWebview.dispatch('did-fail-load', {
+        errorCode: -3,
+        validatedURL: 'https://www.taptap.cn/',
+        isMainFrame: true,
+      }));
+      expect(result!.url).toBe(activeUrl);
+      expect(result!.isLoading).toBe(true);
+
+      act(() => mockWebview.dispatch('did-stop-loading'));
+      expect(result!.isLoading).toBe(false);
+    },
+  );
 
   it('falls back once to src attribute when loadURL rejects with Invalid guestInstanceId on a connected unattached webview', async () => {
     const unhandled: unknown[] = [];

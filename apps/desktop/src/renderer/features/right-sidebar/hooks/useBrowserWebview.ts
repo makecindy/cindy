@@ -255,13 +255,6 @@ export function useBrowserWebview(
       } catch {
       }
     };
-    const onFailLoad = (e: Electron.DidFailLoadEvent) => {
-      if (e.isMainFrame === false || pendingLoadSeqRef.current === navigationSeqRef.current) return;
-      const suppress = suppressStaleUrlRef.current;
-      if (e.errorCode === -3 && suppress) syncGuestUrl(entry.webview, suppress.staleUrl);
-      setIsLoading(false);
-      refreshNav();
-    };
     const onRedirect = () => undefined;
     const onAudioState = (e: Event) => {
       const audible = (e as unknown as { audible?: boolean }).audible;
@@ -294,7 +287,6 @@ export function useBrowserWebview(
     entry.webview.addEventListener('did-stop-loading', onStopLoading);
     entry.webview.addEventListener('did-attach', onDidAttach);
     entry.webview.addEventListener('dom-ready', onDomReady);
-    entry.webview.addEventListener('did-fail-load', onFailLoad);
     entry.webview.addEventListener('audio-state-changed', onAudioState);
     entry.webview.addEventListener('render-process-gone', onRenderProcessGone);
     entry.webview.addEventListener('unresponsive', onUnresponsive);
@@ -328,14 +320,13 @@ export function useBrowserWebview(
       entry.webview.removeEventListener('did-stop-loading', onStopLoading);
       entry.webview.removeEventListener('did-attach', onDidAttach);
       entry.webview.removeEventListener('dom-ready', onDomReady);
-      entry.webview.removeEventListener('did-fail-load', onFailLoad);
       entry.webview.removeEventListener('audio-state-changed', onAudioState);
       entry.webview.removeEventListener('render-process-gone', onRenderProcessGone);
       entry.webview.removeEventListener('unresponsive', onUnresponsive);
       entry.webview.removeEventListener('responsive', onResponsive);
       unsubResourceEvent();
     };
-  }, [enabled, tabId, sessionId, setObservedUrl, syncGuestUrl, entryEpoch, visible]);
+  }, [enabled, tabId, sessionId, setObservedUrl, entryEpoch, visible]);
 
   const navigate = useCallback((nextUrl: string) => {
     const wv = webviewRef.current;
