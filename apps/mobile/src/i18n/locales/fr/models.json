@@ -188,6 +188,8 @@
       "only": "La seule disponible pour l'instant",
       "soonest": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier",
       "soonestUntil": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier ({{reset}})",
+      "creditsFallback": "Le quota de tous les abonnements est épuisé ; on continue avec des crédits",
+      "creditsFallbackSource": "Le quota de tous les abonnements est épuisé ; on continue avec les crédits de {{source}}",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",
       "drain": "Toujours utilisée jusqu’à épuisement de son quota",

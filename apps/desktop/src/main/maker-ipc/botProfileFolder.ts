@@ -296,7 +296,9 @@ export async function removeBotProfileFolder(
   userDataDir: string,
   botId: string,
   legacyUserDataDir?: string,
+  assertWritable?: () => void,
 ): Promise<void> {
+  assertWritable?.();
   await fs.rm(botProfileDir(userDataDir, botId), { recursive: true, force: true });
   if (!legacyUserDataDir || path.resolve(userDataDir) === path.resolve(legacyUserDataDir)) return;
   for (const legacyDir of [
@@ -304,6 +306,7 @@ export async function removeBotProfileFolder(
     path.join(legacyUserDataDir, 'bot-skills', botDirName(botId)),
   ]) {
     if (await legacyOwnerClaimMatches(legacyDir, userDataDir)) {
+      assertWritable?.();
       await fs.rm(legacyDir, { recursive: true, force: true });
     }
   }

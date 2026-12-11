@@ -176,18 +176,18 @@ describe('mobile composer rich input HTML', () => {
     expect(measure(root, 1)).toEqual({ textLength: 4, atomCount: 0 });
   });
 
-  it('scans a collapsed prefix once and deduplicates selection messages without losing edits or snapshots', () => {
-    const androidHtml = buildComposerRichInputHtml({ ...config, platform: 'android' });
+  it.each(['android', 'ios'] as const)('deduplicates selection messages without losing edits or background snapshots on %s', (platform) => {
+    const html = buildComposerRichInputHtml({ ...config, platform });
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
     const window = frame.contentWindow! as Window & typeof globalThis;
-    window.document.documentElement.innerHTML = androidHtml;
+    window.document.documentElement.innerHTML = html;
     const messages: Array<Record<string, unknown>> = [];
     Object.assign(window, {
       ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) },
     });
     try {
-      runInNewContext(androidHtml.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
         window, document: window.document, Node: window.Node,
         ResizeObserver: class { observe() {} },
       });
@@ -247,6 +247,8 @@ describe('mobile composer rich input HTML', () => {
       window.document.dispatchEvent(new window.Event('visibilitychange'));
       window.document.dispatchEvent(new window.Event('selectionchange'));
       expect(messages.map(message => message.type)).toEqual(['hidden-snapshot', 'selection']);
+      expect(messages[0]).toMatchObject({ documentId: 7, pendingPaste: false,
+        document: { ...draft, nodes: [...draft.nodes.slice(0, 2), { type: 'text', text: '改文' }] } });
 
       root.dispatchEvent(new window.Event('focus'));
       messages.length = 0;
