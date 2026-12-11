@@ -65,7 +65,7 @@ export interface WorkerTeamViewProps {
   memberError?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
-  onSubmit: (members: readonly WorkerMemberDraft[]) => void;
+  onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
   title?: string;
   headerControls?: (afterVoice: (action: () => void) => void) => ReactNode;
   prepareAllMembers?: boolean;
@@ -139,8 +139,8 @@ export function WorkerTeamView({
   const aboveSoftLimit = softLimit !== undefined && total > softLimit;
   const invalidMember = cards.some((card) => !card.valid);
   const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
-  const latestView = useRef({ draft, limits, canSubmit, open, onSubmit, validateMember });
-  latestView.current = { draft, limits, canSubmit, open, onSubmit, validateMember };
+  const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember });
+  latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember };
   const canAdd = fitsTeamSize(limits, count + 1);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
@@ -557,7 +557,7 @@ export function WorkerTeamView({
                   if (!latest.canSubmit) return;
                   const members = updateStoppedTask(latest.draft.members, stopped);
                   if (!stopped || members.some((member) => member.id === stopped.id && latest.validateMember(member.values, member.id))) {
-                    latest.onSubmit(members);
+                    latest.onSubmit(members, latest.cards.map(({ name }) => name));
                   }
                 });
               }}>

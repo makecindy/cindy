@@ -19255,6 +19255,9 @@
         "directory": "目录：",
         "baseline": "基线分支：",
         "additionalDirectories": "另含：",
+        "deliverySent": "审阅结果已送达源任务。",
+        "deliveryNotSent": "审阅结果未转交给源任务。",
+        "deliveryUnknown": "交付情况不明。请先查看源任务，避免重复发送。",
         "unverifiedResult": "以下结论已生成，但未能验证是否仍然有效。"
       }
     },
@@ -24004,6 +24007,24 @@
         "first-member-uncertain": "第一位成员的创建结果待核实。"
       }
     },
+    "teamChatCard": {
+      "creating": "正在创建团队",
+      "finished": "团队全部建好",
+      "partial": "团队建好了一部分",
+      "incomplete": "团队创建未完成",
+      "count": "{{ready}} / {{total}} 就绪",
+      "readyWaiting": "就绪 · 待命",
+      "readyWorking": "就绪 · 已开始干活",
+      "readyQueued": "就绪 · 首条任务已排队",
+      "failed": "没建成：{{reason}}",
+      "unconfirmed": "待核实：{{reason}}",
+      "notStarted": "未开始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "伙伴自带模型",
+      "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
+      "viewProgress": "查看进度",
+      "retryFailed": "重试没建成的"
+    },
     "teamView": {
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",
@@ -24326,6 +24347,7 @@
     "toast": {
       "failed": "无法开始审查",
       "remoteUnsupported": "当前版本只支持审查本机任务",
+      "acceptanceUnconfirmed": "尚未确认审阅是否已开始。在当前页面重试可查询这次审阅。",
       "agentDeviceUnsupported": "Agent 在另一台电脑运行的任务暂不支持审查"
     },
     "externalArtifactConfirm": {

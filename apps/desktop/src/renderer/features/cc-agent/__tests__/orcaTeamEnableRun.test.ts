@@ -9,7 +9,7 @@ import type { WorkerTeamDraft } from '../workerTeamDraft';
 const form: CreateWorkerForm = {
   role: 'reviewer', agent: 'codex', model: 'gpt-5.5', providerId: null, initialTask: '',
 };
-const members = [{ id: 'first', form }, { id: 'next', form }];
+const members = [{ id: 'first', form, displayName: 'Reviewer 1' }, { id: 'next', form, displayName: 'Reviewer 2' }];
 const draft: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
 const noTeam: OrcaActiveTeamCreationState = { teamId: null, hardLimit: 5, workers: [] };
 const viewId = 'test-view';

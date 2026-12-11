@@ -1202,6 +1202,8 @@ ipcRenderer.on(
 const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
 const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
+let reviewActionSequence = 0;
+const reviewActions = new Map<string, Promise<string | null>>();
 const remoteReads = createRemoteReadBridge(ipcRenderer);
 let authStartupHints: DesktopAuthStartupHints | null | undefined;
 function readAuthStartupHints(): DesktopAuthStartupHints | null {
@@ -7640,7 +7642,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
     }> => ipcRenderer.invoke('maker:execute-desktop-command', name, ctx),
 
+    captureReviewAction: (sourceId: string, dataOwnerId: string, generation: number) => {
+      const id = crypto.randomUUID();
+      if (reviewActions.size >= 128) reviewActions.delete(reviewActions.keys().next().value!);
+      reviewActions.set(id, ipcRenderer.invoke('maker:review:start', { capture: true, clientActionId: id, sequence: ++reviewActionSequence, sourceId, dataOwnerId, generation }).catch(() => null));
+      return id;
+    },
     startReview: (input: {
+      reviewActionId?: string;
       sourceSessionId: string;
       focus?: string;
       attachments?: Array<{
@@ -7656,7 +7665,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         base64?: string;
       }>;
     }): Promise<{ ok: true; runId: string; reviewerSessionId: string }> =>
-      ipcRenderer.invoke('maker:review:start', input),
+      process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+        ? Promise.resolve(input.reviewActionId && reviewActions.get(input.reviewActionId)).then(ticket => {
+            if (!ticket) throw new Error('[PRECONDITION_FAILED] Review action expired');
+            return ipcRenderer.invoke('maker:review:start', { ticket, request: input });
+          })
+        : ipcRenderer.invoke('maker:review:start', input),
     listAgentCommands: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { sessionId?: string; allowManagedPiPackagePreview?: boolean } = {},

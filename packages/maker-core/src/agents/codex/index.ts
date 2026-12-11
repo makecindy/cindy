@@ -13205,6 +13205,7 @@ assertRouteCurrent();
           });
           if (review && written && threadId === review.threadId) {
             receiptTurn = resp.turn?.id;
+            if (typeof receiptTurn !== 'string' || !receiptTurn.trim()) throw new Error('Live review start returned no turn ID');
             if (receiptTurn && earlyReceipts.has(receiptTurn)) nativeReceipt?.resolve(earlyReceipts.get(receiptTurn)!);
           }
           markTurnConfigAccepted();

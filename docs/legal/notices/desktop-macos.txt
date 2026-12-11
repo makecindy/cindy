@@ -2461,7 +2461,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (948 packages)
+SECTION 2: npm packages (950 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -2546,7 +2546,7 @@ SECTION 2: npm packages (948 packages)
 - @googleapis/drive@20.2.0 — Apache-2.0 — https://github.com/googleapis/google-api-nodejs-client
 - @googleapis/gmail@17.0.0 — Apache-2.0 — https://github.com/googleapis/google-api-nodejs-client
 - @googleapis/sheets@13.0.2 — Apache-2.0 — https://github.com/googleapis/google-api-nodejs-client
-- @hono/node-server@1.19.14 — MIT — https://github.com/honojs/node-server
+- @hono/node-server@2.1.11 — MIT — https://github.com/honojs/node-server
 - @iconify/types@2.0.0 — MIT — https://github.com/iconify/iconify
 - @iconify/utils@3.1.4 — MIT — https://github.com/iconify/iconify
 - @img/colour@1.1.0 — MIT — https://github.com/lovell/colour
@@ -2578,10 +2578,10 @@ SECTION 2: npm packages (948 packages)
 - @lit-labs/ssr-dom-shim@1.6.0 — BSD-3-Clause — https://github.com/lit/lit
 - @lit/reactive-element@2.1.2 — BSD-3-Clause — https://github.com/lit/lit
 - @marijn/find-cluster-break@1.0.3 — MIT — https://code.haverbeke.berlin/marijn/find-cluster-break
-- @mermaid-js/parser@1.2.0 — MIT — https://github.com/mermaid-js/mermaid
+- @mermaid-js/parser@1.2.1 — MIT — https://github.com/mermaid-js/mermaid
 - @mixmark-io/domino@2.2.0 — BSD-2-Clause — https://github.com/mixmark-io/domino
 - @modelcontextprotocol/ext-apps@1.7.5 — MIT — https://github.com/modelcontextprotocol/ext-apps
-- @modelcontextprotocol/sdk@1.29.0 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
+- @modelcontextprotocol/sdk@1.32.2 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
 - @monogrid/gainmap-js@3.4.0 — MIT — https://github.com/MONOGRID/gainmap-js
 - @mozilla/readability@0.6.0 — Apache-2.0 — https://github.com/mozilla/readability
 - @napi-rs/canvas@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
@@ -2928,6 +2928,7 @@ SECTION 2: npm packages (948 packages)
 - fast-deep-equal@3.1.3 — MIT — https://github.com/epoberezkin/fast-deep-equal
 - fast-equals@5.4.1 — MIT — https://github.com/planttheidea/fast-equals
 - fast-uri@3.1.9 — BSD-3-Clause — https://github.com/fastify/fast-uri
+- fastdom@1.0.12 — MIT — https://github.com/wilsonpage/fastdom
 - fetch-blob@3.2.0 — MIT — https://github.com/node-fetch/fetch-blob
 - file-uri-to-path@1.0.0 — MIT — https://github.com/TooTallNate/file-uri-to-path
 - finalhandler@2.1.1 — MIT — https://github.com/pillarjs/finalhandler
@@ -3116,7 +3117,7 @@ SECTION 2: npm packages (948 packages)
 - media-typer@1.1.0 — MIT — https://github.com/jshttp/media-typer
 - merge-descriptors@2.0.0 — MIT — https://github.com/sindresorhus/merge-descriptors
 - merge-stream@2.0.0 — MIT — https://github.com/grncdr/merge-stream
-- mermaid@11.16.0 — MIT — https://github.com/mermaid-js/mermaid
+- mermaid@11.17.2 — MIT — https://github.com/mermaid-js/mermaid
 - micromark@4.0.2 — MIT — https://github.com/micromark/micromark/tree/main/packages/micromark
 - micromark-core-commonmark@2.0.3 — MIT — https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark
 - micromark-extension-cjk-friendly@2.0.1 — MIT — https://github.com/tats-u/markdown-cjk-friendly
@@ -3244,7 +3245,7 @@ SECTION 2: npm packages (948 packages)
 - pump@3.0.4 — MIT — https://github.com/mafintosh/pump
 - punycode@2.3.1 — MIT — https://github.com/mathiasbynens/punycode.js
 - qrcode@1.5.4 — MIT — https://github.com/soldair/node-qrcode
-- qs@6.15.3 — BSD-3-Clause — https://github.com/ljharb/qs
+- qs@6.17.1 — BSD-3-Clause — https://github.com/ljharb/qs
 - queue@6.0.2 — MIT — https://github.com/jessetane/queue
 - range-parser@1.3.0 — MIT — https://github.com/jshttp/range-parser
 - raw-body@3.0.2 — MIT — https://github.com/stream-utils/raw-body
@@ -3322,6 +3323,7 @@ SECTION 2: npm packages (948 packages)
 - ssh-config@5.2.0 — MIT — https://github.com/cyjake/ssh-config
 - ssh2@1.17.0 — MIT — http://github.com/mscdex/ssh2
 - statuses@2.0.2 — MIT — https://github.com/jshttp/statuses
+- strictdom@1.0.1 — MIT — https://github.com/wilsonpage/strictdom
 - string_decoder@1.1.1 — MIT — https://github.com/nodejs/string_decoder
 - string_decoder@1.3.0 — MIT — https://github.com/nodejs/string_decoder
 - string-width@4.2.3 — MIT — https://github.com/sindresorhus/string-width
@@ -3382,8 +3384,8 @@ SECTION 2: npm packages (948 packages)
 - use-sidecar@1.1.3 — MIT — https://github.com/theKashey/use-sidecar
 - use-sync-external-store@1.6.0 — MIT — https://github.com/facebook/react
 - util-deprecate@1.0.2 — MIT — https://github.com/TooTallNate/util-deprecate
+- uuid@11.1.1 — MIT — https://github.com/uuidjs/uuid
 - uuid@14.0.1 — MIT — https://github.com/uuidjs/uuid
-- uuid@8.3.2 — MIT — https://github.com/uuidjs/uuid
 - vary@1.1.2 — MIT — https://github.com/jshttp/vary
 - vfile@6.0.3 — MIT — https://github.com/vfile/vfile
 - vfile-location@5.0.3 — MIT — https://github.com/vfile/vfile-location
@@ -6261,7 +6263,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ------------------------------------------------------------------------------
-[26] Applies to: npm:@hono/node-server@1.19.14
+[26] Applies to: npm:@hono/node-server@2.1.11
 ------------------------------------------------------------------------------
 MIT License
 
@@ -6873,7 +6875,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[42] Applies to: npm:@mermaid-js/parser@1.2.0
+[42] Applies to: npm:@mermaid-js/parser@1.2.1
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -7147,7 +7149,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 
 ------------------------------------------------------------------------------
-[45] Applies to: npm:@modelcontextprotocol/sdk@1.29.0
+[45] Applies to: npm:@modelcontextprotocol/sdk@1.32.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -15855,7 +15857,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[296] Applies to: npm:mermaid@11.16.0
+[296] Applies to: npm:mermaid@11.17.2
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -17995,7 +17997,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[352] Applies to: npm:qs@6.15.3
+[352] Applies to: npm:qs@6.17.1
 ------------------------------------------------------------------------------
 BSD 3-Clause License
 
@@ -19953,7 +19955,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[420] Applies to: npm:uuid@14.0.1, npm:uuid@8.3.2
+[420] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -20469,6 +20471,7 @@ Packages without a standalone license file (license per package.json):
 - npm:data-uri-to-buffer@4.0.1 (MIT)
 - npm:drizzle-orm@0.45.2 (Apache-2.0)
 - npm:eastasianwidth@0.2.0 (MIT)
+- npm:fastdom@1.0.12 (MIT)
 - npm:hash.js@1.1.7 (MIT)
 - npm:html-parse-stringify@3.0.1 (MIT)
 - npm:https@1.0.0 (ISC)
@@ -20481,3 +20484,4 @@ Packages without a standalone license file (license per package.json):
 - npm:sherpa-onnx-darwin-arm64@1.13.8 (Apache-2.0)
 - npm:sherpa-onnx-darwin-x64@1.13.8 (Apache-2.0)
 - npm:sherpa-onnx-node@1.13.8 (Apache-2.0)
+- npm:strictdom@1.0.1 (MIT)

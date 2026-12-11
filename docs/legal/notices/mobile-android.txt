@@ -1641,7 +1641,7 @@ SECTION 2: npm packages (603 packages)
 - supports-hyperlinks@2.3.0 — MIT — https://github.com/jamestalmage/supports-hyperlinks
 - supports-preserve-symlinks-flag@1.0.0 — MIT — https://github.com/inspect-js/node-supports-preserve-symlinks-flag
 - terminal-link@2.1.1 — MIT — https://github.com/sindresorhus/terminal-link
-- terser@5.49.0 — BSD-2-Clause — https://github.com/terser/terser
+- terser@5.51.4 — BSD-2-Clause — https://github.com/terser/terser
 - throat@5.0.0 — MIT — https://github.com/ForbesLindesay/throat
 - thunky@1.1.0 — MIT — https://github.com/mafintosh/thunky
 - tinyglobby@0.2.17 — MIT — https://github.com/SuperchupuDev/tinyglobby
@@ -8919,7 +8919,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[215] Applies to: npm:terser@5.49.0
+[215] Applies to: npm:terser@5.51.4
 ------------------------------------------------------------------------------
 Copyright 2012-2018 (c) Mihai Bazon <mihai.bazon@gmail.com>
 

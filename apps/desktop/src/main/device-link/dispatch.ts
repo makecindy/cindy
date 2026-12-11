@@ -1354,6 +1354,7 @@ const BACKGROUND_REMOTE_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'maker:git-safety:get',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
+  'git-context:pr-refs:list-all',
 ]);
 function withRemoteDbAdmission<T>(channel: string | undefined, fn: () => T): T {
   return channel && BACKGROUND_REMOTE_INVOKE_CHANNELS.has(channel) ? runAsBackgroundDbRpc(fn) : fn();
