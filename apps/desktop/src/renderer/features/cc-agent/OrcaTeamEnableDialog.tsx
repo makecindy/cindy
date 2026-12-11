@@ -20,6 +20,7 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { composerDocPlainText } from './provisionalDraftTask';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
+import { clearWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
 import type { WorkerTeamFavoritesContext } from './workerTeamFavoriteDraft';
 
 const log = createLogger('OrcaTeamEnableDialog');
@@ -100,6 +101,7 @@ export function OrcaTeamEnableDialog({
           editDraft,
           onSubmit: (members, draft) => {
             if (!isOrcaTeamModeEnabled() || !eligible || !leadSessionId) return false;
+            const draftScope = workerTeamDraftScope(getDataOwnerGeneration(), leadSessionId);
             const task = draft.members[0]?.values.initialTask;
             const clearAdoptedDraft = companionDraftKey && task === members[0]?.form.initialTask
               ? captureAdoptedDraft(companionDraftKey, task)
@@ -110,6 +112,7 @@ export function OrcaTeamEnableDialog({
               enableFirst,
               append: requestCreateOrcaMember,
             }, draft, (result, form, foreground) => {
+              clearWorkerTeamDraftMemory(draftScope);
               if (!foreground) {
                 void sessionsStore.forceRefresh('active').catch(error => {
                   log.warn('Could not refresh sessions after team creation', error);

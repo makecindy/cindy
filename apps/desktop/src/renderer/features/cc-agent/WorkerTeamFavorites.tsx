@@ -23,6 +23,11 @@ import { cn } from '@/lib/utils';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { WorkerFavoriteProjectIssue, WorkerMemberDraft } from './workerFormDraft';
 import {
+  useWorkerTeamDraftMemoryField,
+  type WorkerTeamDraftScope,
+  type WorkerTeamFavoriteScratch,
+} from './workerTeamDraftMemory';
+import {
   canUseWorkerTeamFavorites,
   createFavoriteProjectCheck,
   favoriteFieldValue,
@@ -34,12 +39,6 @@ import {
 
 type Members = readonly WorkerMemberDraft[];
 type Failure = Extract<OrcaTeamFavoriteWriteResult<unknown>, { ok: false }>['reason'];
-type Selection = { favoriteId: string | null; signature: string };
-interface FavoriteDraft {
-  members: Members;
-  editing: boolean;
-  validated?: boolean;
-}
 
 const teamSignature = (members: Members) => JSON.stringify(members.map(({ values }) => snapshotWorkerTeamMember(values)));
 const draftSignature = (members: Members) => JSON.stringify(members.map(({ id, values }) => [
@@ -47,9 +46,10 @@ const draftSignature = (members: Members) => JSON.stringify(members.map(({ id, v
 ]));
 
 export function useWorkerTeamFavorites({
-  open, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember,
+  open, memoryScope, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember,
 }: {
   open: boolean;
+  memoryScope: WorkerTeamDraftScope | null;
   context?: WorkerTeamFavoritesContext;
   members: Members;
   updateMembers: (update: (members: Members) => Members) => void;
@@ -65,8 +65,8 @@ export function useWorkerTeamFavorites({
   const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
-  const [selection, setSelection] = useState<Selection>();
-  const [scratch, setScratch] = useState<FavoriteDraft>();
+  const [selection, setSelection] = useWorkerTeamDraftMemoryField(memoryScope, 'selection');
+  const [scratch, setScratch] = useWorkerTeamDraftMemoryField(memoryScope, 'scratch');
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [failure, setFailure] = useState<Failure>();
   const [pending, setPending] = useState(false);
@@ -75,19 +75,22 @@ export function useWorkerTeamFavorites({
   latest.current = { open, draftScope, scope, members };
   const entries = scope && list?.scope === scope ? list.entries : [];
   const signature = teamSignature(members);
-  const [baseline, setBaseline] = useState<{ scope: string; signature: string }>();
+  const [baseline, setBaseline] = useWorkerTeamDraftMemoryField(memoryScope, 'baseline');
 
   useEffect(() => {
-    setScratch(undefined);
-  }, [draftScope]);
+    if (!memoryScope) setScratch(undefined);
+  }, [draftScope, memoryScope, setScratch]);
 
   useEffect(() => {
     operation.current = null;
-    setSelection(undefined);
+    if (!memoryScope) setSelection(undefined);
     setMarked(new Set());
     setFailure(undefined);
     setPending(false);
-    setBaseline(scope ? { scope, signature: teamSignature(latest.current.members) } : undefined);
+    if (scope) {
+      setBaseline((previous) => memoryScope && previous?.scope === scope
+        ? previous : { scope, signature: teamSignature(latest.current.members) });
+    } else if (!memoryScope) setBaseline(undefined);
     if (!scope) return;
     const read = () => setList({ scope, entries: listOrcaTeamFavorites(owner.dataOwnerId) });
     const unsubscribe = subscribeOrcaTeamFavorites(owner.dataOwnerId, read);
@@ -96,7 +99,7 @@ export function useWorkerTeamFavorites({
       operation.current = null;
       unsubscribe();
     };
-  }, [scope, owner.dataOwnerId]);
+  }, [scope, owner.dataOwnerId, memoryScope, setBaseline, setSelection]);
 
   const matchesSelection = selection?.signature === signature;
   const matched = !scope ? undefined : matchesSelection
@@ -117,7 +120,7 @@ export function useWorkerTeamFavorites({
         ? matched || matchesSelection ? undefined : { ...previous, editing: false }
         : previous);
     }
-  }, [scope, changed, members, matched, matchesSelection]);
+  }, [scope, changed, members, matched, matchesSelection, setScratch]);
 
   const isDraftCurrent = () => draftScope !== null && latest.current.open
     && latest.current.draftScope === draftScope && isDataOwnerGenerationCurrent(owner);
@@ -229,7 +232,7 @@ export function useWorkerTeamFavorites({
         });
         return next.some((member, index) => member !== members[index]) ? next : members;
       };
-      const refreshScratch = (previous: FavoriteDraft | undefined) => {
+      const refreshScratch = (previous: WorkerTeamFavoriteScratch | undefined) => {
         if (!previous) return previous;
         const members = updateSaveIssues(previous.members);
         return members === previous.members ? previous : { ...previous, members };

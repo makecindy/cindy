@@ -18,6 +18,7 @@ import {
   type WorkerTeamFavoritesContext,
 } from './workerTeamFavoriteDraft';
 import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
+import type { WorkerTeamDraftScope } from './workerTeamDraftMemory';
 import { BUILTIN_WORKER_ROLES, resolveCustomWorkerRole } from './workerTemplates';
 import {
   WORKER_TEAM_TEMPLATES,
@@ -61,6 +62,7 @@ export interface WorkerTeamViewProps {
   onClose: () => void;
   lead: { name: string; modelLabel?: string };
   draft: WorkerTeamDraft;
+  draftMemoryScope?: WorkerTeamDraftScope | null;
   onDraftChange: Dispatch<SetStateAction<WorkerTeamDraft>>;
   devices: readonly WorkerTeamDevice[];
   roles: readonly string[];
@@ -94,7 +96,7 @@ interface TeamMemberCard {
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
+  open, onClose, lead, draft, draftMemoryScope = null, onDraftChange, devices, roles, companions, limits,
   restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, favoritesContext, onSubmit, title, headerControls,
   prepareAllMembers = false, submitLabel, submitHint,
 }: WorkerTeamViewProps) {
@@ -128,6 +130,7 @@ export function WorkerTeamView({
   const names = draft.members.map(memberName);
   const favorites = useWorkerTeamFavorites({
     open,
+    memoryScope: draftMemoryScope,
     context: favoritesContext,
     members: draft.members,
     updateMembers: (update) => onDraftChange((current) => {
@@ -392,7 +395,7 @@ export function WorkerTeamView({
       {card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
       {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
         : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{memberIssue(card)}</span>}
-      {(count > 1 || card.favoriteIssues.length > 0) && (
+      {(draftMemoryScope || count > 1 || card.favoriteIssues.length > 0) && (
         <Button
           type="button"
           size="sm"
@@ -619,7 +622,7 @@ export function WorkerTeamView({
                             onChoose={(role, customRole) => replaceMemberRole(selected.member.id, role, customRole)}
                           />
                         )}
-                        {(count > 1 || selected.favoriteIssues.length > 0) && <Button
+                        {(draftMemoryScope || count > 1 || selected.favoriteIssues.length > 0) && <Button
                           size="sm"
                           variant="secondary"
                           tone="quiet"
