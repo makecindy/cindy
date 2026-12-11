@@ -254,6 +254,8 @@ identity.displayTemplate 时,`/oauth` 回查与连接结果里 account.label 给
   `"tokenBroker": "feishu"` 的企业应用由服务端按企业配置:主机每次连接开始时向服务端
   取企业当前的 App ID 与一次性授权事务,不用清单里的 `clientId`(可省略;旧版主机
   仍按清单 `clientId` 连接)。
+  `"tokenBroker": "slack"` 同样由服务端经 bootstrap 下发公开 `clientId`(无 `transactionId`),
+  除上述企业绑定路径外,也向已验签的公共市场官方 `slack` 插件开放(个人与企业账号均可用)。
 - `brokerBounce`:双地址弹跳回调(随 tokenBroker,资格与 tokenBroker 相同)。部分
   服务商后台只收 https redirect、不收 http loopback——声明后报给服务商的
   redirect_uri 是「broker 服务的 https 弹跳路由」(主机用 broker 基地址 + `path`

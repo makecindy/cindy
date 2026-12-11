@@ -1,6 +1,7 @@
 import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { LEGACY_FEISHU_PLUGIN_ID, PUBLIC_FEISHU_PLUGIN_ID } from '@cindy/maker-shared/feishu-plugin';
+import { PUBLIC_SLACK_PLUGIN_ID } from '@cindy/maker-shared/slack-plugin';
 import { GROUP_MESSAGE_GUIDE } from './group-message-guidance.js';
 
 export interface CapabilityEntry {
@@ -266,6 +267,17 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     ].join(' '),
   },
   {
+    key: 'slack-integration',
+    title: 'Slack 集成(独立插件与 IM 机器人)',
+    oneLiner: `Slack 读写工具优先由独立的 ${PUBLIC_SLACK_PLUGIN_ID} 插件经 ghost 网关提供(多机共用、不占机器人绑定);Slack IM 机器人只负责把 Slack 对话派发到单台主力电脑。`,
+    detail: [
+      `读写 Slack 消息、搜索频道/私信/线程、下载图片与附件、上传文件、发消息与加表情回应，推荐在侧边栏「插件」安装并启用独立的 ${PUBLIC_SLACK_PLUGIN_ID} 插件(支持多个 workspace，多台电脑可各自使用且不抢占 Bot 接收权)。`,
+      `使用 ${PUBLIC_SLACK_PLUGIN_ID} 插件时，经 ghost 网关发现与调用:用 ghost_list 确认已安装并启用，用 ghost_info({ghost_id:"${PUBLIC_SLACK_PLUGIN_ID}"}) 查实时工具清单，再 ghost_call 执行；未连接账号时用 connect_account({kind:"plugin", id:"${PUBLIC_SLACK_PLUGIN_ID}"}) 发起授权。`,
+      `安装并启用 ${PUBLIC_SLACK_PLUGIN_ID} 插件后，新会话会自动停止挂载旧的内置 cindy_slack MCP 以免工具重复；未安装该插件但已在「设置 → IM 机器人 → Slack」绑定且开启本机 Slack 通讯的电脑，仍可继续使用 cindy_slack。`,
+      '从 Slack 给这台电脑发消息派发任务(官方 Bot 接收)，仍在「设置 → IM 机器人 → Slack」配置，每个 workspace 仅单台设备接收 Bot 对话；其它 IM 渠道见 im-channels。',
+    ].join(' '),
+  },
+  {
     key: 'mobile-takeover',
     title: 'IM 移动办公(/ctr 接管桌面任务)',
     oneLiner: '在飞书 / Telegram / Discord 等机器人里发 /ctr 接管桌面端的任务,两端同屏推进、不互锁;/exctr 退出。',
@@ -295,7 +307,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '入口:主界面侧边栏「插件」(与「技能」同一管理界面),可安装、启用 / 停用、卸载,在插件详情页连接账号;也可在设置 →「插件」管理。停用后工具与面板休眠,插件仍保留。',
       'Agent 侧（cindy 网关）：ghost_list 看已装插件、ghost_info 查实时工具、ghost_call 执行。ghost_market_search 查市场，ghost_market_install 安装，ghost_market_update 更新一个已装实例。ghost_plugin_settings 查询和操作插件声明的设置，ghost_automation_host 查询和切换插件的自动化主机。跨电脑指定 list_machines 返回的 device；运行验证继续用原定时任务。账号连接用 connect_account({kind:"plugin", id})。',
       '用户要求卸载时，用 ghost_plugin_uninstall 并等待宿主确认。传 ghost_id；遇到同名安装，按返回的候选补 namespace 或 instance_id。内置包请由用户在插件页管理。跨电脑结果未知时，先用原 device 和 operation_id 调 ghost_plugin_operation 查回执，再决定是否重试。',
-      `常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、${PUBLIC_FEISHU_PLUGIN_ID}(飞书数据;未安装时为企业档 ${LEGACY_FEISHU_PLUGIN_ID})。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。`,
+      `常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、${PUBLIC_SLACK_PLUGIN_ID}(Slack 工作区读写)、${PUBLIC_FEISHU_PLUGIN_ID}(飞书数据;未安装时为企业档 ${LEGACY_FEISHU_PLUGIN_ID})。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。`,
       '用户想自己做插件:ghost_forge_guide / ghost_forge_scaffold / ghost_forge_pack / ghost_forge_install / ghost_forge_publish 提供编写、打包、安装与发布流程。',
     ].join(' '),
   },

@@ -7457,6 +7457,7 @@
         "description": "把 Slack、Telegram、飞书 / Lark 等渠道接入同一个 Cindy：消息都会派发到这台设备，共用这里的项目清单和任务；每个项目的模型和权限所有渠道共用一份，账号绑定按渠道分开保存。",
         "slackDescription": "绑定 Slack workspace，在 Slack 里 @Cindy 派发任务。",
         "slackDisabledHint": "打开开关即发起 Slack 授权，绑定完成后即可在 Slack 里派发任务。",
+        "slackPluginHint": "如只需在多台电脑搜索、阅读或发送 Slack 消息而不接管 Bot 对话，可在「插件」中安装独立的 Slack 插件。",
         "slackBoundHint": "已完成绑定。关闭开关将解除绑定，重新打开需再次授权。",
         "lifecycleAnnouncement": {
           "label": "上下线通知",

@@ -2292,8 +2292,16 @@ export function getGhostManager(): GhostManager {
       isTrustedBundledId: trustedBundledIds.isTrusted,
       prepareTrustedBundledIds: trustedBundledIds.createScanMatcher,
       wasBuiltinSeeded: (id) => readBuiltinSeededIds(brainRootDir()).includes(id),
-      isTokenBrokerAuthorized: (manifest) =>
-        isGhostTokenBrokerAuthorized(manifest.id, 'install'),
+      isTokenBrokerAuthorized: (manifest) => {
+        const brokerSlugs = [...new Set(
+          (manifest.network?.secrets ?? [])
+            .map((secret) => secret.oauth?.tokenBroker)
+            .filter((slug): slug is string => slug !== undefined),
+        )];
+        return brokerSlugs.length > 0
+          ? brokerSlugs.every((slug) => isGhostTokenBrokerAuthorized(manifest.id, 'install', undefined, slug))
+          : isGhostTokenBrokerAuthorized(manifest.id, 'install');
+      },
       classifyPendingNamespace: (ghostId, marketSyncCompleted) =>
         getNamespaceMigrationHost().classifyPendingNamespaceForGhost(ghostId, marketSyncCompleted === true),
       captureLegacyFirstPartyEligibility: (ghostId, approvedPackageSha256) => {
@@ -4519,10 +4527,12 @@ function isGhostTokenBrokerAuthorized(
   ghostId: string,
   purpose: GhostFirstPartyFactsPurpose,
   overrides?: GhostFirstPartyFactsOverrides,
+  brokerSlug?: string,
 ): boolean {
   return authorizeGhostTokenBroker(
     ghostId,
     loadGhostFirstPartyFactsForGhost(ghostId, purpose, overrides),
+    brokerSlug,
   );
 }
 
@@ -6926,7 +6936,8 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
         return currentDecl !== undefined && isDeepStrictEqual(currentDecl, decl);
       },
       withMutationLock: withActiveOwnerGhostOauthMutationLock,
-      isTokenBrokerAuthorized: (ghostId) => isGhostTokenBrokerAuthorized(ghostId, 'runtime'),
+      isTokenBrokerAuthorized: (ghostId, brokerSlug) =>
+        isGhostTokenBrokerAuthorized(ghostId, 'runtime', undefined, brokerSlug),
       fetchAvatarHop: (url, init) => guardedOutboundFetch(url, { ...init, credentials: 'omit' }, () => {}),
     });
   }
@@ -7098,7 +7109,10 @@ export async function executeGhostSetupAction(args: {
         message: '授权声明已变更，请重新尝试',
       };
     }
-    if (decl.tokenBroker !== undefined && !isGhostTokenBrokerAuthorized(storeId, 'runtime')) {
+    if (
+      decl.tokenBroker !== undefined &&
+      !isGhostTokenBrokerAuthorized(storeId, 'runtime', undefined, decl.tokenBroker)
+    ) {
       return {
         ok: false,
         errorCode: 'AUTH_FAILED',
@@ -8155,11 +8169,13 @@ function rejectUnauthorizedTokenBroker(
   manifest: GhostManifest,
   overrides?: GhostFirstPartyFactsOverrides,
 ): void {
-  const brokered = (manifest.network?.secrets ?? []).some(
-    (s) => s.oauth?.tokenBroker !== undefined,
-  );
-  if (!brokered) return;
-  if (isGhostTokenBrokerAuthorized(manifest.id, 'install', overrides)) return;
+  const brokerSlugs = [...new Set(
+    (manifest.network?.secrets ?? [])
+      .map((s) => s.oauth?.tokenBroker)
+      .filter((slug): slug is string => slug !== undefined),
+  )];
+  if (brokerSlugs.length === 0) return;
+  if (brokerSlugs.every((slug) => isGhostTokenBrokerAuthorized(manifest.id, 'install', overrides, slug))) return;
   const authorizationError = ghostTokenBrokerInstallError();
   throwIpcError(
     authorizationError.code,
@@ -10030,7 +10046,8 @@ export function registerGhostIpc(
       networkHosts: runtimeManifest.network?.hosts,
       manager: getGhostOauthAccountManager(),
       ghostId,
-      isTokenBrokerAuthorized: (id) => isGhostTokenBrokerAuthorized(id, 'runtime'),
+      isTokenBrokerAuthorized: (id, brokerSlug) =>
+        isGhostTokenBrokerAuthorized(id, 'runtime', undefined, brokerSlug),
       withMutationLock: withActiveOwnerGhostOauthMutationLock,
       onChanged: (secretKey) => {
         getGhostSetupChangeBus().emit(ghostId, { source: 'oauth', ref: secretKey });
@@ -11493,7 +11510,7 @@ export function registerGhostIpc(
     rejectBrokerWithoutDeclaredRedirectPort(result.manifest);
     rejectUnauthorizedTokenBroker(result.canonicalManifest, target
       ? readLocalGhostUpdateSource(manager, target, result).authorizationOverrides
-      : undefined);
+      : { namespace: 'local' });
     return {
       manifest: result.manifest,
       trust: result.trust,
@@ -11544,11 +11561,13 @@ export function registerGhostIpc(
           manager.list(), exportedGhost.manifest.id, exportedInstanceId, exportedApproval,
         );
         if (!current || current.dir !== exportedGhost.dir) return false;
-        const brokered = (probe.manifest.network?.secrets ?? []).some(
-          (s) => s.oauth?.tokenBroker !== undefined,
-        );
-        if (brokered && (current.approval.state !== 'approved' ||
-            !isGhostTokenBrokerAuthorized(exportedInstanceId, 'runtime'))) {
+        const brokerSlugs = [...new Set(
+          (probe.manifest.network?.secrets ?? [])
+            .map((s) => s.oauth?.tokenBroker)
+            .filter((slug): slug is string => slug !== undefined),
+        )];
+        if (brokerSlugs.length > 0 && (current.approval.state !== 'approved' ||
+            !brokerSlugs.every((slug) => isGhostTokenBrokerAuthorized(exportedInstanceId, 'runtime', undefined, slug)))) {
           return false;
         }
         if (probe.manifest.command === undefined) return true;

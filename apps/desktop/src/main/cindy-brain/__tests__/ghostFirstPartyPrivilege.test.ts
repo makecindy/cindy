@@ -638,3 +638,31 @@ it('only admits current enterprise market bytes and explicitly installed current
     { ...base, marketRecord: { ...orgMarket, source: 'legacy-adopted' as const } },
   ]) expect(byokModelRelayOrganization(facts(input))).toBeNull();
 });
+
+describe('public official slack token broker eligibility', () => {
+  it('authorizes verified public-market slack package only for broker slug slack, for personal and org users', () => {
+    const publicSlack = facts({
+      ghostId: 'slack',
+      namespace: null,
+      marketRecord: market({ scope: 'public', organizationId: null }),
+    });
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: { ...publicSlack, currentOrganization: CURRENT_ORG } }, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'feishu')).toBe(false);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'jira')).toBe(false);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack })).toBe(false);
+  });
+
+  it('rejects untrusted, tampered, custom-market, local, or non-slack packages for slack broker', () => {
+    const cases: GhostFirstPartyFacts[] = [
+      facts({ ghostId: 'slack', namespace: 'local', marketRecord: market({ scope: 'public', organizationId: null }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: market({ scope: 'public', organizationId: null, source: 'git-market' }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: market({ scope: 'public', organizationId: null, approvedPackageSha256: 'b'.repeat(64) }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: null }),
+      facts({ ghostId: 'other-plugin', namespace: null, marketRecord: market({ scope: 'public', organizationId: null }) }),
+    ];
+    for (const candidate of cases) {
+      expect(authorizeGhostTokenBroker(candidate.ghostId, { kind: 'ready', facts: candidate }, 'slack')).toBe(false);
+    }
+  });
+});

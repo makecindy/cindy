@@ -7457,6 +7457,7 @@
         "description": "Slack、Telegram、Feishu / Lark などを同じ Cindy に接続します。メッセージはこのデバイスに送られ、プロジェクト一覧とタスク実行基盤を共有します。各プロジェクトのモデルと権限は全チャンネル共通で、アカウント連携だけがチャンネルごとに分かれます。",
         "slackDescription": "Slack ワークスペースを連携し、Slack から Cindy にタスクを依頼できます。",
         "slackDisabledHint": "スイッチをオンにすると Slack 認証が始まります。連携が完了すると Slack からタスクを依頼できます。",
+        "slackPluginHint": "Bot の受信を切り替えずに複数デバイスで Slack の検索・閲覧・送信を行いたい場合は、「プラグイン」から独立した Slack プラグインをインストールしてください。",
         "slackBoundHint": "連携が完了しました。スイッチをオフにすると連携が解除され、再びオンにするには再認証が必要です。",
         "lifecycleAnnouncement": {
           "label": "オンライン・オフライン通知",
