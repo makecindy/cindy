@@ -5,7 +5,11 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 export function captureSessionClearCommit(id: string, assertCurrent: () => void) {
   const owner = getCurrentDbClientSnapshot();
-  return (request: { at: number; explicitAt?: number; controllerId?: string; liveBoundary: number | null }, preview = false) => {
+  return (
+    request: { at: number; explicitAt?: number; controllerId?: string; liveBoundary: number | null },
+    mode: 'commit' | 'preview' | 'controller-only' = 'commit',
+  ) => {
+    const preview = mode === 'preview';
     assertCurrent();
     if (!owner?.client.withMemberDatabase || getCurrentDbClientSnapshot() !== owner) {
       throwIpcError('PRECONDITION_FAILED', 'Session database owner changed');
@@ -38,6 +42,7 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, String(request.explicitAt));
         }
       }
+      if (mode === 'controller-only') return { applied: true, boundary: previous };
       const boundary = Math.max(request.at, previous + 1);
       if (!Number.isSafeInteger(boundary)) throwIpcError('PRECONDITION_FAILED', 'Clear boundary cannot advance');
       if (preview) return { applied: true, boundary };
@@ -47,7 +52,7 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
       db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
       return { applied: true, boundary };
     }).immediate());
-    if (!preview && result.applied) invalidateSessionGetFlight(id);
+    if (mode === 'commit' && result.applied) invalidateSessionGetFlight(id);
     return result;
   };
 }

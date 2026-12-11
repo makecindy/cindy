@@ -37,6 +37,7 @@ const captured = vi.hoisted(() => ({
     | undefined
   >,
   closes: 0,
+  closeError: undefined as Error | undefined,
   onExit: undefined as
     | undefined
     | ((info: {
@@ -219,6 +220,7 @@ vi.mock("../rpc-client.js", () => {
       async close(): Promise<void> {
         this.isClosed = true;
         captured.closes += 1;
+        if (captured.closeError) throw captured.closeError;
       }
     },
   };
@@ -289,6 +291,7 @@ describe("Pi provider-aware model routing", () => {
     captured.onEvent = undefined;
     captured.requestOptions = [];
     captured.closes = 0;
+    captured.closeError = undefined;
     captured.onExit = undefined;
     captured.initialProvider = undefined;
     captured.initialModel = undefined;
@@ -7421,6 +7424,173 @@ describe("Pi provider-aware model routing", () => {
     } finally {
       writes.mockRestore();
       await handle.close();
+    }
+  });
+
+  it("reports a failed Pi shutdown and unstopped subagent runs after rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-shutdown-failed", workingDir: cwd, model: "local-model",
+    });
+    const writeFile = fs.writeFile;
+    let active = true;
+    const closeError = new Error("remote daemon session may still be running");
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    const stopRuns = vi.spyOn(piSubagentRuns, "stopPiSubagentRunsForAccountBoundary").mockResolvedValue(false);
+    captured.closeError = closeError;
+    try {
+      const failure = await handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      }).catch((error: unknown) => error as AggregateError);
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(failure.errors).toEqual([
+        new Error("writer retired"), new Error("rollback disk unavailable"),
+        closeError, new Error("Pi subagent runs did not stop"),
+      ]);
+      expect(stopRuns).toHaveBeenCalledTimes(1);
+      await expect(handle.setPermissionMode!("auto")).rejects.toBe(failure);
+    } finally {
+      captured.closeError = undefined;
+      writes.mockRestore();
+      stopRuns.mockRestore();
+      await handle.close().catch(() => undefined);
+    }
+  });
+
+  it("reports owned subagent runs that cannot be stopped after a successful rollback", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-failed", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const stopError = new Error("subagent control unavailable");
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockRejectedValue(stopError);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-failed",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback could not stop subagent runs",
+        errors: [new Error("writer retired"), stopError],
+      });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("leaves a permission file rewritten by a successor in place when rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-successor", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const successor = JSON.stringify({ mode: "ask", readOnlyRoots: [], writableRoots: [] }) + "\n";
+    const writeFile = fs.writeFile;
+    let active = true;
+    const writes = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (...args) => {
+      await writeFile(...args);
+      await writeFile(file, successor);
+      active = false;
+    });
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockRejectedValueOnce(new Error("subagent rollback unavailable"));
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("Pi permission rollback failed");
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(1);
+      expect(readFileSync(file, "utf8")).toBe(successor);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("checks remote permission file ownership before rolling back a retired lease", async () => {
+    const files = new Map<string, string>();
+    const removed: string[] = [];
+    const remoteEnvs: Array<Record<string, string | undefined>> = [];
+    const remoteStub: import("../transport.js").PiTransport = {
+      writeLine: async () => {}, onLine: () => () => {}, onStderr: () => () => {}, onClose: () => () => {},
+      close: async () => {}, pid: 4321, isClosed: () => false, remoteBinaryPath: "/remote/pi",
+      killRemoteSession: async () => {},
+    };
+    let afterPermissionWrite: ((file: string, content: string) => void) | undefined;
+    const fileOps = {
+      mkdirp: async () => {},
+      writeFile: async (file: string, content: string) => {
+        files.set(file, content);
+        afterPermissionWrite?.(file, content);
+      },
+      stat: async (file: string) => file.includes("/perm-") ? (files.has(file) ? { isFile: true } : null) : { isFile: true },
+      rm: async (file: string) => { removed.push(file); files.delete(file); },
+      listDir: async () => [],
+      readFile: async (file: string) => {
+        const content = files.get(file);
+        if (content === undefined) throw new Error(`missing ${file}`);
+        return content;
+      },
+      sha256File: async () => { throw new Error("Unexpected remote file hash"); },
+    };
+    const base = byomDeps(async () => ({ providers: [], env: {} }));
+    const start = () => new PiAgent({
+      ...base,
+      runtimeConfig: { ...base.runtimeConfig, remoteEndpoint: "https://gateway.example.test" },
+      resolveRemotePiBinaryPath: async () => "/remote/pi",
+      getRemotePiTransport: async (_hostId, opts) => {
+        remoteEnvs.push({ ...(opts.env ?? {}) });
+        return remoteStub;
+      },
+      getRemotePiFileOps: () => fileOps,
+    }).startSession({ sessionId: "remote-permission-owner", workingDir: cwd, model: "local-model", remoteHostId: "remote-host" });
+    const retiring = await start();
+    const file = remoteEnvs[0]!.CINDY_PI_PERMISSION_FILE!;
+    const original = files.get(file)!;
+    expect(JSON.parse(original).writer).toMatch(/^[0-9a-f]{16}:1$/);
+    let active = true;
+    const retire = { assertCurrent: () => { if (!active) throw Error("writer retired"); } };
+    afterPermissionWrite = (target) => { if (target === file) active = false; };
+    try {
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
+      expect(files.get(file)).toBe(original);
+      const successorHandle = await start();
+      expect(remoteEnvs[1]!.CINDY_PI_PERMISSION_FILE).toBe(file);
+      const successor = files.get(file)!;
+      expect(JSON.parse(successor).writer).not.toBe(JSON.parse(original).writer);
+      active = true;
+      afterPermissionWrite = (target, content) => {
+        if (target !== file || !content.includes("/refs/rejected")) return;
+        files.set(file, successor);
+        active = false;
+      };
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
+      expect(files.get(file)).toBe(successor);
+      expect(removed).not.toContain(file);
+      afterPermissionWrite = undefined;
+      await successorHandle.close();
+    } finally {
+      afterPermissionWrite = undefined;
+      await retiring.close();
     }
   });
 

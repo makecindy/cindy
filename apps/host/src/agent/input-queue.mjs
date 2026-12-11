@@ -799,6 +799,7 @@ export function createInputQueue(deps) {
       }
       return project(coordinator.getProjection(id));
     }
+    const sharedClearChains = new Map();
     const pauseGoalForStop = id => profileHold ? undefined : deps.beforeGoalStop?.(id);
     const liveSessionOf = id => {
       try { return deps.getMaker()?.getSession(id) ?? null; } catch { return null; }
@@ -2142,11 +2143,26 @@ export function createInputQueue(deps) {
           refuseWhileHeld();
           if (holdGeneration !== profileHoldGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
         };
-        if (controller?.sharedTask) {
-          return stop(id, { keepQueue: true }, undefined, assertClearAuthority,
-            () => coordinatorDeps.abortSession(id, assertClearAuthority));
-        }
         const commit = captureSessionClearCommit(id, assertClearAuthority);
+        if (controller?.sharedTask) {
+          const previous = sharedClearChains.get(id) ?? Promise.resolve();
+          const run = previous.then(async () => {
+            const requested = resolveClearSessionBoundary({ clearedAt, isRemoteInvoke: true });
+            const request = {
+              at: typeof requested === 'number' ? requested : explicitAt,
+              explicitAt, controllerId: controller.controllerDeviceId, liveBoundary: coordinator.getClearBoundaryMs(id),
+            };
+            if (explicitAt !== undefined && !commit(request, 'preview').applied) return api.projection(id);
+            const projection = await stop(id, { keepQueue: true }, undefined, assertClearAuthority,
+              () => coordinatorDeps.abortSession(id, assertClearAuthority));
+            if (explicitAt !== undefined) commit({ ...request, liveBoundary: coordinator.getClearBoundaryMs(id) }, 'controller-only');
+            return projection;
+          });
+          const settled = run.then(() => {}, () => {});
+          sharedClearChains.set(id, settled);
+          settled.then(() => { if (sharedClearChains.get(id) === settled) sharedClearChains.delete(id); });
+          return run;
+        }
         return command(id, async (state, admission) => {
           await flushed(id);
           const assertAdmission = () => {
@@ -2159,7 +2175,7 @@ export function createInputQueue(deps) {
             at: typeof requested === 'number' ? requested : explicitAt,
             explicitAt, controllerId: controller?.controllerDeviceId, liveBoundary: coordinator.getClearBoundaryMs(id),
           };
-          const preview = commit(request, true);
+          const preview = commit(request, 'preview');
           if (!preview.applied) {
             coordinator.observeClearBoundary(id, preview.boundary);
             return api.projection(id);

@@ -11669,6 +11669,47 @@ test('leased shared-task clear stops the turn without clearing the task context 
     { cleared_at: null, sdk_session_id: 'shared-sdk' });
 });
 
+test('leased shared-task clear replays neither stop a newer turn nor clear the task', async t => {
+  const id = 'writer-clear-shared-replay';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,sdk_session_id) VALUES (?,'desktop','active',1,1,'shared-sdk')", [id]);
+  const sharedClear = stamp => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:input:clear-session',
+    sharedTask: { author: { sessionId: id }, isCurrent: () => true, authorize: operation => operation === 'agent.stop' },
+  }, () => h.queue.clearSession(id, stamp));
+  const turnStarted = () => {
+    const sent = Promise.withResolvers();
+    const off = h.maker.onSent(sentId => { if (sentId === id) sent.resolve(h.maker.getSession(id)); });
+    t.after(off);
+    return sent.promise;
+  };
+  const first = turnStarted();
+  await h.queue.enqueue(id, { clientId: 'first', text: 'first turn' });
+  const firstSession = await first;
+  const stamp = '2025-01-02T03:04:05.000Z';
+  await Promise.all([sharedClear(stamp), sharedClear(stamp)]);
+  assert.equal(firstSession.aborted, 1);
+  assert.equal(firstSession.isTurnRunning(), false);
+  h.queue.orcaCoordinator().setExecutionPaused(id, false);
+  const next = turnStarted();
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second turn' });
+  const nextSession = await next;
+  const abortCount = nextSession.aborted;
+  for (const replay of [stamp, '2025-01-02T03:04:04.000Z']) {
+    await sharedClear(replay);
+    assert.equal(nextSession.aborted, abortCount);
+    assert.equal(nextSession.isTurnRunning(), true);
+  }
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]),
+    { cleared_at: null, sdk_session_id: 'shared-sdk' });
+  await sharedClear('2025-01-02T03:04:06.000Z');
+  assert.equal(nextSession.aborted, abortCount + 1);
+  assert.equal(nextSession.isTurnRunning(), false);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]),
+    { cleared_at: null, sdk_session_id: 'shared-sdk' });
+});
+
 test('session writer clear advances the supplied boundary and invalidates old queue generations', async t => {
   const lease = { profile: 'test', assertCurrent() {} };
   const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
