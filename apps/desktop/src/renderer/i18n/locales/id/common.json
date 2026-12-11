@@ -24183,6 +24183,7 @@
         "name": "Nama favorit",
         "limit": "Anda dapat menyimpan hingga 50 favorit. Hapus satu untuk menyimpan yang baru.",
         "invalid": "Beberapa pengaturan perlu diperiksa.",
+        "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
         "writeFailed": "Perubahan favorit tidak dapat disimpan.",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",

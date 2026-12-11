@@ -24083,6 +24083,7 @@
         "name": "所藏之名",
         "limit": "至多藏 50 項。先撤一項，乃可新藏。",
         "invalid": "有規制須正。",
+        "conflict": "此常用團隊已於他處更新。",
         "writeFailed": "未能存所改。",
         "fix": {
           "executionDevice": "請察此成員所用之機。",

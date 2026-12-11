@@ -4,7 +4,7 @@ import {
   ORCA_SAVED_TEAMS_OWNER_SCHEMA, ORCA_SAVED_TEAMS_READ_SCHEMA,
 } from '../orcaSavedTeamsSchemas.js';
 
-const contract = { contractVersion: 1, audience: ['local'], sender: 'trusted-main-window-main-frame' } as const;
+const contract = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer' } as const;
 
 export const ORCA_SAVED_TEAMS_IPC: readonly HostIpcEntry[] = [
   {

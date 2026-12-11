@@ -100,7 +100,7 @@ it('imports the unchanged v1 localStorage data to disk once, preserving every ID
     expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
       version: 1, snapshot: { revision: 1, favorites: imported, legacyImport: { importedCount: 2 } },
     });
-    expect(await removeOrcaTeamFavorite(owner, originals[0]!.id)).toEqual({ ok: true, value: undefined });
+    expect(await removeOrcaTeamFavorite(owner, originals[0]!.id, imported[0]!.revision)).toEqual({ ok: true, value: undefined });
     unsubscribe();
     setDataOwnerGeneration(null);
     setDataOwnerGeneration(owner);
@@ -166,7 +166,7 @@ it('uses the last displayed revision and refreshes rather than overwriting chang
   if (!saved.ok) throw new Error(saved.reason);
   const id = saved.value.id;
   expect(await service.apply({ kind: 'rename', id, expectedRevision: 1, name: 'Other window' })).toMatchObject({ ok: true });
-  expect(await renameOrcaTeamFavorite(owner, id, 'Stale')).toEqual({ ok: false, reason: 'conflict' });
+  expect(await renameOrcaTeamFavorite(owner, id, 'Stale', saved.value.revision)).toEqual({ ok: false, reason: 'conflict' });
   await waitFor(() => expect(listOrcaTeamFavorites(owner)[0]?.name).toBe('Other window'));
 });
 

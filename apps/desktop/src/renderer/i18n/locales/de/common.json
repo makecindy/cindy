@@ -24222,6 +24222,7 @@
         "name": "Name des Favoriten",
         "limit": "Bis zu 50 Favoriten sind möglich. Entferne einen, um einen neuen zu speichern.",
         "invalid": "Einige Einstellungen müssen geprüft werden.",
+        "conflict": "Dieses gespeicherte Team wurde an anderer Stelle aktualisiert.",
         "writeFailed": "Änderungen an den Favoriten konnten nicht gespeichert werden.",
         "fix": {
           "executionDevice": "Prüfe den Computer für dieses Mitglied.",

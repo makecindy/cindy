@@ -7743,7 +7743,7 @@ const registerIpcHandlers = () => {
       registerOrcaSavedTeamsIpc(ipcMain, {
         profileDir: app.getPath('userData'),
         canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
-        assertTrustedMainWindow: admitBillingMainWindowFrame(() => mainWindowRef),
+        getMainWindow: () => mainWindowRef,
         notify: (channel, revision, owner) => {
           for (const window of BrowserWindow.getAllWindows()) {
             if (isTrustedAppRendererWindow(window)) window.webContents.send(channel, revision, owner);

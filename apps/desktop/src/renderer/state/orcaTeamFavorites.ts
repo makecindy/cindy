@@ -131,27 +131,18 @@ export function subscribeOrcaTeamFavorites(ownerId: string | null, listener: () 
   };
 }
 
-type FavoriteAction =
-  | { kind: 'add'; name: string; members: readonly OrcaTeamFavoriteMember[] }
-  | { kind: 'overwrite'; id: string; members: readonly OrcaTeamFavoriteMember[] }
-  | { kind: 'rename'; id: string; name: string }
-  | { kind: 'delete'; id: string };
+type FavoriteAction = Exclude<OrcaSavedTeamsMutation, { kind: 'import' }>;
 
 async function mutate(ownerId: string | null, action: FavoriteAction): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite | undefined>> {
   if (ownerId !== null && ownerId !== getDataOwnerGeneration().dataOwnerId) return ownerChanged;
   const cache = cacheFor(ownerId);
   if (!cache) return unavailable;
-  const visible = cache.snapshot;
-  if (!visible || cache.error) {
+  if (!cache.snapshot || cache.error) {
     const result = await refresh(cache);
     if (!result.ok) return result;
   }
   if (!isCurrent(cache)) return ownerChanged;
-  const entry = action.kind === 'add' ? undefined
-    : (visible ?? cache.snapshot)?.favorites.find(team => team.id === action.id);
-  if (action.kind !== 'add' && !entry) return { ok: false, reason: 'not-found' };
-  const mutation: OrcaSavedTeamsMutation = action.kind === 'add' ? action : { ...action, expectedRevision: entry!.revision };
-  const parsed = parseOrcaSavedTeamsMutation(mutation);
+  const parsed = parseOrcaSavedTeamsMutation(action);
   if (!parsed) return { ok: false, reason: 'invalid-input' };
   try {
     const result = await cache.api.apply(ipcOwner(cache), parsed);
@@ -169,24 +160,29 @@ async function mutate(ownerId: string | null, action: FavoriteAction): Promise<O
 
 export async function saveOrcaTeamFavorite(
   ownerId: string | null,
-  input: { name: string; members: readonly OrcaTeamFavoriteMember[]; id?: string },
+  input: { name: string; members: readonly OrcaTeamFavoriteMember[] } &
+    ({ id?: undefined; expectedRevision?: undefined } | { id: string; expectedRevision: number }),
 ): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite>> {
   const intent = parseOrcaSavedTeamsMutation({ kind: 'add', name: input.name.trim(), members: input.members });
   if (!intent || intent.kind !== 'add') return { ok: false, reason: 'invalid-input' };
-  const result = await mutate(ownerId, input.id === undefined ? intent : { kind: 'overwrite', id: input.id, members: input.members });
+  const result = await mutate(ownerId, input.id === undefined ? intent : {
+    kind: 'overwrite', id: input.id, expectedRevision: input.expectedRevision, members: input.members,
+  });
   if (!result.ok) return result;
   return result.value ? { ok: true, value: result.value } : unavailable;
 }
 
 export async function renameOrcaTeamFavorite(
-  ownerId: string | null, id: string, name: string,
+  ownerId: string | null, id: string, name: string, expectedRevision: number,
 ): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite>> {
-  const result = await mutate(ownerId, { kind: 'rename', id, name: name.trim() });
+  const result = await mutate(ownerId, { kind: 'rename', id, name: name.trim(), expectedRevision });
   if (!result.ok) return result;
   return result.value ? { ok: true, value: result.value } : unavailable;
 }
 
-export async function removeOrcaTeamFavorite(ownerId: string | null, id: string): Promise<OrcaTeamFavoriteWriteResult<void>> {
-  const result = await mutate(ownerId, { kind: 'delete', id });
+export async function removeOrcaTeamFavorite(
+  ownerId: string | null, id: string, expectedRevision: number,
+): Promise<OrcaTeamFavoriteWriteResult<void>> {
+  const result = await mutate(ownerId, { kind: 'delete', id, expectedRevision });
   return result.ok ? { ok: true, value: undefined } : result;
 }

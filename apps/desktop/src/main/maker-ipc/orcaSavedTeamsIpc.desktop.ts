@@ -1,14 +1,16 @@
 import { ORCA_SAVED_TEAMS_CHANGED } from '@cindy/maker-shared/host-ipc-registry';
 import type { OrcaSavedTeamsMutation, OrcaSavedTeamsOwner } from '@cindy/maker-shared/orca-saved-teams';
-import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { createOrcaSavedTeamsIpc } from './orcaSavedTeamsIpcCore.js';
 import { createOrcaSavedTeamsJsonService } from './orcaSavedTeamsJsonCore.js';
 
 export function registerOrcaSavedTeamsIpc(ipcMain: IpcMain, options: {
   profileDir: string;
   canImport: boolean;
-  assertTrustedMainWindow(event: IpcMainInvokeEvent): void;
+  getMainWindow(): BrowserWindow | null;
   notify(channel: string, revision: number, owner: ReturnType<typeof getActiveDataOwnerPushStamp>): void;
 }): void {
   const owner = () => {
@@ -20,13 +22,24 @@ export function registerOrcaSavedTeamsIpc(ipcMain: IpcMain, options: {
     onChange: (revision, stamp) => options.notify(ORCA_SAVED_TEAMS_CHANGED, revision, stamp),
   });
   const ipc = createOrcaSavedTeamsIpc({ owner, service, allowImport: options.canImport });
-  ipcMain.handle('maker:orca-saved-teams:get', (event, stamp) => {
-    options.assertTrustedMainWindow(event);
-    return ipc.get(stamp as OrcaSavedTeamsOwner);
+  const isMainWindow = (event: IpcMainInvokeEvent) => {
+    const main = options.getMainWindow();
+    return !!main && !main.isDestroyed() && event.sender === main.webContents;
+  };
+  ipcMain.handle('maker:orca-saved-teams:get', async (event, stamp) => {
+    assertTrustedAppRendererEvent(event);
+    const result = await ipc.get(stamp as OrcaSavedTeamsOwner);
+    return result.ok ? { ...result, canImport: result.canImport && isMainWindow(event) } : result;
   });
-  ipcMain.handle('maker:orca-saved-teams:apply', (event, stamp, operation) => {
-    const assertTrusted = () => options.assertTrustedMainWindow(event);
+  ipcMain.handle('maker:orca-saved-teams:apply', (event, stamp, raw) => {
+    const operation = raw as OrcaSavedTeamsMutation;
+    const assertTrusted = () => {
+      assertTrustedAppRendererEvent(event);
+      if (operation?.kind === 'import' && !isMainWindow(event)) {
+        throwIpcError('PERMISSION_DENIED', 'Saved teams import requires the main window');
+      }
+    };
     assertTrusted();
-    return ipc.apply(stamp as OrcaSavedTeamsOwner, operation as OrcaSavedTeamsMutation, assertTrusted);
+    return ipc.apply(stamp as OrcaSavedTeamsOwner, operation, assertTrusted);
   });
 }
