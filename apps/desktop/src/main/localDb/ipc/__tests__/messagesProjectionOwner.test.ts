@@ -331,7 +331,7 @@ describe('durable remote read recovery', () => {
     expect(rows).toEqual([
       { role: 'assistant', content: '[Report](' + (mode === 'same process' ? pathToFileURL(localFile).href : 'file://' + remoteFile) + ')' },
       { role: 'tool_use', content: JSON.stringify({
-        toolUseId: 'read-report', toolName: 'Read', input: { file_path: mode === 'same process' ? localFile.replaceAll('\\', '/') : remoteFile },
+        toolUseId: 'read-report', toolName: 'Read', input: { file_path: mode === 'same process' ? localFile : remoteFile },
       }) },
     ]);
   });
