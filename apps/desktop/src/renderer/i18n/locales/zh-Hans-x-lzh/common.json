@@ -3999,6 +3999,7 @@
         "imported": "已纳之差事",
         "sourceError": "{{name}} 之记录读之未成"
       },
+      "directoryUnconfirmed": "目录存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言谈",
@@ -14883,6 +14884,7 @@
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"
       },
       "intro": "择此同伴可用之技艺、器具与 MCP，自下一讯始行。",
+      "projectIntro": "此同伴之本机法器技艺，承自所属之案。",
       "alwaysOn": "常开",
       "core": {
         "group": "本技",
@@ -15112,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请先更新彼机之 Cindy，或另择一机。",
       "shadowTitle": "此同伴已于「{{device}}」行事",
       "shadowHint": "此机旧谈，仅可观览。后续消息，请至主机查看。",
+      "localRestorePendingTitle": "此同伴本机复原未竟",
+      "localRestorePendingHint": "此机旧谈，仅可观览。可点右侧之钮，续于此机复原。",
       "openOnHome": "启「{{device}}」上之同伴",
       "runsOn": "行于「{{device}}」",
       "runsHere": "行于此机",
@@ -18024,6 +18028,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
+      "branchOnlyTitle": "本地分支颇多",
+      "branchOnlyEmpty": "本地分支多，故有此示。今无可径清之 worktree。",
       "entryUrgentTitle": "宜清理闲置 worktree",
       "entrySub": "已积旧枝 {{cindyBranches}}、闲院 {{idleWorktrees}}",
       "entrySubWithFailed": "含旧枝 {{cindyBranches}}、闲院 {{idleWorktrees}}、残件 {{failed}}",
@@ -18509,6 +18515,7 @@
       "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
+      "requestBudgetExceeded": "此请逾可用之资。",
       "upstreamServerError": "模型供方返异（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未发。",
@@ -19536,6 +19543,7 @@
     },
     "turnChanges": {
       "title": "已改 {{count}} 卷",
+      "recordedTitle": "已录 {{count}} 卷",
       "partialTitle": "此讯之卷变更未尽录",
       "review": "审",
       "undo": "撤",

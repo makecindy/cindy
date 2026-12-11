@@ -322,4 +322,24 @@ describe('task digest assembly', () => {
       expect(guestDigest.digest.current_route).not.toHaveProperty('provider_device_name');
     }
   });
+
+  it('includes current_action_summary for non-shared tasks and omits it for shared tasks', async () => {
+    const { read } = setup({}, {
+      local: { phase: 'running', currentActionSummary: '  正在运行工具  ' },
+      remote: { phase: 'running', currentActionSummary: '正在生成回复' },
+    });
+    expect(await read({ sessionId: 'local-1' })).toMatchObject({
+      ok: true,
+      digest: { phase: 'running', current_action_summary: '正在运行工具' },
+    });
+    expect(await read({ sessionId: 'laptop::s-1' })).toMatchObject({
+      ok: true,
+      digest: { phase: 'running', current_action_summary: '正在生成回复' },
+    });
+    const shared = await read({ sessionId: 'shared-1' });
+    expect(shared).toMatchObject({ ok: true, digest: { shared_task: true } });
+    if (shared.ok) {
+      expect(shared.digest).not.toHaveProperty('current_action_summary');
+    }
+  });
 });
