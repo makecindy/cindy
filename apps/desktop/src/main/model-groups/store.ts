@@ -125,10 +125,12 @@ function applySourceRowEdit(
     override.tier = (desired.tier ?? DEFAULT_MODEL_GROUP_TIER) === inherited ? undefined : desired.tier ?? DEFAULT_MODEL_GROUP_TIER;
   } else if (edit.field === 'weight') {
     override.weight = (desired.weight ?? 1) === (parent.weight ?? 1) ? undefined : desired.weight ?? 1;
+  } else if (edit.field === 'allowCredits') {
+    override.allowCredits = desired.allowCredits;
   } else {
     override.off = Boolean(desired.off) === Boolean(parent.off) ? undefined : Boolean(desired.off);
   }
-  if (override.off !== undefined || override.weight !== undefined || override.tier !== undefined) settings.push(override);
+  if (override.off !== undefined || override.weight !== undefined || override.tier !== undefined || override.allowCredits === true) settings.push(override);
   if (settings.length > MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) throw new Error('Account settings exceed the route preference limit');
   return { ...original, accountSettings: settings };
 }

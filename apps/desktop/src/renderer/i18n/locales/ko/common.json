@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "모델이 전환되지 않았습니다. 현재 작업의 컨텍스트를 정리하고 있습니다. 완료된 후 다시 시도하세요.",
     "SESSION_RUNNING": "이 작업은 현재 실행 중입니다. 잠시 후 다시 시도해 주세요.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "현재 Pi 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하세요. 사용자 지정 모델이라면 제공자 설정에서 ‘이미지 입력 지원’을 켠 다음 새 Pi 작업을 시작하세요.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "현재 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하거나 모델 설정에서 ‘이미지 입력 지원’을 켠 뒤 다시 시도하세요.",
     "CREDENTIAL_SWITCH_BUSY": "다른 Codex 작업이 실행 중이어서 이번 제공자 전환은 적용되지 않았습니다(작업은 기존 제공자를 유지합니다). 다른 작업이 끝난 후 다시 시도해 주세요.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "모델 카탈로그 다시 로드가 확인되지 않아 이 작업을 종료했습니다. 작업을 다시 연 뒤 모델을 전환하세요.",
     "REMOTE_WORKDIR_INVALID": "원격 프로젝트 경로가 올바르지 않습니다. 프로젝트 폴더를 다시 선택하세요.",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 버튼이나 ⌃⌘Q를 눌러도 먼저 프라이버시 화면이 열립니다. 한 번 더 누르면 잠깁니다.",
           "change": "변경",
           "set": "단축키 설정",
-          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다.",
+          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다",
           "grant": "권한 허용",
-          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다."
+          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다"
         }
       }
     },
@@ -9145,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "프라이버시 화면 열기",
-          "description": "즉시 모든 화면을 가립니다. AI는 계속 작업하며, 키를 누르거나 클릭하면 Mac이 잠깁니다."
+          "description": "즉시 모든 화면을 가려 AI가 계속 작업하도록 하고, 키를 누르거나 클릭하면 Mac을 잠급니다"
         },
         "region-screenshot": {
           "label": "스크린샷",
@@ -9680,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "동반자 대화 열기",
-        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다."
+        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다"
       },
       "quickSwitchRange": {
         "label": "표시된 작업 1–9로 빠르게 전환",
@@ -27308,6 +27309,8 @@
       "coveredByMerged": "스마트 제공자 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
+      "allowCredits": "한도를 다 쓰면 credits로 계속 사용",
+      "poolCreditsNote": "계정 그룹은 그룹 내 규칙에 따라 credits를 사용해요. 여기서는 따로 설정할 수 없어요.",
       "useSource": "이 라우트에서 {{name}} 사용",
       "sourceOffHint": "끄면 새 작업에서는 더 이상 쓰지 않습니다. 이 소스를 쓰던 작업은 중단되지 않고 다음 메시지부터 자동으로 다른 소스로 바뀝니다.",
       "sourceOffHintNoAlternative": "지금은 이 소스를 대신할 다른 소스가 없습니다. 끄면 이 소스를 쓰던 작업은 우선 계속 쓰다가, 다른 소스를 쓸 수 있게 되면 자동으로 바뀝니다. 새 작업은 원래 선택한 모델을 사용합니다.",
@@ -27386,6 +27389,8 @@
         "off": "사용 안 함",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 사용 안 함",
+        "creditsDisabledHint": "스마트 라우팅은 이 credits를 사용하지 않아요. 경로 설정에서 사용을 켤 수 있어요.",
         "creditsUnlimited": "{{left}}% · credits 무제한"
       },
       "recentTitle": "최근 선택",

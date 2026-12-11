@@ -11,7 +11,7 @@ import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
 import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
-  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay,
+  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, codexImportUserContentForDisplay, formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
@@ -18597,7 +18597,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           },
         };
       }
-      const parsed = parseUserContent(m.content);
+      const parsed = parseUserContent(codexImportUserContentForDisplay(m.clientId, m.content));
       if (isAsyncQuestionReplyClientId(m.clientId)) parsed.text = asyncQuestionReplyDisplayText(parsed.text);
       const automationOrigin = toMessageAutomationOrigin(m.agentMeta?.origin);
       const delivery = m.agentMeta?.delivery;

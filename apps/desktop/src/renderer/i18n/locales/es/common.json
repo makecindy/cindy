@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modelo no cambiado: Cindy ya está preparando el contexto de esta tarea. Espera a que termine y vuelve a intentarlo.",
     "SESSION_RUNNING": "Esta tarea está en ejecución. Inténtalo de nuevo en breve.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "La entrada de imágenes no está habilitada para el modelo Pi actual. Cambia a un modelo que admita imágenes. Si es un modelo personalizado, activa “Admite entrada de imágenes” en la configuración del proveedor y luego inicia una nueva tarea Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "CREDENTIAL_SWITCH_BUSY": "Otra tarea Codex todavía se está ejecutando, por lo que este cambio de proveedor no se aplicó (la tarea mantiene su proveedor anterior). Inténtalo de nuevo después de que finalicen esas tareas.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "No se confirmó la recarga del catálogo de modelos, por lo que se detuvo esta tarea. Vuelve a abrir la tarea y cambia de modelo de nuevo.",
     "REMOTE_WORKDIR_INVALID": "La ruta del proyecto remoto no es válida. Vuelve a elegir el directorio del proyecto.",
@@ -2919,9 +2920,9 @@
           "hint": "El botón Touch ID y ⌃⌘Q también abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear.",
           "change": "Cambiar",
           "set": "Configurar atajo",
-          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad.",
+          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad",
           "grant": "Dar acceso",
-          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado."
+          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado"
         }
       }
     },
@@ -9302,7 +9303,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
-          "description": "Cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac."
+          "description": "Cubre al instante todas las pantallas mientras la IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac"
         },
         "region-screenshot": {
           "label": "Captura de pantalla",
@@ -9837,7 +9838,7 @@
       },
       "openCompanion": {
         "label": "Abrir el chat del amigo",
-        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje."
+        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje"
       },
       "quickSwitchRange": {
         "label": "Cambio rápido a tareas visibles 1–9",
@@ -27788,6 +27789,8 @@
       "coveredByMerged": "Ya forma parte del proveedor inteligente {{name}}; cuenta una sola vez",
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
+      "allowCredits": "Continuar con créditos al agotar la cuota",
+      "poolCreditsNote": "Los grupos de cuentas usan credits según sus propias reglas. No puedes configurarlo por separado aquí.",
       "useSource": "Permitir que esta ruta use {{name}}",
       "sourceOffHint": "Al desactivarla, las tareas nuevas dejan de usarla. Las tareas que ya la usan no se interrumpen y cambian automáticamente a otra fuente a partir de su siguiente mensaje.",
       "sourceOffHintNoAlternative": "Ahora no hay otra fuente que pueda sustituirla. Al desactivarla, las tareas que la usan la seguirán usando por ahora y cambiarán automáticamente cuando haya otra fuente disponible; las tareas nuevas usarán el modelo que elegiste originalmente.",
@@ -27866,6 +27869,8 @@
         "off": "Sin usar",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsDisabled": "{{left}} % · {{credits}} credits sin activar",
+        "creditsDisabledHint": "El enrutamiento inteligente no usará estos credits. Puedes activarlos en la configuración de la ruta.",
         "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Elecciones recientes",
