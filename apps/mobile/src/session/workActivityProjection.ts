@@ -1,17 +1,21 @@
-/** Mobile adapter for the shared desktop/mobile work activity projection. */
 import {
-  projectRecentWorkActivities,
+  buildWorkRhythm,
+  mergeWorkPhaseSummaries,
+  projectLiveWorkPreview,
   projectWorkActivities,
+  summarizeWorkPhase,
   type ProjectableWorkChild,
   type ProjectedThinkingActivity,
   type ProjectedToolActivity,
   type ProjectedWorkActivity,
   type WorkActivityMessageLike,
   type WorkActivityProjection,
+  type WorkPhaseSummary,
 } from '@cindy/maker-shared/work-activity-projection';
 
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
-import type { MobileWorkChildItem } from '@/session/messageRenderModel';
+import type { MobileWorkChildItem, MobileWorkGroupItem } from '@/session/messageRenderModel';
 
 export interface MobileWorkActivityMessage extends WorkActivityMessageLike {
   normalized: NormalizedRemoteMessage;
@@ -22,7 +26,6 @@ export type MobileProjectedThinkingActivity = ProjectedThinkingActivity;
 export type MobileProjectedWorkActivity = ProjectedWorkActivity<MobileWorkActivityMessage>;
 export type MobileWorkActivityProjection = WorkActivityProjection<MobileWorkActivityMessage>;
 
-/** Compare the data consumed by WorkToolActivityRow, not projection wrappers. */
 export function sameMobileWorkToolActivity(
   previous: MobileProjectedToolActivity,
   next: MobileProjectedToolActivity,
@@ -51,13 +54,18 @@ function activityMessage(
 ): MobileWorkActivityMessage {
   const sourceContent = readRecord(normalized.source.content);
   return {
-    clientId: normalized.source.clientId || normalized.source.id || normalized.key,
+    clientId: mobileWorkActivityKey(normalized),
     content: normalized.body,
     toolName: readString(sourceContent?.toolName) ?? readString(sourceContent?.name) ?? normalized.label,
     toolInput: sourceContent?.input,
+    acp: readAcpToolPresentation(sourceContent),
     thinkingRedacted,
     normalized,
   };
+}
+
+export function mobileWorkActivityKey(message: NormalizedRemoteMessage): string {
+  return message.source.clientId || message.source.id || message.key;
 }
 
 function readString(value: unknown): string | undefined {
@@ -89,12 +97,11 @@ function projectableChild(
   return { kind: child.type, key: child.key };
 }
 
-export function projectRecentMobileWorkActivities(
+export function projectLiveMobileWorkActivities(
   children: readonly MobileWorkChildItem[],
   isStreaming: boolean,
-  limit: number,
 ): MobileProjectedWorkActivity[] {
-  return projectRecentWorkActivities(children.map(projectableChild), isStreaming, limit);
+  return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
 }
 
 export function projectMobileWorkActivities(
@@ -103,4 +110,33 @@ export function projectMobileWorkActivities(
   preserveRepeatedReads = false,
 ): MobileWorkActivityProjection {
   return projectWorkActivities(children.map(projectableChild), isStreaming, preserveRepeatedReads);
+}
+
+const summaryByGroup = new WeakMap<MobileWorkGroupItem, WorkPhaseSummary>();
+
+function mobileGroupSummary(group: MobileWorkGroupItem): WorkPhaseSummary {
+  let summary = summaryByGroup.get(group);
+  if (!summary) {
+    const lines = group.isStreaming ? group.deferred?.lines : undefined;
+    summary = summarizeWorkPhase(
+      lines?.length ? lines : projectMobileWorkActivities(group.children, group.isStreaming === true).activities,
+    );
+    summaryByGroup.set(group, summary);
+  }
+  return summary;
+}
+
+function mobilePhaseSummaries(children: readonly MobileWorkChildItem[]): WorkPhaseSummary[] {
+  return children.flatMap((child) => (child.type === 'work_group' ? [mobileGroupSummary(child)] : []));
+}
+
+export function mobileWorkFoldRhythm(children: readonly MobileWorkChildItem[]): string {
+  return buildWorkRhythm(mobilePhaseSummaries(children).map((phase) => phase.beats))
+    .map((cluster) => cluster.map((beat) => `${beat.level}${beat.error ? 'e' : ''}`).join(''))
+    .join('|');
+}
+
+export function mobileWorkFoldCounts(children: readonly MobileWorkChildItem[]): number[] {
+  const { counts, failedCount } = mergeWorkPhaseSummaries(mobilePhaseSummaries(children));
+  return [counts[1], counts[2], counts[3], counts[4], failedCount];
 }

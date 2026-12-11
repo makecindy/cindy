@@ -2,11 +2,10 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useAuth, type MobileUser } from '@/auth/AuthContext';
 import {
   readHomeNavigationPreferences, saveHomeNavigationPreferences,
-  type HomeNavigationPreferences, type LastTeammateIdentity,
+  type HomeNavigationPreferences, type HomeTeammatesViewMode, type LastTeammateIdentity,
 } from './homeViewPreferenceStore';
 import { startBoundedStartupRead } from './mobileHomeStartup';
 
-/** Membership, not display name/email, owns the choice. No migration from unscoped bot ids. */
 export function homeNavigationOwner(user: MobileUser | null): string {
   return user ? JSON.stringify([user.passportId, user.membershipKind, user.orgId, user.id]) : '';
 }
@@ -14,10 +13,18 @@ interface Snapshot {
   hydrated: boolean;
   lastTeammate: LastTeammateIdentity | null;
   teammatesCollapsed: boolean;
+  teammatesViewMode: HomeTeammatesViewMode;
   showCollapsedTeammateAvatars: boolean;
   inboxShowCollapsedTeammateAvatars: boolean;
 }
-const initial: Snapshot = { hydrated: false, lastTeammate: null, teammatesCollapsed: false, showCollapsedTeammateAvatars: true, inboxShowCollapsedTeammateAvatars: true };
+const initial: Snapshot = {
+  hydrated: false,
+  lastTeammate: null,
+  teammatesCollapsed: false,
+  teammatesViewMode: 'list',
+  showCollapsedTeammateAvatars: true,
+  inboxShowCollapsedTeammateAvatars: true,
+};
 type NavigationPatch = Partial<Omit<Snapshot, 'hydrated'>>;
 interface Entry { snapshot: Snapshot; edits: NavigationPatch; loading?: Promise<void> }
 const entries = new Map<string, Entry>();
@@ -55,35 +62,37 @@ function useHomePreferenceEntry(user: MobileUser | null) {
   return { owner, entry };
 }
 
-/** Shared reactive preference for home and companion headers; defaults never write themselves. */
 export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
   const { user } = useAuth();
   const { owner, entry } = useHomePreferenceEntry(user);
   const snapshot = useSyncExternalStore(subscribe, () => entry.snapshot, () => initial);
   const update = useCallback((patch: NavigationPatch) => {
     if (!owner) return Promise.resolve();
-    // Hydrate first so one write cannot erase the other, not yet read, preference.
     return hydrate(owner, entry).then(() => {
       Object.assign(entry.edits, patch);
       publish(entry, patch);
-      // Navigation must not wait behind a stalled native storage write: the choice is shared in
-      // memory at once, and a failed write only means the next launch shows the earlier choice.
       void saveHomeNavigationPreferences(owner, patch).catch(() => undefined);
     });
   }, [entry, owner]);
   const selectTeammate = useCallback((identity: LastTeammateIdentity) => update({ lastTeammate: identity }), [update]);
   const setTeammatesCollapsed = useCallback((teammatesCollapsed: boolean) => update({ teammatesCollapsed }), [update]);
+  const setTeammatesViewMode = useCallback((teammatesViewMode: HomeTeammatesViewMode) => update({ teammatesViewMode }), [update]);
   const avatarKey = mode === 'inbox' ? 'inboxShowCollapsedTeammateAvatars' : 'showCollapsedTeammateAvatars';
   const setShowCollapsedTeammateAvatars = useCallback((enabled: boolean) => update({ [avatarKey]: enabled }), [avatarKey, update]);
-  return { ...snapshot, showCollapsedTeammateAvatars: snapshot[avatarKey], owner, selectTeammate, setTeammatesCollapsed, setShowCollapsedTeammateAvatars };
+  return {
+    ...snapshot,
+    showCollapsedTeammateAvatars: snapshot[avatarKey],
+    owner,
+    selectTeammate,
+    setTeammatesCollapsed,
+    setTeammatesViewMode,
+    setShowCollapsedTeammateAvatars,
+  };
 }
 
-/** Hold the startup splash until the home's teammate section knows its stored collapse state. */
 export function useHomeStartupSplashRelease(releaseSplash: () => void): void {
   const auth = useAuth();
   const { owner, entry } = useHomePreferenceEntry(auth.user);
-  // AuthGate owns the root navigator. Selecting a teammate must not refresh that tree just
-  // because the startup gate was also listening to lastTeammate or home display preferences.
   const hydrated = useSyncExternalStore(subscribe, () => entry.snapshot.hydrated, () => initial.hydrated);
   useEffect(() => {
     if (auth.initialized && (!auth.isAuthenticated || !owner || hydrated)) releaseSplash();

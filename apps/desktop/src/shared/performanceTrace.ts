@@ -1,4 +1,3 @@
-/** Local desktop diagnostics. These channels intentionally do not cross device-link. */
 export const PERFORMANCE_TRACE_CHANNEL = 'performance-trace:command';
 export const PERFORMANCE_TRACE_EVENTS_CHANNEL = 'performance-trace:events';
 export const PERFORMANCE_TRACE_STATE_CHANNEL = 'performance-trace:state';
@@ -17,11 +16,9 @@ export interface PerformanceTraceState {
 }
 export type PerformanceTraceCommand = 'state' | 'start' | 'stop' | 'show-local' | 'upload';
 export interface PerformanceTraceEvent {
-  /** Epoch milliseconds; renderer uses performance.timeOrigin + entry.startTime. */
   at: number;
   kind: 'long-task' | 'input' | 'composition' | 'visibility' | 'ipc';
   durationMs: number;
-  /** Fixed vocabulary, never DOM text, keys, identifiers or IPC arguments. */
   label: string;
   inputDelayMs?: number;
   processingMs?: number;

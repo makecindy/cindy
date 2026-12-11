@@ -1,7 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { PluginUsageHandle, PluginUsageTransaction } from '../../../../shared/pluginUsage.js';
 
-/** Self-contained for file worker, inline worker and in-process transport. */
 export function runPluginUsageTransaction(
   db: Database.Database,
   raw: unknown,

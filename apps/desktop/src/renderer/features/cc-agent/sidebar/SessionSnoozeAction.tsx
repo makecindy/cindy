@@ -26,8 +26,6 @@ import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { queueOfflineInboxSnooze } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
-import { markInboxDisposition, settleInboxDisposition } from './inboxClearCelebration';
-import { sessionRowKey } from './sessionRowKey';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -38,18 +36,20 @@ import {
   toLocalDateTimeValue,
 } from './taskSnoozeOptions';
 
-export function useSessionSnooze(session: Session) {
+export function useSessionSnooze(
+  session: Session,
+  opts?: { onSuccess?: (until: string | null) => void },
+) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const onSuccessRef = useRef(opts?.onSuccess);
+  onSuccessRef.current = opts?.onSuccess;
   const snooze = async (until: string | null) => {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
-    // Snoozing is the user's own way of clearing Pending; taking a task back (null) is not.
-    const key = sessionRowKey(session);
-    const attempt = until !== null ? markInboxDisposition(key) : null;
-    let succeeded = false;
+    const onSuccess = onSuccessRef.current;
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
       if (
@@ -62,7 +62,7 @@ export function useSessionSnooze(session: Session) {
             .getDeviceSessions(remoteDeviceId)
             .find((row) => row.id === session.id) ?? session;
         await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
-        succeeded = true;
+        onSuccess?.(until);
         return;
       }
       const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
@@ -70,16 +70,14 @@ export function useSessionSnooze(session: Session) {
         : { kind: 'local' };
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
-      succeeded = true;
+      onSuccess?.(until);
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
-      if (attempt) settleInboxDisposition(key, attempt, succeeded);
       pending.current = false;
       setSaving(false);
     }
   };
-  // Pinned tasks snooze like any other; the patch carries only the snooze, so the pin stays.
   return { snooze, saving };
 }
 
@@ -90,7 +88,6 @@ function SnoozeOptions({
   snooze,
   onCustom,
 }: {
-  /** The snooze fields only: a task, or a teammate's main conversation. */
   session: TaskInboxState;
   snooze: (until: string | null) => Promise<void>;
   onCustom: () => void;
@@ -109,7 +106,6 @@ function SnoozeOptions({
           key={option.id}
           className={cn(MENU_ITEM_CLASS, 'justify-between gap-4')}
           onSelect={() => {
-            // Save exactly the time shown when the menu opened.
             if (option.until.getTime() <= Date.now()) {
               setMenuNow(new Date());
               toast.error(t('ccAgent.sidebar.inbox.invalidTime'));
@@ -244,7 +240,6 @@ export function SessionSnoozeSubmenu({
   );
 }
 
-/** 快捷键触达的键盘友好稍后提醒选择器：上下键选择预设、回车确认、Esc 取消。 */
 export function SessionSnoozePickerDialog({
   session,
   action: { snooze, saving },
@@ -415,25 +410,58 @@ export function SessionSnoozePickerDialog({
   );
 }
 
-/** Inbox action in the existing row action slot; callers apply the row's write permissions. */
 export function SessionSnoozeAction({
   session,
   action,
   isActive,
   onOpenChange,
+  variant = 'icon',
+  buttonTestId,
+  buttonClassName,
+  labelClassName,
 }: {
   session: TaskInboxState;
   action: SnoozeAction;
   isActive: boolean;
   onOpenChange: (open: boolean) => void;
+  variant?: 'icon' | 'button';
+  buttonTestId?: string;
+  buttonClassName?: string;
+  labelClassName?: string;
 }) {
   const { t } = useTranslation();
   const { snooze, saving } = action;
   const [menuOpen, setMenuOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // Keep the existing row action slot visible while either overlay owns focus.
   useEffect(() => onOpenChange(menuOpen || customOpen), [menuOpen, customOpen, onOpenChange]);
+  const triggerButton = (
+    <button
+      ref={triggerRef}
+      type="button"
+      data-testid={buttonTestId}
+      aria-label={t('ccAgent.sidebar.inbox.snooze')}
+      disabled={saving}
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className={cn(
+        variant === 'button'
+          ? 'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
+          : 'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
+        variant === 'icon' &&
+          (isActive
+            ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
+            : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground'),
+        buttonClassName,
+      )}
+    >
+      <Clock size={variant === 'button' ? 13 : 14} strokeWidth={2} aria-hidden />
+      {variant === 'button' ? (
+        <span className={cn('whitespace-nowrap', labelClassName)}>{t('ccAgent.sidebar.inbox.snooze')}</span>
+      ) : null}
+    </button>
+  );
   return (
     <span
       className="contents"
@@ -443,23 +471,7 @@ export function SessionSnoozeAction({
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Tip text={t('ccAgent.sidebar.inbox.snooze')}>
-            <button
-              ref={triggerRef}
-              type="button"
-              aria-label={t('ccAgent.sidebar.inbox.snooze')}
-              disabled={saving}
-              onClick={(event) => event.stopPropagation()}
-              onPointerDown={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              className={cn(
-                'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
-                isActive
-                  ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
-                  : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground',
-              )}
-            >
-              <Clock size={14} strokeWidth={2} />
-            </button>
+            {triggerButton}
           </Tip>
         </DropdownMenuTrigger>
         <DropdownMenuContent

@@ -159,15 +159,16 @@ function agentReferenceNode(reference: AgentInputReference, sourceText: string):
   };
 }
 
-function mentionWireText(mention: AgentInputMention): string {
-  if (mention.type === 'dir') return `@${formatMentionRef(`${mention.path}/`)}`;
+function mentionWireText(mention: AgentInputMention, forceQuote = false): string {
+  const format = (path: string) => `@${formatMentionRef(path, { forceQuote })}`;
+  if (mention.type === 'dir') return format(`${mention.path}/`);
   if (mention.type === 'agent') {
     const path = mention.path.includes('/')
       ? mention.path
       : mention.path.replace(/\.md$/, '');
-    return `@${formatMentionRef(path)}`;
+    return format(path);
   }
-  return `@${formatMentionRef(mention.path)}`;
+  return format(mention.path);
 }
 
 function collectInlineReplacements(entry: QueuedMessage, text: string): InlineReplacement[] {
@@ -210,7 +211,10 @@ function collectInlineReplacements(entry: QueuedMessage, text: string): InlineRe
   }
 
   const mentionsByWireText = new Map<string, AgentInputMention>();
-  for (const mention of entry.mentions ?? []) mentionsByWireText.set(mentionWireText(mention), mention);
+  for (const mention of entry.mentions ?? []) {
+    mentionsByWireText.set(mentionWireText(mention), mention);
+    mentionsByWireText.set(mentionWireText(mention, true), mention);
+  }
   for (const [wireText, mention] of mentionsByWireText) {
     let start = text.indexOf(wireText);
     while (start >= 0) {
@@ -350,7 +354,6 @@ export function queueMessageToComposerEditDraft(
     (entry.chatMessage.retryFiles ?? []).map((file) => [file.id, file]),
   );
   const attachments: AttachedFile[] = (entry.files ?? []).map(({ pathOrigin: _, ...file }) => {
-    // 队列里的文件归队列 / 历史所有:草稿侧移除附件不得清理它们(共享引用)。
     const meta = queuedAnnotationEditMeta(file, retryFilesById.get(file.id));
     const restored = meta ? toEditableAnnotatedAttachment(file, meta) : file;
     return { ...restored, cacheUrlShared: true, stagedPathShared: true };

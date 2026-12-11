@@ -4,7 +4,6 @@ import path from 'node:path';
 import type { WorktreeRuntimeLease } from '../../worktree/runtimeLeases';
 import { physicalWorktreeKey } from '../../worktree/resourceLock';
 
-/** Seed persisted shared evidence with an exact identity; production no longer creates shared leases or Git locks. */
 export async function seedLegacySharedRuntimeLease(
   appData: string,
   worktree: string,

@@ -1,9 +1,3 @@
-/**
- * 「允许被远程调用」是别的电脑能否用一个供应商的唯一开关（2026-11-18 用户裁决）：旧的总开关、11-10 的默认开放
- * 与按旧分享补记都不再读取或迁移，并进账号池的旧连接跟随账号池。
- * 覆盖缺口：旧版本写过的文件仍带这些字段；读法变了，不能因此替用户打开任何供应商。
- * 生产入口：store 的读写函数；真实临时文件。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,15 +20,11 @@ const { setMergedProviderPoolResolver } = await import('../mergedProviderPool.js
 const prefsFile = () => path.join(tmpDir, 'remote-provider-access-prefs.json');
 
 beforeEach(() => {
-  // PR #9837 Windows CI: overwriting the previous case's file can keep the same
-  // mtime and reuse its cached settings. Give each scenario its own path.
   tmpDir = fs.mkdtempSync(path.join(fixtureRoot, 'case-'));
 });
 afterAll(async () => { await fs.promises.rm(fixtureRoot, { recursive: true, force: true }); });
 
 describe('remote provider access', () => {
-  // Unit: real permission store. One external disable may lag by a minute; repeated
-  // invocations must not keep it alive. Local saves still update the cached grant immediately.
   it('bounds external permission changes while reusing checks and applying local disable', async () => {
     let at = 1_000_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => at);
@@ -57,8 +47,6 @@ describe('remote provider access', () => {
     } finally { stat.mockRestore(); clock.mockRestore(); }
   });
 
-  // 2026-11-18 user decision: old configuration is not migrated. An 11-10 default-open file opens nothing;
-  // only providers the user opened stay open.
   it('opens only what the user opened, whatever an 11-10 file says', async () => {
     fs.writeFileSync(prefsFile(), JSON.stringify({
       allowedProviders: { anthropic: true },
@@ -72,8 +60,6 @@ describe('remote provider access', () => {
     expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).disabledProviders).toMatchObject({ anthropic: true, 'turned-off': true });
   });
 
-  // 2026-11-18 (Dash): one switch decides. A leftover master switch opens nothing, and an old connection
-  // merged into a pool follows the pool's switch instead of a hidden one of its own.
   it('reads only the provider switch, and lets a merged connection follow its pool', async () => {
     fs.writeFileSync(prefsFile(), JSON.stringify({ allowedProviders: { 'old-openai': true }, ownComputerModelUse: true }));
     expect(store.isRemoteProviderInvocationAllowed('anthropic')).toBe(false);

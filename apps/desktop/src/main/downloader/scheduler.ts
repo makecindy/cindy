@@ -1,16 +1,3 @@
-/**
- * unified-downloader — M6: Scheduler + single-flight dedupe.
- * ---------------------------------------------------------------------------
- * Concurrency and queue-ordering invariants are maintained in this module.
- *
- * Responsibilities:
- *   - Single-flight: identical inputs share one Promise; conflicting target owners are rejected.
- *   - Concurrency cap (default 1) + FIFO queue.
- *   - fromCache short-circuit: if targetPath already exists & sha256 matches,
- *     resolve without HTTP while holding the queue slot during hashing.
- *   - Wraps executeOnce() with withRetry().
- */
-
 import fs from 'node:fs';
 import { DownloadError, type DownloadOptions, type DownloadResult, type Logger } from './types';
 import { computeHash } from './integrity';
@@ -45,7 +32,6 @@ const defaultLogger: Logger = {
   info: (msg, meta) => log.info(msg, meta ?? ''),
   error: (msg, meta) => log.error(msg, meta ?? ''),
   debug: () => {
-    /* silent by default */
   },
 };
 
@@ -67,7 +53,6 @@ export class Scheduler {
     const existing = this.inflight.get(key);
     if (existing !== undefined) {
       const prior = this.inputs.get(key)!;
-      // Different policies/cancellation owners must never borrow an in-flight result.
       const same = new Set([...Object.keys(prior), ...Object.keys(opts)]);
       if (
         [...same].every((name) => {
@@ -90,8 +75,6 @@ export class Scheduler {
     });
     this.inflight.set(key, promise);
     this.inputs.set(key, opts);
-    // 用双分支 then 做清理，避免 finally 返回的 rejected Promise 在调用方
-    // 尚未来得及接住时触发 unhandledRejection。
     void promise.then(
       () => {
         this.inflight.delete(key);
@@ -132,7 +115,6 @@ export class Scheduler {
         task.onAbort = undefined;
       }
 
-      // Aborted while queued.
       if (task.opts.signal?.aborted === true) {
         task.reject(new DownloadError('ABORTED', 'aborted while queued'));
         continue;
@@ -148,15 +130,12 @@ export class Scheduler {
     this.queue.splice(index, 1);
     task.onAbort = undefined;
     task.reject(new DownloadError('ABORTED', 'aborted while queued'));
-    // The aborted task did not consume an active slot, but another queued task
-    // may now be startable when this callback races with a slot becoming free.
     this.tryStart();
   }
 
   private async run(task: QueuedTask): Promise<void> {
     const startedAt = Date.now();
     const logger: Logger = task.opts.logger ?? defaultLogger;
-    // Queue time does not consume the active transfer/retry budget.
     const controller = new AbortController();
     const abort = () => controller.abort();
     task.opts.signal?.addEventListener('abort', abort, { once: true });
@@ -169,11 +148,9 @@ export class Scheduler {
         }, task.opts.timeout.totalMs)
       : undefined;
 
-    // Reserve the slot BEFORE asynchronous cache hashing, including cache hits.
     this.active.set(task.key, { url: task.opts.url, targetPath: task.opts.targetPath, loaded: 0 });
     try {
       assertDownloadUrl(task.opts.url, task.opts);
-      // ── fromCache short-circuit ──
       if (task.opts.existingTarget === 'error' && fs.existsSync(task.opts.targetPath)) {
         throw new DownloadError('EXISTS', 'Download target already exists');
       }
@@ -219,7 +196,6 @@ export class Scheduler {
         logger,
         signal: controller.signal,
         resumedFromBytes: 0,
-        // Callers that opted out of retries or resume keep their exact previous behaviour.
         reconnectKeepsBytes:
           task.opts.resume !== false &&
           (task.opts.retry?.maxAttempts ?? DEFAULT_RETRY.maxAttempts) > 1,

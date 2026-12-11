@@ -1,4 +1,3 @@
-/** BlueBubbles REST transport. Credentials never leave the configured origin. */
 import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -37,7 +36,6 @@ export interface BlueBubblesMessage {
 
 const WITH_MESSAGE = 'chats,chats.participants,attachments,attributed-body';
 export const BLUEBUBBLES_MAX_BYTES = 64 * 1024 * 1024;
-/** On-request original downloads stream to disk; only a runaway transfer is cut off. */
 export const BLUEBUBBLES_ORIGINAL_MAX_BYTES = 4 * 1024 * 1024 * 1024;
 
 export function blueBubblesOrigin(value: string): string {
@@ -72,9 +70,6 @@ async function readResponseBytes(response: Response, limit: number): Promise<Buf
   return Buffer.concat(chunks);
 }
 
-// BlueBubbles 1.9.9 wraps osascript stderr in error.message. The preceding
-// command may contain the entire chat and message. Only inspect the diagnostic
-// line, never expose or persist the body or use echoed command arguments.
 async function sendHttpError(response: Response, path: string): Promise<BlueBubblesApiError> {
   const fallback = new BlueBubblesApiError(`BLUEBUBBLES_HTTP_${response.status}`);
   if (response.status !== 500 || !['/api/v1/message/text', '/api/v1/message/attachment'].includes(path)) return fallback;
@@ -87,7 +82,7 @@ async function sendHttpError(response: Response, path: string): Promise<BlueBubb
       && /^(?:\d+:\d+: )?execution error: [^\r\n]+\(-1743\)$/.test(lastLine ?? '')) {
       return new BlueBubblesApiError(AUTOMATION_DENIED);
     }
-  } catch { /* A missing or malformed diagnostic leaves delivery uncertain. */ }
+  } catch { }
   return fallback;
 }
 
@@ -120,7 +115,6 @@ export class BlueBubblesApi {
       if (method !== 'DELETE' && !Object.hasOwn(result, 'data')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_RESPONSE');
       return result.data as T;
     } catch (error) {
-      // fetch errors may contain the query password, remote text or URL.
       if (error instanceof BlueBubblesApiError) throw error;
       throw new BlueBubblesApiError('BLUEBUBBLES_REQUEST_FAILED');
     }
@@ -149,14 +143,11 @@ export class BlueBubblesApi {
     return this.request('GET', `/api/v1/attachment/${encodeURIComponent(guid)}/download?original=true`, undefined, true);
   }
   downloadImagePreview(guid: string): Promise<Uint8Array> {
-    // BlueBubbles re-encodes resized images as PNG on the Mac hosting Messages.
     return this.request('GET', `/api/v1/attachment/${encodeURIComponent(guid)}/download?original=false&width=1600&quality=better`, undefined, true);
   }
-  /** Stream the stored original to `dest` (written via a temporary file); returns the byte count. */
   async downloadToFile(guid: string, dest: string, limit = BLUEBUBBLES_ORIGINAL_MAX_BYTES, timeoutMs = 15 * 60_000): Promise<number> {
     const url = new URL(`/api/v1/attachment/${encodeURIComponent(guid)}/download?original=true`, this.origin);
     url.searchParams.set('password', this.password);
-    // Each download writes its own file; concurrent downloads of one original never share it.
     const partial = `${dest}.${randomUUID()}.partial`;
     let size = 0;
     try {
@@ -168,8 +159,6 @@ export class BlueBubblesApi {
         if (size > limit) counted.destroy(new BlueBubblesApiError('BLUEBUBBLES_RESPONSE_TOO_LARGE'));
       });
       await pipeline(counted, createWriteStream(partial, { mode: 0o600, flags: 'wx' }));
-      // Windows may briefly lock the destination during another rename or a scanner read.
-      // Retry atomic replacement only; never unlink the existing original to make room.
       const backoff = [10, 20, 40, 80, 160];
       for (let attempt = 0; ; attempt += 1) {
         try {
@@ -185,7 +174,6 @@ export class BlueBubblesApi {
       return size;
     } catch (error) {
       await fs.rm(partial, { force: true }).catch(() => {});
-      // fetch errors may contain the query password, remote text or URL.
       if (error instanceof BlueBubblesApiError) throw error;
       throw new BlueBubblesApiError('BLUEBUBBLES_REQUEST_FAILED');
     }
@@ -199,7 +187,6 @@ export class BlueBubblesApi {
     form.set('chatGuid', chatGuid);
     form.set('tempGuid', tempGuid);
     form.set('method', chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script');
-    // BlueBubbles validates this field separately from the multipart filename.
     form.set('name', name);
     form.set('attachment', new Blob([new Uint8Array(data)]), name);
     return this.request('POST', '/api/v1/message/attachment', form);
@@ -213,7 +200,6 @@ export class BlueBubblesApi {
     }
   }
   async registerWebhook(url: string): Promise<void> {
-    // BlueBubbles 1.9.9 fails when filtering by URL. Read and compare locally.
     const rows = await this.request<Array<{ url: string; events: Array<string | { value: string }> }>>('GET', '/api/v1/webhook');
     if (!Array.isArray(rows)) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_WEBHOOKS');
     const existing = rows.filter(row => row.url === url);

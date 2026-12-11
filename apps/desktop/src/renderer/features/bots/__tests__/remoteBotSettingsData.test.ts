@@ -143,9 +143,6 @@ it('retains bounded host avatar metadata and drops malformed avatar descriptions
     expect(parse(value)).toBeUndefined();
   }
 });
-// model-groups.md §6.2: the host computer's model groups ride on its models form so another computer can pick one.
-// Host data is untrusted: normalized like the local config, malformed groups dropped; an older host sends none.
-// Production entry: parseRemoteBotSettings. Minimal input: one valid and one malformed group. tier: unit.
 it('reads the host computer\'s model groups from the models form, dropping malformed ones', () => {
   const block = (data: Record<string, unknown>) => ({ ...resource(), blocks: [{ id: 'models', title: 'Models', primitive: 'form', fallbackMarkdown: '', data }] });
   const groups = { routes: [

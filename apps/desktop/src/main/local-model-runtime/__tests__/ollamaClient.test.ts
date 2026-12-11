@@ -26,9 +26,6 @@ describe('fetchOllamaVersion', () => {
   });
 });
 
-// #6311 / maintainer6230690779 explicitly requires real pull-entry regressions.
-// Existing version-only tests do not protect custom tags, NDJSON completion or cancellation.
-// These unit cases invoke streamOllamaPull with in-memory HTTP events, without sockets or sleeps.
 describe('streamOllamaPull regression contract', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -49,7 +46,6 @@ describe('streamOllamaPull regression contract', () => {
     });
     let callback: (response: http.IncomingMessage) => void;
     const requestSpy = vi.spyOn(http, 'request').mockImplementation((...args: unknown[]) => {
-      // Both Node request overloads accept the response callback as their last argument.
       callback = args[args.length - 1] as typeof callback;
       return request as unknown as http.ClientRequest;
     });

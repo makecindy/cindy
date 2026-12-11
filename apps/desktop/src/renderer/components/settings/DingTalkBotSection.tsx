@@ -265,7 +265,9 @@ export function DingTalkBotSectionView({
                 className="flex-1"
               >
                 {bot.isSaving && (
-                  <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />
+                  <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                    <Loader2 size={14} />
+                  </span>
                 )}
                 {t('settings.dingtalkBot.connect')}
               </Button>
@@ -389,7 +391,6 @@ export function useDingTalkListStatus(): { configured: boolean; tone: ImBotStatu
   return { configured: hasSecret || status.kind !== 'idle', tone: statusTone[status.kind], labelKey: statusKey[status.kind] };
 }
 
-/** 设置 → IM 机器人 → 钉钉。钉钉只有「你自己的机器人」一种方式, 未连接时表单直接在子页里。 */
 export function DingTalkBotSettings() {
   const bot = useDingTalkBot();
   const replyTarget = useImReplyTarget('dingtalk');
@@ -407,7 +408,6 @@ export function DingTalkBotSettings() {
     if (confirmed) await bot.clear();
   }, [bot, confirm, t]);
 
-  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
   const nav = useImBotNav();
   const connected = bot.status.kind === 'connected';
   useEffect(() => {
@@ -489,7 +489,11 @@ function DingTalkSetupForm({ bot, onClear }: { bot: ReturnType<typeof useDingTal
         ) : (
           <Button data-setting-id={imBotSettings.dingtalk.id} variant="cta" size="lg" loading={bot.isSaving} type="button"
             onClick={() => void bot.connect()} disabled={!bot.canConnect} className="flex-1">
-            {bot.isSaving && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />}
+            {bot.isSaving && (
+              <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                <Loader2 size={14} />
+              </span>
+            )}
             {t('settings.dingtalkBot.connect')}
           </Button>
         )}

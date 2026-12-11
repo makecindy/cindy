@@ -29,10 +29,6 @@ const ALLOWED_HYPRLAND_ENV_KEYS = new Set([
   'HOME',
 ]);
 
-/**
- * Known Linux terminal window classes that expect Ctrl+Shift+V rather than Ctrl+V
- * (aligned with the X11 helper allowlist plus common Wayland/Hyprland terminals).
- */
 const TERMINAL_WINDOW_CLASSES = new Set([
   'alacritty',
   'com.mitchellh.ghostty',
@@ -82,7 +78,6 @@ export type LinuxHyprlandPasteTarget = {
   processName: string;
   bundleId: string;
   pid?: number;
-  /** Hyprland window address from `hyprctl activewindow -j` (e.g. `0x55a1b2c3`). */
   hyprAddress?: string;
   wmClass?: string[];
 };
@@ -128,10 +123,6 @@ export function isHyprlandVoiceAutoPasteEnvironment(
   );
 }
 
-/**
- * Minimal environment for `/usr/bin/hyprctl` and `cindy-linux-desktop-input`:
- * forwards only Wayland/Hyprland IPC variables, never PATH, LD_PRELOAD, or secrets.
- */
 export function buildHyprlandHelperEnv(
   sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string> {
@@ -203,9 +194,6 @@ export function resolveHyprlandPasteShortcut(
   return 'ctrl+v';
 }
 
-/**
- * Build a JSON key-event batch matching `apps/desktop/native/remote-desktop/linux-input/main.c`.
- */
 export function buildHyprlandPasteKeyBatch(
   shortcut: LinuxHyprlandPasteShortcut,
 ): LinuxInputKeyEvent[] {
@@ -267,15 +255,6 @@ export interface LinuxHyprlandTextInsertionClientDeps {
   selfPid?: number;
 }
 
-/**
- * Hyprland Wayland clipboard-guarded auto-paste client:
- * - Queries `/usr/bin/hyprctl activewindow -j` (fixed absolute path) to capture
- *   and re-verify focused window identity before and after spawning the virtual
- *   keyboard helper.
- * - Uses the repo-bundled `cindy-linux-desktop-input` binary (`zwp_virtual_keyboard_v1`)
- *   to emit Ctrl+V (or Ctrl+Shift+V for terminals) and closes stdin immediately
- *   so virtual devices are torn down after each paste.
- */
 export class LinuxHyprlandTextInsertionClient {
   private readonly execHyprctl: (executable: string, args: string[]) => Promise<string>;
   private readonly resolveInputBinary: () => Promise<string>;
@@ -385,7 +364,6 @@ export class LinuxHyprlandTextInsertionClient {
 
     child.stderr.resume();
     child.stdin.on('error', () => {
-      /* handled via exit/close */
     });
 
     const lineQueue: string[] = [];
@@ -449,13 +427,11 @@ export class LinuxHyprlandTextInsertionClient {
       try {
         if (!child.stdin.destroyed) child.stdin.end();
       } catch {
-        // ignore close errors
       }
       if (forceKill && child.exitCode === null && child.signalCode === null) {
         try {
           child.kill();
         } catch {
-          // already exited
         }
       }
     };
@@ -472,8 +448,6 @@ export class LinuxHyprlandTextInsertionClient {
         };
       }
 
-      // Re-verify focused window right after virtual keyboard initialization to
-      // close the focus-shift race window before injecting any keystrokes.
       const recheckWindow = await this.queryActiveWindow();
       if (!activeWindowMatchesTarget(recheckWindow, target, this.selfPid)) {
         closeHelper(false);

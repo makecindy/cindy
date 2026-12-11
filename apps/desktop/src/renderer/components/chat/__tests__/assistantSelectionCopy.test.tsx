@@ -12,9 +12,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-// CI #13235: useAgentCapabilities rejects without maker IPC and updates error/loading
-// after a synchronous test returns. Those updates can enqueue React scheduler work
-// beyond jsdom teardown. Keep diagnostics visible and fail if mounting escapes act.
 beforeEach(() => {
   vi.spyOn(console, 'error');
 });
@@ -34,12 +31,6 @@ import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { AssistantMessage } from '../AssistantMessage';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 
-// Production entry: AssistantMessage wires handleAssistantCopy on its wrapper, so copy events from
-// the rendered reply reach it. Issue #7416: copying one list item put the <ol><li> wrapper into
-// text/html, so Slack/TextEdit rebuilt an unselected number. PR #7785 review: link-only selections
-// lost the <a>, and the rewrite must not run for other MarkdownRenderer callers.
-// Unit/DOM tier. jsdom's Selection.toString() is textContent-like (unlike Chromium),
-// so hard-break plain text stays a manual check.
 const LIST = '1. alpha\n2. beta [link](https://example.com), **bold**\n3. gamma';
 
 type Pick = (root: HTMLElement) => [Node, number, Node, number];
@@ -60,8 +51,6 @@ async function copy(render_: (content: string) => Promise<HTMLElement>, pick: Pi
   return { prevented: !notPrevented, setData, html };
 }
 
-// Await the real mounted component's initial effects and promise callbacks before
-// selecting/copying. Do not replace the capability hook or React scheduler with mocks.
 async function renderSettled(element: ReactNode): Promise<HTMLElement> {
   let container!: HTMLElement;
   await act(async () => {
@@ -128,7 +117,6 @@ describe('assistant reply copy', () => {
     window.getSelection()!.addRange(range);
     const setData = vi.fn();
     const preventDefault = vi.fn();
-    // A React portal event: currentTarget is the wrapper, but the selected DOM lives elsewhere.
     const portalHost = document.createElement('div');
     document.body.appendChild(portalHost);
     try {
@@ -146,7 +134,6 @@ describe('assistant reply copy', () => {
   });
 
   it('drops the zero-size link menu anchor inside the copied item (TextEdit line break)', async () => {
-    // Rendered reply: each link renders a fixed, zero-size menu anchor beside it.
     const { html } = await copy(renderAssistant, (root) => {
       const li = items(root)[1];
       return [li, 0, li, li.childNodes.length];

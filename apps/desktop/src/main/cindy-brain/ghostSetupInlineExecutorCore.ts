@@ -20,10 +20,6 @@ export interface GhostSetupInlineExecutorDeps {
   };
 }
 
-/**
- * Inline Secret 的最终写入闸。只从 fresh assessment item.ref 取得 storage
- * key；不信任 action/form 字段，也不把 value 放进返回、事件或日志。
- */
 export function executeGhostSetupInlineSubmission(
   deps: GhostSetupInlineExecutorDeps,
   args: {
@@ -99,8 +95,6 @@ export function executeGhostSetupInlineSubmission(
   if (!deps.storeSecret(args.ghostId, secretKey, trimmed)) {
     return { ok: false, errorCode: 'SAVE_FAILED', message: t('newChat.pluginSetup.inlineSecretStoreFailed') };
   }
-  // The current target is now stored. Seal before synchronous change listeners
-  // can retire the card. This promises configuration, not provider account access.
   args.commit?.onCommitted();
   remote?.finish(true);
   deps.emitChange(args.ghostId, secretKey);

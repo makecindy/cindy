@@ -20,19 +20,9 @@ export interface WorkLouderCodexViewState {
 
 export interface WorkLouderCodexOptions {
   model?: WorkLouderModel;
-  /**
-   * Poll the device while this view is on screen.
-   *
-   * The Work Louder SDK has no disconnect event, so an unplugged keyboard keeps
-   * reading as connected until something tries to talk to it. Anywhere that
-   * shows connection state has to ask. Only the settings page opts in: polling
-   * wakes the device, which costs battery over Bluetooth, and nowhere else is
-   * showing a status the user is watching.
-   */
   watchConnection?: boolean;
 }
 
-/** How often the settings page re-checks the device while it is in view. */
 const CONNECTION_PROBE_MS = 2_000;
 
 export function useWorkLouderCodex(options: WorkLouderCodexOptions = {}): WorkLouderCodexViewState {
@@ -99,13 +89,6 @@ export function useWorkLouderCodex(options: WorkLouderCodexOptions = {}): WorkLo
     };
   }, [model, reload]);
 
-  /**
-   * Poll for an unplug while the caller is showing connection state.
-   *
-   * Pauses whenever the window is hidden or in the background: an unattended
-   * app has no reason to keep waking the keyboard, and whoever comes back gets
-   * a fresh reading immediately because visibility change probes right away.
-   */
   useEffect(() => {
     if (!watchConnection) return;
     const api = window.electronAPI?.workLouderCodex;
@@ -114,7 +97,6 @@ export function useWorkLouderCodex(options: WorkLouderCodexOptions = {}): WorkLo
     let timer: ReturnType<typeof setInterval> | null = null;
     const probe = (): void => {
       void api.probe().catch(() => {
-        // A failed probe is itself inconclusive; the next one decides.
       });
     };
     const start = (): void => {

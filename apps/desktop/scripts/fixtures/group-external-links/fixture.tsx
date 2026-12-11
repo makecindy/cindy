@@ -3,7 +3,6 @@ import { mountPage } from '../../ui-page/harness';
 import { PrRefsProvider } from '../../../src/renderer/contexts/PrRefsContext';
 import { BotGroupTimelineItem } from '../../../src/renderer/features/bots/BotGroupTimelineItem';
 
-/** Synthetic group messages: the link shapes people paste into feedback groups. */
 const MESSAGES: Array<{ id: string; authorKind: 'user' | 'bot'; isSelf?: boolean; authorName: string; content: string }> = [
   {
     id: 'prs',
@@ -65,7 +64,6 @@ const status = (prNumber: number, state: string, title: string) => ({
   status: state, title, htmlUrl: `https://github.com/makecindy/cindy/pull/${prNumber}`,
   branch: 'fixture', unresolvedCount: 0, conflicts: false,
 });
-/** Synthetic status rows; the real IPC is local-only and cached in main. */
 const STATUSES = [
   status(13638, 'open', 'feat(desktop): 群聊外链卡片显示仓库、编号与状态'),
   status(7671, 'merged', 'fix(mobile): 修复长链接在窄屏消息气泡里撑出横向滚动'),

@@ -11,7 +11,6 @@ import {
 } from '../../shared/settingsSnapshotV2.js';
 import type { ReadonlySettingsInspection, ReadonlySettingSource, ReadonlySettingUnavailableStatus } from './readTypes.js';
 
-/** 只能由随包公开目录构造；活动目录、用户连接和组织发现不构成公开性证据。 */
 export interface SettingsPublicIdentifiers {
   models: ReadonlySet<string>;
   providers: ReadonlySet<string>;
@@ -29,7 +28,6 @@ function auxiliaryRoute(value: unknown, ids: SettingsPublicIdentifiers) {
   if (typeof value !== 'string') throw new Error('INVALID_SETTING_ROUTE');
   const parsed = parseAuxiliaryModelRef(value);
   if (!parsed) throw new Error('INVALID_SETTING_ROUTE');
-  // 轻量来源的实际型号可能由专用配置解析；只读报告不为解析它而读取凭据。
   if (parsed.kind === 'profile') return { model: { configured: true }, provider: { configured: true } };
   return { model: reference(parsed.route.model, ids.models), provider: reference(parsed.route.providerId, ids.providers) };
 }
@@ -55,7 +53,6 @@ function projectFieldValue(id: SettingsSnapshotFieldId, value: unknown, ids: Set
     const route = object(value);
     return { model: reference(route.modelId, ids.models), provider: reference(route.providerId, ids.providers) };
   }
-  // 其它结构由真实领域 reader 逐叶去敏；此处严格 schema 再次拒绝额外字段。
   return value;
 }
 function collectionSource(values: ReadonlySettingSource[]): ReadonlySettingSource {
@@ -71,7 +68,6 @@ function projectCollection(id: SettingsSnapshotCollectionId, input: ReadonlySett
     const entries = state.entries.map((entry, index) => {
       const next: Record<string, unknown> = { ordinal: index + 1 };
       const sources: ReadonlySettingSource[] = [];
-      // 只从契约声明的叶子取值；不读取或发送私有key、路径、标题或entry原对象。
       for (const key of Object.keys(schema.shape)) {
         if (key === 'ordinal' || key === 'source') continue;
         const field = entry.fields[key];
@@ -86,7 +82,6 @@ function projectCollection(id: SettingsSnapshotCollectionId, input: ReadonlySett
     });
     if (state.total !== null && (!Number.isSafeInteger(state.total) || state.total < entries.length)) throw new Error('INVALID_COLLECTION_TOTAL');
     if (state.complete && state.total !== entries.length) throw new Error('INVALID_COLLECTION_COMPLETENESS');
-    // 已知范围之外尚有未读工作区时，总量不能用当前明细数冒充全量。
     const total = !state.complete && state.total === entries.length ? null : state.total;
     return { status: state.complete ? 'complete' as const : 'partial' as const,
       total, omitted: total === null ? null : total - entries.length, entries };
@@ -95,7 +90,6 @@ function projectCollection(id: SettingsSnapshotCollectionId, input: ReadonlySett
   }
 }
 
-/** v2 的每个固定字段必须有真实读取器；新版本地字段不能改变已协商的旧版 wire。 */
 export function projectSettingsSnapshotV2(
   input: ReadonlySettingsInspection, ids: SettingsPublicIdentifiers = NO_PUBLIC_SETTINGS_IDENTIFIERS,
 ): Pick<SettingsSnapshotReportV2, 'fields' | 'collections'> {

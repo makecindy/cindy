@@ -1,24 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：经真实 preload `createRemoteReadBridge`（含 `openLink` 与 `invoke`）+
- *   `useDeviceModelGroups` + `useDevicesModelGroups` 验证远程电脑模型组的 `unsupported` / `config` 状态、
- *   `model-groups:get` 请求次数、无重复 `publish` 渲染、同账号跨代结果隔离、同 `appVersion` 下 `openLink`
- *   能力指纹变更重探、以及全局离线重连后新旧组件的缓存一致性。
- * - Bug／规则依据：线上诊断 `model-groups:get` 重复触发 2 次 `CHANNEL_NOT_ALLOWED`；审阅指出：
- *   1) 全局离线清空 map 会导致旧 `useMemo` 组件与新组件读写分裂缓存；
- *   2) 仅按 `ownerId` 校验会把同账号上一代在途结果带入新代；
- *   3) `remoteModelGroups` 本地短路 `current.unsupported` 会挡住同 `appVersion` 仅 `allowlistHash`/`capabilities`
- *      经 `bridge.openLink` 变更后的选择器重读；
- *   `docs/product-rules/model-groups.md` §6.3、`docs/dev-rules/protocol-compatibility/model-groups-remote-pickers.md`。
- * - 现有覆盖缺口：原有用例未接入 `#12556` `remoteReadBridge` 联合验证，未覆盖离线重连后新旧组件共享同一缓存、
- *   同账号 `generation` 递增丢弃上一代在途 `config` 同时不重复发 `CHANNEL_NOT_ALLOWED`、同版本 `openLink`
- *   能力变更穿透重读、以及本机传输策略拦截即时恢复。
- * - 最小失败输入：1) 对端返回不支持后，同 `appVersion` 下 `bridge.openLink` 返回新 `allowlistHash`/`capabilities`（无额外 reset/presence），随后调用 `read()`；
- *   2) 组件 A 挂载后触发 `STATUS_CHANGED: reconnecting -> online`，再挂载组件 B 执行 `read()`。
- * - tier：unit（jsdom 下挂载真实 preload bridge 与 React hooks，无外部进程或真实网络）。
- * - 实测耗时：1.80s（`pnpm --dir apps/desktop exec vitest run src/renderer/__tests__/remoteModelGroups.test.tsx`）
- */
 import { EventEmitter } from 'node:events';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -114,6 +94,13 @@ beforeEach(() => {
           DEVICE_LINK_PUSH.CONTROL_TARGET_CHANGED,
         ),
         onOwnershipChanged: subscribePush<{ isOwner: boolean }>(DEVICE_LINK_PUSH.OWNERSHIP_CHANGED),
+        onRemotePush: (cb: (payload: { deviceId: string; channel: string; payload?: unknown; ownerStamp?: unknown }, stamp?: unknown) => void) => {
+          const handler = (_event: unknown, payload: { deviceId: string; channel: string; payload?: unknown; ownerStamp?: unknown }) => cb(payload, undefined);
+          ipcEvents.on(DEVICE_LINK_PUSH.REMOTE_PUSH, handler);
+          return () => {
+            ipcEvents.off(DEVICE_LINK_PUSH.REMOTE_PUSH, handler);
+          };
+        },
       },
     },
   });
@@ -165,7 +152,6 @@ describe('remote device model groups', () => {
     expect(callsFor('desk-old-allowlist')).toBe(1);
     expect(callsFor('desk-old-handler')).toBe(1);
 
-    // Repeated read() on an already-unsupported peer short-circuits in preload without wire calls OR redundant publish re-renders.
     const rendersBeforeRepeat = controlledRenders;
     await act(async () => {
       controlled.result.current.read();
@@ -175,7 +161,6 @@ describe('remote device model groups', () => {
     expect(callsFor('desk-old-allowlist')).toBe(1);
     expect(callsFor('desk-modern')).toBe(1);
 
-    // Same-account startup generation repair creates a clean business bucket, while preload remoteReadBridge prevents a 2nd wire probe.
     await act(async () => {
       setDataOwnerGeneration('owner', 2);
     });
@@ -199,7 +184,6 @@ describe('remote device model groups', () => {
       return { routes };
     });
 
-    // Establish initial handshake at appVersion 2.0.0, allowlistHash h1.
     await act(async () => {
       await window.electronAPI.deviceLink.openLink('desk-2');
     });
@@ -208,7 +192,6 @@ describe('remote device model groups', () => {
     expect(result.current.unsupported).toBe(true);
     expect(rawInvoke).toHaveBeenCalledTimes(1);
 
-    // Identical openLink handshake keeps preload negative memory: read() still sends 0 remote frames.
     await act(async () => {
       await window.electronAPI.deviceLink.openLink('desk-2');
       result.current.read();
@@ -216,7 +199,6 @@ describe('remote device model groups', () => {
     expect(result.current.unsupported).toBe(true);
     expect(rawInvoke).toHaveBeenCalledTimes(1);
 
-    // Same appVersion ('2.0.0'), changed allowlistHash + capabilities via bridge.openLink, with zero reset/presence pushes.
     allowlisted = true;
     openLinkOffer = { appVersion: '2.0.0', allowlistHash: 'h2', capabilities: ['model-groups-v1'] };
     await act(async () => {
@@ -249,19 +231,18 @@ describe('remote device model groups', () => {
     const { result } = await mountHook(() => useDeviceModelGroups('desk-2', true));
     expect(rawInvoke).toHaveBeenCalledTimes(1);
 
-    // Advance generation for the same owner before gen-1 reply arrives.
     await act(async () => {
       setDataOwnerGeneration('owner', 2);
     });
-    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
 
-    // Gen-1 stale payload resolves first: must be discarded, not shown under generation 2.
     await act(async () => {
       resolveGen1({
         routes: [{ id: 'stale-gen-1', name: 'Stale', strategy: 'order', candidates: [] }],
       });
     });
     expect(result.current.config).toBeNull();
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       resolveGen2({
@@ -280,15 +261,12 @@ describe('remote device model groups', () => {
         routes: [{ id: 'after-reconnect', name: 'After', strategy: 'order', candidates: [] }],
       });
 
-    // Component A mounts before global disconnect.
     const existingHook = await mountHook(() => useDeviceModelGroups('desk-2', true));
     expect(existingHook.result.current.config?.routes.map(r => r.id)).toEqual(['before-offline']);
 
-    // Global offline evicts in place without detaching Component A's memoized DeviceGroups entry.
     act(() => push(DEVICE_LINK_PUSH.STATUS_CHANGED, { status: 'reconnecting' }));
     expect(existingHook.result.current.config).toBeNull();
 
-    // Reconnect and mount a brand-new picker hook (Component B).
     act(() => push(DEVICE_LINK_PUSH.STATUS_CHANGED, { status: 'online' }));
     const newlyMountedPicker = await mountHook(() => useDevicesModelGroups(['desk-2']));
 
@@ -296,14 +274,12 @@ describe('remote device model groups', () => {
       newlyMountedPicker.result.current.read();
     });
 
-    // Both old and new components observe the exact same updated config from 1 shared read.
     expect(newlyMountedPicker.result.current.groups.get('desk-2')?.config?.routes.map(r => r.id)).toEqual([
       'after-reconnect',
     ]);
     expect(existingHook.result.current.config?.routes.map(r => r.id)).toEqual(['after-reconnect']);
     expect(rawInvoke).toHaveBeenCalledTimes(2);
 
-    // Calling read() on Component A reuses the fresh 15s shared snapshot without issuing another IPC call.
     await act(async () => {
       existingHook.result.current.read();
     });
@@ -370,7 +346,6 @@ describe('remote device model groups', () => {
     const { result } = await mountHook(() => useDeviceModelGroups('desk-2', true));
     expect(result.current.unsupported).toBe(true);
 
-    // Repeated same-version online pushes do not clear unsupported state.
     await act(async () => {
       push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'desk-2', online: true, appVersion: '2.0.0' });
       result.current.read();
@@ -413,5 +388,282 @@ describe('remote device model groups', () => {
     });
     expect(result.current.config?.routes.map(r => r.id)).toEqual(['daily']);
     expect(rawInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes target device model groups on structural subscription-accounts:changed remote push, coalesces in-flight reads, and ignores usage/load/other-device/wrong-owner pushes', async () => {
+    let resolveInFlight!: (value: unknown) => void;
+    let latestRemote = {
+      routes: [{ id: 'with-local-agy', name: 'With Agy', strategy: 'order', candidates: [] }],
+    };
+    rawInvoke
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInFlight = resolve; }))
+      .mockImplementation(async (deviceId: string) => (deviceId === 'desk-2' ? latestRemote : { routes }));
+
+    const controlled = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    latestRemote = {
+      routes: [{ id: 'after-agy-paused', name: 'After Pause', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy', change: 'usage' },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy', change: 'load' },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-other',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'other-owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      resolveInFlight({
+        routes: [{ id: 'stale-before-pause', name: 'Stale', strategy: 'order', candidates: [] }],
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(controlled.result.current.config?.routes.map(r => r.id)).toEqual(['after-agy-paused']);
+
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy', change: 'usage' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+
+    latestRemote = {
+      routes: [{ id: 'after-agy-resumed', name: 'After Resume', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(3);
+    expect(controlled.result.current.config?.routes.map(r => r.id)).toEqual(['after-agy-resumed']);
+
+    controlled.unmount();
+    latestRemote = {
+      routes: [{ id: 'after-reopen', name: 'After Reopen', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(3);
+
+    const reopened = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(4);
+    expect(reopened.result.current.config?.routes.map(r => r.id)).toEqual(['after-reopen']);
+    reopened.unmount();
+  });
+
+  it('promotes in-flight invalidation on reopen before old GET settles, and skips background GETs when inactive or non-ACP', async () => {
+    let resolveStaleGet!: (value: unknown) => void;
+    let latestRemote = {
+      routes: [{ id: 'fresh-after-inflight-reopen', name: 'Fresh', strategy: 'order', candidates: [] }],
+    };
+    rawInvoke
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStaleGet = resolve; }))
+      .mockImplementation(async () => latestRemote);
+
+    const firstOpen = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+    firstOpen.unmount();
+
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    const reopenedBeforeSettle = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStaleGet({
+        routes: [{ id: 'stale-before-unmount-push', name: 'Stale', strategy: 'order', candidates: [] }],
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(reopenedBeforeSettle.result.current.config?.routes.map(r => r.id)).toEqual(['fresh-after-inflight-reopen']);
+
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'anthropic' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    reopenedBeforeSettle.unmount();
+
+    latestRemote = {
+      routes: [{ id: 'on-demand-after-expand', name: 'Expanded', strategy: 'order', candidates: [] }],
+    };
+    let visible = false;
+    const collapsed = await mountHook(() => useDeviceModelGroups('desk-2', visible));
+    const draftPeers = await mountHook(() => useDevicesModelGroups(['desk-3']));
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-3',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+
+    visible = true;
+    await act(async () => {
+      collapsed.rerender();
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(3);
+    expect(collapsed.result.current.config?.routes.map(r => r.id)).toEqual(['on-demand-after-expand']);
+
+    let stopDraftPeersWatch!: () => void;
+    await act(async () => {
+      stopDraftPeersWatch = draftPeers.result.current.read();
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(4);
+    expect(draftPeers.result.current.groups.get('desk-3')?.config?.routes.map(r => r.id)).toEqual(['on-demand-after-expand']);
+
+    stopDraftPeersWatch();
+    latestRemote = {
+      routes: [{ id: 'after-picker-closed', name: 'Closed', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-3',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(4);
+
+    collapsed.unmount();
+    draftPeers.unmount();
+    let resolveInFlightBeforeClose!: (value: unknown) => void;
+    rawInvoke.mockImplementationOnce(() => new Promise((resolve) => { resolveInFlightBeforeClose = resolve; }));
+    const openThenClose = await mountHook(() => useDeviceModelGroups('desk-4', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(5);
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-4',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    openThenClose.unmount();
+    latestRemote = {
+      routes: [{ id: 'fresh-on-next-open', name: 'Next Open', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      resolveInFlightBeforeClose({
+        routes: [{ id: 'stale-before-close', name: 'Stale', strategy: 'order', candidates: [] }],
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(5);
+    const nextOpen = await mountHook(() => useDeviceModelGroups('desk-4', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(6);
+    expect(nextOpen.result.current.config?.routes.map(r => r.id)).toEqual(['fresh-on-next-open']);
+    nextOpen.unmount();
+
+    let peerList = ['desk-remembered', 'desk-other-1'];
+    const rememberedDraft = await mountHook(() => useDevicesModelGroups(peerList));
+    const firstReadOnce = rememberedDraft.result.current.readDeviceOnce;
+    await act(async () => {
+      rememberedDraft.result.current.readDeviceOnce('desk-remembered');
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(7);
+    peerList = ['desk-remembered', 'desk-other-2'];
+    await act(async () => {
+      rememberedDraft.rerender();
+    });
+    expect(rememberedDraft.result.current.readDeviceOnce).toBe(firstReadOnce);
+    expect(rawInvoke).toHaveBeenCalledTimes(7);
+    rememberedDraft.unmount();
+  });
+
+  it('tracks settled across in-flight, success, unsupported, and failed remote model-group reads', async () => {
+    let resolveOk!: (value: unknown) => void;
+    let rejectUnsupported!: (err: Error) => void;
+    let rejectOffline!: (err: Error) => void;
+    rawInvoke.mockImplementation((deviceId: string) => new Promise((resolve, reject) => {
+      if (deviceId === 'desk-ok') resolveOk = resolve;
+      else if (deviceId === 'desk-old') rejectUnsupported = reject;
+      else if (deviceId === 'desk-offline') rejectOffline = reject;
+    }));
+
+    const okHook = await mountHook(() => useDeviceModelGroups('desk-ok', true));
+    expect(okHook.result.current.settled).toBe(false);
+    await act(async () => {
+      resolveOk({ routes: [{ id: 'custom-a', name: 'A', strategy: 'order', candidates: [] }] });
+    });
+    expect(okHook.result.current.settled).toBe(true);
+    expect(okHook.result.current.config?.routes.map((r) => r.id)).toEqual(['custom-a']);
+    okHook.unmount();
+
+    const peersHook = await mountHook(() => useDevicesModelGroups(['desk-old', 'desk-offline']));
+    expect(peersHook.result.current.settled.get('desk-old')).toBe(false);
+    expect(peersHook.result.current.settled.get('desk-offline')).toBe(false);
+    let stopWatch!: () => void;
+    await act(async () => {
+      stopWatch = peersHook.result.current.read();
+    });
+    await act(async () => {
+      rejectUnsupported(new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'model-groups:get' not allowed remotely"));
+      rejectOffline(new Error('peer offline'));
+    });
+    expect(peersHook.result.current.settled.get('desk-old')).toBe(true);
+    expect(peersHook.result.current.groups.get('desk-old')?.unsupported).toBe(true);
+    expect(peersHook.result.current.settled.get('desk-offline')).toBe(true);
+    stopWatch();
+    peersHook.unmount();
   });
 });

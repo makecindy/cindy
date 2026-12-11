@@ -12,9 +12,6 @@ import { CHROME_ACTIONS_GEOMETRY } from '../chromeActionsGeometry';
 import { ContentHeader, ContentHeaderSlot } from '../ContentHeader';
 
 describe('ContentHeader rail ChromeActions hit hole', () => {
-  // Unit: a contributed trailing action is visible on routes with no title;
-  // removing it restores the original hidden chrome. Old drag-hole cases have
-  // hidden=false and cannot exercise this empty-route lifecycle.
   it('retains an otherwise empty header for trailing actions and hides it again after removal', () => {
     const click = vi.fn();
     const draw = (withAction: boolean) => <FeatureSidebarSlotProvider isCollapsed={false}>
@@ -78,7 +75,6 @@ describe('ContentHeader rail ChromeActions hit hole', () => {
           sidebarVisible
           showCollapsedActions={false}
           isSidebarRail={false}
-          // 侧栏可拖到 180:比簇右缘(mac 非全屏 78 + 124 = 202)窄,超出的一段要补挖。
           sidebarWidth={180}
           rightSidebarAvailable={false}
           hidden={false}

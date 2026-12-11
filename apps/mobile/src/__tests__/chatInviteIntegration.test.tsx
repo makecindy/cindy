@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Integration tier: real intent, Host, Sheet and invitation hook. Only native
-// rendering, HTTP identity/operations and navigation are substituted. Separate
-// Host/hook tests cannot detect a lost receipt when Host clears the link on close.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -62,7 +59,7 @@ it('waits for login and native dismissal before navigating an explicitly accepte
   await act(async () => h.view.model.accept());
   expect(h.accept).toHaveBeenCalledOnce(); expect(getChatInviteIntent()).toBeNull();
   expect(h.view.visible).toBe(false); expect(h.push).not.toHaveBeenCalled();
-  expect(h.view.model.manual).toBe(false); // clearing the token must not add manual controls while closing
+  expect(h.view.model.manual).toBe(false);
   await act(async () => { h.view.model.closed(); h.view.model.closed(); });
   expect(h.push).toHaveBeenCalledExactlyOnceWith({ pathname: '/companions/groups/[groupId]', params: { groupId } });
 });
@@ -91,8 +88,6 @@ it('re-reads a manual target after authentication hiding and clears it on explic
   expect(h.view.input).toBe(true); expect(h.view.model.input).toBe('');
   expect(h.push).not.toHaveBeenCalled();
 });
-// Independent review P1: isolated Host/hook tests never submitted a manual target
-// before a native-link collision or a fresh foreground clipboard read.
 it('recognizes the same external link during a manual preview without changing its editing mode', async () => {
   await account('owner'); ready = true; openManualChatInvite(); await render();
   const link = `cindy://chat-invite/${token}`;
@@ -136,7 +131,6 @@ it('does not navigate a successful old-account receipt when the account changes 
   expect(h.push).not.toHaveBeenCalled();
 });
 
-// V9 presentation through real Host + Sheet: old servers must not invent an expiry label.
 it.each([undefined, null, '2099-11-30T10:00:00Z'])('shows only a real finite deadline (%s)', async expiresAt => {
   h.preview.mockResolvedValue({ ...preview, expiresAt });
   await account('owner'); ready = true; receiveChatInviteLink(`cindy://chat-invite/${token}`); await render();

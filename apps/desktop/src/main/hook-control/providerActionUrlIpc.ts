@@ -13,7 +13,6 @@ const validators: Record<NeutralHookProvider, (url: string) => string> = {
   discord: validateDiscordExternalUrl,
 };
 
-/** Resolve and validate the instance's current link before returning it to its controller. */
 export function providerActionUrlFromIpc(
   manager: Pick<HookControlManager, 'providerActionUrl'>,
   provider: NeutralHookProvider,

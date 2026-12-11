@@ -67,8 +67,6 @@ def allows(value, permitted):
 def verify_push_environment(entitlements, profile_entitlements):
     environment = entitlements.get('aps-environment')
     require(environment in ['development', 'production'], 'Missing or invalid APNs signing environment')
-    # ExpoApplication reads this profile at runtime, so it must agree with the
-    # actual code signature, including Release builds signed for development.
     require(profile_entitlements.get('aps-environment') == environment,
             'APNs signature and provisioning environment mismatch')
     return {'signedEnvironment': environment,
@@ -89,19 +87,27 @@ def verify_certificate(cert, authorized_certificates, identity):
     require(cert in authorized_certificates, 'Certificate not authorized by profile')
 
 
-def export_options(identity):
+def expected_bundles(bundle, notification_content=False):
+    require(isinstance(notification_content, bool), 'Invalid notification content target flag')
+    bundles = {bundle, *(bundle + '.' + suffix for suffix in
+                         ['CindyNotificationService', 'CindyHomeWidgets', 'expo-sharing-extension'])}
+    if notification_content:
+        bundles.add(bundle + '.CindyNotificationContent')
+    return bundles
+
+
+def export_options(identity, notification_content=False):
     require(identity.get('distribution') == 'ad-hoc', 'Export requires ad-hoc distribution')
     options = {'method': 'release-testing', 'destination': 'export', 'teamID': identity['teamId'],
                'signingStyle': 'automatic', 'manageAppVersionAndBuildNumber': False}
     if 'exportProvisioningProfiles' in identity:
         profiles = identity['exportProvisioningProfiles']
         bundle = identity['bundleId']
-        expected = {bundle, *(bundle + '.' + suffix for suffix in
-                    ['CindyNotificationService', 'CindyHomeWidgets', 'expo-sharing-extension'])}
+        expected = expected_bundles(bundle, notification_content)
         require(isinstance(profiles, dict) and set(profiles) == expected and
                 all(isinstance(v, str) and 0 < len(v.strip()) <= len(v) <= 200 and
                     not re.search(r'[\x00-\x1f\x7f]', v) for v in profiles.values()),
-                'Export requires profiles for exactly the main app and three extensions')
+                'Export requires profiles matching the generated main app and all extensions')
         options.update(signingStyle='manual', signingCertificate='Apple Distribution',
                        provisioningProfiles=profiles)
     return options
@@ -121,7 +127,6 @@ def extract_export(directory):
             require(not stat.S_ISLNK(mode) and stat.S_IFMT(mode) in [0, stat.S_IFREG, stat.S_IFDIR],
                     'Unexpected exported archive entry')
         archive.extractall(destination)
-        # zipfile does not preserve executable bits; the device installer needs them.
         for entry in archive.infolist():
             mode = (entry.external_attr >> 16) & 0o777
             if mode:
@@ -143,14 +148,12 @@ def verify_distribution(identity, entitlements, profile, main=False):
 
 def verify(request, app):
     identity = request['identity']
-    certificate_pin(identity)  # Reject legacy requests before inspecting any candidate.
+    certificate_pin(identity)
     main_id, team = identity['bundleId'], identity['teamId']
-    expected = {main_id, main_id + '.CindyHomeWidgets', main_id + '.CindyNotificationService',
-                main_id + '.expo-sharing-extension'}
+    expected = expected_bundles(main_id, request.get('notificationContent', False))
     output('codesign', '--verify', '--deep', '--strict', str(app))
     results = []
     for entry in [app] + sorted((app / 'PlugIns').glob('*.appex')):
-        # A main-app deep check alone missed an extension's replaced provisioning file in Xcode.
         output('codesign', '--verify', '--strict', str(entry))
         info = plist(entry / 'Info.plist')
         bundle = info['CFBundleIdentifier']
@@ -170,7 +173,7 @@ def verify(request, app):
             output('codesign', '-d', '--extract-certificates=' + prefix, str(entry))
             cert = pathlib.Path(prefix + '0').read_bytes()
             verify_certificate(cert, profile['DeveloperCertificates'], identity)
-        if bundle != main_id + '.CindyNotificationService':
+        if bundle not in [main_id + '.CindyNotificationService', main_id + '.CindyNotificationContent']:
             group = identity['appGroupId']
             require(ent.get('com.apple.security.application-groups') == [group], 'App Group entitlement mismatch')
             key = 'ExpoShareIntoAppGroupId' if entry == app else ('CindyAppGroupId' if bundle.endswith('.CindyHomeWidgets') else 'AppGroupId')
@@ -183,7 +186,7 @@ def verify(request, app):
             require(info.get('CFBundleSupportedPlatforms') == ['iPhoneOS'], 'Not a physical iPhone build')
         results.append({'bundleId': bundle, 'build': info['CFBundleVersion'], 'deviceAuthorized': True,
                         'profileExpires': profile['ExpirationDate'].isoformat()})
-    require(len(results) == 4 and {v['bundleId'] for v in results} == expected, 'Missing or duplicate extension')
+    require(len(results) == len(expected) and {v['bundleId'] for v in results} == expected, 'Missing or duplicate extension')
     updates = plist(app / 'Expo.plist')
     require(updates.get('EXUpdatesEnabled') is False, 'Personal device delivery must not enable OTA implicitly')
     require((app / 'main.jsbundle').stat().st_size > 0, 'Missing embedded JavaScript bundle')
@@ -205,7 +208,8 @@ if __name__ == '__main__':
     elif sys.argv[1] == 'verify':
         print(json.dumps(verify(request, pathlib.Path(sys.argv[3]))))
     elif sys.argv[1] == 'export-options':
-        pathlib.Path(sys.argv[3]).write_bytes(plistlib.dumps(export_options(request['identity'])))
+        pathlib.Path(sys.argv[3]).write_bytes(plistlib.dumps(export_options(
+            request['identity'], request.get('notificationContent', False))))
     elif sys.argv[1] == 'extract-export':
         extract_export(pathlib.Path(sys.argv[3]))
     else:

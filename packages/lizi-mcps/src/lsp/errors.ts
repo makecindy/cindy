@@ -6,7 +6,6 @@ export type LspErrorCode =
   | 'LSP_TIMEOUT'
   | 'INTERNAL';
 
-/** Structured error used by LSP tools so handlers can return stable errorCode values. */
 export class LspMcpError extends Error {
   constructor(
     public readonly code: LspErrorCode,

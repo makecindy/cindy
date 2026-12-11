@@ -88,7 +88,6 @@ describe.each(['http', 'sse'] as const)('MCP App %s discovery cancellation', (tr
     try {
       const settled = pending.then(() => 'resolved', (error: unknown) => error);
       cancelled.abort(reason);
-      // Initialization deliberately stays pending: no wall-clock timeout can mask it.
       for (let i = 0; i < 8; i++) await Promise.resolve();
       expect(await Promise.race([settled, Promise.resolve('still waiting')])).toBe(reason);
       expect(list).not.toHaveBeenCalled();

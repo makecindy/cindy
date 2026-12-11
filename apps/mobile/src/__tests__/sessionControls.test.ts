@@ -74,6 +74,18 @@ describe('sessionControls', () => {
       providerId: 'xai',
     }))).toBe(false);
     expect(canUseLocalCodexRateLimitControl(session({ agentKind: 'cc' }))).toBe(false);
+    expect(canUseLocalCodexRateLimitControl(
+      session({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai-native-1' }),
+      { id: 'openai-native-1', auth: { method: 'oauth', native: 'codex' } },
+    )).toBe(true);
+    expect(canUseLocalCodexRateLimitControl(
+      session({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai-sub-1' }),
+      { id: 'openai-sub-1', auth: { method: 'oauth' }, subscriptionPool: 'openai' },
+    )).toBe(false);
+    expect(canUseLocalCodexRateLimitControl(
+      session({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'sroute:auto:openai' }),
+      { id: 'sroute:auto:openai', auth: { method: 'oauth', native: 'codex' } },
+    )).toBe(false);
   });
 
   it('does not reuse legacy quota after an account-change precondition', () => {
@@ -95,7 +107,6 @@ describe('sessionControls', () => {
       detail: '12,000 / 200,000 tokens · 6% · $0.1235',
       rows: [],
     });
-    // Regression: Claude SDK reports `percentage` on a 0–100 scale, unlike legacy `percent`.
     expect(summarizeContextUsage({ percentage: 1 })).toMatchObject({
       detail: '1%',
     });

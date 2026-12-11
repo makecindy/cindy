@@ -1,10 +1,8 @@
-/** A Worker can commit before the independent-task projection is written. */
 export const COMMITTED_SIDE_CHAT_WORKER_SQL = `EXISTS (
   SELECT 1 FROM orca_teams AS team JOIN orca_workers AS worker ON worker.team_id = team.id
   WHERE team.lead_session_id = sessions.id AND team.status IN ('active', 'completed', 'cancelled')
 )`;
 
-/** A normal archive preserves an established team. The Worker must belong to this generation. */
 export const ORCA_WORKER_LINK_TEAM_SQL = `
   SELECT 1 FROM orca_teams AS team WHERE team.id = ? AND team.status = 'active'
     AND NOT EXISTS (
@@ -30,7 +28,6 @@ export const SIDE_CHAT_CLOSE_TARGET_SQL = `
     )
 `;
 
-/** Used inside both SQLite transaction implementations and before cleanup side effects. */
 export function assertSessionDeleteTarget(
   row: { source: string; sideChatPromoted: number | boolean; sideChatClosePending?: number | boolean; hasCommittedWorker?: number | boolean },
   target: unknown,

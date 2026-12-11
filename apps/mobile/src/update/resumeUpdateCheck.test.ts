@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createResumeUpdateChecker, type ResumeUpdateCheckDeps } from './resumeUpdateCheck';
 
-/** 有效的 /latest 记录(runtimeVersion 与当前 '1' 不同 → 有整包更新)。 */
 function latestRecord(overrides: Record<string, unknown> = {}) {
   return {
     version: '2.0.0',
@@ -23,7 +22,6 @@ function makeDeps(overrides: Partial<ResumeUpdateCheckDeps> = {}) {
     fetchLatest: vi.fn(async () => null),
     getCurrentRuntimeVersion: () => '1',
     getCurrentVersion: () => '1.0.0',
-    // 真实 callback 是 promptBundleUpdate → enterForcedUpdate(幂等,不需要去重)。
     onForcedUpdate: vi.fn(),
     now: () => nowMs,
     advance: (ms: number) => { nowMs += ms; },
@@ -32,7 +30,6 @@ function makeDeps(overrides: Partial<ResumeUpdateCheckDeps> = {}) {
   return deps;
 }
 
-/** 模拟一次「切后台再回前台」;返回 handleAppStateChange('active') 的结果。 */
 function resume(checker: ReturnType<typeof createResumeUpdateChecker>) {
   checker.handleAppStateChange('background');
   return checker.handleAppStateChange('active');
@@ -77,7 +74,7 @@ describe('createResumeUpdateChecker 触发条件', () => {
     const first = resume(checker);
     expect(first).not.toBeNull();
     deps.advance(1001);
-    expect(resume(checker)).toBeNull(); // 在途,拒绝重入
+    expect(resume(checker)).toBeNull();
     release();
     await first;
   });
@@ -233,8 +230,6 @@ describe('createResumeUpdateChecker 整包路径', () => {
     expect(bundle).toBe('up-to-date');
   });
 
-  // Unit: resume used to discard ordinary APK releases, so long-running Android
-  // apps could not prepare a new package. The public checker now forwards them.
   it('非强更整包更新交给自动下载出口，不进入强更闸门', async () => {
     const onAvailableUpdate = vi.fn();
     const deps = makeDeps({ fetchLatest: vi.fn(async () => latestRecord()), onAvailableUpdate });
@@ -265,8 +260,6 @@ describe('createResumeUpdateChecker 整包路径', () => {
   });
 
   it('同一强更目标多次 resume → 每次都上报(阻断态幂等,本层不去重)', async () => {
-    // 去重曾是必需的(强更是一次性 Alert);改成阻断态后 enterForcedUpdate 幂等,
-    // 本层不再持有"已提示过"状态 —— 也就不会因为一次未展示而让强更永久失声。
     const deps = makeDeps({ fetchLatest: vi.fn(async () => latestRecord({ minVersion: '2.0.0' })) });
     const checker = createResumeUpdateChecker(deps, { minIntervalMs: 0 });
     deps.advance(1);
@@ -277,8 +270,6 @@ describe('createResumeUpdateChecker 整包路径', () => {
   });
 
   it('同 runtimeVersion 但低于 minVersion → 依旧上报强更', async () => {
-    // 服务端事后给某个已发布版本下发门槛时,装机 runtimeVersion 与 /latest 相同,
-    // 但 version 低于门槛 —— 不能因为"指纹没变"就放过。
     const deps = makeDeps({
       fetchLatest: vi.fn(async () => latestRecord({ runtimeVersion: '1', minVersion: '2.0.0' })),
     });
@@ -295,7 +286,6 @@ describe('createResumeUpdateChecker 整包路径', () => {
   });
 
   it('/latest 挂起 → withTimeout backstop 触发 error(fail-open),不影响 OTA', async () => {
-    // 注入一个永不 resolve 的 fetchLatest:模拟注入实现无内部超时时纯逻辑层的兜底。
     const deps = makeDeps({ fetchLatest: vi.fn((): Promise<unknown> => new Promise(() => {})) });
     const checker = createResumeUpdateChecker(deps, { minIntervalMs: 0, latestTimeoutMs: 20 });
     deps.advance(1);

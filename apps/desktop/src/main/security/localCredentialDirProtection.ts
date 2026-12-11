@@ -1,21 +1,3 @@
-/**
- * OS-level best-effort hardening for local directories where Cindy or a plugin engine keeps
- * file-backed account sign-ins (for example `owners/<account>/plugin-engine-accounts/` and
- * Cindy-created `~/.claude-cindy-*` / `~/.codex-cindy-*` homes):
- *
- * - POSIX: `0o700` directory permissions (tightened with `chmod` even if pre-existing).
- * - macOS: Time Machine exclusion xattr (`com.apple.metadata:com_apple_backup_excludeItem`) via
- *   `/usr/bin/xattr` (fast, ~5 ms, no admin prompt, verified by `tmutil isexcluded`) plus an empty
- *   `.metadata_never_index` Spotlight marker when `writeMarkers` is enabled.
- * - Cross-platform generic backup tools: standard `CACHEDIR.TAG` marker (Borg, Restic, GNU tar
- *   `--exclude-caches`, etc.) when `writeMarkers` is enabled (only on Cindy-owned wrapper roots,
- *   never inside a third-party CLI's own config root).
- * - Windows: tighten NTFS ACL to current user + SYSTEM + Administrators with inheritance disabled
- *   via `icacls.exe`, and mark the directory not content-indexed (`attrib.exe +I`).
- *
- * All OS-specific metadata steps are best-effort and memoized per directory so they never block or
- * break account login when a tool is unavailable.
- */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -28,7 +10,6 @@ const execFileP = promisify(execFile);
 const log = desktopMakerLogger.child('credential-dir-protection');
 
 export const MACOS_TIME_MACHINE_EXCLUDE_XATTR = 'com.apple.metadata:com_apple_backup_excludeItem';
-/** Standard binary plist for `"com.apple.backupd"`, matching what `tmutil addexclusion` writes. */
 export const MACOS_TIME_MACHINE_EXCLUDE_PLIST_HEX =
   '62706c69737430305f1011636f6d2e6170706c652e6261636b75706408000000000000010100000000000000010000000000000000000000000000001c';
 export const CACHEDIR_TAG_CONTENT =
@@ -46,19 +27,10 @@ export type CredentialDirExecFile = (
 ) => Promise<unknown>;
 
 export interface HardenLocalCredentialDirOptions {
-  /**
-   * Write non-backup / non-index marker files (`CACHEDIR.TAG`, and `.metadata_never_index` on
-   * macOS) inside `dir`. Enable only for Cindy-owned wrapper roots such as
-   * `owners/<account>/plugin-engine-accounts/`, not inside third-party CLI config homes.
-   */
   writeMarkers?: boolean;
-  /** Test seam. */
   platform?: NodeJS.Platform;
-  /** Test seam. */
   execFile?: CredentialDirExecFile;
-  /** Test seam for Windows ACL principal. */
   principal?: string;
-  /** Test seam to bypass the in-process memoization set. */
   skipCache?: boolean;
 }
 
@@ -180,7 +152,6 @@ export async function hardenLocalCredentialDirectory(
   const cacheKey = `${path.resolve(dir)}|${writeMarkers ? '1' : '0'}`;
 
   if (useCache && hardenedDirs.has(cacheKey)) {
-    // Directory may have been removed (e.g., plugin uninstalled); ensure it still exists.
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     return;
   }
@@ -207,7 +178,6 @@ export async function hardenLocalCredentialDirectory(
   await run;
 }
 
-/** Test seam: clear memoized directories. */
 export function resetLocalCredentialDirHardeningCacheForTests(): void {
   hardenedDirs.clear();
   inFlight.clear();

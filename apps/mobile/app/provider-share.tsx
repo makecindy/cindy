@@ -1,8 +1,3 @@
-/**
- * 手机打开供应商分享链接时的提示页(产品规则 provider-sharing.md §3、§4.1 第 2 步):
- * 供应商分享只能在电脑上申请和使用,手机只提示「请在电脑上打开这个链接」,并可以把链接复制
- * 出来发到电脑。不申请、不访问服务端、不显示口令;链接只在本页内存里,离开即丢弃。
- */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -32,7 +27,6 @@ export default function ProviderShareLinkScreen() {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  // 页面开着时又收到一条链接:换成新的(不合法的新链接会清掉旧的)。
   const sequence = useSyncExternalStore(
     subscribeProviderShareLinkIntent,
     getProviderShareLinkIntentSequence,
@@ -123,21 +117,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginBottom: spacing.xs,
     width: 48,
   },
-  // 页面大标题:20/25 600 textPrimary。
   heading: {
     color: colors.textPrimary,
     fontSize: typeScale.title,
     fontWeight: fontWeight.semibold,
     lineHeight: lineHeight.title,
   },
-  // 次级正文:15/20 400 textSecondary。
   body: {
     color: colors.textSecondary,
     fontSize: typeScale.bodySmall,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.bodySmall,
   },
-  // 说明 / 提示:13/18 400 textSecondary。
   note: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,

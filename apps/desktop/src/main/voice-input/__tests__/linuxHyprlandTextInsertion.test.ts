@@ -58,14 +58,6 @@ function createFakeInputHelper() {
   };
 }
 
-/**
- * 依据：项 3 Tier A — Linux Hyprland Wayland 语音自动粘贴需通过固定路径 `/usr/bin/hyprctl activewindow -j`
- * 校验前台窗口身份，并通过仓内 `cindy-linux-desktop-input` 虚拟键盘注入 Ctrl+V / 终端 Ctrl+Shift+V，
- * 同时共用剪贴板快照守卫（焦点变化立即回滚，绝不误贴到切换后的窗口）。
- * 覆盖缺口：此前 Wayland 语音仅有剪贴板兜底（Tier B），没有 Hyprland 自动粘贴链路与单元测试。
- * 最小失败输入：Hyprland 环境下分别模拟正常应用、终端窗口、启动前/就绪后焦点切换及 helper 失败。
- * tier: unit。
- */
 describe('linuxHyprlandTextInsertion', () => {
   it('gates Hyprland voice auto-paste strictly to Linux Wayland with HYPRLAND_INSTANCE_SIGNATURE', () => {
     expect(
@@ -262,7 +254,6 @@ describe('linuxHyprlandTextInsertion', () => {
     expect(res1).toMatchObject({ ok: false, outcome: 'target_changed', commandIssued: false });
     expect(spawnProcess).not.toHaveBeenCalled();
 
-    // Race case: matches before spawn, changes before helper emits ready.
     const fake = createFakeInputHelper();
     const execHyprctlRace = vi
       .fn<() => Promise<string>>()

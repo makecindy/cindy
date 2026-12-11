@@ -1,10 +1,3 @@
-/**
- * Shared capped-diff thresholds and summary helpers.
- *
- * Capped mode mirrors Codex desktop: large source diffs load file summaries
- * first and defer patch parsing to one file at a time.
- */
-
 import type {
   FileDiff,
   ReviewDiffSummaryEntry,
@@ -112,7 +105,6 @@ export async function readObjectSizeMap(
         if (Number.isFinite(size)) out.set(batchItems[i].key, size);
       }
     } catch {
-      // Fall through to per-object reads for any missing entries.
     }
   }
   await mapWithConcurrency(batchItems.filter((item) => !out.has(item.key)), concurrency, async (item) => {
@@ -121,7 +113,6 @@ export async function readObjectSizeMap(
       const size = Number(stdout.trim());
       if (Number.isFinite(size)) out.set(item.key, size);
     } catch {
-      // Missing objects are treated as unknown size.
     }
   });
   return out;
@@ -154,7 +145,6 @@ export async function readBlobSizeMap(
         if (Number.isFinite(size)) out.set(batchItems[i].key, size);
       }
     } catch {
-      // Fall through to per-file reads for any missing entries.
     }
   }
   await mapWithConcurrency(items.filter((item) => !out.has(item.key)), concurrency, async (item) => {

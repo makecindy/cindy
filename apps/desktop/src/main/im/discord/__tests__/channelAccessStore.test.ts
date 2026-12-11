@@ -40,7 +40,6 @@ describe('discord channel access store (phase 1: owner only)', () => {
     expect(saved).toEqual({ channels: [{ guildId: '200000000000000001', channelId: '300000000000000001' }] });
     expect(discordChannelAccessStore.read()).toEqual(saved);
 
-    // 手改文件把成员准入打开 → 读出来仍然没有。
     const file = path.join(dir.root, 'discord-channel-access.json');
     fs.writeFileSync(
       file,
@@ -76,8 +75,6 @@ describe('discord channel access store (phase 1: owner only)', () => {
     });
 
     expect(discordChannelAccessStore.write({ channels: [] })).toEqual({ channels: [] });
-    // The retired grant generation remains host-local so revoke/regrant cannot publish an older result.
-    // No active guild/channel survives in either the public projection or stored configuration.
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).not.toHaveProperty('guilds');
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).not.toHaveProperty('channels');
     expect(discordChannelAccessStore.read()).toEqual({ channels: [] });

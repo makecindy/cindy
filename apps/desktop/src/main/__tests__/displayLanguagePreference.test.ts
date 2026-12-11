@@ -31,8 +31,6 @@ function request(operation: 'restore' | 'set' | 'import', language: unknown, tru
   return Promise.resolve(handler({ trusted } as never, operation, language));
 }
 
-// Unit, real profile store through its IPC entry. A new renderer origin has no
-// legacy value, and an old origin may still have a language from before a reset.
 it('imports the old choice once, then restores the profile even on an empty or stale origin', async () => {
   expect(await request('restore', null)).toBeNull();
   expect(fs.readdirSync(profile)).toEqual([]);
@@ -51,8 +49,6 @@ it('refuses untrusted and malformed choices while keeping the saved preference',
   expect(await request('restore', null)).toBe('ja');
 });
 
-// Setup may have no browser cache even though an explicit choice reached disk.
-// A racing import must keep that preference, and rapid user selections stay ordered.
 it('imports only into an unset profile and serializes later choices in request order', async () => {
   expect(await request('import', 'ja')).toBe('ja');
   const first = request('set', 'zh-CN');
@@ -63,7 +59,6 @@ it('imports only into an unset profile and serializes later choices in request o
 });
 
 
-// A damaged profile must surface a portable IPC error and keep the original file.
 it('returns a sanitized IPC error when the preference file cannot be updated', async () => {
   const file = path.join(profile, 'display-language.json');
   const damaged = 'unreadable preference';
@@ -72,7 +67,6 @@ it('returns a sanitized IPC error when the preference file cannot be updated', a
 
   await expect(result).rejects.toMatchObject({ message: '[INTERNAL] Could not persist the display language preference' });
   await result.catch(error => {
-    // Electron serializes the message across IPC and drops custom Error fields.
     const transported = new Error(`Error invoking remote method 'app-locale:preference': Error: ${error.message}`);
     expect(extractIpcError(transported)?.code).toBe('INTERNAL');
   });

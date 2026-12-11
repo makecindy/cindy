@@ -119,10 +119,6 @@ describe("sentence growth", () => {
   });
 });
 
-// 测试价值：经句末判断和最近句子提取的公开入口，保护长口述中重复标点/空格的线性处理及原有语境输出。
-// 依据：PR #13667 CodeQL 告警 564、565；旧正则在不受控 ASR 文本上可发生多项式回溯。
-// 缺口：现有停顿润色测试只覆盖短句，未覆盖大段重复标点、空格及换行的边界分组。
-// 最小输入：重复 ! 和空格各 10,000 字符，夹带两句及闭合引号；tier: unit，纯字符串处理。
 describe("long dictation sentence boundaries", () => {
   it("recognizes terminal punctuation before closing quotes without backtracking", () => {
     expect(endsWithSentenceBoundary(`内容${"!".repeat(10_000)}”`)).toBe(true);
@@ -353,7 +349,6 @@ describe("pause refinement", () => {
     const stopping = h.controller.stop();
     await vi.advanceTimersByTimeAsync(500);
     await stopping;
-    // The frozen refined prefix stays visible on stop while retaining the complete raw ASR source.
     expect(h.submitted).toHaveBeenCalledWith(
       "第一句话。还有新的尾句",
       expect.objectContaining({ basedOnText: "第一句。还有新的尾句" }),
@@ -396,8 +391,6 @@ describe("refine request limit", () => {
     events.filter((event) => event.type === "speculative_refine_skipped");
   const budget = (limit: number, sessionKey = "session-1") => () => ({ sessionKey, limit });
 
-  // Speaks three sentences with a pause after each, finishing every pause
-  // request so the next pause is allowed to fire.
   async function speakThreeSentencesWithPauses(h: ReturnType<typeof setup>) {
     const sentences = ["第一句。", "第一句。第二句。", "第一句。第二句。第三句。"];
     for (const text of sentences) {
@@ -477,7 +470,6 @@ describe("refine request limit", () => {
     await h.finish(0, "第一句话。");
     h.say("第一句。第二句。");
     await vi.advanceTimersByTimeAsync(2000);
-    // The first session keeps its last request for the final text.
     expect(h.requests).toHaveLength(1);
 
     sessionKey = "session-2";
@@ -490,7 +482,6 @@ describe("refine request limit", () => {
     await h.finish(1, "二三句。");
     h.say("第一句。第二句。第三句。第四句。");
     await vi.advanceTimersByTimeAsync(2000);
-    // The new session is now down to its reserved final request.
     expect(h.requests).toHaveLength(2);
     await h.controller.stop();
     expect(h.requests).toHaveLength(3);
@@ -498,9 +489,6 @@ describe("refine request limit", () => {
   });
 
   it("keeps the stop-time speculative request within the budget", async () => {
-    // Without a pause request, stop speculates on the visible text; when ASR
-    // then revises it, a second (final) request follows. A limit of 1 only
-    // allows the final one.
     const h = setup(true, { refineRequestBudget: budget(1) });
     await h.controller.start();
     h.say("第一句。");
@@ -543,11 +531,6 @@ describe("refine request limit", () => {
     expect(resolveManagedRefineRequestLimit("8")).toBe(2);
   });
 
-  // 测试价值：验证多停顿增量前缀冻结、ASR 回溯撤回与超长尾段分片润色（受预算约束且透传完整原始 basedOnText）。
-  // 依据：语音输入优化 ⑤ 要求停顿润色按增量切片发送并附带 precedingRefinedText，避免长语音 O(N²) token 与输出截断，同时兼容 ASR 回改。
-  // 缺口：既有停顿润色用例未覆盖 ASR 回溯局部/全局回退与 >600 字超长尾段自动分片润色。
-  // 最小输入：2 段冻结文本发生 ASR 回溯 + 900 字多句未润色长尾段。
-  // tier: unit，假时钟纯内存执行，耗时 <30ms。
   it("unwinds frozen refined prefix when ASR backtracks an earlier sentence", async () => {
     const h = setup();
     await h.controller.start();
@@ -561,8 +544,6 @@ describe("refine request limit", () => {
     expect(h.requests[1].precedingRefinedText).toBe("今天去上海。");
     await h.finish(1, "明天开会。");
 
-    // ASR backtracks the second sentence while keeping the first sentence intact:
-    // only the second anchor unwinds; the first remains frozen.
     h.say("今天去上海。后天评审。");
     await vi.advanceTimersByTimeAsync(2000);
     expect(h.requests[2].text).toBe("后天评审。");
@@ -583,14 +564,12 @@ describe("refine request limit", () => {
     h.say(longRaw);
 
     await h.controller.stop();
-    // Chunk 1 starts cleanly bounded under 600 chars on a sentence boundary.
     expect(h.requests).toHaveLength(1);
     expect(h.requests[0].text.length).toBeLessThanOrEqual(600);
     expect(h.requests[0].text.endsWith("。")).toBe(true);
     const refinedChunk1 = h.requests[0].text.replace(/测试/g, "校验");
     await h.finish(0, refinedChunk1);
 
-    // Chunk 2 follows with precedingRefinedText context from chunk 1.
     expect(h.requests).toHaveLength(2);
     expect(h.requests[1].precedingRefinedText).toBeTruthy();
     expect(h.requests[0].text + h.requests[1].text).toBe(longRaw);

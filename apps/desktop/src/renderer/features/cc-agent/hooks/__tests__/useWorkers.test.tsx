@@ -81,7 +81,7 @@ function leadSession(id: string): Session {
 }
 
 describe('useWorkers / worker projection store', () => {
-  let callbacks: Map<string, () => void>;
+  let callbacks: Map<string, (current?: () => boolean) => void>;
 
   beforeEach(() => {
     clearWorkersCache();
@@ -159,7 +159,6 @@ describe('useWorkers / worker projection store', () => {
       reachable: false,
       workingDir: '/Users/demo/Interviews',
     });
-    // 缺远端任务 id 的记录不当成远端 Worker。
     expect(hook.result.current.workers[1]).not.toHaveProperty('executionDevice');
   });
 
@@ -177,6 +176,29 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLead).not.toHaveBeenCalled();
   });
 
+  it('rechecks the pending member notification after coalescing and after scheduling the SQL batch', async () => {
+    vi.useFakeTimers();
+    const release = retainWorkerProjection('changing-lead');
+    await vi.runAllTimersAsync();
+    mocks.listWorkersByLeads.mockClear();
+    let current = true;
+    callbacks.get('changing-lead')!(() => current);
+    current = false;
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    current = true;
+    callbacks.get('changing-lead')!(() => current);
+    await vi.advanceTimersToNextTimerAsync();
+    current = false;
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    current = true;
+    callbacks.get('changing-lead')!(() => current);
+    release();
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+  });
+
   it('lists only retained lead projections and broadcasts when the last owner releases', async () => {
     const release = retainWorkerProjection('lead-retained');
     await waitFor(() => {
@@ -187,7 +209,6 @@ describe('useWorkers / worker projection store', () => {
     });
     const versionBeforeRelease = getAllWorkerProjectionVersion();
     act(() => release());
-    // 快照仍留在 store,但无人持有后不再作为派生依据,且整表视图要被通知收敛。
     expect(listRetainedWorkerProjections()).toEqual([]);
     expect(getAllWorkerProjectionVersion()).toBeGreaterThan(versionBeforeRelease);
   });
@@ -239,7 +260,7 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLeads).toHaveBeenCalledOnce();
     expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-3']);
     expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledOnce();
-    expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledWith('lead-3', expect.any(Function));
+    expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledWith('lead-3', expect.any(Function), expect.any(Function));
     expect(callbacks.has('lead-1')).toBe(false);
     expect(callbacks.has('lead-2')).toBe(true);
     expect(callbacks.has('lead-3')).toBe(true);
@@ -369,7 +390,7 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.getCollaborationSettings).toHaveBeenCalledOnce();
 
     settings.resolve({ workerSoftLimit: 4, workerHardLimit: 7 });
-    await expect(first).resolves.toEqual({ status: 'applied', hardLimit: 7 });
+    await expect(first).resolves.toEqual({ status: 'applied', hardLimit: 7, softLimit: 4 });
   });
 
   it('makes an authoritative refresh wait for the final trailing request', async () => {

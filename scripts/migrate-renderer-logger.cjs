@@ -1,17 +1,3 @@
-/**
- * One-shot migration: rewrites `import { logger } from '@/lib/logger'` +
- * `logger.log/warn/error` calls in apps/desktop/src/renderer to the new
- * `createLogger`-based API. Idempotent.
- *
- * Run from repo root:
- *   node scripts/migrate-renderer-logger.cjs
- *
- * Skips:
- *   - __tests__/**
- *   - lib/logger.ts (the module itself)
- *   - *.d.ts
- */
-
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -41,7 +27,6 @@ function scopeFromPath(filePath) {
   if (base === 'index') {
     base = path.basename(path.dirname(filePath));
   }
-  // PascalCase the scope so renderer scopes are visually distinct in main.log.
   return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
@@ -49,13 +34,11 @@ function migrate(filePath) {
   const original = fs.readFileSync(filePath, 'utf-8');
   let src = original;
 
-  // Quick check: does this file use the old `logger` import?
   if (!/import\s*\{\s*logger\s*\}\s*from\s*['"]@\/lib\/logger['"]/.test(src)) {
     return { changed: false, count: 0 };
   }
 
   let count = 0;
-  // logger.X( → log.Y(  (only when preceded by safe lead chars)
   src = src.replace(
     /(^|[\s;{(,])logger\.(log|info|warn|error|debug|trace)\(/g,
     (_m, lead, fn) => {
@@ -65,13 +48,11 @@ function migrate(filePath) {
     },
   );
 
-  // Swap the import.
   src = src.replace(
     /import\s*\{\s*logger\s*\}\s*from\s*(['"])@\/lib\/logger\1\s*;?/,
     `import { createLogger } from '@/lib/logger';`,
   );
 
-  // Inject `const log = createLogger(...)` after that import line if missing.
   if (!/\bconst\s+log\s*=\s*createLogger\b/.test(src)) {
     const scope = scopeFromPath(filePath);
     src = src.replace(

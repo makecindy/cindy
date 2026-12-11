@@ -13,7 +13,6 @@ export function MarketInstallStatus({ skill, onUpdate, updating = false }: Marke
   const { t } = useTranslation();
   if (skill.updateAvailable || updating) {
     return (
-      // Keep disabled-button clicks from bubbling into the card's detail action.
       <span className="inline-flex shrink-0" onClick={(event) => event.stopPropagation()}>
         <Button
           variant="secondary"

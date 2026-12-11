@@ -16,21 +16,6 @@ import {
   type ThemeColors,
 } from '@/theme';
 
-/**
- * 首页「无可控制电脑」的产品模式引导态(home.emptyKind === 'noDevice' 时渲染)。
- *
- * 按「手机版官网 landing」的编辑排版承担首次使用的产品说明(排版语系对齐 login 品牌块:
- * 大写 eyebrow / 大标题 / 宽松副标,左对齐、不加外框),并按 emptyNoDevice.reason 分场景引导:
- * - firstRun:完整产品说明 + 「开始使用」三步卡(设置路径与开关名与桌面端逐字一致);
- * - offline:列出连接过的电脑与状态,引导去电脑上打开 Cindy,可手动重新检查;
- * - remoteDisabled:电脑在线只差开关,给精确路径 + 重新检查;
- * - accessRevoked:指名撤销访问的电脑(Lock 图标,对齐设备列表语义),主 CTA 重试访问。
- * 各场景都保留云端 Cindy 预告卡(未来形态:上线后手机版无需电脑直接使用)。
- *
- * hero 标题与导语文案来自 maker-shared 的 mobileHomeEmptyState(单一来源,已按 reason 分文案),
- * eyebrow、步骤、卡片与云端预告属于引导态自身的展示细节,收在本组件内。
- */
-
 export function RemoteAccessGuide({
   context,
   copy,
@@ -44,9 +29,7 @@ export function RemoteAccessGuide({
 }: {
   context: MobileHomeNoDeviceContext;
   copy: string;
-  /** offline / remoteDisabled:手动触发一轮设备同步(与下拉刷新同源)。 */
   onRecheck?(): void;
-  /** accessRevoked:向列出的设备重试申请访问。 */
   onRetryAccess?(): void;
   rechecking?: boolean;
   retrying?: boolean;
@@ -58,7 +41,6 @@ export function RemoteAccessGuide({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const { reason } = context;
-  // 连接步骤文案。桌面端开关名称必须与 apps/desktop 设置页 devices.allowControl 保持一致。
   const connectSteps = [
     t('deviceLink.connectStep1'),
     t('deviceLink.connectStep2'),
@@ -100,7 +82,6 @@ export function RemoteAccessGuide({
             {context.devices.map((device) => (
               <View key={device.deviceId} style={styles.deviceRow} testID={`home.remoteGuide.device.${device.deviceId}`}>
                 {reason === 'accessRevoked' ? (
-                  // 「被锁在外」语义与设备列表一致:Lock 图标,不用状态点(设计指南 §6)。
                   <Lock color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
                 ) : (
                   <StatusDot tone="off" />
@@ -207,7 +188,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderRadius: radius.pill,
     height: 22,
     justifyContent: 'center',
-    // 行首序号圆点与首行文字对齐:徽标高 22、步骤文字行高 22,天然同高无需微调。
     width: 22,
   },
   stepBadgeText: {

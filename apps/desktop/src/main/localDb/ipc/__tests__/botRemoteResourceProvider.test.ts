@@ -49,7 +49,6 @@ it('rejects a previously discovered hidden companion and allows it again after r
   const client = { protocolVersion: 1, primitives: ['markdown'] };
   const list = () => remoteResourceRegistry.list(context, { client, collectionId: 'teammates' });
   const discovered = (await list()).items[0];
-  // Generation comes from host activity even when no controller has opened chat.
   activity.snapshot.mockReturnValue({ phase: 'running', workingPhase: 'reading-memory', startedAtMs: 123 });
   const running = (await list()).items[0];
   expect(running.display.generation).toEqual({ phase: 'reading-memory', startedAt: 123 });
@@ -67,7 +66,6 @@ it('rejects a previously discovered hidden companion and allows it again after r
     expect((await list()).items[0].display.generation).toEqual({ phase: workingPhase, startedAt: 123 });
     expect(activity.invalidate).toHaveBeenCalledWith('session-1');
   }
-  // Previously the roster dropped waiting/error/completion and only sent generation.
   for (const phase of ['needs-interaction', 'error', 'completed']) {
     activity.snapshot.mockReturnValue({ phase });
     expect((await list()).items[0].display.teammateActivity).toEqual({ phase });
@@ -81,11 +79,9 @@ it('rejects a previously discovered hidden companion and allows it again after r
     display: { title: 'Sora' },
     links: expect.arrayContaining([{ rel: 'conversation', target: { kind: 'session', sessionId: 'session-1' } }]),
   });
-  // Teammates keep no todos: new clients get no link; an older computer that still opens the page gets an empty list.
   expect((await get()).links?.some((link) => link.rel === 'todos')).toBe(false);
   await expect(remoteResourceRegistry.get(context, { client, ref: { ...discovered.ref, id: 'todos:bot-1' } }))
     .resolves.toMatchObject({ blocks: [{ primitive: 'teammate-todos', data: { items: [], total: 0 } }] });
-  // V2 retired teammate-to-teammate messages; an older computer still sending one gets a stable refusal.
   for (const actionId of ['send-message', 'verify-message', 'message-receipt']) {
     await expect(remoteResourceRegistry.invoke(context, { client, collectionId: 'teammates', actionId, resourceRef: discovered.ref,
       input: { senderBotId: 'sender', targetBotId: 'target', messageId: 'delivery-1', message: 'hello' } }))
@@ -128,7 +124,6 @@ it('projects and polishes a running delegation, with canonical priority and term
   expect((await list()).items[0].display.generation).toEqual({ phase: 'compacting', startedAt: 124 });
   await getCopy();
   expect(activity.copy).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'session-1' }));
-  // No archival or other-Bot link can keep this companion busy after its task stops.
   activity.snapshots.mockReturnValue([running('archived'), running('foreign')]);
   expect((await list()).items[0].display.generation).toBeUndefined();
   await expect(getCopy()).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -156,7 +151,6 @@ it('reports a teammate this computer no longer has as not found, without failing
     .rejects.toMatchObject({ code: 'NOT_FOUND', message: "Buddy unavailable" });
 });
 
-// The phone and other Macs report what they showed; the host keeps the one position every device reads.
 it('advances the host read position from a device, never past the newest message here', async () => {
   const source: BotRemoteResourceSource = {
     id: 'bot-1', name: 'Sora', description: '', avatar: '', avatarColor: 'teal', status: 'active',
@@ -171,15 +165,12 @@ it('advances the host read position from a device, never past the newest message
     client, collectionId: 'teammates', actionId: 'read', resourceRef: { collectionId: 'teammates', kind: 'bot', id }, input,
   });
   await expect(read({ at: 300 })).resolves.toEqual({ effects: [], lastReadAt: 300 });
-  // A skewed clock or a reply that has not arrived here yet cannot pre-read anything.
   await expect(read({ at: 9_999 })).resolves.toEqual({ effects: [], lastReadAt: 500 });
   await expect(read({ at: 100 })).resolves.toEqual({ effects: [], lastReadAt: 500 });
   await expect(read({ at: 'soon' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   await expect(read({ at: 300 }, 'bad id')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
 });
 
-// A topic keeps its own position: only the teammate's own live topics can be read, and the
-// main chat's position never moves with it.
 it('reads a private-chat topic on its own position, only for the teammate\'s own live topics', async () => {
   sqlite.exec(`INSERT INTO bot_session_links VALUES
     ('l-topic', 'bot-1', 'topic-1', 'thread', NULL, 1),

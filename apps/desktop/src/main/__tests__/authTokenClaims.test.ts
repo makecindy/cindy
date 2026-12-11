@@ -29,7 +29,6 @@ describe('decodeAccessTokenOrgSlug', () => {
   });
 });
 
-// The desktop's scheduleRefresh and the Node Host both schedule the runtime refresh with this.
 describe('accessTokenRefreshDelayMs', () => {
   it('lands the next refresh 300 s before the token expires', () => {
     const exp = 1_800_000_000;

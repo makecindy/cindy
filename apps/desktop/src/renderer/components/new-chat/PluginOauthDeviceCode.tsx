@@ -8,7 +8,6 @@ import type {
   PluginOauthDeviceCodeView,
 } from '../../../shared/pluginOauthDeviceCode';
 
-// Notification deduplication contains only card IDs/deadlines, never authorization material.
 const notified = new Map<string, number>();
 
 export interface PluginOauthPresentation {
@@ -19,7 +18,6 @@ export interface PluginOauthPresentation {
   operate: (operation: 'copy' | 'reopen') => Promise<void>;
 }
 
-/** Ephemeral view; it never writes to the chat store, messages, localStorage or remote transport. */
 export function PluginOauthDeviceCode({
   target,
   active,

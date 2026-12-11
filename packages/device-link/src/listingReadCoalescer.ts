@@ -10,8 +10,34 @@ import {
   type InvokePayload,
   type InvokeResultPayload,
 } from './protocol.js';
+import { CATALOG_SOURCE_PUSH_CHANNELS } from './metadataContinuity.js';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+} from './topics.js';
 
 const MAX_FLIGHT_SLOTS = 256;
+const CATALOG_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  ...CATALOG_SOURCE_PUSH_CHANNELS,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+]);
+const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:model-catalog:read',
+  'maker:list-available-agents',
+  'maker:list-plugin-engines',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+const RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'ghosts:composer-list',
+  'maker:remote-resources:manifest',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
 
 function admissionBudgetMs(budgetMs: number): number {
   return Math.min(Math.max(1, Math.round(budgetMs)), 30_000);
@@ -21,15 +47,10 @@ interface ListingWaiter {
   settled: boolean;
   enqueuedAt: number;
   timeoutMs: number;
-  /** Immutable caller deadline from initial `run()` invocation (`enqueuedAt + timeoutMs`). */
   callDeadlineAt: number;
-  /** Active wire deadline on the currently dispatched flight (`dispatchAt + budget`). */
   activeDeadlineAt: number;
-  /** True once this waiter waited behind an earlier flight (follow-up or post-timeout continuation). */
   waitedBehindPriorFlight: boolean;
-  /** True if attached while `flight.dispatched` was already true. */
   joinedAfterDispatch: boolean;
-  /** True once at least one flight carrying this waiter has been dispatched. */
   everDispatched: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   preSend?: () => void;
@@ -42,7 +63,6 @@ interface ListingWaiter {
 export interface ListingUnderlyingControls {
   cancel(): void;
   isInFlight(): boolean;
-  /** Equal or longer waiters can use the transport’s own streaming timeout. */
   sharesProgressTimeout?: boolean;
 }
 
@@ -84,18 +104,11 @@ function cloneInvokeResult(result: InvokeResultPayload): InvokeResultPayload {
     try {
       return globalThis.structuredClone(result);
     } catch {
-      // Fall back to JSON round-trip below if a host value is not structured-cloneable.
     }
   }
   return JSON.parse(JSON.stringify(result)) as InvokeResultPayload;
 }
 
-/**
- * Clones per-waiter failure instances so caller-side tracking (e.g. WeakSet
- * breaker markers) remains isolated per invocation while preserving the exact
- * transport error class and `inFlight` state (`DeviceLinkUnsentInvokeError` iff
- * the underlying sender yielded before writing any wire fragment).
- */
 function cloneFlightFailureForWaiter(error: unknown): unknown {
   if (error instanceof DeviceLinkUnsentInvokeError) {
     return new DeviceLinkUnsentInvokeError();
@@ -108,20 +121,37 @@ function cloneFlightFailureForWaiter(error: unknown): unknown {
   return error;
 }
 
-function ensureFreshSessionListPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
-  if (!requireFresh || payload.channel !== 'local-db:sessions:list') return payload;
-  const rawArgs = payload.args ? [...payload.args] : [];
-  const opts = rawArgs[2];
-  if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
-    if ((opts as { fresh?: unknown }).fresh === true) return payload;
-    rawArgs[2] = { ...(opts as Record<string, unknown>), fresh: true };
-  } else if (opts === undefined || opts === null) {
-    while (rawArgs.length < 2) rawArgs.push(null);
-    rawArgs[2] = { fresh: true };
-  } else {
-    return payload;
+function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
+  if (!requireFresh) return payload;
+  if (payload.channel === 'local-db:sessions:list') {
+    const rawArgs = payload.args ? [...payload.args] : [];
+    const opts = rawArgs[2];
+    if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
+      if ((opts as { fresh?: unknown }).fresh === true) return payload;
+      rawArgs[2] = { ...(opts as Record<string, unknown>), fresh: true };
+    } else if (opts === undefined || opts === null) {
+      while (rawArgs.length < 2) rawArgs.push(null);
+      rawArgs[2] = { fresh: true };
+    } else {
+      return payload;
+    }
+    return { ...payload, args: rawArgs };
   }
-  return { ...payload, args: rawArgs };
+  if (payload.channel === 'maker:list-agent-skills') {
+    const rawArgs = payload.args ? [...payload.args] : [];
+    if (rawArgs.length < 1) return payload;
+    const opts = rawArgs[1];
+    if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
+      if ((opts as { forceReload?: unknown }).forceReload === true) return payload;
+      rawArgs[1] = { ...(opts as Record<string, unknown>), forceReload: true };
+    } else if (opts === undefined || opts === null) {
+      rawArgs[1] = { forceReload: true };
+    } else {
+      return payload;
+    }
+    return { ...payload, args: rawArgs };
+  }
+  return payload;
 }
 
 export interface ListingCoalesceCallerOptions {
@@ -129,35 +159,21 @@ export interface ListingCoalesceCallerOptions {
   beforeDispatch?: () => void;
   canRerouteBeforeWrite?: () => boolean;
   noResultCache?: boolean;
+  onRequestWritten?: () => void;
 }
 
 export interface ListingCoalesceExecutionContext {
   payload: InvokePayload;
   timeoutMs: number;
   canRerouteBeforeWrite?: () => boolean;
-  recheckBeforeRetry(): void;
+  recheckBeforeRetry(options?: { preSendOnly?: boolean }): void;
   setUnderlyingControls(controls: ListingUnderlyingControls): void;
 }
 
-/**
- * Controller-side single-flight coalescer for idempotent listing reads
- * (`local-db:sessions:list` and `maker:schedule:list-sidebar-index-runs`).
- *
- * - Isolation: keyed by `(scopeKey, dst, rerouteMode, normalizedArgsKey, priority)`.
- * - Pre-send reroute & error isolation: only the underlying sender emits
- *   `DeviceLinkUnsentInvokeError` (`inFlight: false`) when zero wire fragments were written.
- *   Reroute-capable callers are partitioned from direct callers and each waiter receives a
- *   cloned error instance preserving `DeviceLinkUnsentInvokeError` vs plain `DeviceLinkError`
- *   and `inFlight`, so unsent flights switch cleanly to a live standby session while
- *   no-standby backpressure and already-sent (`inFlight: true`) failures never replay sent work.
- * - Per-caller exact budgets: every caller keeps its own `callDeadlineAt = enqueuedAt + timeoutMs`
- *   with no join-gap heuristics, no clock-equality checks, and no minimum floor that could
- *   extend a caller past its deadline. When an earlier shorter-budget flight times out, any
- *   co-waiting caller whose `activeDeadlineAt` exceeded that flight's wire deadline continues
- *   in `followUp` with its exact remaining budget (`callDeadlineAt - now`).
- */
 export class RemoteListingReadCoalescer {
   private readonly slots = new Map<string, ListingSlot>();
+  private readonly peerCatalogEpochs = new Map<string, number>();
+  private readonly peerResourceEpochs = new Map<string, number>();
 
   constructor(private readonly now: () => number = () => globalThis.performance?.now?.() ?? Date.now()) {}
 
@@ -175,14 +191,21 @@ export class RemoteListingReadCoalescer {
     ) => Promise<InvokeResultPayload>,
     runWire: (ctx: ListingCoalesceExecutionContext) => Promise<InvokeResultPayload>,
   ): Promise<InvokeResultPayload> | null {
-    if (options?.noResultCache || priority === 'interactive' || isScopedPeer(dst)) return null;
+    if (options?.noResultCache || options?.onRequestWritten || priority === 'interactive' || isScopedPeer(dst)) return null;
     const normalized = normalizeRemoteListingArgsKey(payload.channel, payload.args, {
       allowedChannels: CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
     });
     if (!normalized) return null;
 
     const rerouteMode = typeof options?.canRerouteBeforeWrite === 'function' ? 'reroute' : 'direct';
-    const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${normalized.key}`;
+    const catalogEpoch = CATALOG_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerCatalogEpochs.get(dst) ?? 0)
+      : 0;
+    const resourceEpoch = RESOURCE_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerResourceEpochs.get(dst) ?? 0)
+      : 0;
+    const epochKey = resourceEpoch ? `${catalogEpoch}:${resourceEpoch}` : `${catalogEpoch}`;
+    const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${epochKey}\u0000${normalized.key}`;
     const fgKey = `${baseKey}\u0000foreground`;
     const bgKey = `${baseKey}\u0000background`;
 
@@ -193,8 +216,6 @@ export class RemoteListingReadCoalescer {
 
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
-        // The scheduler cannot extend a queued job's admission deadline.
-        // Give this caller its own queue entry if it can wait longer.
         if (this.now() + admissionBudgetMs(effectiveTimeoutMs) > existingSlot.active.admissionDeadlineAt) {
           return null;
         }
@@ -241,7 +262,36 @@ export class RemoteListingReadCoalescer {
     return waiterPromise;
   }
 
+  onSourcePush(dst: string, pushChannel: string): void {
+    if (CATALOG_INVALIDATION_PUSH_CHANNELS.has(pushChannel)) {
+      this.bumpPeerEpoch(dst, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
+    }
+    if (pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
+  }
+
+  private bumpPeerEpoch(dst: string, epochs: Map<string, number>, channels: ReadonlySet<string>): void {
+    let hasActiveSlot = false;
+    for (const slot of this.slots.values()) {
+      if (slot.dst === dst && channels.has(slot.active.basePayload.channel)) {
+        hasActiveSlot = true;
+        break;
+      }
+    }
+    if (!hasActiveSlot) return;
+    const nextEpoch = (epochs.get(dst) ?? 0) + 1;
+    epochs.delete(dst);
+    epochs.set(dst, nextEpoch);
+    if (epochs.size > MAX_FLIGHT_SLOTS) {
+      const oldest = epochs.keys().next().value;
+      if (oldest !== undefined) epochs.delete(oldest);
+    }
+  }
+
   cancelPeer(dst: string, error: DeviceLinkError): void {
+    let hasRemainingCatalogSlot = false;
+    let hasRemainingResourceSlot = false;
     for (const [key, slot] of this.slots) {
       if (slot.dst !== dst) continue;
       if (slot.followUp) {
@@ -251,8 +301,13 @@ export class RemoteListingReadCoalescer {
       if (!slot.active.dispatched) {
         this.rejectFlightWaiters(slot.active, error);
         this.slots.delete(key);
+      } else {
+        if (CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingCatalogSlot = true;
+        if (RESOURCE_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingResourceSlot = true;
       }
     }
+    if (!hasRemainingCatalogSlot) this.peerCatalogEpochs.delete(dst);
+    if (!hasRemainingResourceSlot) this.peerResourceEpochs.delete(dst);
   }
 
   clear(error: DeviceLinkError): void {
@@ -261,6 +316,8 @@ export class RemoteListingReadCoalescer {
       if (slot.followUp) this.rejectFlightWaiters(slot.followUp, error);
     }
     this.slots.clear();
+    this.peerCatalogEpochs.clear();
+    this.peerResourceEpochs.clear();
   }
 
   private createFlight(
@@ -331,11 +388,11 @@ export class RemoteListingReadCoalescer {
         ? () => flight.waiters.filter((w) => !w.settled).every((w) => w.canRerouteBeforeWrite?.() === true)
         : undefined;
       return flight.runWire({
-        payload: ensureFreshSessionListPayload(flight.basePayload, flight.requireFresh),
+        payload: ensureFreshListingPayload(flight.basePayload, flight.requireFresh),
         timeoutMs: initialWireTimeoutMs,
         canRerouteBeforeWrite: reroute,
-        recheckBeforeRetry: () => {
-          const surviving = this.recheckWaitersForRetry(flight);
+        recheckBeforeRetry: (options) => {
+          const surviving = this.recheckWaitersForRetry(flight, options?.preSendOnly !== true);
           if (surviving.length === 0) throw new ListingFlightAllCancelledError();
         },
         setUnderlyingControls: (controls) => {
@@ -368,8 +425,6 @@ export class RemoteListingReadCoalescer {
             if (waiter.settled) continue;
             this.clearWaiterTimer(waiter);
             const remainingMs = waiter.callDeadlineAt - settledAt;
-            // Admission failure is final for this flight. An immediate retry would
-            // keep the microtask queue busy while the transport is trying to drain.
             const outlivedFlightBudget = isTimeout
               && wireDeadlineAt !== null && waiter.activeDeadlineAt > wireDeadlineAt && remainingMs > 0;
             if (outlivedFlightBudget) {
@@ -416,6 +471,21 @@ export class RemoteListingReadCoalescer {
       return;
     }
     this.slots.delete(slot.key);
+    this.prunePeerEpoch(slot.dst, finished.basePayload.channel, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
+    this.prunePeerEpoch(slot.dst, finished.basePayload.channel, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+  }
+
+  private prunePeerEpoch(
+    dst: string,
+    finishedChannel: string,
+    epochs: Map<string, number>,
+    channels: ReadonlySet<string>,
+  ): void {
+    if (!channels.has(finishedChannel) || !epochs.has(dst)) return;
+    for (const other of this.slots.values()) {
+      if (other.dst === dst && channels.has(other.active.basePayload.channel)) return;
+    }
+    epochs.delete(dst);
   }
 
   private rejectFlightWaiters(flight: ListingFlight, error: DeviceLinkError): void {
@@ -563,13 +633,13 @@ export class RemoteListingReadCoalescer {
     return active;
   }
 
-  private recheckWaitersForRetry(flight: ListingFlight): ListingWaiter[] {
+  private recheckWaitersForRetry(flight: ListingFlight, checkBeforeDispatch: boolean): ListingWaiter[] {
     const active: ListingWaiter[] = [];
     for (const waiter of flight.waiters) {
       if (waiter.settled) continue;
       try {
         waiter.preSend?.();
-        waiter.beforeDispatch?.();
+        if (checkBeforeDispatch) waiter.beforeDispatch?.();
         active.push(waiter);
       } catch (err) {
         this.clearWaiterTimer(waiter);

@@ -1,8 +1,3 @@
-/**
- * Copied from cindy-server packages/plugin-protocol/src/__tests__/fixtures/namespace.ts
- * at 57850ca2 (S1 merge). The repos do not share this package; keep the sample in sync by hand.
- */
-/** Reusable wire examples: same ghostId remains distinct by pluginId and namespace. */
 export const namespaceFixtures = (['public', 'organization', 'personal'] as const).map((scope, index) => {
   const namespace = scope === 'organization' ? 'acme' : null;
   const id = `c${String(index + 1).repeat(24)}`;

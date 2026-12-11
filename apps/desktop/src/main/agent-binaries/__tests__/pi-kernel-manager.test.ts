@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import filesystem, { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +14,6 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root
 const executable = process.platform === 'win32' ? 'pi.exe' : 'pi';
 async function fixture(startWithoutCurrent = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-selection-test-')); roots.push(root);
-  // Reproduce the real legacy mismatch: folder 0.84.4 contains Pi 0.85.1.
   const legacy = path.join(root, '0.84.4', executable);
   await fs.mkdir(path.dirname(legacy)); await fs.writeFile(legacy, '0.85.1');
   let current = startWithoutCurrent ? undefined : legacy;
@@ -31,6 +30,14 @@ async function fixture(startWithoutCurrent = false) {
     writeSelection: atomicWriteFileSync, lock: async operation => operation(),
   };
   return { root, legacy, deps, manager: new PiKernelManager(deps) };
+}
+
+function interruptSelectionRead(root: string, code: string) {
+  const read = filesystem.readFileSync.bind(filesystem);
+  return vi.spyOn(filesystem, 'readFileSync').mockImplementation((file, options) => {
+    if (file === path.join(root, 'selected.json')) throw Object.assign(new Error('selection read interrupted'), { code });
+    return read(file, options);
+  });
 }
 
 describe('Pi version selection', () => {
@@ -62,6 +69,65 @@ describe('Pi version selection', () => {
     await expect(manager.install({ source: 'upstream', version: '0.86.0' })).rejects.toMatchObject({ reason: 'version-changed' });
     expect(deps.install).not.toHaveBeenCalled(); expect(deps.current()).toBe(legacy);
   });
+  it.each([['EBUSY', process.platform], ['EACCES', 'win32']] as const)(
+    'refuses an explicit update before any download when the selection read returns %s on %s', async (code, platform) => {
+      const { manager, deps, root, legacy } = await fixture();
+      await manager.install({ source: 'upstream', force: true });
+      await fs.writeFile(deps.current()!, '0.88.0');
+      deps.current = () => legacy;
+      const withOlderRunningKernel = new PiKernelManager(deps);
+      const file = path.join(root, 'selected.json');
+      const before = await fs.readFile(file);
+      deps.lookup = vi.fn(deps.lookup);
+      vi.mocked(deps.install).mockClear();
+      const interrupted = interruptSelectionRead(root, code);
+      try {
+        vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+        await expect(withOlderRunningKernel.install({ source: 'upstream', version: '0.87.1' })).rejects.toMatchObject({ reason: 'version-unknown' });
+        expect(interrupted.mock.calls.filter(([target]) => target === file)).toHaveLength(1);
+        expect(deps.lookup).not.toHaveBeenCalled();
+        expect(deps.install).not.toHaveBeenCalled();
+        expect(await fs.readFile(file)).toEqual(before);
+      } finally {
+        vi.unstubAllGlobals();
+        interrupted.mockRestore();
+      }
+    },
+  );
+  it.each(['absent', 'malformed'])('keeps explicit upstream updates available when the selection is %s and no kernel is running', async selection => {
+    const { manager, root } = await fixture(true);
+    if (selection === 'malformed') await fs.writeFile(path.join(root, 'selected.json'), '{broken');
+    await expect(manager.install({ source: 'upstream', version: '0.87.1' })).resolves.toBe('0.87.1');
+  });
+  it('keeps a forced update without a target available during an interrupted selection read', async () => {
+    const { manager, deps, root, legacy } = await fixture();
+    await fs.writeFile(legacy, '0.88.0');
+    const interrupted = interruptSelectionRead(root, 'EBUSY');
+    try {
+      await expect(manager.install({ source: 'upstream', force: true })).resolves.toBe('0.87.1');
+      expect(interrupted).not.toHaveBeenCalled();
+      expect(deps.install).toHaveBeenCalledTimes(1);
+    } finally { interrupted.mockRestore(); }
+  });
+  it('keeps the explicit official restore available during an interrupted selection read', async () => {
+    const { manager, deps, root } = await fixture();
+    const interrupted = interruptSelectionRead(root, 'EBUSY');
+    try {
+      await expect(manager.install({ source: 'official', version: '0.84.4' })).resolves.toBe('0.84.4');
+      expect(interrupted).not.toHaveBeenCalled();
+      expect(deps.install).toHaveBeenCalledTimes(1);
+    } finally { interrupted.mockRestore(); }
+  });
+  it('keeps untargeted self-repair on its existing fallback during an interrupted selection read', async () => {
+    const { manager, deps, root, legacy } = await fixture();
+    await fs.writeFile(legacy, '0.88.0');
+    const interrupted = interruptSelectionRead(root, 'EBUSY');
+    try {
+      await expect(manager.install({ source: 'upstream', force: false })).resolves.toBe('0.88.0');
+      expect(interrupted).toHaveBeenCalledWith(path.join(root, 'selected.json'), 'utf8');
+      expect(deps.install).not.toHaveBeenCalled();
+    } finally { interrupted.mockRestore(); }
+  });
   it.each(['download', 'selection'])('preserves the old pointer and executable when %s fails', async stage => {
     const { manager, deps, root } = await fixture();
     await manager.install({ source: 'official', version: '0.84.4' });
@@ -88,7 +154,6 @@ describe('Pi version selection', () => {
     release(); await first;
     expect(deps.install).toHaveBeenCalledTimes(1);
   });
-  // Regression (2026-11-17): Settings only saw a phase word while Pi downloaded.
   it('exposes the standard download progress on the in-flight operation', async () => {
     const { manager, deps } = await fixture();
     const install = deps.install;

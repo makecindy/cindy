@@ -21,6 +21,7 @@ export * from './cindy/proxy/thread-strip-controller';
 export type * from './cindy/proxy/types';
 export { resolveProviderCompatibilityProfile, profileModelValue, profileModelListed, type CompatibilityRoute, type CompatibilityHarness, type CompatibilityProtocol } from './profiles';
 export { normalizeProviderRequest } from './request';
+export { normalizeAgnesResponsesSearch } from './providers/agnes';
 export { chatCompatibilityCapabilities } from './chat';
 export { isStrictCompatibleSchema } from './cindy/strict-schema';
 export { normalizeMiniMaxResponsesReasoning } from './providers/minimax';

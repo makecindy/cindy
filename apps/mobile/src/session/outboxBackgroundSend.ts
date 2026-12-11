@@ -3,21 +3,21 @@ import type { DurableOutboxRecord } from './durableOutbox';
 
 const SEND_BUDGET_MS = 8_000;
 const pending = new Map<string, { until: number; end(): void }>();
-const keyFor = (r: DurableOutboxRecord) =>
+type OutboxSendIdentity = Pick<DurableOutboxRecord, 'accountId' | 'deviceId'> & {
+  item: Pick<DurableOutboxRecord['item'], 'sessionId' | 'clientId'>;
+};
+const keyFor = (r: OutboxSendIdentity) =>
   JSON.stringify([r.accountId, r.deviceId, r.item.sessionId, r.item.clientId]);
 
 export function isPendingPlainText(record: DurableOutboxRecord): boolean {
-  return !record.creation && !record.chat && !record.resourceRef && !record.suspended
+  return !record.creation && !record.chat && (!record.resourceRef || record.resourceRef.kind === 'bot') && !record.suspended
     && !record.cancelRequested && !record.cleanupOutcome && !record.historyConfirmed
     && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming')
     && !record.uploads.length && !record.item.attachmentSlots.length
-    // Local and desktop commands are routed before the outbox. For agent
-    // commands use the composer's parsed ranges; a leading slash can be a path.
     && !record.item.sessionRefs?.length && !record.item.slashCommandRanges?.length;
 }
 
-/** Only a newly submitted online message may use the connection after leaving the app. */
-export function beginOutboxBackgroundSend(record: DurableOutboxRecord, hold: () => () => void,
+export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () => () => void,
   requestWork: typeof beginBackgroundWork) {
   const key = keyFor(record);
   pending.get(key)?.end();
@@ -53,14 +53,10 @@ export function endOutboxBackgroundSend(record: DurableOutboxRecord) {
   pending.get(keyFor(record))?.end();
 }
 
-// Foreground sends already show progress and connection waits. "Pending
-// delivery" is only for text the user left behind before the computer got it.
-// Kept in memory: after a restart the row falls back to the ordinary states.
 const leftInBackground = new Set<string>();
 const leftListeners = new Set<() => void>();
 let leftVersion = 0;
 
-/** Marks pending text while the app is in background and forgets settled rows. */
 export function syncOutboxLeftInBackground(records: readonly DurableOutboxRecord[], inBackground: boolean) {
   const live = new Set(records.filter(isPendingPlainText).map(keyFor));
   let changed = false;

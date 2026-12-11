@@ -10,7 +10,6 @@ type SshDraftChoice = {
   fastMode: boolean | 'ultrafast';
 };
 
-/** SSH choices belong to this draft/host, never the controller's model presets. */
 export function useSshCodexDraftSelection(hostId: string | null, providers: ProviderView[]) {
   const owner = getDataOwnerGeneration();
   const key = JSON.stringify([hostId, owner.dataOwnerId, owner.generation]);

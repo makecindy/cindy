@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 
-/** Remember each parent before its content is replaced in the shared settings viewport. */
 export function useSettingsSubpageScroll(
   scrollRef: RefObject<HTMLDivElement | null> | undefined,
   depth: number | null,
@@ -9,7 +8,6 @@ export function useSettingsSubpageScroll(
   const parentOffsets = useRef<number[]>([]);
   const previousDepth = useRef(depth);
 
-  // A fresh search owns the next scroll, including searches within an open detail.
   useLayoutEffect(() => { parentOffsets.current = []; }, [searchActivation]);
 
   useLayoutEffect(() => {
@@ -27,8 +25,6 @@ export function useSettingsSubpageScroll(
     viewport.scrollTop = offset;
     if (!offset) return;
 
-    // Remounted settings can grow as their initial reads complete. Keep the
-    // saved position through that layout, until the user takes over.
     const restore = () => { viewport.scrollTop = offset; };
     const observer = new ResizeObserver(restore);
     if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);

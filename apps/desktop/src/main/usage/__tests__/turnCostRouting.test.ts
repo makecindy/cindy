@@ -80,7 +80,6 @@ describe('turn cost routing regression', () => {
     expect(result.turnMoney?.amount).toBeCloseTo(7.216596, 5);
   });
 
-  // Unit: a mixed native catalog used to throw after both models had already been priced.
   it('keeps one spend subtotal per currency within a multi-model turn', () => {
     const result = resolveClaudeTurnCostSinks(
       ['model-a', 'model-b'].map(model => delta({ model, inputTokensDelta: 1_000_000 })),

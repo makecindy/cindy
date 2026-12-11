@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { createInputQueue } from '../agent/input-queue.mjs';
 
-// The failed snapshot belongs to a synthetic idle task. The first drain observes its
-// rejected write, the second rebuilds from durable storage just as the clear scan does.
 export function profileReleaseFixture(t) {
   let fail = true;
   const queue = createInputQueue({

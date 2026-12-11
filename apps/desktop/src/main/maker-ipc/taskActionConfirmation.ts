@@ -3,8 +3,6 @@ import type { InteractionRequest, Session } from '@cindy/maker-core';
 import { requestHostInteraction } from './interactionRouter.js';
 import type { TaskActionConfirmation } from './taskActionAuthorization.js';
 
-/** Present the same Host-owned task-action request through the Session's
- * existing interaction router on Desktop, web, phone and unattended Host. */
 export function createTaskActionConfirmation(deps: {
   getSession(id: string): Session | undefined;
   t(key: string): string;

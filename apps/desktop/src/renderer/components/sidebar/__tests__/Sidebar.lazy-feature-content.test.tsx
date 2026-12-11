@@ -119,6 +119,63 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
+  it('contains upper-slot render crashes inside Sidebar and recovers on retry or reset key change', () => {
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.isSecondaryWindow = false;
+    let shouldCrash = true;
+    let parentMounts = 0;
+
+    function VolatileUpper({ version }: { version: number }) {
+      void version;
+      if (shouldCrash) throw new Error('sidebar row crash');
+      return <div data-testid="recovered-upper" />;
+    }
+
+    function RegisterVolatileUpper({ version }: { version: number }) {
+      const upper = useMemo(() => <VolatileUpper version={version} />, [version]);
+      useRegisterSidebarUpper(upper);
+      return null;
+    }
+
+    function Shell({ resetKey, version }: { resetKey: string; version: number }) {
+      useMemo(() => {
+        parentMounts += 1;
+      }, []);
+      return (
+        <FeatureSidebarSlotProvider isCollapsed={false}>
+          <RegisterVolatileUpper version={version} />
+          <div data-testid="shell-sibling">alive</div>
+          <Sidebar isCollapsed={false} contentErrorResetKey={resetKey} />
+        </FeatureSidebarSlotProvider>
+      );
+    }
+
+    try {
+      const view = render(<Shell resetKey="/cc-agent/a" version={1} />);
+      expect(parentMounts).toBe(1);
+      expect(screen.getByTestId('shell-sibling')).toBeTruthy();
+      expect(screen.getByTestId('sidebar-top-nav')).toBeTruthy();
+      expect(screen.getByText('appError.title')).toBeTruthy();
+
+      shouldCrash = false;
+      fireEvent.click(screen.getByRole('button', { name: 'appError.reload' }));
+      expect(screen.getByTestId('recovered-upper')).toBeTruthy();
+      expect(parentMounts).toBe(1);
+
+      shouldCrash = true;
+      view.rerender(<Shell resetKey="/cc-agent/b" version={2} />);
+      expect(screen.getByText('appError.title')).toBeTruthy();
+      expect(screen.getByTestId('shell-sibling')).toBeTruthy();
+
+      shouldCrash = false;
+      view.rerender(<Shell resetKey="/cc-agent/c" version={3} />);
+      expect(screen.getByTestId('recovered-upper')).toBeTruthy();
+      expect(parentMounts).toBe(1);
+    } finally {
+      silence.mockRestore();
+    }
+  });
+
   it('keeps feature content mounted in a secondary rail sidebar', () => {
     render(<Harness isCollapsed={false} isRail />);
 
@@ -152,9 +209,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
-  // Unit integration: retained frost must follow the actual painted region,
-  // not the saved expanded width. Existing mounting cases never exercise the
-  // native bridge. Layout/animation pixels are checked in the desktop fixture.
   it('sends visible sidebar width, deduplicates it and clears material on unmount', () => {
     const previous = window.electronAPI;
     const send = vi.fn();
@@ -195,9 +249,66 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('');
   });
 
-  // 2026-11-18 用户要求：收件箱开关放在侧边栏顶部前进／后退这一排的右端，只属于任务列表
-  // （接管顶部导航的 Feature），设置等页面与窄栏不出现；点击切换并按本机保存。这台电脑第一次
-  // 开启收件箱时弹出介绍，之后不再出现。
+  it('ignores bubbled child transitions and avoids post-write getAnimations during own transitions', () => {
+    const previous = window.electronAPI;
+    const send = vi.fn();
+    let rect = { left: 0, right: 260, height: 800 };
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => rect as DOMRect);
+    const getAnimations = vi.fn(() => [{ playState: 'running' }]);
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    window.electronAPI = { ...previous, platform: 'darwin',
+      theme: { ...previous?.theme, setSidebarWidth: send } } as typeof previous;
+    const view = render(<Harness isCollapsed={false} />);
+    try {
+      const aside = view.container.querySelector('aside')!;
+      Object.defineProperty(aside, 'getAnimations', { configurable: true, value: getAnimations });
+      const child = aside.querySelector('div')!;
+
+      const childTransition = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(childTransition, 'propertyName', { value: 'width' });
+      child.dispatchEvent(childTransition);
+      child.dispatchEvent(new Event('animationstart', { bubbles: true }));
+      expect(rafCallbacks).toHaveLength(0);
+
+      const colorTransition = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(colorTransition, 'propertyName', { value: 'background-color' });
+      aside.dispatchEvent(colorTransition);
+      expect(rafCallbacks).toHaveLength(0);
+
+      const widthRun = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(widthRun, 'propertyName', { value: 'width' });
+      aside.dispatchEvent(widthRun);
+      expect(rafCallbacks).toHaveLength(1);
+
+      rect = { left: 0, right: 140, height: 800 };
+      act(() => rafCallbacks.shift()!(16));
+      expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('140px');
+      expect(getAnimations).not.toHaveBeenCalled();
+
+      const widthEnd = new Event('transitionend', { bubbles: true });
+      Object.defineProperty(widthEnd, 'propertyName', { value: 'width' });
+      rect = { left: 0, right: 0, height: 800 };
+      aside.dispatchEvent(widthEnd);
+      expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('0px');
+      expect(window.cancelAnimationFrame).toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      window.electronAPI = previous;
+      bounds.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows the inbox toggle in the top row only for the task list, outside the rail', () => {
     mocks.isSecondaryWindow = false;
     localStorage.removeItem('sidebar.taskListMode');
@@ -211,7 +322,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     view.rerender(<Harness isCollapsed={false} ownsTopNav />);
     expect(toggle()!.getAttribute('aria-pressed')).toBe('false');
     expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
-    // Both mode icons stay mounted on HTML wrappers so CSS transitions animate smoothly between modes.
     expect(toggle()!.querySelector('[data-mode-icon="inbox"] svg')).not.toBeNull();
     expect(toggle()!.querySelector('[data-mode-icon="tasks"] svg')).not.toBeNull();
     act(() => { fireEvent.click(toggle()!); });

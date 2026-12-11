@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * providerOnboardingDismissal — 「连接供应商」引导 dismiss store 关键不变量:
- *   1. dismiss 落 localStorage(ISO 时间戳)且通知订阅方;跨"冷启动"(重读)持久。
- *   2. reset 清 key 并通知;key 本就不存在时不通知(避免无意义重渲染)。
- *   3. unsubscribe 后不再收到通知。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {

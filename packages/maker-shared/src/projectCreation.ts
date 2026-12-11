@@ -4,7 +4,6 @@ function hasRepositoryHostnamePrefix(text: string): boolean {
   return host.slice(1, -1).includes(".") && /^[\w.-]+$/.test(host);
 }
 
-/** Identify pasted addresses without treating an ordinary name as owner/repo shorthand. */
 export function isExplicitProjectRepositoryAddress(input: string): boolean {
   const text = input.trim();
   if (text.length > 4096) return false;
@@ -14,7 +13,6 @@ export function isExplicitProjectRepositoryAddress(input: string): boolean {
   );
 }
 
-/** A repository address, never a local path or a Git remote-helper command. */
 export function parseProjectRepository(
   input: string,
 ): { url: string; name: string } | null {
@@ -22,8 +20,6 @@ export function parseProjectRepository(
   if (!text || text.length > 4096 || /[\s\u0000-\u001f]/.test(text))
     return null;
   if (/^[\w.-]+\/[\w.-]+$/.test(text)) text = `https://github.com/${text}`;
-  // Split once: adjacent wildcard-like hostname groups around a dot otherwise
-  // backtrack quadratically on malformed addresses such as repeated "-.".
   if (hasRepositoryHostnamePrefix(text)) text = `https://${text}`;
   const scp = /^([\w.-]+)@([\w.-]+):([^/].*)$/.exec(text);
   if (scp) text = `ssh://${scp[1]}@${scp[2]}/${scp[3]}`;
@@ -80,4 +76,30 @@ export function projectCreationFolderName(input: string): string {
     /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)
     ? "Project"
     : name;
+}
+
+export function projectCreationDirectoryPreview(
+  root: string | undefined,
+  platform: string | undefined,
+  name: string,
+): string {
+  const folder = projectCreationFolderName(name);
+  if (!root) return folder;
+  const windows = platform === "win32";
+  const separator = windows ? "\\" : "/";
+  let baseEnd = root.length;
+  while (
+    baseEnd > 0 &&
+    (root.charCodeAt(baseEnd - 1) === 47 || (windows && root.charCodeAt(baseEnd - 1) === 92))
+  ) {
+    baseEnd -= 1;
+  }
+  const base = root.slice(0, baseEnd);
+  return base + separator + folder;
+}
+
+export interface ProjectFolderAvailability {
+  requestedPath: string;
+  availablePath: string;
+  existingKind: "directory" | "other" | null;
 }

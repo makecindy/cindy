@@ -31,7 +31,6 @@ function extensionOf(gitPath: string | null | undefined): string {
 }
 
 export function isPreviewableRasterPath(gitPath: string | null | undefined): boolean {
-  // 清单与 main 侧 imageReader 共用 shared/reviewImageExts(SVG 有意排除,见该文件注释)。
   return REVIEW_IMAGE_RASTER_MIME_BY_EXT.has(extensionOf(gitPath));
 }
 
@@ -127,8 +126,6 @@ export function ImageDiffPreview({
 
   useEffect(() => {
     let cancelled = false;
-    // 审查数据刷新会换掉 diff 对象引用;同一文件重取时保留已加载内容静默替换,
-    // 避免每次刷新都闪一帧 loading(规则 7:获取期间界面不变)。
     setState((prev) => (prev.status === 'loaded' && prev.data.diffId === diff.id ? prev : { status: 'loading' }));
     loadImagePreview(diff)
       .then((data) => {

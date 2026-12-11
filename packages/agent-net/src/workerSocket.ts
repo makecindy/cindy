@@ -6,7 +6,8 @@ import { delegationVisibleTo, type DeviceCertificate, type DeviceView, type Dele
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
-import { shortDeviceRef } from '@cindy/device-link';
+import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
+import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
 import type { PeerRule } from './socketPorts.js';
 import { DRAIN_LOW_WATER_BYTES, type PathPreference, type RelayRoute, type UdpRebindReason } from './types.js';
@@ -15,97 +16,67 @@ import { WorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcHost } from './webrtcBridge.js';
 
 export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
-  'send' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
+  'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
-    /** Session requests to a relayed peer timed out (AgentNetWorkerSocket.relayStalled). */
     relayStalled?(deviceId?: string): void;
     on(event: string, listener: (...args: any[]) => void): void;
     once(event: string, listener: (...args: any[]) => void): void;
     removeListener(event: string, listener: (...args: any[]) => void): void;
-    /** Agent-Net sessions (session/peer.ts); optional so other implementations of this socket need not have them. */
     useSessions?(config: SessionConfig): void;
-    /**
-     * The certificate a known device last had in this socket's signed directory, also after it left the directory (revoked).
-     * Only to check that device's own signed statement that its Agent-Net is off; `certificateFor` is the current directory.
-     */
     lastKnownCertificateFor?(id: string): DeviceCertificate | undefined;
-    /** This computer changed networks (see AgentNetWorkerSocket.networkChanged). */
     networkChanged?(): void;
-    /** Updates STUN servers on the running transport (e.g. peer official region STUN). */
+    refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
-    /** A relay connection of this socket is open now (see AgentNetWorkerSocket.relayConnected; event `relay`). */
     relayConnected?(): boolean;
-    /** The last round trip to the relay, in ms (see AgentNetWorkerSocket.relayRttMs). */
     relayRttMs?(): number | null;
-    /** How relayed datagrams travel now, UDP or WebSocket, with that path's round trip (see AgentNetWorkerSocket.relayRoute; event `relay-route`). */
     relayRoute?(): RelayRoute | null;
-    /** By session key: the device id, or inside a delegation the scoped peer it names (see `SessionConfig.handlers`). */
     session?(key: string): SessionHandle | null;
     onSession?(listener: (key: string, session: SessionHandle) => void): void;
-    /** The connection the live session for this key runs on, for its path and round trip (`pathTo`, `peerSnapshot`). */
     sessionDevice?(key: string): string | null;
-    /** See `PortableSocket.connectSession`. */
     connectSession?(key: string): Promise<boolean>;
-    /** See `PortableSocket.restrictPeers`. */
     restrictPeers?(rule: PeerRule): void;
-    /** Change a peer's local path preference (`auto` / `direct` / `relay`). */
     setPeerPathPreference?(deviceId: string, preference: PathPreference): void;
+    refreshDirectory?(): void;
   };
 export function workerClient(client: AgentNetClient) {
   return { base: client.base, identity: client.identity, certificate: client.certificate, rootPublicKey: client.rootPublicKey,
     delegation: client.delegation, ownerPinnedHttp: client.transport.ownerPinnedHttp };
 }
-/** Plain-text lines for the host log. Device ids are shortened; no addresses, keys or payloads. */
 export interface AgentNetSocketLog {
   info(message: string): void;
   warn(message: string): void;
 }
 export interface AgentNetUplinkKeepalive {
-  /** How often Main pings the relay connection. */
   intervalMs: number;
-  /** No pong for this long means the connection no longer carries our data. */
   timeoutMs: number;
 }
-/**
- * The device-link heartbeat is answered inside the worker and never reaches the relay, so it cannot
- * notice a relay connection that still receives but no longer gets our data through (2026-11-13: a
- * lossy uplink queued ~100s of data; peers saw this computer as offline for 9 and 15 minutes until a
- * manual restart / the relay closed it, and recovered within a second of reconnecting).
- * A WebSocket ping must pass through that same queue, so only a pong proves the outbound direction.
- * Agent-Net's peer connections time out after about 30s without traffic, so a relay connection
- * whose round trip exceeds this budget is already useless to them. Standard WebSocket control frames:
- * official and self-hosted relays answer them already; no protocol change.
- */
 export const AGENT_NET_UPLINK_KEEPALIVE: AgentNetUplinkKeepalive = { intervalMs: 15_000, timeoutMs: 45_000 };
-/**
- * After a network change a relay connection must answer a ping within this long, or it is replaced. The same budget as
- * Device Link's network probe (its handshake timeout, 15 s): the regular keepalive would take up to 45 s.
- */
 export const AGENT_NET_NETWORK_CHANGE_PROBE_MS = 15_000;
-/** A peer's move between the relay and a direct path is logged at most this often (see `logPath`). */
 export const PATH_MOVE_LOG_INTERVAL_MS = 30_000;
-/**
- * No relay connection is open and the worker has not asked for one this long: its reconnect is stuck, and it is told to start
- * over (`restartRelay`), then again after each further period that stays so. Above the longest pause a working reconnect
- * makes between attempts (backoff up to 15 s plus the 10 s handshake; the duplicate-identity cooldown up to 60 s), so it never
- * interrupts one. 2026-11-25: the relay connection of a Mac ended at 04:26 without the worker's socket hearing of it; it
- * never reconnected, devices reached only through the relay stayed offline until the app was restarted at 08:53.
- */
 export const AGENT_NET_RELAY_STUCK_MS = 90_000;
-/** Bytes Main lets wait in one relay WebSocket; on top of it the queue-delay limit in DatagramSendQueue applies. */
+const DELEGATION_CLOCK_SKEW_MS = 30_000;
+
+function freezeDelegationSnapshot(delegation: Delegation): Delegation {
+  Object.freeze(delegation.issuerCertificate);
+  if (delegation.scope) Object.freeze(delegation.scope);
+  if (delegation.executors) {
+    for (const executor of delegation.executors) {
+      Object.freeze(executor.certificate);
+      Object.freeze(executor);
+    }
+    Object.freeze(delegation.executors);
+  }
+  return Object.freeze(delegation);
+}
+
 const RELAY_SEND_BUFFER_CAP_BYTES = 1024 * 1024;
 export type AgentNetWorkerSocketOptions = AgentNetSocketOptions & {
-  /** Track this worker's UDP socket bytes until it exits, including direct paths and wrapped relay UDP. */
   observeUdpTraffic?(read: () => { sent: number; received: number }): () => void;
   log?: AgentNetSocketLog;
   uplinkKeepalive?: AgentNetUplinkKeepalive;
-  /** See MAX_DATAGRAM_QUEUE_DELAY_MS; only tests shorten it. */
   uplinkMaxQueueDelayMs?: number;
-  /** See AGENT_NET_NETWORK_CHANGE_PROBE_MS; only tests shorten it. */
   networkChangeProbeMs?: number;
-  /** See PATH_MOVE_LOG_INTERVAL_MS; only tests shorten it. */
   pathMoveLogIntervalMs?: number;
-  /** See AGENT_NET_RELAY_STUCK_MS; only tests shorten it. */
   relayStuckMs?: number;
 };
 
@@ -116,7 +87,6 @@ interface PeerStatus {
   directRttMs?: number | null;
   relayRttMs?: number | null;
   pathPreference?: PathPreference;
-  /** How the peer's datagrams reach the relay, as it said on the control stream (pathRouter.ts `relayVia`), or `'webrtc'` for TURN. */
   peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
   directTransport?: 'udp' | 'webrtc';
   usesSharedRelay?: boolean;
@@ -147,9 +117,36 @@ function isUdpRebindReason(value: unknown): value is UdpRebindReason {
   return typeof value === 'string' && UDP_REBIND_REASONS.has(value as UdpRebindReason);
 }
 
-/** The encrypted transport/parser runs off Main; privileged outbound sockets retain the host's proxy policy. */
-/** `terminate()` 后 worker 最多再跑这么久（毫秒），把关闭包发出去；端点自己最多等 250 毫秒（agent-net-core 的 CLOSE_DRAIN_MS）。 */
 const TERMINATE_DRAIN_MS = 500;
+const GRACEFUL_WS_CLOSE_TIMEOUT_MS = 1_500;
+
+function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_WS_CLOSE_TIMEOUT_MS): void {
+  if (ws.readyState === WebSocket.OPEN && typeof ws.close === 'function') {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.off?.('close', finish);
+      ws.off?.('error', finish);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      finish();
+      try { ws.terminate(); } catch { }
+    }, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+    ws.once?.('close', finish);
+    ws.once?.('error', finish);
+    try {
+      ws.close(code, reason);
+      return;
+    } catch {
+      finish();
+    }
+  }
+  ws.terminate();
+}
 
 export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSocket {
   private worker!: Worker;
@@ -157,7 +154,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly http = new Map<number, AbortController>();
   private readonly known = new Set<string>();
   private directory = new Map<string, DeviceCertificate>();
-  /** Every device's latest certificate seen in a directory on this socket, kept when it leaves (see `lastKnownCertificateFor`). */
   private lastCertificates = new Map<string, DeviceCertificate>();
   private delegations: Delegation[] = [];
   private status = new Map<string, PeerStatus>();
@@ -167,12 +163,11 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private request = 0;
   private readonly renewals = new Map<number, { resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
-  /** Last logged route per peer, so the log records changes rather than every status snapshot. */
   private readonly loggedPaths = new Map<string, 'direct' | 'relay' | null>();
-  /** When each peer's last move between routes was logged (see `logPath`). */
   private readonly pathMovedAt = new Map<string, number>();
+  private readonly seenPaths = new Map<string, 'direct' | 'relay' | null>();
+  private readonly unloggedMoves = new Map<string, number>();
   private readonly relayQueues = new WeakMap<WebSocket, DatagramSendQueue>();
-  /** Sessions run in the worker beside the core; this side gets decoded messages (session/workerSessions.ts). */
   private readonly sessions = new WorkerSessions((message) => { if (!this.closed) this.worker.postMessage(message); },
     (deviceId, session) => this.emit('session', deviceId, session));
   private rtcHost: ReturnType<typeof createAgentNetRtcHost> | null = null;
@@ -188,9 +183,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         try {
         options.assertCurrent?.();
         if (message.type === 'ready') { finish(); return; }
-        if (message.type === 'failed') { finish(new Error(message.code)); socket.dispose(4410); return; }
+        if (message.type === 'failed') {
+          const error = new Error(message.code);
+          finish(message.code === 'DEVICE_REVOKED' ? Object.assign(error, { code: message.code }) : error);
+          socket.dispose(message.code === 'AGENT_NET_UPGRADE_UNCONFIRMED' ? 1006 : 4410);
+          return;
+        }
         socket.receive(message);
-        // 账号或 Agent-Net 设置变了：不再把这个 worker 的消息交给 Main，但让它把关闭包发出去（terminate）。
         } catch { finish(new Error('AGENT_NET_OWNER_CHANGED')); socket.terminate(); }
       });
       socket.worker.once('error', () => { finish(new Error('AGENT_NET_WORKER_FAILED')); socket.dispose(1006); });
@@ -205,14 +204,11 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       });
     }
     if (observeUdpTraffic) {
-      // Only two integers cross the thread boundary. Sampling doesn't copy packets or post per-datagram messages.
       const bytes = new BigUint64Array(new SharedArrayBuffer(2 * BigUint64Array.BYTES_PER_ELEMENT));
       portable.udpTraffic = bytes;
       const stop = observeUdpTraffic(() => ({ sent: Number(Atomics.load(bytes, 0)), received: Number(Atomics.load(bytes, 1)) }));
       socket.worker.once('exit', stop);
     }
-    // The worker loads the native engine itself (socket.ts `native`); only the module's path crosses, and it reports which
-    // engine it runs on (`engine`).
     socket.worker.postMessage({ type: 'init', options: portable, client: workerClient(options.client), tap: !!options.tap,
       reportRelayReplacements: !!onRelayReplaced,
       webrtcEnabled: Boolean(webrtcRuntime),
@@ -222,64 +218,50 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     catch (error) { socket.dispose(1006); throw error; }
   }
   get deviceId() { return this.client.identity.deviceId; }
-  /** See PortableSocket.useSessions. Off until called; Device Link frames on this socket are unaffected either way. */
   useSessions(config: SessionConfig): void { if (!this.closed) this.sessions.use(config); }
   session(key: string): SessionHandle | null { return this.closed ? null : this.sessions.session(key); }
   onSession(listener: (key: string, session: SessionHandle) => void): void { this.on('session', listener); }
   sessionDevice(key: string): string | null { return this.closed ? null : this.sessions.device(key); }
   connectSession(key: string): Promise<boolean> { return this.closed ? Promise.resolve(false) : this.sessions.connect(key); }
-  /**
-   * This computer changed networks (2026-11-17 review: Agent-Net did not hear of it; Device Link probes its relay at once).
-   * Each relay connection is pinged now and replaced without a pong in time; the worker's peer connections send from the new
-   * address right away, so the peer follows, and gather candidates again.
-   */
   networkChanged(): void {
     if (this.closed) return;
+    this.client.resetMediaRoutes?.();
     for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a network change');
     this.worker.postMessage({ type: 'network-changed' });
   }
-  /** Updates STUN servers on the running transport (e.g. when a peer official region's STUN resolves asynchronously). */
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.worker.postMessage({ type: 'refresh-local-candidates' });
+  }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
     this.worker.postMessage({ type: 'set-stun-servers', servers: [...servers] });
   }
-  /** Session requests to a relayed peer timed out: let the transport judge whether relay UDP carries data (relayUdp.ts). */
   relayStalled(deviceId?: string): void {
     if (this.closed) return;
-    // Only implicate the shared Agent-Net relay when this side is actually sending to `deviceId` over it.
     if (deviceId && this.status.get(deviceId)?.usesSharedRelay === false) return;
     if (this.relayVia === 'websocket') {
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
     this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
   }
+  private lastDirectoryRefreshAt = -Infinity;
+  refreshDirectory(): void {
+    if (this.closed) return;
+    const now = performance.now();
+    if (now - this.lastDirectoryRefreshAt < 1_500) return;
+    this.lastDirectoryRefreshAt = now;
+    this.worker.postMessage({ type: 'refresh-directory' });
+  }
   private readonly probing = new WeakSet<WebSocket>();
-  /** Relay connections open now. The socket stays open without one (direct peers keep working); `relay` reports the change. */
   private relayOpen = 0;
-  /**
-   * This socket has an open relay connection. Without one the Desktop still reaches the peers it is connected to directly, but
-   * not the others, and phones get no pushes; it says so in its connection status (2026-11-17 review: it showed online).
-   */
   relayConnected(): boolean { return this.relayOpen > 0; }
   setDuplicateIdentityCooldown(active: boolean): void {
     if (!this.closed) this.worker.postMessage({ type: 'duplicate-identity-cooldown', active });
   }
-  /**
-   * The last ping round trip on a relay connection, in ms; null while none is open or before the first pong. The remote
-   * connection page shows it as the relay's round trip while relayed datagrams use the WebSocket (2026-11-17: it was always
-   * empty); over UDP it shows that path's own round trip instead (`relayRoute`).
-   */
   relayRttMs(): number | null { return this.relayOpen > 0 ? this.relayRtt : null; }
   private relayRtt: number | null = null;
-  /** What the worker last reported about relayed datagrams (`status` messages, about once a second). */
   private relayVia: RelayRoute['via'] = 'websocket';
   private relayUdpRtt: number | null = null;
-  /**
-   * How datagrams relayed for this computer travel now — the relay's UDP port or this relay WebSocket — and the last round
-   * trip on that path: the UDP registration round trip, or the WebSocket ping. Null while no relay connection is open.
-   * The remote connection page writes both on the relay point (2026-11-18 owner: it could not tell Agent-Net over UDP from
-   * the WebSocket fallback, and showed the WebSocket's round trip while the data went over UDP).
-   */
   relayRoute(): RelayRoute | null {
     if (this.closed || this.relayOpen === 0) return null;
     return this.relayVia === 'udp' ? { via: 'udp', rttMs: this.relayUdpRtt } : { via: 'websocket', rttMs: this.relayRtt };
@@ -302,7 +284,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     this.options.log?.info(`agent-net relayed datagrams now go over the relay ${via === 'udp' ? 'UDP port' : 'WebSocket'}${why}`);
     this.emit('relay-route', via);
   }
-  /** The engine the worker's transport runs on, as it reported it: `native` (Rust, its own thread) or `wasm`. */
   private engine: 'native' | 'wasm' | null = null;
   engineInUse(): 'native' | 'wasm' | null { return this.engine; }
   private noteEngine(engine: unknown, code: unknown): void {
@@ -325,17 +306,14 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     this.relayOpen = Math.max(0, this.relayOpen + delta);
     if (this.relayOpen > 0) this.stopRelayWatch();
     else {
-      // The worker gets the full period from the moment the relay went down, not from its last attempt (maybe hours ago).
       if (before) this.relayAttemptAt = performance.now();
       this.watchRelayRestart();
     }
     if (!this.closed && before !== this.relayOpen > 0) this.emit('relay', this.relayOpen > 0);
   }
-  /** When the worker last asked Main to open a relay connection (`ws-open`), was told to start over, or its relay went down. */
   private relayAttemptAt = performance.now();
   private relayWatch: ReturnType<typeof setTimeout> | null = null;
   private stopRelayWatch(): void { if (this.relayWatch) { clearTimeout(this.relayWatch); this.relayWatch = null; } }
-  /** While no relay connection is open, see AGENT_NET_RELAY_STUCK_MS. */
   private watchRelayRestart(): void {
     if (this.closed || this.relayOpen > 0 || this.relayWatch) return;
     const stuckMs = this.options.relayStuckMs ?? AGENT_NET_RELAY_STUCK_MS;
@@ -344,7 +322,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.relayWatch = null;
       if (this.closed || this.relayOpen > 0) return;
       const now = performance.now();
-      // Far later than due (the system slept, Main stalled): the worker could not try meanwhile either, so that is no evidence.
       if (now - due > stuckMs) this.relayAttemptAt = now;
       else if (now - this.relayAttemptAt >= stuckMs) {
         this.options.log?.warn(`agent-net relay connection is down and no reconnect was attempted for ${Math.round((now - this.relayAttemptAt) / 1000)}s; restarting it`);
@@ -368,7 +345,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       ws.terminate();
     }, this.options.networkChangeProbeMs ?? AGENT_NET_NETWORK_CHANGE_PROBE_MS);
     (timer as { unref?: () => void }).unref?.();
-    try { this.pingRelay(ws); } catch { /* The close event follows. */ }
+    try { this.pingRelay(ws); } catch { }
   }
   restrictPeers(rule: PeerRule): void {
     if (!this.closed) this.worker.postMessage({ type: 'restrict', rule: { allowed: rule.allowed && [...rule.allowed], refused: [...rule.refused] } });
@@ -377,7 +354,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (!this.closed) this.worker.postMessage({ type: 'set-peer-path-preference', deviceId, preference });
   }
   get bufferedAmount() { return this.queued + this.remoteQueued; }
-  /** See PortableSocket.onDrain: fires when `bufferedAmount` falls back to DRAIN_LOW_WATER_BYTES after having been above. */
   onDrain(listener: () => void): void { this.on('drain', listener); }
   private drainArmed = false;
   private drained(): void {
@@ -394,21 +370,40 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   supports(id: string) { return !this.closed && this.status.get(id)?.available === true; }
   certificateFor(id: string) { return this.directory.get(id); }
   lastKnownCertificateFor(id: string) { return this.directory.get(id) ?? this.lastCertificates.get(id); }
+  private verifiedDelegations = new WeakMap<Delegation, { rootPublicKey: string; notBefore: number; expiresAt: number }>();
+  private rememberVerifiedDelegation(delegation: Delegation): void {
+    const notBefore = Math.max(delegation.issuedAt, delegation.issuerCertificate.issuedAt) - DELEGATION_CLOCK_SKEW_MS;
+    const expiresAt = Math.min(delegation.expiresAt, delegation.issuerCertificate.expiresAt);
+    this.verifiedDelegations.set(delegation, { rootPublicKey: this.client.rootPublicKey, notBefore, expiresAt });
+  }
+  private delegationValid(delegation: Delegation, now = Date.now()): boolean {
+    const cached = this.verifiedDelegations.get(delegation);
+    if (cached && cached.rootPublicKey === this.client.rootPublicKey
+      && now >= cached.notBefore && now < cached.expiresAt) {
+      return true;
+    }
+    if (!verifyDelegation(this.client.rootPublicKey, delegation, now)) {
+      this.verifiedDelegations.delete(delegation);
+      return false;
+    }
+    this.rememberVerifiedDelegation(delegation);
+    return true;
+  }
   scopedPeerTarget(peer: string): ScopedPeerTarget | null {
     this.options.assertCurrent?.();
     if (this.closed || this.closeTimer) return null;
-    const own = this.client.delegation && this.delegations.find(d => delegationVisibleTo(d, this.client.identity, this.client.delegation));
-    if (this.client.delegation) return own && verifyDelegation(this.client.rootPublicKey, own) ? delegatedPeerTarget(own, peer, 'guest') : null;
+    if (this.client.delegation) {
+      const own = this.delegations.find(d => delegationVisibleTo(d, this.client.identity, this.client.delegation));
+      const target = own ? delegatedPeerTarget(own, peer, 'guest') : null;
+      return target && this.delegationValid(own!) ? target : null;
+    }
     for (const delegation of this.delegations) {
-      // Each task sweep looks up one guest. Check the peer before revalidating
-      // certificate lifetimes and signatures in the authenticated snapshot.
       const target = delegatedPeerTarget(delegation, peer, 'host');
       if (target && delegationVisibleTo(delegation, this.client.identity)
-        && verifyDelegation(this.client.rootPublicKey, delegation)) return target;
+        && this.delegationValid(delegation)) return target;
     }
     return null;
   }
-  /** `id`: a device, or a session key (its session's connection). */
   pathTo(id: string) { return this.status.get(this.sessions.device(id) ?? id)?.path ?? null; }
   peerSnapshot(id: string) {
     const status = this.status.get(this.sessions.device(id) ?? id);
@@ -420,7 +415,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       ...(status.pathPreference !== undefined ? { pathPreference: status.pathPreference } : {}),
     } : null;
   }
-  /** Actual and in-progress transport routes to devices in this account's directory. */
   peerRoutes(): Array<{
     deviceId: string;
     path: 'direct' | 'relay' | 'connecting';
@@ -428,7 +422,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     directRttMs?: number | null;
     relayRttMs?: number | null;
     pathPreference?: PathPreference;
-    /** The peer's own leg to the relay, once it said (older peers never do), or `'webrtc'` for TURN. */
     peerRelayVia?: 'udp' | 'websocket' | 'webrtc';
     directTransport?: 'udp' | 'webrtc';
   }> {
@@ -453,11 +446,39 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     return routes;
   }
   send(frame: string): void {
+    this.postFrame(frame);
+  }
+  sendGuarded(frame: string, wireGuard: WsWireGuard): void {
+    this.postFrame(frame, wireGuard);
+  }
+  scrubUnauthorizedPending(): void {
+    if (this.closed) return;
     this.options.assertCurrent?.();
+    this.worker.postMessage({ type: 'scrub-pending' });
+  }
+  private postFrame(frame: string, wireGuard?: WsWireGuard): void {
+    this.options.assertCurrent?.();
+    let handoffOnClose = false;
+    if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
+      if (wireGuard.replacement === null) return;
+      frame = wireGuard.replacement;
+      wireGuard = undefined;
+      handoffOnClose = true;
+    }
     const bytes = Buffer.byteLength(frame);
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
     if (bytes > 2 * 1024 * 1024 || this.queued + bytes > 8 * 1024 * 1024) throw new Error('BACKPRESSURE');
-    this.queued += bytes; this.worker.postMessage({ type: 'frame', frame, bytes });
+    this.queued += bytes;
+    const transferGuard = wireGuard?.epochs?.length
+      ? { epochs: wireGuard.epochs, replacement: wireGuard.replacement }
+      : undefined;
+    this.worker.postMessage({
+      type: 'frame',
+      frame,
+      bytes,
+      ...(transferGuard ? { wireGuard: transferGuard } : {}),
+      ...(handoffOnClose ? { handoffOnClose: true } : {}),
+    });
     if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
   }
   replaceClient(next: AgentNetClient): Promise<void> {
@@ -466,12 +487,11 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     const id = ++this.request;
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => { this.renewals.delete(id); reject(new Error('AGENT_NET_RENEW_TIMEOUT')); }, 15_000); timer.unref();
-      this.renewals.set(id, { resolve: () => { this.client = next; resolve(); }, reject, timer });
+      this.renewals.set(id, { resolve: () => { this.client = next; this.verifiedDelegations = new WeakMap(); resolve(); }, reject, timer });
       this.worker.postMessage({ type: 'renew', id, client: workerClient(next) });
     });
   }
   private receive(message: any): void {
-    // 已经报告关闭、还在等 worker 发完关闭包（见 terminate）：它关完就结束线程。
     if (this.closed) {
       if (message?.type === 'rtc-command' && (message.command?.action === 'send' || message.command?.action === 'close')) {
         void this.rtcHost?.command(message.command);
@@ -497,7 +517,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'closed') { this.dispose(message.code); return; }
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
     if (message.type === 'relay-closed') {
-      // The worker ended this relay connection itself (a frame it refused): the only record of why, it reconnects by itself.
       if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
         this.options.log?.warn(`agent-net relay connection was ended by this device (${message.localReason}); reconnecting`);
       }
@@ -511,16 +530,31 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (message.type === 'delegation-requests') { this.options.onDelegationRequests?.(message.requests); return; }
     if (message.type === 'delegations') {
-      this.delegations = Array.isArray(message.delegations) ? message.delegations.filter((d: unknown): d is Delegation =>
-        verifyDelegation(this.client.rootPublicKey, d) && d.networkId === this.client.certificate.networkId
-        && delegationVisibleTo(d, this.client.identity, this.client.delegation)) : [];
-      this.options.onDelegations?.(this.delegations); return;
+      this.verifiedDelegations = new WeakMap();
+      const verified: Delegation[] = [];
+      if (Array.isArray(message.delegations)) {
+        for (const d of message.delegations as unknown[]) {
+          if (verifyDelegation(this.client.rootPublicKey, d)
+            && d.networkId === this.client.certificate.networkId
+            && delegationVisibleTo(d, this.client.identity, this.client.delegation)) {
+            const frozen = freezeDelegationSnapshot(d);
+            this.rememberVerifiedDelegation(frozen);
+            verified.push(frozen);
+          }
+        }
+      }
+      this.delegations = verified;
+      this.options.onDelegations?.(this.delegations);
+      this.emit('delegations', this.delegations);
+      return;
     }
     if (message.type === 'directory') {
       const directory = message.directory as DeviceView[];
       this.directory = new Map(directory.map((view) => [view.certificate.deviceId, view.certificate]));
       for (const view of directory) { this.known.add(view.certificate.deviceId); this.lastCertificates.set(view.certificate.deviceId, view.certificate); }
-      if (!message.cached) this.options.onDirectory?.(directory); return;
+      if (!message.cached) this.options.onDirectory?.(directory);
+      this.emit('directory', directory);
+      return;
     }
     if (message.type === 'status') {
       this.setRemoteQueued(message.queued);
@@ -544,13 +578,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'engine') { this.noteEngine(message.engine, message.code); return; }
     if (message.type === 'ws-open') {
       this.relayAttemptAt = performance.now();
+      const grant = typeof message.grant?.id === 'string' && message.grant.id.length > 0 && message.grant.id.length <= 128
+        && typeof message.grant.expiresAt === 'number' && Number.isFinite(message.grant.expiresAt)
+        ? { id: message.grant.id, expiresAt: message.grant.expiresAt } : undefined;
       const expected = this.client.base.replace(/^http/, 'ws') + this.client.path('/ws');
       if (message.url !== expected || this.network.size >= 4 || this.network.has(message.id)) { this.dispose(1006); return; }
       const factory = this.client.transport.createWebSocket ?? ((url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options));
       void Promise.resolve(factory(message.url, { headers: message.headers, maxPayload: MAX_CONTROL_BYTES })).then((ws) => {
-        // The factory is async, so this socket may already be closed (e.g. device-link discarding it
-        // on system resume). The new ws is still CONNECTING: terminate() then emits 'error' on the
-        // next tick, and without a listener EventEmitter throws it as Main's uncaughtException.
         const discard = () => { ws.on('error', () => {}); ws.terminate(); };
         try { this.options.assertCurrent?.(); } catch { discard(); this.terminate(); return; }
         if (this.closed) { discard(); return; }
@@ -571,22 +605,42 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
           relay('unexpected-response', response.statusCode);
         });
-        ws.on('close', (code) => {
-          this.network.delete(message.id);
+        ws.on('close', (code, reason) => {
+          const current = this.network.get(message.id) === ws;
+          if (current) this.network.delete(message.id);
           if (opened) this.relayCounted(-1);
-          if (!this.closed) this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code}`);
+          if (!this.closed && current) {
+            const text = reason.toString();
+            const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
+              ? text : text ? 'other' : 'empty';
+            this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
+            this.options.onRelayClosed?.(code, category, undefined, grant);
+            this.emit('relay-closed', code, category);
+          }
           relay('close', code);
         });
       }).catch(() => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' }); });
       return;
     }
     const ws = this.network.get(message.id);
-    if (message.type === 'ws-close') { ws?.terminate(); this.network.delete(message.id); }
+    if (message.type === 'ws-close') {
+      this.network.delete(message.id);
+      if (ws) {
+        const validCode = typeof message.code === 'number' && Number.isInteger(message.code)
+          && (message.code === 1000 || (message.code >= 3000 && message.code <= 4999));
+        if (validCode) {
+          const reason = typeof message.reason === 'string' && Buffer.byteLength(message.reason, 'utf8') <= 123
+            ? message.reason : 'client_close';
+          closeWebSocketGracefully(ws, message.code, reason);
+        } else {
+          ws.terminate();
+        }
+      }
+    }
     else if (message.type === 'ws-send' && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < RELAY_SEND_BUFFER_CAP_BYTES) {
       this.sendToRelay(ws, message.data);
     }
   }
-  /** Presence text bypasses the queue-age check; new datagrams stop joining a stalled queue. */
   private sendToRelay(ws: WebSocket, data: string | Uint8Array): void {
     let queue = this.relayQueues.get(ws);
     if (!queue) {
@@ -603,8 +657,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (typeof data === 'string') queue.sendControl(data);
     else queue.sendDatagram(Buffer.from(data));
   }
-  /** Pings an open relay connection; without a pong in time it is closed, and the worker's
-   * normal relay reconnect takes over. Peer connections survive the swap. */
   private watchRelayConnection(ws: WebSocket): void {
     if (typeof ws.ping !== 'function') return;
     const { intervalMs, timeoutMs } = this.options.uplinkKeepalive ?? AGENT_NET_UPLINK_KEEPALIVE;
@@ -614,11 +666,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       const sent = this.pingSentAt.get(ws);
       if (sent !== undefined) { this.pingSentAt.delete(ws); this.relayRtt = Math.round(lastPongAt - sent); }
     });
-    // A first round trip right away, so the remote connection page has it before the first keepalive.
-    try { this.pingRelay(ws); } catch { /* The close event follows. */ }
+    try { this.pingRelay(ws); } catch { }
     const timer = setInterval(() => {
       const now = performance.now();
-      // A late timer (Main busy, system resumed) is not evidence that pongs went missing: start over.
       if (now - lastTickAt > intervalMs * 2) lastPongAt = now;
       lastTickAt = now;
       if (this.closed || ws.readyState !== WebSocket.OPEN) { clearInterval(timer); return; }
@@ -630,43 +680,43 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         ws.terminate();
         return;
       }
-      try { this.pingRelay(ws); } catch { /* The close event follows. */ }
+      try { this.pingRelay(ws); } catch { }
     }, intervalMs);
     timer.unref?.();
     ws.once('close', () => clearInterval(timer));
   }
-  /**
-   * `moved`: from a status snapshot, where a connection that is already open shows the route it uses now. The worker reports
-   * a route (`path`) only when a connection opens or closes, and every connection opens over the relay when there is one, so
-   * without the snapshots the log read "connected via relay" for peers that had long since moved to a direct path
-   * (2026-11-21: a comparison report concluded from it that no two computers were connected directly; six of eight were).
-   * A route that keeps flipping is written at most once per {@link PATH_MOVE_LOG_INTERVAL_MS} per peer; the snapshot after
-   * that writes where it ended up.
-   */
   private logPath(id: unknown, path: unknown, moved = false): void {
     if (typeof id !== 'string' || !this.options.log) return;
     const next = path === 'direct' || path === 'relay' ? path : null;
+    const seen = this.seenPaths.get(id) ?? null;
+    this.seenPaths.set(id, next);
+    if (seen && next && seen !== next) this.unloggedMoves.set(id, (this.unloggedMoves.get(id) ?? 0) + 1);
     const previous = this.loggedPaths.get(id) ?? null;
-    if (this.loggedPaths.has(id) && previous === next) return;
-    // A peer that was never connected has nothing to report when it is not connected.
-    if (!this.loggedPaths.has(id) && next === null) return;
+    const moves = this.unloggedMoves.get(id) ?? 0;
+    let message: string;
     if (moved) {
-      // Opening and closing are the worker's `path` messages; a snapshot only adds the move between two routes.
-      if (!previous || !next) return;
+      if (!previous || !next || (previous === next && moves === 0)) return;
       const now = performance.now(), last = this.pathMovedAt.get(id);
       if (last !== undefined && now - last < (this.options.pathMoveLogIntervalMs ?? PATH_MOVE_LOG_INTERVAL_MS)) return;
       this.pathMovedAt.set(id, now);
+      message = previous === next ? `back on ${next}` : `moved from ${previous} to ${next}`;
+      if (moves > 1 && last !== undefined) message += ` (${moves} moves seen in the last ${Math.round((now - last) / 1000)}s)`;
+    } else {
+      if (previous === next) return;
+      message = next ? `connected via ${next}` : 'disconnected';
+      if (!next) {
+        this.pathMovedAt.delete(id);
+        if (moves > 0) message += ` (${moves} ${moves === 1 ? 'move' : 'moves'} seen since the last path log)`;
+      }
     }
-    if (!next) this.pathMovedAt.delete(id);
+    this.unloggedMoves.delete(id);
     this.loggedPaths.set(id, next);
-    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${!next ? 'disconnected' : moved ? `moved from ${previous} to ${next}` : `connected via ${next}`}`);
+    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${message}`);
   }
   private async controlRequest(message: any): Promise<void> {
     const controller = new AbortController();
     try {
       this.options.assertCurrent?.();
-      // The worker can request only its fixed selected origin and these public
-      // control operations. It cannot turn the Main proxy into arbitrary fetch.
       const expected = message.method === 'GET' ? this.client.path('/directory')
         : message.method === 'POST' ? this.client.path('/notify') : null;
       if (!expected || message.url !== this.client.base + expected || this.http.size >= 4 || this.http.has(message.id)
@@ -697,13 +747,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private dispose(code: number, drainWorker = false) {
     if (this.closed) return; this.closed = true;
     this.options.log?.info(`agent-net socket closed code=${code}`);
-    this.loggedPaths.clear(); this.pathMovedAt.clear();
+    this.loggedPaths.clear(); this.pathMovedAt.clear(); this.seenPaths.clear(); this.unloggedMoves.clear();
     if (this.closeTimer) clearTimeout(this.closeTimer);
     this.stopRelayWatch();
     for (const request of this.http.values()) request.abort(); this.http.clear();
-    for (const ws of this.network.values()) ws.terminate(); this.network.clear();
+    for (const ws of this.network.values()) closeWebSocketGracefully(ws); this.network.clear();
     for (const request of this.renewals.values()) { clearTimeout(request.timer); request.reject(new Error('AGENT_NET_SOCKET_CLOSED')); }
-    this.renewals.clear(); this.status.clear(); this.delegations = []; this.queued = 0; this.remoteQueued = 0;
+    this.renewals.clear(); this.status.clear(); this.delegations = []; this.verifiedDelegations = new WeakMap(); this.queued = 0; this.remoteQueued = 0;
     this.sessions.closeAll('DEVICE_OFFLINE');
     if (drainWorker) {
       setTimeout(() => {
@@ -719,10 +769,6 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     setImmediate(() => this.emit('close', code, ''));
   }
   close(code = 1000) { if (!this.closed && !this.closeTimer) { this.worker.postMessage({ type: 'close', code }); this.closeTimer = setTimeout(() => this.dispose(code), 2000); this.closeTimer.unref(); } }
-  /**
-   * Device Link 拆连接（关 Agent-Net、换中转、换账号）时用：马上报告关闭，但先让 worker 把各条连接的关闭包发出去，
-   * 直连的对端马上知道、不用等约 30 秒判断断开；worker 报告关完就结束线程，最多等 {@link TERMINATE_DRAIN_MS}。
-   */
   terminate() {
     if (this.closed) return;
     if (!this.closeTimer) this.worker.postMessage({ type: 'close', code: 1006 });

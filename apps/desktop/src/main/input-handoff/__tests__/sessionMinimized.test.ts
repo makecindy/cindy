@@ -34,10 +34,6 @@ const signInPage = [
   node('1.1', 'AXButton', { title: 'Continue' }),
 ];
 
-/**
- * The owner's X window in front and Cindy's browser window minimized behind it.
- * A minimized window shows no page; bringing it back loads the page after `loadReads` reads.
- */
 function browser(
   options: { loadReads?: number; titleAfterRaise?: string; ownWindow?: boolean } = {},
 ) {
@@ -165,8 +161,6 @@ describe('a target window that is minimized', () => {
     expect(fields(latest())).toEqual(['Email']);
   });
 
-  // 2026-11-14: a passkey prompt (buttons only) was accepted while the window came back; the settings page
-  // behind it was shown to the owner as the step to fill.
   it('hands back a settled page with nothing to type, even when the next page has fields', async () => {
     let minimized = true;
     let reads = 0;
@@ -242,7 +236,6 @@ describe('a target window that is minimized', () => {
       failure: 'target_gone',
       ambiguousTitles: ['主页 / X', 'App Store Connect'],
     });
-    // The agent is told which windows there were and how to ask again.
     expect(buildInputHandoffContinuation(finished[0])).toMatch(
       /several windows .*App Store Connect.*target\.window_title/s,
     );
@@ -256,11 +249,9 @@ describe('a target window that is minimized', () => {
     });
     await session.start();
     expect(fields(latest())).toEqual([]);
-    // No picture on this fake either, so the request reports it could not read rather than asking for the toolbar.
     expect(finished[0]).toMatchObject({ status: 'failed', failure: 'unreadable' });
   });
 
-  /** A browser that has built no page for accessibility until it is asked to. */
   function closedBrowser(changes: boolean) {
     const { driver } = browser({ loadReads: Number.MAX_SAFE_INTEGER });
     const read = driver.snapshot.bind(driver);
@@ -388,9 +379,7 @@ describe('resolveHandoffTarget with minimized windows', () => {
     expect(
       resolveHandoffTarget(list(apps), { app: 'Google Chrome', windowTitle: 'login' }, 1),
     ).toMatchObject({ pid: 21, minimized: true });
-    // A pid is exact, and with no name to look for the first process stands.
     expect(resolveHandoffTarget(list(apps), { pid: 21, windowTitle: 'login' }, 1)).toMatchObject({ pid: 21 });
-    // A title nothing matches is a miss, not whichever window has focus.
     expect(resolveHandoffTarget(list(apps), { pid: 20, windowTitle: 'login' }, 1)).toBeNull();
     expect(
       resolveHandoffTarget(list(apps), { app: 'Google Chrome', windowTitle: 'nope' }, 1),

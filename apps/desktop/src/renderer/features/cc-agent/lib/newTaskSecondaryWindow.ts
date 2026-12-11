@@ -9,22 +9,14 @@ import {
   type NewMakerRouteState,
 } from './newMakerRouteState';
 
-/** Boot target passed via `?bootSession=` when opening a blank new-task window. */
 export const NEW_TASK_SECONDARY_WINDOW_TARGET = '/cc-agent/new';
 
-/** Explicit local-device sentinel carried in `?bootDevice=` for new-task secondary windows. */
 export const NEW_TASK_LOCAL_BOOT_DEVICE = 'local';
 
-/**
- * Source-window draft hints that cannot survive cold-loading `newMakerDraft` in a new window:
- * `sanitize()` strips transient device-link identity and its `workingDir`, so remote draft
- * workspace choices must travel explicitly across the window boundary.
- */
 export interface NewTaskSecondaryWindowDraftHint {
   deviceName?: string;
   workingDir?: string;
   explicitNoProject?: boolean;
-  /** Source draft was on a remote device when transitioning to local; don't treat sanitized state as same-device. */
   resetWorkspace?: boolean;
 }
 
@@ -33,11 +25,6 @@ export interface NewTaskSecondaryWindowLaunch {
   bootDeviceId: string | undefined;
 }
 
-/**
- * Primary modifier click for opening a new window:
- * Command+Click on macOS (leaving Ctrl+Click for the native context menu),
- * Ctrl+Click on Windows and Linux.
- */
 export function isNewWindowClickModifier(
   event: { metaKey?: boolean; ctrlKey?: boolean },
   platform?: string,
@@ -64,10 +51,6 @@ function encodeNewTaskSecondaryWindowTarget(hint?: NewTaskSecondaryWindowDraftHi
   return query ? `${NEW_TASK_SECONDARY_WINDOW_TARGET}?${query}` : NEW_TASK_SECONDARY_WINDOW_TARGET;
 }
 
-/**
- * Parse a `?bootSession=` value targeting `/cc-agent/new` (optionally carrying transient remote
- * draft query hints). Returns `null` for any other route or session ID.
- */
 export function parseNewTaskSecondaryWindowTarget(
   bootSessionId: string,
 ): NewTaskSecondaryWindowDraftHint | null {
@@ -103,12 +86,6 @@ function buildRemoteDraftHint(
   };
 }
 
-/**
- * Resolve `?bootSession=` and `?bootDevice=` when launching `/cc-agent/new` in a new window.
- * Reuses `makeGenericNewMakerRouteState` so last-created workspace recall, source-window task
- * device inheritance, one-shot local plugin-engine navigation, and in-memory remote draft
- * preservation match same-window creation.
- */
 export function resolveNewTaskSecondaryWindowLaunch(pathname: string): NewTaskSecondaryWindowLaunch {
   const state = makeGenericNewMakerRouteState(pathname);
   if (state.restoreLastCreatedWorkspace) {
@@ -137,8 +114,6 @@ export function resolveNewTaskSecondaryWindowLaunch(pathname: string): NewTaskSe
     };
   }
 
-  // Bare `{ workspacePrompt: 'generic' }` means "preserve the current draft".
-  // Local/SSH drafts survive via localStorage; transient remote device-link drafts do not.
   if (draftRemoteDeviceId) {
     return {
       bootSession: encodeNewTaskSecondaryWindowTarget(buildRemoteDraftHint(draftRemoteDeviceId, draft)),
@@ -149,14 +124,10 @@ export function resolveNewTaskSecondaryWindowLaunch(pathname: string): NewTaskSe
   return { bootSession: NEW_TASK_SECONDARY_WINDOW_TARGET, bootDeviceId: undefined };
 }
 
-/**
- * Resolve the optional `?bootDevice=` hint when launching `/cc-agent/new` in a new window.
- */
 export function resolveNewTaskSecondaryWindowDeviceId(pathname: string): string | undefined {
   return resolveNewTaskSecondaryWindowLaunch(pathname).bootDeviceId;
 }
 
-/** Reconstruct generic `/cc-agent/new` route state inside the secondary window boot gate. */
 export function makeNewTaskSecondaryWindowRouteState(
   bootDeviceId: string | null,
   draftHint?: NewTaskSecondaryWindowDraftHint,
@@ -199,7 +170,6 @@ export function makeNewTaskSecondaryWindowRouteState(
   return makeGenericNewMakerRouteState(NEW_TASK_SECONDARY_WINDOW_TARGET);
 }
 
-/** Open `/cc-agent/new` in a new full secondary application window. */
 export async function openNewTaskInNewWindow(
   pathname: string,
   onError?: () => void,

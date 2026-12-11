@@ -1,14 +1,3 @@
-/**
- * dispatchSendClear.test.ts
- * ---------------------------------------------------------------------------
- * Regression: sent transcript bubbles must not overlap the live composer.
- *
- * ChatInput now clears the click-time draft *before* awaiting onSend. Local
- * enqueue / effort / slash / auth can take long enough for the optimistic
- * user bubble to appear; waiting until onSend settles left the same text in
- * both places. A rejected send restores the snapshot.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 interface DispatchSendDeps {

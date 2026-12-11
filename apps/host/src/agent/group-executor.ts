@@ -12,7 +12,7 @@ const SETTLEMENT_RETRY_MS = 2_000;
 const MAX_PARALLEL_ACTIONS = 4;
 const MAX_ROOM_SCANS_PER_PASS = 4;
 const AVAILABILITY_BATCH = 128;
-const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed']);
+const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed', 'message.updated', 'message.deleted']);
 const workHint = z.object({ botId: chatId, conversationId: chatId });
 const availability = z.object({ items: z.array(z.object({ botId: chatId, enabled: z.boolean(), pending: z.boolean() })).max(AVAILABILITY_BATCH) });
 
@@ -27,12 +27,12 @@ function retryAction(prior: number, error: unknown): ActionRetry {
   return { failures, retryAt: Math.max(serverAfter, Date.now() + chatWorkBackoffMs(failures)) };
 }
 
-/** The account feed discovers work. Timers renew leases, follow local task cards and recover outstanding requests. */
 export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<ChatExecutionCorePorts,
   'workRequest' | 'actors' | 'localBot' | 'executorId' | 'subscribe' | 'changed' | 'wakeWork'> & {
   feed: ReturnType<typeof createHostGroupChanges>;
   autoContinueRooms: { read(): string[]; save(rooms: string[]): void };
   refreshActors(): Promise<ExecutionSupport>;
+  onMessageChanged(room: string, messageId: string, deleted: boolean, data?: unknown): void;
   changed(roomId: string): void;
 }) {
   let support = initial;
@@ -110,20 +110,25 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       if (waitingForLane.delete(actor)) noteWork(actor);
     },
   });
+  function stopCardSync() {
+    clearInterval(followingCards);
+    followingCards = undefined;
+  }
   function scheduleCardSync() {
-    if (!current() || followingCards) return;
+    if (followingCards || disposed) return;
     try {
       if (!core.hasFollowedTaskCards()) return;
-      followingCards = setInterval(async () => {
+    } catch (error) {
+      report(error, 'task cards', !disposed);
+    }
+    followingCards = setInterval(async () => {
+      try {
+        if (!current()) { stopCardSync(); return; }
         await core.syncTaskCards();
-        try {
-          if (current() && !core.hasFollowedTaskCards()) {
-            clearInterval(followingCards); followingCards = undefined;
-          }
-        } catch (error) { report(error, 'task cards'); }
-      }, LEASE_HEARTBEAT_MS);
-      followingCards.unref();
-    } catch (error) { report(error, 'task cards'); }
+        if (!core.hasFollowedTaskCards()) stopCardSync();
+      } catch (error) { report(error, 'task cards', !disposed); }
+    }, LEASE_HEARTBEAT_MS);
+    followingCards.unref();
   }
   function releaseRoom(id: string) {
     roomWatches.get(id)?.();
@@ -193,7 +198,6 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     for (const [id, cursor] of runCursors) {
       if (!rooms.has(id)) { runCursors.delete(id); continue; }
       if (roomWatches.has(id)) continue;
-      // An active lease takes precedence over a plan running on another device.
       if (roomWatches.size >= MAX_ROOM_SCOPES) {
         const optional = [...roomWatches.keys()].find(roomId => !rooms.has(roomId));
         if (optional) releaseRoom(optional);
@@ -230,8 +234,6 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     if (!current() || (!directoryStale && !claimable(actor))) return;
     if (directoryStale) {
       if (!reconciling) needsReconcile = true;
-      // A new actor's work will be found in availability after the directory refresh.
-      // Only keep hints for known actors while ownership is unsettled.
       if (actor !== ports.assistantActorId && !support.actors.some(value => value.id === actor && support.localBot(actor))) {
         schedule();
         return;
@@ -250,7 +252,6 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
         if (status.hasHints) waitingForLane.add(actor);
         accept(execution, actor);
       } else if (uncertain?.executionId && status.busy) {
-        // A definitive empty receipt only resolves that execution, not the other announced rooms.
         noteWork(actor);
       } else if (!pending.has(actor)) core.clearWorkHints(actor);
       return;
@@ -279,7 +280,6 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     try {
       const next = refreshDirectory ? await ports.refreshActors() : support;
       if (!current()) return;
-      // An actor change during the read must be observed before issuing a new claim.
       if (needsReconcile) return;
       support = next;
       directoryStale = false;
@@ -324,8 +324,8 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       schedule();
     }
   }
-  function report(error: unknown, phase: string) {
-    if (current() && !(error instanceof WorkRequestDeferred))
+  function report(error: unknown, phase: string, active = current()) {
+    if (active && !(error instanceof WorkRequestDeferred))
       ports.runtime.log?.warn('Host group work failed', { phase, ...chatErrorDiagnostic(error) });
   }
   function pump() {
@@ -344,7 +344,6 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       void takeWork(actor).then(() => { actionRetries.delete(actor); }, error => {
         if (current() && canRetry(error)) {
           actionRetries.set(actor, retryAction(actionRetries.get(actor)?.failures ?? 0, error));
-          // Both a failed room scan and an unanswered claim leave announced work outstanding.
           noteWork(actor);
         } else actionRetries.delete(actor);
         report(error, 'work');
@@ -378,6 +377,9 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
           const data = change.data as { status?: unknown; botId?: unknown } | undefined;
           const bot = chatId.safeParse(data?.botId);
           const id = chatId.safeParse(change.entityId);
+          if (id.success && (change.type === 'message.updated' || change.type === 'message.deleted')) {
+            ports.onMessageChanged(roomId, id.data, change.type === 'message.deleted', change.data);
+          }
           if (change.type !== 'execution.changed' || data?.status !== 'queued' || !bot.success || !id.success || !claimable(bot.data)) continue;
           core.noteQueuedExecution(bot.data, id.data, roomId);
           noteWork(bot.data, roomId);
@@ -412,16 +414,16 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   schedule();
   return {
     core, trackAutoContinueRoom,
-    refreshOwnership() {
+    refreshOwnership(force = false) {
       const actors = support.actors.filter(actor => actor.id !== ports.assistantActorId && core.claimable(actor)).map(actor => actor.id);
       if (ports.assistantActorId && ports.boundAssistantDevice) actors.push(ports.assistantActorId);
-      if (actors.sort().join(',') === ownership) return;
+      if (!force && actors.sort().join(',') === ownership) return;
       reconcileFeed(null);
     },
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); clearInterval(followingCards);
+      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync();
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },

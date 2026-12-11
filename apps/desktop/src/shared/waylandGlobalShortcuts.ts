@@ -9,11 +9,8 @@ export interface WaylandPortalShortcutBinding {
 }
 
 export interface WaylandGlobalShortcutsStatus {
-  /** True only when running on Linux under a Wayland desktop session. */
   isWayland: boolean;
-  /** True only after org.freedesktop.portal.GlobalShortcuts created a session. */
   portalAvailable: boolean;
-  /** Compositor-assigned display triggers indexed by shortcut ID. */
   triggers: Partial<Record<WaylandPortalShortcutId, string>>;
 }
 
@@ -64,11 +61,6 @@ function codeToXkbKeysym(code: string): string | null {
   return CODE_TO_XKB_KEYSYM[code] ?? null;
 }
 
-/**
- * Convert a Cindy VoiceInputShortcut into an XDG `preferred_trigger` string.
- * Bare modifiers and Fn shortcuts have no portable XDG preferred-trigger syntax
- * and return null (the compositor dialog still lets the user pick a trigger).
- */
 export function voiceShortcutToXdgPreferredTrigger(
   shortcut: VoiceInputShortcut | null | undefined,
 ): string | null {

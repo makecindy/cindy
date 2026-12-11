@@ -109,8 +109,6 @@ describe('remote Skill scanners', () => {
       '$HOME/.agents/skills/@scope/late-name/SKILL.md': '---\ndescription: Nested\n---',
     });
 
-    // Claude merges by name; Pi dedupes by path, so it must not return two
-    // same-named Skills regardless of which one the directory order finds first.
     const claude = await scanRemoteClaudeSkills({ fileOps });
     expect(claude.skills.filter((skill) => skill.name === 'same-name')).toEqual([
       expect.objectContaining({ name: 'same-name', description: 'Direct' }),

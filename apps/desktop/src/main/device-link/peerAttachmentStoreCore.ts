@@ -8,8 +8,6 @@ import {
   parsePeerAttachmentRef,
   type PeerAttachment,
 } from '@cindy/device-link';
-// Durable inbox, not media ownership. Normalization ingests into the existing media/file stores.
-// Keep completed uploads retryable across host restarts, like the OSS staging bucket.
 const lifetime = 7 * 24 * 60 * 60_000;
 const queue = createFileReadQueue();
 type Entry = PeerAttachment & { peer: string; createdAt: number; complete: boolean };
@@ -30,7 +28,6 @@ interface AttachmentScope {
   check(): void;
 }
 
-/** Durable peer inbox shared by the Electron and Node launchers. */
 export function createPeerAttachmentStore(
   captureOwner: () => { root: string; current(): boolean },
   options: { completedLifetimeMs?: number } = {},
@@ -51,7 +48,6 @@ export function createPeerAttachmentStore(
   async function handlePeerAttachment(peer: string, r: Record<string, unknown>, assertAccess?: () => void) {
     if (r.op !== 'begin' && !validTicket(r.ticket)) throw new Error('INVALID_PEER_ATTACHMENT');
     const { root, check } = captureScope(assertAccess);
-    // Admission is serialized; ticket operations share only their own ticket's queue.
     return queue(`${root}:${r.op === 'begin' ? 'admission' : r.ticket}`, async () => {
       check();
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
@@ -61,13 +57,10 @@ export function createPeerAttachmentStore(
           buildPeerAttachmentRef({ ...r, ticket } as unknown as PeerAttachment),
         );
         if (!parsed) throw new Error('INVALID_PEER_ATTACHMENT');
-        // 不设总量上限,只看磁盘:未完成的上传还会继续写入,已写部分已计入可用空间,
-        // 这里按剩余待写字节预留。
         let pending = 0,
           count = 0;
         for (const name of await fs.readdir(root)) {
           if (!name.endsWith('.json') || !validTicket(name.slice(0, -5))) continue;
-          // Reuse the ticket's operation queue; re-read after any in-flight write/finish.
           await queue(`${root}:${name.slice(0, -5)}`, async () => {
             check();
             let entry: Entry;
@@ -93,7 +86,6 @@ export function createPeerAttachmentStore(
           });
         }
         const space = await fs.statfs(root);
-        // 物化峰值同时存在三份:收件箱保留件、会话临时件、媒体仓/附件缓存的持久副本。
         if (
           count >= 128 ||
           space.bavail * space.bsize < pending + parsed.size * 3 + 256 * 1024 ** 2
@@ -122,7 +114,6 @@ export function createPeerAttachmentStore(
         return { ok: true };
       }
       if (r.op === 'write') {
-        // Streaming senders deliver raw bytes (attached by the file-peer IPC); older senders base64.
         const binary = r.data instanceof Uint8Array;
         if (
           entry.complete ||
@@ -220,7 +211,6 @@ export function createPeerAttachmentStore(
     );
   }
 
-  /** Drops an attachment `peer` pushed to this device that will never be taken (failed download). */
   async function discardPeerAttachment(peer: string, ref: PeerAttachment) {
     if (!validTicket(ref.ticket)) return;
     const { root } = captureScope();
@@ -244,7 +234,6 @@ export function createPeerAttachmentStore(
       await copyPeerAttachmentBytes(ref, destination, peer, consume, scope);
     } catch (error) {
       await fs.rm(destination, { force: true }).catch(() => {});
-      // Filesystem errors include owner-private paths; never propagate them to remote UI.
       if (error instanceof Error && /^FILE_PEER_(DENIED|INTEGRITY|CANCELLED)$/.test(error.message))
         throw error;
       throw new Error('FILE_PEER_ATTACHMENT_UNAVAILABLE');

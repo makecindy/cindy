@@ -1,4 +1,3 @@
-//! Platform host cryptography. These dependencies never enter agent-net-core.
 use std::sync::Arc;
 use agent_net_core::{Crypto, HASH_LEN, PUBLIC_KEY_LEN, TAG_LEN};
 use ring::{aead, digest, hkdf, hmac, rand::{SecureRandom, SystemRandom}, signature::{Ed25519KeyPair, KeyPair}};
@@ -35,9 +34,6 @@ impl NativeCrypto {
             notification: Arc::new(StaticSecret::from(*notification_seed)) })
     }
 
-    /// An identity whose keys are stored rather than derived (the Desktop keeps some that way): the X25519 transport secret
-    /// and the Ed25519 signing seed as they are. Its notification key is random for this engine: the Desktop seals and opens
-    /// notifications in JS and never asks the engine for it.
     pub fn from_keys(transport: &[u8; 32], signing_seed: &[u8; 32]) -> Result<Self, &'static str> {
         let signing = Ed25519KeyPair::from_seed_unchecked(signing_seed).map_err(|_| "INVALID_SIGNING_KEY")?;
         let notification = Zeroizing::new(Self::random::<32>());

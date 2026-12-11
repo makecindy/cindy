@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "朗读",
+    "stopReadAloud": "停止朗读",
+    "readAloudFailed": "朗读失败",
     "title": "语音通话",
     "saved": "记录已保存",
     "you": "你",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "直接开口说话即可",
-      "muted": "已静音，点击麦克风恢复发言"
+      "muted": "已静音，点击麦克风恢复发言",
+      "tapForMore": "直接开口说话 · 点此查看记录与设置"
     },
     "actions": {
       "mute": "静音",
       "unmute": "取消静音",
       "interrupt": "打断",
+      "stopTask": "停止当前任务",
       "end": "结束通话",
       "reconnect": "重新连接",
       "dismiss": "关闭提示",
       "showTranscript": "展开通话记录",
       "hideTranscript": "收起通话记录",
-      "openConversation": "回到对话"
+      "openConversation": "回到对话",
+      "collapse": "收起为悬浮球",
+      "expand": "展开通话条",
+      "sendUtterance": "立即发送这句话",
+      "more": "更多"
     },
     "notice": {
       "reconnecting": "语音连接已断开，正在自动重连（{{attempt}}/{{max}}）…",
@@ -66,10 +75,11 @@
       "permission": "未获得麦克风权限，请在系统设置中开启后重试。",
       "microphone": "麦克风启动或采集异常，请检查设备后重试。",
       "busy": "当前已有正在进行的语音通话，请先结束原通话。",
-      "modelUnavailable": "电脑端尚未配置可用的实时语音模型，请在电脑端伙伴语音设置中检查。",
+      "modelUnavailable": "电脑端尚未配置可用的语音模型，请在「设置 → 语音」中检查。",
       "hostOffline": "电脑已离线或连接已断开，恢复连接后可重新开始。",
       "invalidCompanion": "当前对话不支持伙伴语音通话。",
-      "connection": "语音连接已断开，请点击重新连接。"
+      "connection": "语音连接已断开，请点击重新连接。",
+      "invalidSession": "当前任务不可用或不支持语音通话。"
     },
     "settings": {
       "title": "语音通话设置",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "实时语音 · Cindy AI",
       "cindyPro": "实时语音 Pro · Cindy AI",
-      "cindyStandardHint": "标准轻量档 · 响应快、费用更低",
-      "cindyProHint": "高配进阶档 · 理解更强，单价高于标准档，按实际用量计费",
+      "cindyStandardHint": "标准档 · 通常约 {{price}} / 分钟（响应快，按实际用量计费）",
+      "cindyProHint": "进阶档 · 通常约 {{price}} / 分钟（理解更强，单价高于标准档，按实际用量计费）",
       "byokBadge": "自带 API Key（BYOK）",
       "modelSection": "实时语音模型",
       "protocolSection": "实时接口协议",
@@ -101,7 +111,20 @@
       "hostUpgrade": "「{{device}}」上的 Cindy 版本暂不支持从手机修改语音设置，请升级电脑端后重试。",
       "loadFailed": "未能读取语音设置，请重试。",
       "saveFailed": "保存失败，请重试。",
-      "retry": "重试"
+      "retry": "重试",
+      "globalCurrentSection": "当前全局语音设置",
+      "editGlobalVoice": "修改全局语音设置",
+      "voiceFallbackNotice": "此前保存的伙伴自定义音色与当前全局模型不兼容，已回退为全局音色。",
+      "companionModeSection": "伙伴对话方式",
+      "companionVoiceSection": "伙伴音色",
+      "followGlobal": "跟随全局",
+      "modeRealtime": "实时语音",
+      "modeRealtimeShort": "低延迟全双工实时对话",
+      "modeSpeech": "语音合成",
+      "modeSpeechShort": "复用任务对话模型与 TTS 朗读",
+      "restoreFollowGlobal": "恢复跟随全局",
+      "companionOverrideFootnote": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在全局语音设置中管理。",
+      "estimatedPerMinute": "约 {{price}} / 分钟，按实际用量计费"
     }
   },
   "piSubagentControl": {
@@ -293,6 +316,7 @@
     "mediaDeviceLinkHint": "打开前，手机会先请远程设备上传这个媒体。",
     "controlDelete": "删除消息",
     "controlEdit": "编辑",
+    "editQueuedBatchFollower": "这条和前面的消息在同一轮里发出，请回退这一轮后重新发送",
     "controlRewind": "回到此处",
     "controlFork": "从这里开启新任务",
     "markdownDocAriaLabel": "消息正文",
@@ -307,9 +331,30 @@
     "groupSentNamed": "从群聊「{{name}}」发送",
     "groupSent": "从群聊发送",
     "sourceGroupId": "群聊 ID：{{id}}",
+    "groupRequestSent": "来自群「{{group}}」· {{name}}",
+    "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的话题里发送",
+    "groupViewChat": "查看群聊",
     "selectText": "选择文字",
     "you": "你",
     "recentActivity": "最近活动"
+  },
+  "svg": {
+    "viewSource": "查看源码",
+    "viewImage": "查看图片",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "viewOriginal": "查看原图",
+    "lossyHint": "部分效果未显示，可查看原图",
+    "unsupported": "无法显示为图片",
+    "background": "背景",
+    "backgroundLight": "浅色",
+    "backgroundDark": "深色",
+    "backgroundChecker": "棋盘格",
+    "fit": "适应窗口",
+    "actualSize": "1:1",
+    "download": "下载",
+    "downloadFailed": "下载失败"
   },
   "actions": {
     "attachmentsPrefix": "附件：{{names}}",
@@ -357,8 +402,12 @@
     "clearError": "清除错误",
     "usageLimitAutoContinueAt": "将于 {{time}} 自动继续",
     "usageLimitAutoContinueCancel": "取消自动继续",
+    "networkRecoveryAutoContinue": "网络恢复后自动继续",
+    "networkRecoveryRemoteDeviceAutoContinue": "设备重新连上后自动继续",
     "noRetryContent": "没有可重发的内容，请清除错误后重新输入。",
+    "piRestoreTimeoutQueued": "Pi 恢复任务超时。消息未发送，仍在队列。",
     "piImageInputUnsupported": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启「支持图片输入」，然后新建 Pi 任务。",
+    "modelImageInputUnsupported": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。",
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
@@ -404,6 +453,11 @@
     "waitingMessage": "等待发送的消息：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已从 {{from}} 移到 {{to}}",
+      "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
+      "anotherComputer": "另一台电脑"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} 为这个任务选了 {{model}}",
       "kept": {
@@ -420,7 +474,7 @@
       "handoffTitleEnglishSource": "交接内容——整理后发送给后续对话的上下文摘要，原文为英文（不计入对话记录，仅在此展示）"
     },
     "compact": {
-      "savedTokens": "节省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手动压缩",
       "auto": "自动压缩",
       "aria": "对话已压缩"
@@ -434,6 +488,7 @@
       "failed": "重新连接未成功",
       "neutral": "重新连接",
       "usageReset": "用量已恢复，已自动继续",
+      "networkRecovered": "网络已恢复，已自动继续",
       "pending": "重新连接中…",
       "continuingWithProgress": "正在自动继续（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "重新连接中 {{attempt}}/{{total}}…",
@@ -470,7 +525,8 @@
     "learnFailed": "技能学习未能启动",
     "learnBusyBody": "已有一个学习任务在运行中，等它完成后再试。",
     "learnFailedBody": "启动失败：{{detail}}",
-    "unknownError": "未知错误"
+    "unknownError": "未知错误",
+    "goalNetworkResumed": "网络已恢复，继续推进目标"
   },
   "queuePresentation": {
     "panel": {
@@ -564,7 +620,19 @@
   "learning": {
     "memory": "已记住：{{title}}",
     "skillCreated": "已建立技能：{{title}}",
-    "skillUpdated": "已更新技能：{{title}}"
+    "skillUpdated": "已更新技能：{{title}}",
+    "memoryReads_other": "读取了 {{count}} 条记忆",
+    "memoryScopeUser": "关于你",
+    "memoryScopeProject": "项目",
+    "memoryReads_one": "读取了 {{count}} 条记忆",
+    "memoryHostUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新电脑端后即可直接查看与编辑。",
+    "memoryDeleteTitle": "删除这条记忆？",
+    "memoryDeleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
+    "memoryTitleLabel": "标题",
+    "memoryBodyLabel": "内容",
+    "memoryTypeFeedback": "你的要求",
+    "memoryTypeProject": "项目",
+    "memoryTypeReference": "参考"
   },
   "richAnswer": {
     "send": "发送消息",
@@ -762,5 +830,31 @@
       "action1": "查看下方的错误提示了解具体中断原因，并确认是否需要重试。",
       "action2": "可以直接点击重试或发送新消息继续，已保留的内容仍可作参考，无需从头说明。"
     }
+  },
+  "botStartedTasks": {
+    "started": "开出的任务",
+    "handedTo": "交出的任务",
+    "open": "打开任务「{{title}}」",
+    "untitled": "未命名任务",
+    "startedOne": "开了任务",
+    "handedToOne": "交给任务",
+    "orcaHandedTo": "已交给",
+    "orcaSeparator": "、",
+    "orcaAnd": " 和 ",
+    "orcaUnnamed_one": "{{count}} 位未命名 Worker",
+    "orcaUnnamed_other": "{{count}} 位未命名 Worker",
+    "orcaMore": "等 {{count}} 位 Worker",
+    "orcaCollapse": "收起",
+    "status": {
+      "running": "运行中",
+      "needsAction": "待确认",
+      "error": "出错",
+      "idle": "空闲"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "回信",
+    "toggle": "展开或收起「{{title}}」的回信",
+    "openTask": "打开任务"
   }
 }

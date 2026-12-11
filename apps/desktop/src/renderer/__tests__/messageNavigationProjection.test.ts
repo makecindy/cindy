@@ -68,7 +68,6 @@ describe('navigation projection', () => {
         expect(actual).toEqual(deriveNavRailEntries(messages));
         if (content.trim()) expect(actual[0]).toBe(first[0]);
       }
-      // Nonempty updates use only the suffix. Empty transitions deliberately rebuild.
       for (const [rows] of derive.mock.calls.slice(0, 4))
         expect(rows.some((row) => row.clientId === 'u1')).toBe(false);
       messages = [
@@ -84,8 +83,6 @@ describe('navigation projection', () => {
     },
   );
 
-  // Unit / PR #12625 review：HistoryView 流式时会把未变的历史行换成浅拷贝；预览来源要按字段比较，
-  // 按消息对象身份比较会让每个 token 都重建导航条。
   it('keeps array identity when the visible excerpt is unchanged, including after a sealed answer', () => {
     for (const sealed of [false, true]) for (const copyHistory of [false, true]) {
       const project = createMessageNavigationProjection();

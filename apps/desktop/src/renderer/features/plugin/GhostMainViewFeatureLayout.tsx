@@ -4,7 +4,6 @@ import { useRegisterCCAgentSidebar } from '@/features/cc-agent/useRegisterCCAgen
 import { GhostMainViewHost } from './GhostMainViewHost';
 import { ghostWebviewOwnerKey } from './lib/ghostPluginViewModel';
 
-/** Seeds the shared app sidebar even on a cold deep link to /apps/:ghostId. */
 export function GhostMainViewFeatureLayout() {
   useRegisterCCAgentSidebar();
   const { mode, dataOwnerId } = useAuth();

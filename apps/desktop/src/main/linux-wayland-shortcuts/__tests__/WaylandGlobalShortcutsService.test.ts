@@ -13,7 +13,11 @@ vi.mock('../../logger.js', () => ({
 import {
   voiceShortcutToXdgPreferredTrigger,
 } from '../../../shared/waylandGlobalShortcuts.js';
-import { WaylandGlobalShortcutsService } from '../WaylandGlobalShortcutsService.js';
+import {
+  buildWaylandHelperEnv,
+  isWaylandGlobalShortcutsEnvironment,
+  WaylandGlobalShortcutsService,
+} from '../WaylandGlobalShortcutsService.js';
 
 function createFakeChild() {
   const stdin = new PassThrough();
@@ -42,11 +46,6 @@ function createFakeChild() {
   };
 }
 
-// 依据：大项 B v2 — Linux Wayland 需通过 org.freedesktop.portal.GlobalShortcuts 承载语音按住说话全局快捷键，
-// 并在桌面未提供 portal（如 Ubuntu 24.04 GNOME 46）时如实报告 portalAvailable=false，不做死循环重试或调用 PATH 命令。
-// 覆盖缺口：仓库原有快捷键体系仅覆盖 Electron globalShortcut 与 macOS/Windows 原生监听器，无 Wayland portal 适配与测试。
-// 最小失败输入：Wayland 环境下启动 service，分别模拟 portal 缺失与完整 Bind/Activated/Deactivated/ShortcutsChanged 流程。
-// tier: unit。
 describe('WaylandGlobalShortcutsService', () => {
   it('converts VoiceInputShortcut to XDG preferred_trigger format', () => {
     expect(
@@ -116,7 +115,6 @@ describe('WaylandGlobalShortcutsService', () => {
       portalAvailable: false,
       triggers: {},
     });
-    // Subsequent configure fails cleanly without respawning.
     const cfg = await service.configureShortcuts([
       { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
     ]);
@@ -173,7 +171,6 @@ describe('WaylandGlobalShortcutsService', () => {
       triggers: { 'voice-input': 'Alt+Space' },
     });
 
-    // Configure voice-input via BindShortcuts.
     const bindPromise = service.configureShortcuts([
       { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
     ]);
@@ -205,7 +202,6 @@ describe('WaylandGlobalShortcutsService', () => {
       },
     });
 
-    // Non-allowlisted IDs (including region-screenshot) are ignored; voice-input signals dispatch cleanly.
     fake.stdout.write(JSON.stringify({ type: 'activated', id: 'region-screenshot', timestamp: 11 }) + '\n');
     fake.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 22 }) + '\n');
     fake.stdout.write(JSON.stringify({ type: 'deactivated', id: 'voice-input', timestamp: 800 }) + '\n');
@@ -213,7 +209,6 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(voiceActivated).toHaveBeenCalledWith(22);
     expect(voiceDeactivated).toHaveBeenCalledWith(800);
 
-    // ShortcutsChanged updates cached triggers and notifies subscribers.
     fake.stdout.write(
       JSON.stringify({
         type: 'shortcuts-changed',
@@ -225,5 +220,173 @@ describe('WaylandGlobalShortcutsService', () => {
 
     service.stop();
     expect(JSON.parse(fake.written.at(-1)!)).toMatchObject({ op: 'close' });
+  });
+
+  it('kills a hung helper on startup timeout and does not respawn afterward', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeChild();
+      const spawnProcess = vi.fn(() => fake.child);
+      const service = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        spawnProcess,
+      });
+
+      const startPromise = service.start();
+      await vi.advanceTimersByTimeAsync(10_500);
+      await expect(startPromise).resolves.toBe(false);
+      expect(fake.raw.kill).toHaveBeenCalledWith('SIGTERM');
+
+      await expect(service.start()).resolves.toBe(false);
+      await expect(
+        service.configureShortcuts([{ id: 'voice-input', description: 'Voice' }]),
+      ).resolves.toEqual({
+        ok: false,
+        status: { isWayland: true, portalAvailable: false, triggers: {} },
+      });
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives stop() a grace window for Session.Close, skips kill on clean exit, and escalates to SIGTERM then SIGKILL on hang', () => {
+    vi.useFakeTimers();
+    try {
+      const clean = createFakeChild();
+      const cleanService = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        spawnProcess: () => clean.child,
+      });
+      void cleanService.start();
+      clean.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+
+      cleanService.stop();
+      expect(JSON.parse(clean.written.at(-1)!)).toMatchObject({ op: 'close' });
+      expect(clean.raw.kill).not.toHaveBeenCalled();
+      clean.raw.exitCode = 0;
+      clean.raw.emit('exit', 0, null);
+      vi.advanceTimersByTime(3_000);
+      expect(clean.raw.kill).not.toHaveBeenCalled();
+
+      const hung = createFakeChild();
+      hung.raw.kill = vi.fn();
+      const hungService = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        spawnProcess: () => hung.child,
+      });
+      void hungService.start();
+      hung.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 1, shortcuts: [] }) + '\n');
+
+      hungService.stop();
+      expect(hung.raw.kill).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(500);
+      expect(hung.raw.kill).toHaveBeenCalledWith('SIGTERM');
+      vi.advanceTimersByTime(2_100);
+      expect(hung.raw.kill).toHaveBeenCalledWith('SIGKILL');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('interrupts active hold state on portal disconnect/restart and allows bounded recovery only after prior availability', async () => {
+    const first = createFakeChild();
+    const second = createFakeChild();
+    const spawnProcess = vi
+      .fn<() => ChildProcessWithoutNullStreams>()
+      .mockReturnValueOnce(first.child)
+      .mockReturnValueOnce(second.child);
+    const service = new WaylandGlobalShortcutsService({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
+      resolveHelperScriptPath: () => '/opt/portal.py',
+      spawnProcess,
+    });
+    const onActivated = vi.fn();
+    const onDeactivated = vi.fn();
+    const onInterrupted = vi.fn();
+    service.registerShortcutHandler('voice-input', { onActivated, onDeactivated, onInterrupted });
+
+    const p1 = service.start();
+    first.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+    await expect(p1).resolves.toBe(true);
+
+    first.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 100 }) + '\n');
+    expect(onActivated).toHaveBeenCalledTimes(1);
+
+    first.stdout.write(
+      JSON.stringify({ type: 'status', available: false, reason: 'portal-restarted' }) + '\n',
+    );
+    first.raw.exitCode = 0;
+    first.raw.emit('exit', 0, null);
+
+    expect(onInterrupted).toHaveBeenCalledTimes(1);
+    expect(onInterrupted).toHaveBeenCalledWith('portal-restarted');
+    expect(service.getStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+    });
+
+    const p2 = service.start();
+    second.stdout.write(
+      JSON.stringify({
+        type: 'ready',
+        available: true,
+        version: 2,
+        shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Alt+Space' }],
+      }) + '\n',
+    );
+    await expect(p2).resolves.toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(2);
+    expect(service.getStatus().triggers).toEqual({ 'voice-input': 'Alt+Space' });
+  });
+
+  it('normalizes Wayland session detection with XDG_CURRENT_DESKTOP and allowlists helper env', () => {
+    expect(
+      isWaylandGlobalShortcutsEnvironment('linux', { XDG_SESSION_TYPE: ' Wayland ', XDG_CURRENT_DESKTOP: 'KDE' }),
+    ).toBe(true);
+    expect(
+      isWaylandGlobalShortcutsEnvironment('linux', { WAYLAND_SOCKET: '3', XDG_CURRENT_DESKTOP: 'Hyprland' }),
+    ).toBe(true);
+    expect(
+      isWaylandGlobalShortcutsEnvironment('linux', { XWAYLAND_DISPLAY: ':0', DISPLAY: ':0' }),
+    ).toBe(true);
+    expect(
+      isWaylandGlobalShortcutsEnvironment('linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+        WAYLAND_DISPLAY: '   ',
+        XDG_CURRENT_DESKTOP: 'KDE',
+      }),
+    ).toBe(false);
+    expect(
+      isWaylandGlobalShortcutsEnvironment('linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+        XDG_CURRENT_DESKTOP: 'Hyprland',
+      }),
+    ).toBe(false);
+
+    const env = buildWaylandHelperEnv({
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      XDG_CURRENT_DESKTOP: 'KDE',
+      XDG_SESSION_TYPE: 'wayland',
+      WAYLAND_DISPLAY: 'wayland-0',
+      OPENAI_API_KEY: 'sk-secret-do-not-leak',
+      CINDY_ACCESS_TOKEN: 'secret-token',
+    });
+    expect(env.XDG_CURRENT_DESKTOP).toBe('KDE');
+    expect(env.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/run/user/1000/bus');
+    expect(env.WAYLAND_DISPLAY).toBe('wayland-0');
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.CINDY_ACCESS_TOKEN).toBeUndefined();
   });
 });

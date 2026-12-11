@@ -10,8 +10,6 @@ function requestFor(pages: Record<string, Page>) {
 }
 
 describe('Codex thread MCP server tools', () => {
-  // Supplier helper outage 2026-11-18: a fresh catalog is not an exact ready
-  // thread client. Unit tier; prior tests only covered runtimes without state.
   it.each([
     ['failed', 'failed'], ['starting', 'pending'], ['notStarted', 'pending'],
     ['authenticationRequired', 'needs-auth'], ['cancelled', 'disabled'], ['disabled', 'disabled'],
@@ -23,9 +21,6 @@ describe('Codex thread MCP server tools', () => {
     expect(await readCodexThreadMcpServerTools(invoke, 'thread-1', 'cindy_helper')).toEqual({ state, tools: [] });
   });
 
-  // #11380: explicit null after a config change has no exact runtime yet.
-  // Unit tier, production reader; missing-field legacy coverage below does
-  // not cover null with a stale or empty catalog, which must stay unready.
   it.each([{ list_tools: {}, call_tool: {} }, {}])('keeps explicit null pending regardless of catalog %j', async tools => {
     const { invoke } = requestFor({ first: { nextCursor: null, data: [{
       name: 'cindy_helper', runtimeStatus: null, tools,
@@ -71,9 +66,6 @@ describe('Codex thread MCP server tools', () => {
     await expect(readCodexThreadMcpServerTools(invoke, 't', 'custom_omc')).rejects.toThrow(/repeated a cursor/);
   });
 
-  // Unit tier, production batch reader: native accepts only one serverName.
-  // The existing selector fixture only paginated the gateway. Use the same
-  // cursor for both healthy helper and failed gateway to catch cursor sharing.
   it('selects each gateway independently and keeps pagination scoped to that selector', async () => {
     const pages: Record<string, Record<string, Page>> = {
       cindy_helper: {
@@ -112,9 +104,6 @@ describe('Codex thread MCP server tools', () => {
     ]);
   });
 
-  // Every selector shares the same deadline, including later pages. The
-  // independent-selector fixture above does not exercise time or page bounds.
-  // Unit tier, fake clock; no sockets or real waits.
   it('passes only the remaining batch budget to later selected pages', async () => {
     vi.useFakeTimers();
     try {

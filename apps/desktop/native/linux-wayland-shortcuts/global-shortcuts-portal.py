@@ -1,25 +1,5 @@
 #!/usr/bin/env python3
-"""Wayland GlobalShortcuts portal client (org.freedesktop.portal.GlobalShortcuts).
-
-Protocol: newline-delimited JSON on stdin/stdout.
-- Startup emits either:
-  - {"type":"ready","available":true,"version":N,"shortcuts":[...]}
-  - {"type":"status","available":false,"reason":"..."} (and exits 0)
-- Stdin commands:
-  - {"id":N,"op":"list"}
-  - {"id":N,"op":"bind","shortcuts":[{"id":"voice-input","description":"...","preferredTrigger":"..."},...]}
-  - {"id":N,"op":"close"}
-- Unsolicited portal signals:
-  - {"type":"activated","id":"...","timestamp":N}
-  - {"type":"deactivated","id":"...","timestamp":N}
-  - {"type":"shortcuts-changed","shortcuts":[...]}
-
-Security & privacy:
-- Connects ONLY to the session D-Bus org.freedesktop.portal.Desktop service.
-- Strictly filters Activated/Deactivated/ShortcutsChanged to this process's own
-  session_handle and allowlisted shortcut IDs.
-- Never installs low-level input hooks or logs keystrokes.
-"""
+"""Wayland GlobalShortcuts portal client (org.freedesktop.portal.GlobalShortcuts)."""
 
 import json
 import os
@@ -174,13 +154,23 @@ class GlobalShortcutsClient:
         self.GLib = GLib
         self.bus = None
         self.loop = GLib.MainLoop()
+        self.version = 0
+        self.portal_owner = None
         self.session_handle = None
         self.signal_sub_ids = []
+        self.session_closed_sub_id = None
+        self.name_owner_sub_id = None
+        self.bus_closed_handler_id = None
+        self.unix_signal_ids = []
         self.stdin_watch_id = None
         self.stdin_buf = b""
         self.closed = False
         self.in_flight = False
+        self.active_request = None
         self.queue = []
+        self.known_shortcut_ids = set()
+        self.current_shortcuts = []
+        self.bind_attempted_in_session = False
 
     def _next_token(self, prefix):
         return f"cindy_{prefix}_{secrets.token_hex(8)}"
@@ -198,6 +188,38 @@ class GlobalShortcutsClient:
             None,
         )
 
+    def _cancel_active_request(self, send_close):
+        req = self.active_request
+        self.active_request = None
+        if req is None or req["done"]:
+            return
+        req["done"] = True
+        if req["sub_id"] is not None and self.bus is not None:
+            try:
+                self.bus.signal_unsubscribe(req["sub_id"])
+            except Exception:
+                pass
+            req["sub_id"] = None
+        if req["timer_id"] is not None:
+            try:
+                self.GLib.source_remove(req["timer_id"])
+            except Exception:
+                pass
+            req["timer_id"] = None
+        if send_close and self.bus is not None and req.get("path"):
+            try:
+                self._call_sync(
+                    PORTAL_BUS_NAME,
+                    req["path"],
+                    REQUEST_IFACE,
+                    "Close",
+                    None,
+                    None,
+                    timeout_ms=1000,
+                )
+            except Exception:
+                pass
+
     def _portal_request_async(self, method, build_params, on_done, timeout_ms=REQUEST_TIMEOUT_MS):
         handle_token = self._next_token("req")
         expected_path = make_request_path(self.bus.get_unique_name(), handle_token)
@@ -206,16 +228,25 @@ class GlobalShortcutsClient:
             return
 
         state = {"done": False, "sub_id": None, "timer_id": None, "path": expected_path}
+        self.active_request = state
 
         def finish(code, results):
             if state["done"]:
                 return
             state["done"] = True
+            if self.active_request is state:
+                self.active_request = None
             if state["sub_id"] is not None:
-                self.bus.signal_unsubscribe(state["sub_id"])
+                try:
+                    self.bus.signal_unsubscribe(state["sub_id"])
+                except Exception:
+                    pass
                 state["sub_id"] = None
             if state["timer_id"] is not None:
-                self.GLib.source_remove(state["timer_id"])
+                try:
+                    self.GLib.source_remove(state["timer_id"])
+                except Exception:
+                    pass
                 state["timer_id"] = None
             on_done(code, results)
 
@@ -258,7 +289,6 @@ class GlobalShortcutsClient:
             )
             returned_path = reply.unpack()[0]
             if isinstance(returned_path, str) and returned_path != expected_path:
-                # Re-subscribe if a non-standard portal chose a different request path.
                 if state["sub_id"] is not None:
                     self.bus.signal_unsubscribe(state["sub_id"])
                 state["path"] = returned_path
@@ -274,8 +304,12 @@ class GlobalShortcutsClient:
         except Exception:
             finish(2, {})
 
+    def _record_shortcuts(self, shortcuts):
+        self.current_shortcuts = shortcuts
+        self.known_shortcut_ids = {item["id"] for item in shortcuts}
+
     def _on_portal_signal(self, _conn, _sender, _obj_path, _iface, signal_name, params):
-        if not self.session_handle:
+        if self.closed or not self.session_handle:
             return
         try:
             unpacked = params.unpack()
@@ -291,14 +325,66 @@ class GlobalShortcutsClient:
                 and len(unpacked) >= 2
                 and unpacked[0] == self.session_handle
             ):
+                shortcuts = normalize_portal_shortcuts(unpacked[1])
+                self._record_shortcuts(shortcuts)
                 emit(
                     {
                         "type": "shortcuts-changed",
-                        "shortcuts": normalize_portal_shortcuts(unpacked[1]),
+                        "shortcuts": shortcuts,
                     }
                 )
 
+    def _on_session_closed_signal(self, _conn, _sender, obj_path, _iface, _signal_name, _params):
+        if self.closed or obj_path != self.session_handle:
+            return
+        self.session_handle = None
+        emit({"type": "status", "available": False, "reason": "session-closed"})
+        self.shutdown(close_session=False)
+
+    def _on_name_owner_changed(self, _conn, _sender, _obj_path, _iface, _signal_name, params):
+        if self.closed:
+            return
+        try:
+            name, _old_owner, new_owner = params.unpack()
+        except Exception:
+            return
+        if name != PORTAL_BUS_NAME:
+            return
+        if self.portal_owner is not None and new_owner == self.portal_owner:
+            return
+        reason = "portal-restarted" if isinstance(new_owner, str) and new_owner else "portal-disconnected"
+        self.session_handle = None
+        emit({"type": "status", "available": False, "reason": reason})
+        self.shutdown(close_session=False)
+
+    def _on_bus_closed(self, _conn, _remote_peer_vanished, _error):
+        if self.closed:
+            return
+        self.session_handle = None
+        emit({"type": "status", "available": False, "reason": "dbus-closed"})
+        self.shutdown(close_session=False)
+
+    def _subscribe_session_closed(self):
+        if self.session_closed_sub_id is not None:
+            try:
+                self.bus.signal_unsubscribe(self.session_closed_sub_id)
+            except Exception:
+                pass
+            self.session_closed_sub_id = None
+        if self.bus is not None and self.session_handle:
+            self.session_closed_sub_id = self.bus.signal_subscribe(
+                PORTAL_BUS_NAME,
+                SESSION_IFACE,
+                "Closed",
+                self.session_handle,
+                None,
+                self.Gio.DBusSignalFlags.NONE,
+                self._on_session_closed_signal,
+            )
+
     def _subscribe_portal_signals(self):
+        if self.signal_sub_ids:
+            return
         for sig in ("Activated", "Deactivated", "ShortcutsChanged"):
             sub_id = self.bus.signal_subscribe(
                 PORTAL_BUS_NAME,
@@ -310,6 +396,154 @@ class GlobalShortcutsClient:
                 self._on_portal_signal,
             )
             self.signal_sub_ids.append(sub_id)
+
+    def _close_session_handle(self, handle):
+        if self.bus is None or not handle:
+            return
+        try:
+            self._call_sync(
+                PORTAL_BUS_NAME,
+                handle,
+                SESSION_IFACE,
+                "Close",
+                None,
+                None,
+                timeout_ms=2000,
+            )
+        except Exception:
+            pass
+
+    def _recreate_session(self, on_done):
+        old_handle = self.session_handle
+        if self.session_closed_sub_id is not None and self.bus is not None:
+            try:
+                self.bus.signal_unsubscribe(self.session_closed_sub_id)
+            except Exception:
+                pass
+            self.session_closed_sub_id = None
+        self.session_handle = None
+        self.bind_attempted_in_session = False
+        self._close_session_handle(old_handle)
+
+        session_token = self._next_token("gs")
+
+        def build_create(handle_token):
+            return self.GLib.Variant(
+                "(a{sv})",
+                (
+                    {
+                        "handle_token": self.GLib.Variant("s", handle_token),
+                        "session_handle_token": self.GLib.Variant("s", session_token),
+                    },
+                ),
+            )
+
+        def after_recreate(code, results):
+            handle = results.get("session_handle") if isinstance(results, dict) else None
+            if self.closed:
+                if isinstance(handle, str) and handle:
+                    self._close_session_handle(handle)
+                return
+            if code != 0 or not isinstance(handle, str) or not handle:
+                on_done(False)
+                return
+            self.session_handle = handle
+            self._subscribe_session_closed()
+            on_done(True)
+
+        self._portal_request_async("CreateSession", build_create, after_recreate, timeout_ms=10_000)
+
+    def _execute_bind(self, req_id, specs, retried=False):
+        requested_ids = {spec["id"] for spec in specs}
+        if self.version >= 2 and requested_ids.issubset(self.known_shortcut_ids):
+            try:
+                self._call_sync(
+                    PORTAL_BUS_NAME,
+                    PORTAL_OBJECT_PATH,
+                    PORTAL_IFACE,
+                    "ConfigureShortcuts",
+                    self.GLib.Variant("(osa{sv})", (self.session_handle, "", {})),
+                    None,
+                    timeout_ms=5000,
+                )
+                self.in_flight = False
+                emit(
+                    {
+                        "id": req_id,
+                        "ok": True,
+                        "shortcuts": self.current_shortcuts,
+                        "configured": True,
+                    }
+                )
+                self._pump_queue()
+                return
+            except Exception:
+                if self.bind_attempted_in_session:
+                    self.in_flight = False
+                    emit({"id": req_id, "ok": False, "code": 2})
+                    self._pump_queue()
+                    return
+
+        def build_bind(token):
+            entries = []
+            for spec in specs:
+                props = {"description": self.GLib.Variant("s", spec["description"])}
+                if spec["preferredTrigger"]:
+                    props["preferred_trigger"] = self.GLib.Variant("s", spec["preferredTrigger"])
+                entries.append((spec["id"], props))
+            return self.GLib.Variant(
+                "(oa(sa{sv})sa{sv})",
+                (
+                    self.session_handle,
+                    entries,
+                    "",
+                    {"handle_token": self.GLib.Variant("s", token)},
+                ),
+            )
+
+        def done_bind(code, results):
+            if self.closed:
+                self.in_flight = False
+                return
+            if code == 0:
+                self.bind_attempted_in_session = True
+                shortcuts = normalize_portal_shortcuts(results.get("shortcuts", []))
+                self._record_shortcuts(shortcuts)
+                self.in_flight = False
+                emit(
+                    {
+                        "id": req_id,
+                        "ok": True,
+                        "shortcuts": shortcuts,
+                    }
+                )
+                self._pump_queue()
+                return
+            if code == 1:
+                self.in_flight = False
+                emit({"id": req_id, "ok": False, "cancelled": True})
+                self._pump_queue()
+                return
+            if self.version < 2 and self.bind_attempted_in_session and not retried:
+                def after_recreate(recreated):
+                    if self.closed:
+                        self.in_flight = False
+                        return
+                    if not recreated:
+                        self.in_flight = False
+                        emit({"id": req_id, "ok": False, "code": code})
+                        self._pump_queue()
+                        return
+                    self._execute_bind(req_id, specs, retried=True)
+
+                self._recreate_session(after_recreate)
+                return
+
+            self.in_flight = False
+            emit({"id": req_id, "ok": False, "code": code})
+            self._pump_queue()
+
+        self._portal_request_async("BindShortcuts", build_bind, done_bind)
 
     def _pump_queue(self):
         if self.closed or self.in_flight or not self.queue:
@@ -331,12 +565,16 @@ class GlobalShortcutsClient:
 
             def done_list(code, results):
                 self.in_flight = False
+                if self.closed:
+                    return
                 if code == 0:
+                    shortcuts = normalize_portal_shortcuts(results.get("shortcuts", []))
+                    self._record_shortcuts(shortcuts)
                     emit(
                         {
                             "id": req_id,
                             "ok": True,
-                            "shortcuts": normalize_portal_shortcuts(results.get("shortcuts", [])),
+                            "shortcuts": shortcuts,
                         }
                     )
                 else:
@@ -347,42 +585,7 @@ class GlobalShortcutsClient:
             return
 
         if op == "bind":
-            specs = req["shortcuts"]
-
-            def build_bind(token):
-                entries = []
-                for spec in specs:
-                    props = {"description": self.GLib.Variant("s", spec["description"])}
-                    if spec["preferredTrigger"]:
-                        props["preferred_trigger"] = self.GLib.Variant("s", spec["preferredTrigger"])
-                    entries.append((spec["id"], props))
-                return self.GLib.Variant(
-                    "(oa(sa{sv})sa{sv})",
-                    (
-                        self.session_handle,
-                        entries,
-                        "",
-                        {"handle_token": self.GLib.Variant("s", token)},
-                    ),
-                )
-
-            def done_bind(code, results):
-                self.in_flight = False
-                if code == 0:
-                    emit(
-                        {
-                            "id": req_id,
-                            "ok": True,
-                            "shortcuts": normalize_portal_shortcuts(results.get("shortcuts", [])),
-                        }
-                    )
-                elif code == 1:
-                    emit({"id": req_id, "ok": False, "cancelled": True})
-                else:
-                    emit({"id": req_id, "ok": False, "code": code})
-                self._pump_queue()
-
-            self._portal_request_async("BindShortcuts", build_bind, done_bind)
+            self._execute_bind(req_id, req["shortcuts"])
 
     def _on_stdin_readable(self, fd, condition):
         if condition & self.GLib.IO_IN:
@@ -404,6 +607,9 @@ class GlobalShortcutsClient:
                     continue
                 req = parse_request_line(text)
                 if req is not None:
+                    if req["op"] == "close":
+                        self.shutdown()
+                        return False
                     self.queue.append(req)
                     self._pump_queue()
             if len(self.stdin_buf) > MAX_LINE_BYTES:
@@ -413,43 +619,80 @@ class GlobalShortcutsClient:
             return False
         return True
 
-    def shutdown(self):
+    def shutdown(self, close_session=True):
         if self.closed:
             return
         self.closed = True
+        self.queue.clear()
+        self.in_flight = False
+        for sig_id in self.unix_signal_ids:
+            try:
+                self.GLib.source_remove(sig_id)
+            except Exception:
+                pass
+        self.unix_signal_ids.clear()
         if self.stdin_watch_id is not None:
-            self.GLib.source_remove(self.stdin_watch_id)
+            try:
+                self.GLib.source_remove(self.stdin_watch_id)
+            except Exception:
+                pass
             self.stdin_watch_id = None
+        self._cancel_active_request(send_close=close_session)
+        if self.bus_closed_handler_id is not None and self.bus is not None:
+            try:
+                self.bus.disconnect(self.bus_closed_handler_id)
+            except Exception:
+                pass
+            self.bus_closed_handler_id = None
+        if self.name_owner_sub_id is not None and self.bus is not None:
+            try:
+                self.bus.signal_unsubscribe(self.name_owner_sub_id)
+            except Exception:
+                pass
+            self.name_owner_sub_id = None
+        if self.session_closed_sub_id is not None and self.bus is not None:
+            try:
+                self.bus.signal_unsubscribe(self.session_closed_sub_id)
+            except Exception:
+                pass
+            self.session_closed_sub_id = None
         for sub_id in self.signal_sub_ids:
             try:
                 self.bus.signal_unsubscribe(sub_id)
             except Exception:
                 pass
         self.signal_sub_ids.clear()
-        if self.bus is not None and self.session_handle:
-            try:
-                self._call_sync(
-                    PORTAL_BUS_NAME,
-                    self.session_handle,
-                    SESSION_IFACE,
-                    "Close",
-                    None,
-                    None,
-                    timeout_ms=2000,
-                )
-            except Exception:
-                pass
-            self.session_handle = None
+        handle = self.session_handle
+        self.session_handle = None
+        if close_session and handle:
+            self._close_session_handle(handle)
         if self.loop.is_running():
             self.loop.quit()
 
-    def run(self):
-        try:
-            self.bus = self.Gio.bus_get_sync(self.Gio.BusType.SESSION, None)
-        except Exception:
-            emit({"type": "status", "available": False, "reason": "dbus-unavailable"})
-            return 0
+    def _install_signal_handlers(self):
+        if hasattr(self.GLib, "unix_signal_add"):
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                try:
+                    sig_id = self.GLib.unix_signal_add(
+                        self.GLib.PRIORITY_HIGH,
+                        signum,
+                        self._on_unix_signal,
+                    )
+                    self.unix_signal_ids.append(sig_id)
+                except Exception:
+                    pass
+        if not self.unix_signal_ids:
+            def handle_term(_signum, _frame):
+                self.GLib.idle_add(self.shutdown)
 
+            signal.signal(signal.SIGTERM, handle_term)
+            signal.signal(signal.SIGINT, handle_term)
+
+    def _on_unix_signal(self):
+        self.shutdown()
+        return False
+
+    def _is_portal_present_or_activatable(self):
         try:
             has_owner = self._call_sync(
                 DBUS_BUS_NAME,
@@ -460,10 +703,35 @@ class GlobalShortcutsClient:
                 self.GLib.VariantType.new("(b)"),
                 timeout_ms=3000,
             ).unpack()[0]
+            if has_owner:
+                return True
         except Exception:
-            has_owner = False
+            return False
 
-        if not has_owner:
+        try:
+            activatable = self._call_sync(
+                DBUS_BUS_NAME,
+                DBUS_OBJECT_PATH,
+                DBUS_IFACE,
+                "ListActivatableNames",
+                None,
+                self.GLib.VariantType.new("(as)"),
+                timeout_ms=3000,
+            ).unpack()[0]
+            return PORTAL_BUS_NAME in activatable
+        except Exception:
+            return False
+
+    def run(self):
+        self._install_signal_handlers()
+
+        try:
+            self.bus = self.Gio.bus_get_sync(self.Gio.BusType.SESSION, None)
+        except Exception:
+            emit({"type": "status", "available": False, "reason": "dbus-unavailable"})
+            return 0
+
+        if not self._is_portal_present_or_activatable():
             emit({"type": "status", "available": False, "reason": "portal-unavailable"})
             return 0
 
@@ -486,6 +754,33 @@ class GlobalShortcutsClient:
             emit({"type": "status", "available": False, "reason": "portal-unavailable"})
             return 0
 
+        self.version = version
+
+        try:
+            self.portal_owner = self._call_sync(
+                DBUS_BUS_NAME,
+                DBUS_OBJECT_PATH,
+                DBUS_IFACE,
+                "GetNameOwner",
+                self.GLib.Variant("(s)", (PORTAL_BUS_NAME,)),
+                self.GLib.VariantType.new("(s)"),
+                timeout_ms=3000,
+            ).unpack()[0]
+        except Exception:
+            emit({"type": "status", "available": False, "reason": "portal-unavailable"})
+            return 0
+
+        self.bus_closed_handler_id = self.bus.connect("closed", self._on_bus_closed)
+        self.name_owner_sub_id = self.bus.signal_subscribe(
+            DBUS_BUS_NAME,
+            DBUS_IFACE,
+            "NameOwnerChanged",
+            DBUS_OBJECT_PATH,
+            PORTAL_BUS_NAME,
+            self.Gio.DBusSignalFlags.NONE,
+            self._on_name_owner_changed,
+        )
+
         session_token = self._next_token("gs")
 
         def build_create(handle_token):
@@ -500,16 +795,19 @@ class GlobalShortcutsClient:
             )
 
         def after_list(list_code, list_results):
+            if self.closed:
+                return
             shortcuts = (
                 normalize_portal_shortcuts(list_results.get("shortcuts", []))
                 if list_code == 0
                 else []
             )
+            self._record_shortcuts(shortcuts)
             emit(
                 {
                     "type": "ready",
                     "available": True,
-                    "version": version,
+                    "version": self.version,
                     "shortcuts": shortcuts,
                 }
             )
@@ -522,11 +820,16 @@ class GlobalShortcutsClient:
 
         def after_create(code, results):
             handle = results.get("session_handle") if isinstance(results, dict) else None
+            if self.closed:
+                if isinstance(handle, str) and handle:
+                    self._close_session_handle(handle)
+                return
             if code != 0 or not isinstance(handle, str) or not handle:
                 emit({"type": "status", "available": False, "reason": "session-failed"})
                 self.shutdown()
                 return
             self.session_handle = handle
+            self._subscribe_session_closed()
             self._subscribe_portal_signals()
 
             def build_initial_list(token):
@@ -538,24 +841,17 @@ class GlobalShortcutsClient:
             self._portal_request_async("ListShortcuts", build_initial_list, after_list, timeout_ms=10_000)
 
         self._portal_request_async("CreateSession", build_create, after_create, timeout_ms=10_000)
-
-        def handle_term(_signum, _frame):
-            self.GLib.idle_add(self.shutdown)
-
-        signal.signal(signal.SIGTERM, handle_term)
-        signal.signal(signal.SIGINT, handle_term)
-        self.loop.run()
+        if not self.closed:
+            self.loop.run()
         return 0
 
 
 def run_self_test():
-    # 1. Bus sender sanitization and request path formatting.
     assert sanitize_bus_sender(":1.42") == "1_42"
     assert sanitize_bus_sender("1.42") is None
     assert sanitize_bus_sender(":1.42/bad") is None
     assert make_request_path(":1.42", "cindy_req_1") == "/org/freedesktop/portal/desktop/request/1_42/cindy_req_1"
 
-    # 2. Strict shortcut request parsing and allowlist enforcement.
     good = parse_request_line(
         json.dumps(
             {
@@ -574,14 +870,12 @@ def run_self_test():
     assert good is not None and good["id"] == 3 and len(good["shortcuts"]) == 1
     assert parse_request_line('{"id":4,"op":"list"}') == {"id": 4, "op": "list"}
     assert parse_request_line('{"id":5,"op":"close"}') == {"id": 5, "op": "close"}
-    # Non-allowlisted shortcut IDs (including region-screenshot), duplicates, and unknown ops rejected.
     assert parse_request_line('{"id":6,"op":"bind","shortcuts":[{"id":"arbitrary","description":"x"}]}') is None
     assert parse_request_line('{"id":61,"op":"bind","shortcuts":[{"id":"region-screenshot","description":"x"}]}') is None
     assert parse_request_line('{"id":7,"op":"bind","shortcuts":[{"id":"voice-input","description":"a"},{"id":"voice-input","description":"b"}]}') is None
     assert parse_request_line('{"id":8,"op":"exec"}') is None
     assert parse_request_line("not-json") is None
 
-    # 3. Portal shortcut normalization drops non-allowlisted IDs.
     normalized = normalize_portal_shortcuts(
         [
             ("region-screenshot", {"description": "Screenshot", "trigger_description": "Alt+Shift+A"}),
@@ -593,7 +887,6 @@ def run_self_test():
         {"id": "voice-input", "description": "Voice", "triggerDescription": "Alt+Space"},
     ]
 
-    # 4. Signal filtering rejects foreign sessions and non-allowlisted shortcut IDs.
     sess = "/org/freedesktop/portal/desktop/session/1_42/cindy_gs_abc"
     assert parse_portal_activation_signal("Activated", (sess, "voice-input", 1234), sess) == {
         "type": "activated",

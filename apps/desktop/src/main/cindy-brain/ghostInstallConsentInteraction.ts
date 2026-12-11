@@ -1,22 +1,16 @@
-/**
- * Agent 发起的插件安装／更新确认，投成任务里的宿主权限确认卡。
- *
- * 复用通用 `permission` 交互（hostOwnedConfirmation 标记），因此桌面对话、手机远控和
- * IM 渠道卡都能直接显示「允许／拒绝」，旧版手机也不需要升级；它由 Main 主动发起，
- * 不经 Agent 自身的审批回调，Full Access 也跳不过。
- *
- * 文案在 Main 侧按当前界面语言渲染成纯文本：第一行是版本与来源，其后是权限清单。
- * 手机按原样逐行显示；桌面卡片把第一行作为说明、其余放进可滚动的操作区。
- */
 import { randomUUID } from 'node:crypto';
 
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 
 import type { GhostPermissionItem } from '../../shared/ghost.js';
-import { permissionItemDetail } from '../../shared/ghostPermissionDetail.js';
+import { pageBrowserFeatureLines, permissionItemDetail } from '../../shared/ghostPermissionDetail.js';
+import { isPluginMarketSourceIdentity } from '../../shared/pluginMarket.js';
 import {
   GHOST_INSTALL_CONSENT_TOOL_NAME,
+  ghostInstallConsentOriginSourceText,
+  ghostInstallSourceChangedNoticeKey,
   ghostInstallSourceNoticeKey,
+  validRunningEngineTurnCount,
   type GhostInstallConsentRequest,
 } from '../../shared/ghostInstallConsent.js';
 import { deviceName } from '../device-link/deviceName.js';
@@ -40,7 +34,6 @@ function interpolate(template: string, args: Record<string, unknown> | undefined
 function consentText(translate: Translate, key: string, args?: Record<string, string>): string {
   return interpolate(translate(`settings.ghosts.installConsent.${key}`), args);
 }
-/** Shared copy for native file imports and task permission cards. */
 export function ghostInstallTargetText(translate: Translate, target: GhostInstallConsentRequest['target']): string[] {
   if (!target) return [];
   return [
@@ -51,12 +44,11 @@ export function ghostInstallTargetText(translate: Translate, target: GhostInstal
   ];
 }
 
-/** 来源说明：包从哪里来，Agent 发起时再标明发起方。桌面确认框与任务卡共用。 */
 export function ghostInstallConsentSourceText(
   translate: Translate,
-  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel'>,
+  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel' | 'originSource'>,
 ): string {
-  const origin =
+  const market =
     request.origin === 'market'
       ? consentText(translate, 'originMarket')
       : request.origin === 'custom-market'
@@ -66,6 +58,8 @@ export function ghostInstallConsentSourceText(
         : request.origin === 'local-file'
           ? consentText(translate, 'originLocalFile')
           : consentText(translate, 'originForge');
+  const repository = ghostInstallConsentOriginSourceText(request, (key, args) => consentText(translate, key, args));
+  const origin = repository ? `${market} · ${repository}` : market;
   return request.initiator === 'agent'
     ? consentText(translate, 'initiatedByAgent', { origin })
     : origin;
@@ -80,6 +74,7 @@ function permissionLine(translate: Translate, item: GhostPermissionItem): string
       `  ${permissionItemDetail(item, (key, args) => interpolate(translate(key), args))}`,
     );
   }
+  lines.push(...pageBrowserFeatureLines(item.pageBrowserFeatures, (key, args) => interpolate(translate(key), args)));
   if (item.detail) {
     for (const detailLine of item.detail.split('\n')) {
       lines.push(`  ${detailLine}`);
@@ -88,7 +83,6 @@ function permissionLine(translate: Translate, item: GhostPermissionItem): string
   return lines.join('\n');
 }
 
-/** 把一次确认渲染成标题、首行说明与权限清单（纯文本）。 */
 export function renderGhostInstallConsentText(
   request: Omit<GhostInstallConsentRequest, 'requestId'>,
   translate: Translate = mainTranslate,
@@ -97,9 +91,15 @@ export function renderGhostInstallConsentText(
   const source = ghostInstallConsentSourceText(translate, request);
   const lines: string[] = [];
   const targetLines = ghostInstallTargetText(translate, request.target);
+  const runningEngineTurnCount = validRunningEngineTurnCount(request.runningEngineTurnCount);
   if (facts.kind === 'install') {
     lines.push(consentText(translate, 'installMeta', { version: facts.version, source }));
     lines.push(...targetLines);
+    if (runningEngineTurnCount > 0) {
+      lines.push(consentText(translate, 'runningEngineTasksWarning', { count: String(runningEngineTurnCount) }));
+    }
+    const sourceChangedNotice = ghostInstallSourceChangedNoticeKey(request);
+    if (sourceChangedNotice) lines.push(translate(sourceChangedNotice));
     lines.push(consentText(translate, 'installDescription'));
     const sourceNotice = ghostInstallSourceNoticeKey(request.origin, request.communityMarket);
     if (sourceNotice) lines.push(translate(sourceNotice));
@@ -118,6 +118,11 @@ export function renderGhostInstallConsentText(
     consentText(translate, 'updateMeta', { from: facts.previousVersion, to: facts.version, source }),
   );
   lines.push(...targetLines);
+  if (runningEngineTurnCount > 0) {
+    lines.push(consentText(translate, 'runningEngineTasksWarning', { count: String(runningEngineTurnCount) }));
+  }
+  const sourceChangedNotice = ghostInstallSourceChangedNoticeKey(request);
+  if (sourceChangedNotice) lines.push(translate(sourceChangedNotice));
   lines.push(consentText(translate, 'updateDescription'));
   if (facts.builtinOauthClientChanged) lines.push(consentText(translate, 'oauthClientChanged'));
   if (facts.added.length > 0) {
@@ -128,6 +133,7 @@ export function renderGhostInstallConsentText(
     lines.push(consentText(translate, 'removedTitle'));
     for (const item of facts.removed) lines.push(permissionLine(translate, item));
   }
+  lines.push(...pageBrowserFeatureLines(facts.unchangedPageBrowserFeatures, (key, args) => interpolate(translate(key), args)));
   if (facts.unchangedCount > 0) {
     lines.push(consentText(translate, 'unchangedCount', { count: String(facts.unchangedCount) }));
   }
@@ -137,7 +143,6 @@ export function renderGhostInstallConsentText(
   };
 }
 
-/** 构造投给任务的宿主权限确认卡。不带会话级「总是允许」建议，每次都要用户点头。 */
 export function buildGhostInstallConsentInteraction(
   requestId: string,
   request: Omit<GhostInstallConsentRequest, 'requestId'>,
@@ -150,14 +155,24 @@ export function buildGhostInstallConsentInteraction(
     kind: 'permission',
     requestId,
     toolName: GHOST_INSTALL_CONSENT_TOOL_NAME,
-    input: { ghost_id: request.facts.ghostId, version: request.facts.version, operation: request.facts.kind },
+    input: {
+      ghost_id: request.facts.ghostId,
+      version: request.facts.version,
+      operation: request.facts.kind,
+      origin: request.origin,
+      ...(request.origin === 'custom-market' && isPluginMarketSourceIdentity(request.originSource)
+        ? { source: request.originSource }
+        : {}),
+      ...(ghostInstallSourceChangedNoticeKey(request)
+        ? { originSourceChanged: true }
+        : {}),
+    },
     title: text.title,
     description: [targetDevice?.replace(/[\r\n]+/g, ' ') ?? deviceName(), publisher?.replace(/[\r\n]+/g, ' '), text.description].filter(Boolean).join(' · '),
     metadata: { hostOwnedConfirmation: GHOST_INSTALL_CONSENT_HOST_CONFIRMATION },
   };
 }
 
-/** 向指定任务投宿主权限确认卡并等待回答；会话不存在或实例不匹配返回 null。 */
 export type HostPermissionRequester = (
   sessionId: string,
   sessionInstanceId: string,
@@ -165,17 +180,12 @@ export type HostPermissionRequester = (
   signal: AbortSignal,
 ) => Promise<InteractionDecision | null>;
 
-/** 路由不存在或处理失败：确认根本没送到用户面前，不能当成用户拒绝。 */
 const INSTALL_CONSENT_UNDELIVERED_REASONS = new Set([
   'no_interaction_route',
   'interaction_handler_failed',
   'duplicate_request_id',
 ]);
 
-/**
- * Agent 发起的插件安装／更新确认：投给调用所在的任务，桌面、手机远控与 IM 渠道卡
- * 都能处理。缺任务语境或宿主未注入时 fail closed，由调用方按「无法显示确认」收口。
- */
 export function createTaskInstallConsentPrompt(
   task: { sessionId: string; sessionInstanceId: string } | null,
   requestHostPermission: HostPermissionRequester | undefined,

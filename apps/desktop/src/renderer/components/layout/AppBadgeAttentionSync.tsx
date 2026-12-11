@@ -23,14 +23,29 @@ import { isRemoteBotUnread } from '@/features/bots/remoteBotRoster';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
 import { publishNavigationAttention } from '@/lib/navigationAttentionStore';
+import type { BotGroupSummary, ChatGroupNotificationMode } from '../../../shared/botGroupChat';
 const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 const log = createLogger('AppBadgeAttentionSync');
 
-/** 主窗口常驻：设置/伙伴页也持续更新，独立订阅避免带动布局重渲染。 */
+function isGroupAttentionEligible(group: Pick<BotGroupSummary, 'notificationMode' | 'serverUnread'>): boolean {
+  if (group.notificationMode === 'none') return false;
+  if (group.notificationMode === 'mentions') return group.serverUnread?.mentioned === true;
+  return true;
+}
+
+function isRelaxedNotificationRestore(
+  group: Pick<BotGroupSummary, 'id' | 'notificationMode'>,
+  previousModes: ReadonlyMap<string, ChatGroupNotificationMode | undefined>,
+): boolean {
+  const previousMode = previousModes.get(group.id);
+  if (previousMode === 'none') return true;
+  if (previousMode === 'mentions' && group.notificationMode !== 'mentions') return true;
+  return false;
+}
+
 export function AppBadgeAttentionSync() {
   useAuth();
   const cloud = useCompanionCloud();
-  // Count each companion once, where it runs (same rows as the teammate list).
   const allBots = useBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const unread = useBotUnreadCounts();
@@ -40,24 +55,24 @@ export function AppBadgeAttentionSync() {
   useCompanionIslandChats(allBots, bots, unread, remoteBots);
   const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
   const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unread[bot.id] ?? 0) > 0).length;
-  const unreadGroups = useMemo(
-    () => groups.filter(group => !group.archived && isBotGroupUnread(group)),
+  const unreadAttentionGroups = useMemo(
+    () => groups.filter(group => !group.archived && isBotGroupUnread(group) && isGroupAttentionEligible(group)),
     [groups, groupReadRevision],
   );
-  const teammates = unreadLocalBots + unreadGroups.length + remoteBots.filter(isRemoteBotUnread).length;
-  const isWindows = window.electronAPI?.platform === 'win32';
+  const teammates = unreadLocalBots + unreadAttentionGroups.length + remoteBots.filter(isRemoteBotUnread).length;
+  const platform = window.electronAPI?.platform;
+  const usesTaskbarAttention = platform === 'win32' || platform === 'linux';
   const owner = getDataOwnerGeneration();
   const previousBadge = useRef<{
     owner: typeof owner;
     count: number;
     sessionIds: string[];
-    mutedGroupIds: Set<string>;
+    groupNotificationModes: Map<string, ChatGroupNotificationMode | undefined>;
     unreadBadgeGroupIds: Set<string>;
     nonGroupCount: number;
   } | null>(null);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
-  // all 桶保留已归档目录 ID 用于通知去重；不能让它的历史上限挤掉 active 桶。
-  const history = useCCSessions({ includeArchived: 'all' });
+  const history = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useSyncExternalStore(remoteProjectsStore.subscribe, remoteProjectsStore.getMergedRemoteSessions);
   const allSessions = useMemo(
     () => [...sessions, ...remoteSessions].filter(session => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)),
@@ -70,7 +85,6 @@ export function AppBadgeAttentionSync() {
   );
   const localSchedules = usePublishedAutomationScheduleSessionIndex();
   const attentionKinds = useSessionAttentionKinds();
-  // Worker 的投影由下面的 useSessionDisplayRunningState 持有(本机全部活跃 Lead)。
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const localActivities = useAgentIslandActivityMap();
   const running = useSyncExternalStore(
@@ -86,7 +100,6 @@ export function AppBadgeAttentionSync() {
     allSessions,
     runningSessionIds,
   );
-  // 远程会话只提供目录 ID 做去重，不计入角标（见 countAppAttention）。
   const count = countAppAttention({
     sessions: allSessions,
     localSchedules,
@@ -99,25 +112,21 @@ export function AppBadgeAttentionSync() {
     publishNavigationAttention({ tasks: count, teammates });
   }, [count, teammates, owner]);
   useEffect(() => {
-    // 历史桶(includeArchived:'all')只用于补齐目录 ID 做去重，它的加载/失败不影响
-    // 本桶的计数；用它 gate 整次推送会让角标永久停在旧值上(投影响应一次永不再发)。
     if (isLoading || error) return;
     const previous = previousBadge.current?.owner === owner ? previousBadge.current : null;
-    const mutedGroupIds = new Set(
-      isWindows ? groups.filter(group => group.notificationMode === 'none').map(group => group.id) : [],
+    const groupNotificationModes = new Map<string, ChatGroupNotificationMode | undefined>(
+      usesTaskbarAttention ? groups.map(group => [group.id, group.notificationMode]) : [],
     );
-    const unreadBadgeGroupIds = new Set(
-      unreadGroups.filter(group => !mutedGroupIds.has(group.id)).map(group => group.id),
-    );
+    const unreadBadgeGroupIds = new Set(unreadAttentionGroups.map(group => group.id));
     const nonGroupCount = count + unreadLocalBots;
     const badgeCount = nonGroupCount + unreadBadgeGroupIds.size;
-    // Batch refreshes can restore muted unread and remove old attention while new unread arrives.
-    const windowsHasNewAttention = isWindows && previous
-      ? nonGroupCount > previous.nonGroupCount || [...unreadBadgeGroupIds].some(
-          id => !previous.unreadBadgeGroupIds.has(id) && !previous.mutedGroupIds.has(id),
+    const windowsHasNewAttention = usesTaskbarAttention && previous
+      ? nonGroupCount > previous.nonGroupCount || unreadAttentionGroups.some(
+          group => !previous.unreadBadgeGroupIds.has(group.id)
+            && !isRelaxedNotificationRestore(group, previous.groupNotificationModes),
         )
       : undefined;
-    const next = { owner, count: badgeCount, sessionIds: catalogSessionIds, mutedGroupIds, unreadBadgeGroupIds, nonGroupCount };
+    const next = { owner, count: badgeCount, sessionIds: catalogSessionIds, groupNotificationModes, unreadBadgeGroupIds, nonGroupCount };
     previousBadge.current = next;
     if (previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
     void window.electronAPI
@@ -132,7 +141,6 @@ export function AppBadgeAttentionSync() {
         if (previousBadge.current === next) previousBadge.current = previous;
         log.warn('failed to update app attention count', err);
       });
-    // 卸载/切路由不是已读，不清图标；下次挂载会重新提交完整投影。
-  }, [count, unreadLocalBots, groups, unreadGroups, isWindows, isLoading, error, catalogSessionIds, owner]);
+  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner]);
   return null;
 }

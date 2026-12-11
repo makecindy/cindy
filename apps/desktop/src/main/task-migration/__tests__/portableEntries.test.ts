@@ -10,7 +10,6 @@ const select = (files: Record<string, FileEvidence>, unsupported: string[] = [])
 
 describe('selectPortableEntries', () => {
   it('keeps framework-style link chains and links into a missing build output', () => {
-    // The CocoaPods layout that used to block a copy outright.
     const files = {
       Fw: dir,
       'Fw/Versions': dir,
@@ -40,7 +39,6 @@ describe('selectPortableEntries', () => {
       'a/loop': link('loop2'),
       'a/loop2': link('loop'),
     });
-    // Chains that stay inside are kept, including one that only dangles at the end.
     expect(Object.keys(files)).toEqual(['a', 'a/up', 'a/hop', 'a/via-hop', 'a/inside']);
     expect(skipped).toEqual(
       ['a/escape', 'a/chain', 'a/absolute', 'a/drive', 'a/git', 'a/loop', 'a/loop2'].map(

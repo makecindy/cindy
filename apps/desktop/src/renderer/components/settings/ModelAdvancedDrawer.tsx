@@ -1,3 +1,12 @@
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { usePluginEngines } from '@/hooks/usePluginEngines';
+import { matchingHostRoutedPluginHarnesses } from '@/lib/pluginEngineSelection';
+import {
+  boundByokEngineMessage,
+  boundByokUnavailableKey,
+  BoundByokPluginSettingsButton,
+  findUnavailableBoundByokEngine,
+} from '@/components/BoundByokEngineDetails';
 import { modelImageInputDefault } from '../../../shared/modelImageInputOverride';
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
@@ -6,22 +15,6 @@ import { Button } from '@/components/ui/button';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames';
-/**
- * ModelAdvancedDrawer —— 单模型配置面板。宽屏配置与事实并列，窄屏按同一顺序排成一列。
- *
- * 为什么行尾只有这一个入口:它替代了原先的「⋯」菜单。那个菜单里三项(自定义报价 /
- * 停用此模型 / 删除本机模型)全部搬进本抽屉 —— 一项能力都没减,但用户不必先猜「配置藏在
- * 哪个菜单里」。
- *
- * 分段职责:
- *   - 引擎 / 推理 / 上下文控制与只读事实同时可见;窗口规格紧随上下文输入。
- *   - 默认推理强度 / 上下文上限 / 引擎支持 = **可配置项**,各自写入不同的既有存储
- *     (providerModelMemory / model-context-limit-store / modelVisibilityPrefs)。
- *   - 底部动作区 = 准入轴(停用)与本机文件(删除),与上面的显示轴严格分开。
- *
- * 「显示」与「停用」是两根正交的轴,语义见 UnifiedModelList 头注:开关管陈列,
- * 停用管准入。抽屉把它们放在视觉上分离的位置(引擎支持 vs 底部动作区),不混成一个控件。
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -44,9 +37,11 @@ import { PiMark } from '@/components/icons/PiMark';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
 import { useModelImageInputOverride } from '@/hooks/useModelImageInputOverride';
 import { parseContextTokenInput } from '../../../shared/modelContextLimit';
+import { buildContextWindowBudgetOptions } from '../../../shared/sessionContextWindowBudget';
 import { ModelCompactionSettings } from './ModelCompactionSettings';
+import { providersSettings } from './ProvidersSection.settings-search';
 import {
-  modelAdvancedLayoutClasses, ModelAdvancedContent, ModelAdvancedFooter,
+  modelAdvancedLayoutClasses, ModelAdvancedColumns, ModelAdvancedContent, ModelAdvancedFooter,
   ModelAdvancedRow as Row, ModelAdvancedSection as Section,
 } from './ModelAdvancedLayout';
 import { modelPriceDetailRows, type ModelPricePresentation } from '@/lib/modelPriceFormat';
@@ -76,6 +71,7 @@ import {
   isAgentSelectableModel,
   isOrganizationManagedProvider,
   modelProtocolComparison,
+  openAiSpecializedModelDefaults,
   pickRecommendedAgent,
 } from '@cindy/model-providers';
 import type {
@@ -106,14 +102,8 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
   pi: (size) => <PiMark size={size} />,
 };
 
-/** 抽屉里的档位顺序 = 目录枚举顺序（弱到强）。ultra 只在模型真的提供时出现。 */
 const EFFORT_ORDER = EFFORT_VALUES;
 
-/**
- * K / M 缩写在真实数据里是**歧义的**:contextWindow 同时存在 1,000,000、1,050,000、
- * 1,048,576 三种写法,都会被印成「1M」。所以详情处一律给带千分位的准确 token 数,
- * 括注里才给约数 —— 列表那种空间紧的位置继续用缩写。
- */
 function formatExactTokens(tokens: number, locale: string): string {
   return tokens.toLocaleString(locale);
 }
@@ -127,16 +117,24 @@ function approxTokens(tokens: number): string {
   return String(tokens);
 }
 
-/** Select only shows a value through a matching option. A current state that is not one of
- *  the choices (varies by engine, undeclared, an unlisted protocol) stays visible as one
- *  disabled row, like other settings that keep an unavailable saved value. */
+function formatPresetTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
+  const trim = (text: string): string =>
+    text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+  if (tokens >= 1_000_000) return `${trim((tokens / 1_000_000).toFixed(2))}M`;
+  if (tokens >= 1_000) {
+    if (tokens / 1_000 >= 999.95) return `${trim((tokens / 1_000_000).toFixed(2))}M`;
+    return `${trim((tokens / 1_000).toFixed(1))}K`;
+  }
+  return String(Math.round(tokens));
+}
+
 function withCurrentOption(value: string | null | undefined, options: SelectOption[], currentLabel: string) {
   if (value && options.some((option) => option.value === value)) return { value, options };
   const current = value || '__current';
   return { value: current, options: [{ value: current, label: currentLabel, disabled: true }, ...options] };
 }
 
-/** 定义列表的一行:左标签右值 + 细分隔线。 */
 function CapabilityValue({ state, label }: { state: boolean | undefined; label: string }) {
   const Icon = state === true ? Check : state === false ? Minus : CircleHelp;
   return (
@@ -154,21 +152,41 @@ interface Props {
   row: UnionModelRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 该行的报价展示（与列表同一份派生结果，避免抽屉自己再算一遍算出别的）。 */
-  pricePresentationOf: (agent: AgentKind, model: CatalogModel) => ModelPricePresentation | null;
-  /** 准入轴:停用此模型（main 侧 model-disable-store）。 */
+  pricePresentationOf: (agent: AgentKind | null, model: CatalogModel) => ModelPricePresentation | null;
   onDisable: (row: UnionModelRow) => void;
-  /** 本机 Ollama 专有:删除磁盘上的模型文件。 */
   onDeleteLocal?: (row: UnionModelRow) => void;
-  /** 该行当前是否已被停用（用于底部动作区的方向）。 */
   disabled: boolean;
-  /**
-   * 已停用时能否恢复。由列表按行判定（功能型模型不看聊天登录，见 UnifiedModelList 的
-   * canReenableRow）；缺省沿用聊天连接。
-   */
   canEnable?: boolean;
-  /** 付费锁定行不给写入入口（与列表行同一判定）。 */
   paymentRequired: boolean;
+}
+
+function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+  const { t } = useTranslation();
+  const engines = usePluginEngines();
+  const ready = provider.connected && !provider.suspended &&
+    provider.byokPluginInstallState !== 'confirmation-required'
+    ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
+      .find(engine => engine.boundByokModels !== undefined)
+    : undefined;
+  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const engine = ready ?? unavailable;
+  const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
+  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  return (
+    <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <PluginEngineIcon iconDataUrl={engine?.iconDataUrl} size={14} className="text-[var(--text-secondary)]" />
+        <span className="min-w-0 break-words text-13 text-[var(--text-primary)]">{name}</span>
+        <Badge>{t('newChat.pluginEngines.byokEnterpriseManaged')}</Badge>
+      </div>
+      {reason && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <p className="min-w-0 grow basis-44 text-12 leading-[1.33333] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{reason}</p>
+          {unavailable && <BoundByokPluginSettingsButton instanceId={unavailable.ghostId} />}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ModelAdvancedDrawer({
@@ -199,11 +217,8 @@ export function ModelAdvancedDrawer({
   const pricePendingRef = useRef(false);
   const [protocolSaving, setProtocolSaving] = useState(false);
   const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
-  // 开关/档位写的是 renderer 本地存储，订阅 version 才能在写后重渲染。
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
-  // Another device's settings (cloud instance page) stand in for this device's stores.
-  // Resolved at call time, like direct imports.
   const source = useModelSettingsSource();
   const isModelEnabled: typeof localIsModelEnabled = (...args) =>
     source ? source.isModelEnabled(...args) : localIsModelEnabled(...args);
@@ -229,21 +244,15 @@ export function ModelAdvancedDrawer({
     source
       ? source.setModelVisibilities(providerId, targets, enabled)
       : localSetModelVisibilities(providerId, targets, enabled);
-  // Alias-group effort edits reach the same target as single-model edits.
   const editProviderModelMemoryBatch: typeof localEditProviderModelMemoryBatch = (ops) => {
     if (!source) return localEditProviderModelMemoryBatch(ops);
     if (ops.some((op) => op.kind !== 'set-effort' && op.kind !== 'clear-effort')) return false;
-    // The batch carries a stored effort string; the panel only offers the model's own efforts.
     type SourceEffort = Parameters<typeof source.setEffort>[3];
     for (const op of ops)
       source.setEffort(op.agent, op.providerId, op.model, op.kind === 'set-effort' ? (op.effort as SourceEffort) : null);
     return true;
   };
 
-  /**
-   * 主展示引擎:该模型可用引擎里的第一个。只读事实(上下文、报价、能力)按它取 ——
-   * 同一模型跨引擎的元数据可能不同,抽屉顶部标注了这一点,逐引擎差异在「引擎支持」段展开。
-   */
   const chatAgents = useMemo(() => (row?.avail ?? []).filter((agent) => {
     const model = row?.byAgent[agent];
     return model && isAgentSelectableModel(model, { userProvider: provider.source === 'user' });
@@ -323,7 +332,6 @@ export function ModelAdvancedDrawer({
   const videoModel = videoAgent ? row?.byAgent[videoAgent] : undefined;
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
-  /** One model edit: applied here to this device's config, or by the other device itself. */
   const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
     let save: () => Promise<boolean>;
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
@@ -352,13 +360,12 @@ export function ModelAdvancedDrawer({
 
   const [ctxDraft, setCtxDraft] = useState('');
   const ctxDirtyRef = useRef(false);
+  const catalogDefaultWindow =
+    planDetails ? planDetails.contextWindow ?? 0 : contextModel?.contextWindow ?? 0;
   const defaultWindow =
-    contextAgent === 'codex' && ctx.codexContext
+    contextAgent === 'codex' && ctx.codexContext && !ctx.isCustomized
       ? ctx.codexContext.contextWindow
-      : (planDetails ? planDetails.contextWindow ?? 0 : contextModel?.contextWindow ?? 0);
-  // The editor guard is not a native request-capacity limit. Keep small/local
-  // model windows selectable and never derive this floor from a saved override.
-  // Local runtimes own their loaded window; their catalog maximum cannot set an editor floor.
+      : catalogDefaultWindow;
   const modelWindows = chatAgents
     .map((agent) => row?.byAgent[agent]?.contextWindow)
     .filter(
@@ -368,14 +375,10 @@ export function ModelAdvancedDrawer({
   const minimumContextK = isLocalRuntimeBetaProviderId(provider.id)
     ? 1
     : Math.max(1, Math.floor(Math.min(100_000, ...modelWindows) / 1000));
-  // A working default (including a heuristic fallback) is not a declared capacity.
-  // Codex's native maximum may already contain the user's override, so it
-  // cannot establish the provider's declared capacity.
   const routeWindow = supportsMillionContext ? 1_000_000
     : planDetails ? planDetails.contextWindowMax ?? 0
       : (contextModel ?? primaryModel)?.contextWindowMax
       ?? (primaryModel?.contextWindowVerified === true ? primaryModel.contextWindow : 0);
-  // Without a declared capacity, compare working defaults across engines only.
   const engineWindowReference = routeWindow > 0 ? routeWindow : defaultWindow;
   const effectiveLimit = ctx.limit ?? (defaultWindow > 0 ? defaultWindow : null);
   useEffect(() => {
@@ -404,6 +407,182 @@ export function ModelAdvancedDrawer({
     setCtxDraft(defaultWindow > 0 ? String(defaultWindow) : '');
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
+
+  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+    ? provider.byokPluginModels?.find(model => model.id === row.id ||
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+    : undefined;
+
+  const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
+    if (agent && subscriptionPlanModelDetails(provider, agent, model)) {
+      return (
+        <Section title={t('settings.providers.models.advanced.pricing')}>
+          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
+            {t('settings.providers.models.subscription')}
+          </Row>
+        </Section>
+      );
+    }
+    const price = pricePresentationOf(agent, model);
+    const discount =
+      (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
+      model.costDiscount;
+    return (
+      <Section title={t('settings.providers.models.advanced.pricing')}>
+        {model.displayPricing && model.currency ? (
+          <>
+            {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
+              const quotes = model.displayPricing?.summary?.[role];
+              if (!quotes?.length) return null;
+              const components = quotes.map(quote => displayPricingComponent(quote.component));
+              const component = components.every(value => value === components[0]) ? components[0] : undefined;
+              return (
+                <Row
+                  key={role}
+                  label={component
+                    ? t(`newChat.modelSelector.displayPricing.roles.${component}.${role}`)
+                    : t(`settings.providers.models.advanced.price.${role === 'cacheWrite' ? 'cacheCreate' : role}`)}
+                >
+                  <span className="flex flex-col items-end gap-1">
+                    {quotes.map((quote, index) => (
+                      <DisplayPricingQuote
+                        key={index}
+                        quote={quote}
+                        currency={model.currency!}
+                        costDiscount={discount}
+                        componentLabel={!component && components[index]
+                          ? t(`newChat.modelSelector.displayPricing.components.${components[index]}`)
+                          : undefined}
+                      />
+                    ))}
+                  </span>
+                </Row>
+              );
+            })}
+          </>
+        ) : price === null ? (
+          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
+            {t(
+              provider.access?.kind === 'subscription'
+                ? 'settings.providers.models.subscription'
+                : 'settings.providers.models.advanced.noPricing',
+            )}
+          </Row>
+        ) : price.kind === 'free' ? (
+          <Row label={t('settings.providers.models.advanced.pricingLabel')}>
+            {t('newChat.modelSelector.pricing.free')}
+          </Row>
+        ) : (
+          modelPriceDetailRows(price.current, price.original).map((detail) => (
+            <Row
+              key={detail.kind}
+              label={t(`settings.providers.models.advanced.price.${detail.kind}`)}
+            >
+              {detail.value}
+              {detail.originalValue && (
+                <span className="ml-1.5 text-11 text-[var(--text-tertiary)] line-through">
+                  {detail.originalValue}
+                </span>
+              )}
+              <span className="ml-1 text-11 text-[var(--text-tertiary)]">
+                {t('settings.providers.models.advanced.perMtok')}
+              </span>
+            </Row>
+          ))
+        )}
+        {discount !== undefined && discount > 0 && discount <= 1 && (
+          <Row label={t('settings.providers.models.advanced.discount')}>
+            <span
+              className="inline-flex items-center rounded-full px-2 py-px text-10 font-medium"
+              style={{
+                color: EFFORT_TIER_COLORS.low,
+                backgroundColor: `color-mix(in srgb, ${EFFORT_TIER_COLORS.low} 14%, transparent)`,
+              }}
+            >
+              {`↓${Math.round(discount * 100)}%`}
+            </span>
+          </Row>
+        )}
+        {model.displayPricing && model.currency &&
+          !isDisplayPricingTableRedundant(model.displayPricing) && (
+            <div className={model.displayPricing.summary ? 'pt-3' : undefined}>
+              <DisplayPricingDetails model={model} />
+            </div>
+          )}
+      </Section>
+    );
+  };
+
+  const enableDisableButton = (modelRow: UnionModelRow) => (
+    <Button
+      variant="secondary"
+      size="md"
+      compact
+      type="button"
+      disabled={disabled && !canEnable}
+      data-settings-search-action="Enable or disable the displayed model group"
+      onClick={() => { if (!pricePendingRef.current) onDisable(modelRow); }}
+    >
+      {disabled
+        ? t('settings.providers.models.enableModel')
+        : t('settings.providers.models.disableModel')}
+    </Button>
+  );
+
+  if (row?.byokOnlyModel && boundModelId) {
+    const model = row.byokOnlyModel;
+    const brand = modelBrand(model);
+    const imageInput = model.supportsImageInput ?? model.modalities?.input.includes('image');
+    return (
+      <Dialog.Root open={open} onOpenChange={onOpenChange}>
+        <Dialog.Portal>
+          <ModelAdvancedContent title={localizedModelName(row.name, t)} providerName={providerDisplayName(provider, t)}>
+            <ModelAdvancedColumns
+              left={(
+                <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
+                  hint={t(providersSettings.modelEngines.descriptionKey)}>
+                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+                </Section>
+              )}
+              right={(
+                <>
+                  <Section title={t('settings.providers.models.advanced.capability')}
+                    hint={t('settings.providers.models.advanced.capabilityHint')}>
+                    <Row label={t('settings.providers.models.advanced.imageInput')}>
+                      <CapabilityValue state={imageInput} label={t(
+                        `settings.providers.models.advanced.vision.${imageInput === undefined ? 'unknown' : imageInput ? 'vision' : 'no-vision'}`,
+                      )} />
+                    </Row>
+                    {model.modalities && (['input', 'output'] as const).map(direction => (
+                      <Row key={direction} label={t(`settings.providers.models.advanced.${direction}Modalities`)}>
+                        {model.modalities?.[direction].map(modality =>
+                          ['text', 'image', 'audio', 'video', 'file'].includes(modality)
+                            ? t(`settings.providers.models.advanced.modalities.${modality}`)
+                            : modality,
+                        ).join(' · ') || t('settings.providers.models.advanced.undeclared')}
+                      </Row>
+                    ))}
+                  </Section>
+                  {referencePricing(model, null)}
+                  <Section title={t('settings.providers.models.advanced.identity')}>
+                    <Row label={t('settings.providers.models.advanced.modelId')}>
+                      <code className="select-text break-all text-12">{model.id}</code>
+                    </Row>
+                    {brand && (
+                      <Row label={t('settings.providers.models.management.brand')} muted>
+                        {localizedBrandName(brand, t)}
+                      </Row>
+                    )}
+                  </Section>
+                </>
+              )}
+            />
+            {!paymentRequired && <ModelAdvancedFooter>{enableDisableButton(row)}</ModelAdvancedFooter>}
+          </ModelAdvancedContent>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  }
 
   if (!row || !primaryAgent || !primaryModel) {
     return (
@@ -435,8 +614,6 @@ export function ModelAdvancedDrawer({
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
-  // An undeclared catalog has no default option: both choices remain explicit overrides.
-  // A failed read retains the chat route's effective fields, independently of media routes.
   const imageInputValue = imageInputOverride.value ?? (imageInputOverride.error || imageInputOverride.mixed
     ? imageDefaultFor(primaryModel, primaryAgent, true)
     : imageInputDefault);
@@ -447,7 +624,6 @@ export function ModelAdvancedDrawer({
   });
   const imageDefaultsMatch = (value: boolean) => imageInputTargetDefaults.length > 0 &&
     imageInputTargetDefaults.every(defaultValue => defaultValue === value);
-  // Different override provenance can still resolve to the same effective capability.
   const imageInputMixed = imageInputOverride.mixed
     ? new Set(imageInputTargets.map(({ agent }) => {
         const candidate = row.byAgent[agent];
@@ -458,8 +634,6 @@ export function ModelAdvancedDrawer({
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
-  // Same policy as the unified model selector. Visibility is a user preference,
-  // so hiding an engine does not change which compatible engine we recommend.
   const recommendedAgent =
     conversational && !disabled && !paymentRequired
       ? pickRecommendedAgent(
@@ -530,6 +704,12 @@ export function ModelAdvancedDrawer({
     }),
   );
   const fastSupport = planDetails ? planDetails.fast : primaryModel.supportsFastMode;
+  const engineFastSupport = chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    const details = subscriptionPlanModelDetails(provider, agent, model);
+    return { agent, state: details ? details.fast : model.supportsFastMode };
+  });
+  const fastMixed = engineFastSupport.some(({ state }) => state !== fastSupport);
   const codexModel = chatAgents.includes('codex') ? row.byAgent.codex : undefined;
   const ultrafastSupport = planDetails ? planDetails.ultrafast : codexModel
     ? codexModel.supportsUltrafastMode
@@ -537,11 +717,6 @@ export function ModelAdvancedDrawer({
   const ultrafastDeclaredUnavailable = !planDetails && provider.source === 'user' &&
     provider.routing?.codex?.authStrategy === 'api-key-header' &&
     codexModel?.userModelConfig?.supportsUltrafastMode === true && ultrafastSupport !== true;
-  /**
-   * 推理强度的存储是 per (agent, provider, model) 的。这里按显示轴同一条哲学
-   * **一次写该模型全部可用引擎** —— 用户在这个面板里选的是「这个模型默认想多用力」,
-   * 同一选择写入全部可调引擎；不支持的档位只做能力适配，不留下另一套旧默认值。
-   */
   const applyEffort = (effort: Effort) => {
     if (!efforts.includes(effort)) return;
     if (groupRow?.aliasRows) {
@@ -563,109 +738,6 @@ export function ModelAdvancedDrawer({
 
   const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
 
-  const referencePricing = (model: CatalogModel, agent: AgentKind) => {
-    if (subscriptionPlanModelDetails(provider, agent, model)) {
-      return (
-        <Section title={t('settings.providers.models.advanced.pricing')}>
-          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
-            {t('settings.providers.models.subscription')}
-          </Row>
-        </Section>
-      );
-    }
-    const price = pricePresentationOf(agent, model);
-    // Ordinary Gateway chat models carry effective cost; keep their inferred discount.
-    const discount =
-      (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
-      model.costDiscount;
-    return (
-      <Section title={t('settings.providers.models.advanced.pricing')}>
-        {model.displayPricing && model.currency ? (
-          <>
-            {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
-              const quotes = model.displayPricing?.summary?.[role];
-              if (!quotes?.length) return null;
-              const components = quotes.map(quote => displayPricingComponent(quote.component));
-              const component = components.every(value => value === components[0]) ? components[0] : undefined;
-              return (
-                <Row
-                  key={role}
-                  label={component
-                    ? t(`newChat.modelSelector.displayPricing.roles.${component}.${role}`)
-                    : t(`settings.providers.models.advanced.price.${role === 'cacheWrite' ? 'cacheCreate' : role}`)}
-                >
-                  <span className="flex flex-col items-end gap-1">
-                    {quotes.map((quote, index) => (
-                      <DisplayPricingQuote
-                        key={index}
-                        quote={quote}
-                        currency={model.currency!}
-                        costDiscount={discount}
-                        componentLabel={!component && components[index]
-                          ? t(`newChat.modelSelector.displayPricing.components.${components[index]}`)
-                          : undefined}
-                      />
-                    ))}
-                  </span>
-                </Row>
-              );
-            })}
-          </>
-        ) : price === null ? (
-          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
-            {t(
-              provider.access?.kind === 'subscription'
-                ? 'settings.providers.models.subscription'
-                : 'settings.providers.models.advanced.noPricing',
-            )}
-          </Row>
-        ) : price.kind === 'free' ? (
-          <Row label={t('settings.providers.models.advanced.pricingLabel')}>
-            {t('newChat.modelSelector.pricing.free')}
-          </Row>
-        ) : (
-          modelPriceDetailRows(price.current, price.original).map((detail) => (
-            <Row
-              key={detail.kind}
-              label={t(`settings.providers.models.advanced.price.${detail.kind}`)}
-            >
-              {/* 有折扣时给**实付价**，标准价划掉跟在后面：只写标准价再另起一行
-              「折扣 40%」等于让人自己乘一遍，而实付才是他要判断的数。 */}
-              {detail.value}
-              {detail.originalValue && (
-                <span className="ml-1.5 text-11 text-[var(--text-tertiary)] line-through">
-                  {detail.originalValue}
-                </span>
-              )}
-              <span className="ml-1 text-11 text-[var(--text-tertiary)]">
-                {t('settings.providers.models.advanced.perMtok')}
-              </span>
-            </Row>
-          ))
-        )}
-        {discount !== undefined && discount > 0 && discount <= 1 && (
-          <Row label={t('settings.providers.models.advanced.discount')}>
-            <span
-              className="inline-flex items-center rounded-full px-2 py-px text-10 font-medium"
-              style={{
-                color: EFFORT_TIER_COLORS.low,
-                backgroundColor: `color-mix(in srgb, ${EFFORT_TIER_COLORS.low} 14%, transparent)`,
-              }}
-            >
-              {`↓${Math.round(discount * 100)}%`}
-            </span>
-          </Row>
-        )}
-        {/* Keep conditions and notes after the primary quotes and their discount. */}
-        {model.displayPricing && model.currency &&
-          !isDisplayPricingTableRedundant(model.displayPricing) && (
-            <div className={model.displayPricing.summary ? 'pt-3' : undefined}>
-              <DisplayPricingDetails model={model} />
-            </div>
-          )}
-      </Section>
-    );
-  };
 
   return (
     <>
@@ -706,10 +778,11 @@ export function ModelAdvancedDrawer({
             >
               <div className={modelAdvancedLayoutClasses.grid}>
                 <div className="min-w-0">
-                  {conversational && (
+                  {(conversational || boundModelId) && (
                     <Section
-                      title={t('settings.providers.models.advanced.engines')}
-                      hint={t('settings.providers.models.advanced.enginesHint')}
+                      id={providersSettings.modelEngines.targetId}
+                      title={t(providersSettings.modelEngines.titleKey)}
+                      hint={t(providersSettings.modelEngines.descriptionKey)}
                     >
                       {!selectionAvailable && (
                         <p className="mb-2 text-12 text-[var(--text-secondary)]">
@@ -726,7 +799,6 @@ export function ModelAdvancedDrawer({
                       </div>}
                       {provider.agents.map((agent) => {
                         const model = row.byAgent[agent];
-                        // Missing catalog membership proves no configured route, not upstream incompatibility.
                         const supported = Boolean(model && isAgentSelectableModel(model, { userProvider: provider.source === 'user' }));
                         const protocol = protocols.forAgent(agent);
                         const compatibility = protocol?.path === 'local';
@@ -734,13 +806,11 @@ export function ModelAdvancedDrawer({
                         const notes: string[] = [];
                         if (model) {
                           const details = subscriptionPlanModelDetails(provider, agent, model);
-                          const engineWindow = details ? details.contextWindow ?? 0 : model.contextWindow;
+                          const engineDefault = details ? details.contextWindow ?? 0 : model.contextWindow;
+                          const engineWindow = ctx.mixed ? model.contextWindowOverride ?? engineDefault : engineDefault;
                           const engineFast = details ? details.fast : model.supportsFastMode;
-                          // 同一模型在不同引擎下的元数据差异如实标出来 —— 这些值来自目录的
-                          // perAgent 覆盖，用户看到「Codex 下 272K / 6 档」才知道差异是真的。
-                          // A shared saved budget overrides every engine's working default.
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
-                              engineWindow > 0 && engineWindow !== engineWindowReference) {
+                              engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
                             notes.push(approxTokens(engineWindow));
                           }
                           if (
@@ -780,8 +850,6 @@ export function ModelAdvancedDrawer({
                                   id={protocolId}
                                   className="mt-0.5 text-11 leading-4 text-[var(--text-tertiary)]"
                                 >
-                                  {/* Presets follow the catalog; any saved explicit choice, including older api/route-only
-                                      ones, keeps its way back to automatic. */}
                                   {canEditProtocol && supported && (!model?.catalogPresetId || model.userModelConfig?.interfaceId ||
                                     model.userModelConfig?.api || model.userModelConfig?.piApi || model.userModelConfig?.route?.wireProtocol) ? (
                                     (() => {
@@ -802,7 +870,6 @@ export function ModelAdvancedDrawer({
                                           value={field.value}
                                           options={field.options}
                                           disabled={protocolSaving}
-                                          // Automatic keeps showing the protocol it resolves to.
                                           triggerAdornment={field.value === 'auto' ? (
                                             <span className="shrink-0 text-[var(--text-tertiary)]">{protocolLabel(protocol.outbound)}</span>
                                           ) : undefined}
@@ -811,7 +878,6 @@ export function ModelAdvancedDrawer({
                                       );
                                     })()
                                   ) : protocolLabel(protocol.outbound)}
-                                  {/* Only Cindy's local conversion is called out; phone widths put it on its own line. */}
                                   {compatibility && <>
                                     <span className="hidden min-[400px]:inline"> · </span>
                                     <span className="block min-[400px]:inline"><ModelCompatibilityNotice /></span>
@@ -831,6 +897,7 @@ export function ModelAdvancedDrawer({
                                 >
                                   <button
                                     type="button"
+                                    data-settings-search-action="Explain why this engine is unavailable for the model"
                                     aria-label={`${AGENT_LABEL[agent]} · ${t('settings.providers.models.advanced.engineNotConfigured')}`}
                                     className="inline-flex rounded-full p-1"
                                   >
@@ -841,6 +908,7 @@ export function ModelAdvancedDrawer({
                             </span>
                             <span className="inline-flex shrink-0 rounded-full border border-transparent p-0.5">
                               <Switch
+                                data-setting-id={providersSettings.modelEngines.id}
                                 aria-describedby={protocol ? protocolId : undefined}
                                 data-compatibility={compatibility || undefined}
                                 checked={
@@ -867,6 +935,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {
@@ -889,8 +958,6 @@ export function ModelAdvancedDrawer({
                         data-settings-search-action="Choose the default reasoning effort for this model"
                         className="mt-1"
                         fullWidth
-                        // Six translated labels exceed a details column. Keep every
-                        // level visible instead of hiding Ultra in horizontal overflow.
                         style={shownEfforts.length > 4 ? {
                           display: 'grid',
                           gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
@@ -934,20 +1001,42 @@ export function ModelAdvancedDrawer({
                     </Section>
                   )}
 
-                  {conversational && (
+                  {conversational && (() => {
+                    const presetDefaultWindow = catalogDefaultWindow > 0 ? catalogDefaultWindow : defaultWindow;
+                    const contextLimitPresets = !supportsMillionContext && presetDefaultWindow > 0 && routeWindow > 0
+                      ? buildContextWindowBudgetOptions({ defaultWindow: presetDefaultWindow, maxWindow: routeWindow })
+                      : [];
+                    const isGptContextHint = /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id)
+                      && provider.source !== 'user'
+                      && ['openai', 'xd'].includes(provider.id);
+                    const isClaudeContextHint = !isGptContextHint
+                      && presetDefaultWindow > 0
+                      && routeWindow > presetDefaultWindow
+                      && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
+                    return (
                     <Section
-                      title={t('settings.providers.models.advanced.contextLimit')}
-                      hint={t(supportsMillionContext ? 'settings.providers.models.advanced.contextLimitLocalMillionHint' : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id) && provider.source !== 'user' && ['openai', 'xd'].includes(provider.id)
-                        ? 'settings.providers.models.advanced.contextLimitGptHint'
-                        : 'settings.providers.models.advanced.contextLimitHint')}
+                      id={providersSettings.modelContextLimit.targetId}
+                      title={t(providersSettings.modelContextLimit.titleKey)}
+                      hint={t(
+                        supportsMillionContext
+                          ? 'settings.providers.models.advanced.contextLimitLocalMillionHint'
+                          : isGptContextHint
+                            ? 'settings.providers.models.advanced.contextLimitGptHint'
+                            : isClaudeContextHint
+                              ? 'settings.providers.models.advanced.contextLimitClaudeHint'
+                              : 'settings.providers.models.advanced.contextLimitHint',
+                      )}
                     >
                       {contextTarget && (
-                        <>
+                        <div className="contents" onBlur={(event) => {
+                          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                          commitCtxDraft();
+                        }}>
                           {localConfigurationBlocked && <p className="text-12 text-[var(--text-secondary)]">{t('settings.providers.llamacpp.ownedElsewhere')}</p>}
                           {supportsMillionContext && (
                             <div className="mt-2 flex gap-2">
                               {[{ label: '256K', tokens: 262144 }, { label: '1M', tokens: 1_000_000 }].map((preset) => (
-                                <Button key={preset.tokens} variant={effectiveLimit === preset.tokens ? 'primary' : 'secondary'} compact
+                                <Button key={preset.tokens} data-setting-id={providersSettings.modelContextLimit.id} variant={effectiveLimit === preset.tokens ? 'primary' : 'secondary'} compact
                                   aria-pressed={effectiveLimit === preset.tokens}
                                   disabled={paymentRequired || ctx.loading || localConfigurationBlocked}
                                   onClick={() => {
@@ -959,7 +1048,41 @@ export function ModelAdvancedDrawer({
                               ))}
                             </div>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                          {contextLimitPresets.length > 1 && (
+                            <div className="mb-2 mt-1 flex flex-wrap gap-2" data-context-limit-presets>
+                              {contextLimitPresets.map((preset) => {
+                                const isDefaultPreset = preset.kind === 'default';
+                                const isActive = !ctx.mixed && effectiveLimit === preset.tokens;
+                                const sizeLabel = formatPresetTokens(preset.tokens);
+                                const label = isDefaultPreset
+                                  ? `${sizeLabel} · ${t('settings.providers.models.advanced.compaction.defaultBadge')}`
+                                  : sizeLabel;
+                                return (
+                                  <Button
+                                    key={`${preset.kind}-${preset.tokens}`}
+                                    variant={isActive ? 'primary' : 'secondary'}
+                                    compact
+                                    aria-pressed={isActive}
+                                    data-context-limit-preset={preset.tokens}
+                                    data-setting-id={providersSettings.modelContextLimit.id}
+                                    disabled={paymentRequired || ctx.loading || localConfigurationBlocked}
+                                    onClick={() => {
+                                      if (isDefaultPreset) {
+                                        if (ctx.isCustomized || ctx.mixed || ctxDirtyRef.current) resetCtx();
+                                        return;
+                                      }
+                                      ctxDirtyRef.current = false;
+                                      setCtxDraft(String(preset.tokens));
+                                      void ctx.setLimit(preset.tokens);
+                                    }}
+                                  >
+                                    {label}
+                                  </Button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                             <span
                               className={cn(
                                 'inline-flex h-7 items-center gap-1 rounded-full border px-2',
@@ -969,15 +1092,16 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               <input
+                                data-setting-id={providersSettings.modelContextLimit.id}
                                 value={ctxDraft}
                                 onChange={(event) => {
                                   ctxDirtyRef.current = true;
                                   setCtxDraft(event.target.value);
                                 }}
-                                onBlur={commitCtxDraft}
                                 onKeyDown={(event) => {
                                   if (event.key === 'Enter') {
                                     event.preventDefault();
+                                    commitCtxDraft();
                                     event.currentTarget.blur();
                                   }
                                 }}
@@ -992,14 +1116,6 @@ export function ModelAdvancedDrawer({
                               />
                               <span className="text-11 text-[var(--text-tertiary)]">tokens</span>
                             </span>
-                            <span className="min-w-0 flex-1 text-11 tabular-nums text-[var(--text-tertiary)]">
-                              {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
-                                tokens: formatExactTokens(
-                                  !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
-                                  locale,
-                                ),
-                              })}
-                            </span>
                             {ctx.isCustomized && (
                               <ResetGroupButton data-settings-search-action="Restore the default context limit for this model"
                                 onClick={resetCtx}
@@ -1008,6 +1124,19 @@ export function ModelAdvancedDrawer({
                                 label={t('settings.providers.models.advanced.restoreDefault')}
                               />
                             )}
+                            <span
+                              className={cn(
+                                'whitespace-nowrap text-11 tabular-nums text-[var(--text-tertiary)]',
+                                ctx.isCustomized && 'basis-full',
+                              )}
+                            >
+                              {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
+                                tokens: formatExactTokens(
+                                  !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
+                                  locale,
+                                ),
+                              })}
+                            </span>
                           </div>
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
@@ -1023,17 +1152,16 @@ export function ModelAdvancedDrawer({
                               {t('settings.providers.models.advanced.contextLimitOverWindow')}
                             </p>
                           )}
-                        </>
+                        </div>
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
-                          // 不用 ctx.loading 禁用：Radix 在 disabled 时会吞掉方向键，
-                          // 键盘用户就只能一下一格地等写入完成。写入在 main 侧已串行。
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}
                     </Section>
-                  )}
+                    );
+                  })()}
 
                   <Section title={t('settings.providers.models.advanced.spec')}>
                     <Row label={t('settings.providers.models.advanced.contextWindow')}>
@@ -1109,10 +1237,6 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.imageInput')}>
                       {conversational && !isOrganizationManagedProvider(provider) ? (
                         (() => {
-                          // 'default' clears the override; 'true' / 'false' save an explicit choice.
-                          // States that are not one of these choices — an older explicit override
-                          // equal to the default, or overrides that differ by engine even when their
-                          // values agree — show as the current row, so every choice stays selectable.
                           const choiceValue = (supported: boolean) => imageDefaultsMatch(supported) ? 'default' : String(supported);
                           const staleOverride = imageInputOverride.value !== null && imageDefaultsMatch(imageInputOverride.value);
                           const field = withCurrentOption(
@@ -1181,12 +1305,21 @@ export function ModelAdvancedDrawer({
                         </Row>
                       ))}
                     <Row label="Fast" muted>
-                      <CapabilityValue
+                      {fastMixed ? <div className="flex flex-col items-end gap-1">
+                        {engineFastSupport.map(({ agent, state }) => (
+                          <span key={agent} className="inline-flex items-center gap-1.5">
+                            {AGENT_LABEL[agent]}
+                            <CapabilityValue state={state} label={t(
+                              `settings.providers.models.advanced.${state === true ? 'supported' : state === false ? 'unsupported' : 'undeclared'}`,
+                            )} />
+                          </span>
+                        ))}
+                      </div> : <CapabilityValue
                         state={fastSupport}
                         label={t(
                           `settings.providers.models.advanced.${fastSupport === true ? 'supported' : fastSupport === false ? 'unsupported' : 'undeclared'}`,
                         )}
-                      />
+                      />}
                     </Row>
                     <Row label={t('newChat.modelSelector.speed.ultrafast')} muted>
                       <CapabilityValue
@@ -1210,6 +1343,12 @@ export function ModelAdvancedDrawer({
                       onPendingChange={(pending) => { pricePendingRef.current = pending; }} />
                   ) : referencePricing(primaryModel, primaryAgent)}
                   <Section title={t('settings.providers.models.advanced.identity')}>
+                    {primaryModel.interfaceUnavailable && openAiSpecializedModelDefaults(primaryModel.id,
+                      primaryModel.route?.baseUrl ?? provider.routing?.[primaryAgent]?.upstream)?.mode === 'web_search' && (
+                      <p className="mb-2 text-12 leading-relaxed text-[var(--text-secondary)]">
+                        {t('settings.providers.models.advanced.searchModelUnavailable')}
+                      </p>
+                    )}
                     {description && (
                       <p className="mb-2 text-12 leading-relaxed text-[var(--text-secondary)]">{description}</p>
                     )}
@@ -1231,24 +1370,9 @@ export function ModelAdvancedDrawer({
               </div>
             </div>
 
-            {/* Missing manufacturer metadata does not make a configured
-                outbound protocol unconfirmed. Keep that distinction in
-                the manufacturer reference when one is declared. */}
             {!paymentRequired && (
               <ModelAdvancedFooter>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  compact
-                  type="button"
-                  disabled={disabled && !canEnable}
-                  data-settings-search-action="Enable or disable the displayed model group"
-                  onClick={() => { if (!pricePendingRef.current) onDisable(groupRow ?? row); }}
-                >
-                  {disabled
-                    ? t('settings.providers.models.enableModel')
-                    : t('settings.providers.models.disableModel')}
-                </Button>
+                {enableDisableButton(groupRow ?? row)}
                 {isLocalOllama && onDeleteLocal && (
                   <Button
                     variant="secondary"

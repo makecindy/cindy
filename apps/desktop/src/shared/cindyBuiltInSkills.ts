@@ -15,7 +15,6 @@ export const CINDY_LEARN_SOURCE_DESCRIPTION =
 
 const CINDY_BUILT_IN_NAMES = new Set<string>(CINDY_BUILT_IN_SKILL_NAMES);
 
-/** Identify Cindy-owned metadata without treating another vendor's Skill Creator as official. */
 export function isCindyBuiltInSkillMetadata(skill: {
   builtIn?: boolean;
   name: string;

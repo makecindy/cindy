@@ -1,4 +1,3 @@
-/** Compiled ahead of time: Hermes must never serialize Function#toString. No native imports. */
 export interface SettingsBootstrapConfig {
   pageId: string;
   manifestId: string;
@@ -34,7 +33,6 @@ export function settingsBootstrap(config: SettingsBootstrapConfig) {
   window.addEventListener("unhandledrejection", (event) =>
     event.preventDefault(),
   );
-  // The approved exception is transient input only. Never offer browser persistence or workers.
   const blockedStorage = Object.freeze({
     getItem: () => null,
     key: () => null,
@@ -67,8 +65,6 @@ export function settingsBootstrap(config: SettingsBootstrapConfig) {
       sensitiveValues.delete(sensitiveValues.values().next().value!);
   };
   const containsSensitiveInput = (data: unknown) => {
-    // Defense against accidental reuse of a credential form value in an old BC payload.
-    // Arbitrary encoded/custom BC credentials still violate the author contract and are unsupported.
     document.querySelectorAll("input,textarea").forEach((node) => {
       const input = node as HTMLInputElement;
       if (
@@ -184,7 +180,6 @@ export function settingsBootstrap(config: SettingsBootstrapConfig) {
           )
             remember(value);
       } catch {
-        /* The original Host executor validates malformed JSON; it is never logged. */
       }
     }
     const timeout = /^\/oauth\/[^/]+\/connect$/.test(url.pathname)
@@ -201,7 +196,6 @@ export function settingsBootstrap(config: SettingsBootstrapConfig) {
       },
       timeout,
     );
-    // Host settings executors return PluginPageFetchResult, including Base64 bytes.
     const bytes = Uint8Array.from(atob(result.base64), (character) =>
       character.charCodeAt(0),
     );
@@ -460,7 +454,6 @@ export function settingsBootstrap(config: SettingsBootstrapConfig) {
         ].includes(control.type)
       )
         return;
-      // Small editable text triggers iOS focus zoom; preserve larger author typography.
       if (parseFloat(window.getComputedStyle(control).fontSize) < 16)
         (control as HTMLElement).style.fontSize = "16px";
     };

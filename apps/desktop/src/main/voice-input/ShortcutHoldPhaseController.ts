@@ -2,36 +2,31 @@ export type ShortcutHoldPhase = 'tap' | 'start' | 'end';
 
 export interface ShortcutHoldPhaseControllerOptions {
   holdDelayMs?: number;
+  maxHoldMs?: number;
   onTrigger: (phase: ShortcutHoldPhase) => void;
 }
 
 const DEFAULT_HOLD_DELAY_MS = 450;
 
-/**
- * Turns a native key-down/key-up stream into Cindy's short-tap / push-to-talk phases.
- *
- * Native helpers deliberately stay timing-free. Keeping the threshold here gives
- * macOS and Windows one tested product state machine and makes repeated key-down
- * messages harmless.
- */
 export class ShortcutHoldPhaseController {
   private readonly holdDelayMs: number;
+  private readonly maxHoldMs: number | null;
   private down = false;
   private holdThresholdReached = false;
   private canceledUntilRelease = false;
   private holdTimer: NodeJS.Timeout | null = null;
+  private maxHoldTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly options: ShortcutHoldPhaseControllerOptions) {
     this.holdDelayMs = options.holdDelayMs ?? DEFAULT_HOLD_DELAY_MS;
+    this.maxHoldMs =
+      typeof options.maxHoldMs === 'number' && options.maxHoldMs > 0 ? options.maxHoldMs : null;
   }
 
-  /**
-   * @param pressed whether the exact configured chord is currently down
-   * @param targetDown whether the target key itself is still physically held.
-   *   When the chord is broken by another key (e.g. F16 + Shift), callers pass
-   *   `pressed=false` with `targetDown=true` so this press is cancelled instead
-   *   of being treated as a tap or a submit.
-   */
+  isPressed(): boolean {
+    return this.down;
+  }
+
   setPressed(pressed: boolean, targetDown = pressed): void {
     if (pressed) {
       if (this.canceledUntilRelease || this.down) return;
@@ -42,6 +37,12 @@ export class ShortcutHoldPhaseController {
         this.holdTimer = null;
         if (this.down) this.holdThresholdReached = true;
       }, this.holdDelayMs);
+      if (this.maxHoldMs !== null) {
+        this.maxHoldTimer = setTimeout(() => {
+          this.maxHoldTimer = null;
+          this.releaseIfPressed();
+        }, this.maxHoldMs);
+      }
       return;
     }
 
@@ -87,8 +88,13 @@ export class ShortcutHoldPhaseController {
   }
 
   private clearHoldTimer(): void {
-    if (!this.holdTimer) return;
-    clearTimeout(this.holdTimer);
-    this.holdTimer = null;
+    if (this.holdTimer) {
+      clearTimeout(this.holdTimer);
+      this.holdTimer = null;
+    }
+    if (this.maxHoldTimer) {
+      clearTimeout(this.maxHoldTimer);
+      this.maxHoldTimer = null;
+    }
   }
 }

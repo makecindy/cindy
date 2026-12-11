@@ -1,13 +1,12 @@
 import fs from 'node:fs';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { createOverrideSettingsFile } from './override-settings-file.js';
+import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 
 interface Settings {
   providers: Record<string, boolean> | null;
 }
 
-/** Sparse overrides keyed by the actual account connection, never the public catalog brand. */
 export function createProviderFastPolicyStore(options: { filePath(): string; scopeKey(): string }) {
   const store = createOverrideSettingsFile<Settings>({
     ...options,
@@ -59,6 +58,9 @@ export function createProviderFastPolicyStore(options: { filePath(): string; sco
       });
       assertCurrent();
     },
+    portableSettings: portableOverrideSettings(store, {
+      filter: (values) => (values.providers && typeof values.providers === 'object' ? values : {}),
+    }),
   };
 }
 
@@ -66,3 +68,5 @@ export const providerFastPolicy = createProviderFastPolicyStore({
   filePath: () => ownerScopedUserDataPath('provider-fast-policy.json'),
   scopeKey: activeOwnerScopeKey,
 });
+
+export const providerFastPolicyPortableSettings = providerFastPolicy.portableSettings;

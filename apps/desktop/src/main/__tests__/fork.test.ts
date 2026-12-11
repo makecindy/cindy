@@ -1,18 +1,6 @@
-/**
- * fork.test.ts
- * ---------------------------------------------------------------------------
- * 单元测试 forkSessionAtMessage (主代码: maker-orchestration/fork.ts):
- *   - 正常 fork 路径: mock maker.forkSdkSession + mock db, 断言入参 + 新 session 字段
- *   - source 没 sdkSessionId → SOURCE_NEVER_RAN (maker 不被调用)
- *   - 找不到前置 assistant → NO_PRIOR_ASSISTANT (maker 不被调用)
- *
- * 业务函数不再直接调 @anthropic-ai/claude-agent-sdk —— SDK 那一刀全部封装在
- * ClaudeCodeAgent.forkSdkSession 里 (内部跑 sdk.forkSession + 两次
- * sdk.getSessionMessages + 建 uuidMap)。本测试 mock maker-host 即可, 不必 mock SDK 本身。
- */
-
-import { promises as fs } from 'node:fs';
+import syncFs, { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -39,7 +27,8 @@ import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersiste
 import { writeMessageRow } from '../localDb/messageWrite.js';
 import { messageToCamel } from '../localDb/mapper.js';
 import { admitTaskAction } from '../maker-ipc/taskActionAuthorization.js';
-import { configureOwnerContext } from '../ownerContext.js';
+import { configureUserDataDir } from '../userDataPath.js';
+import { configureOwnerContext, ownerScopedPath } from '../ownerContext.js';
 import { runDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import type { ForkRequest, ForkTarget } from '@cindy/maker-shared/fork-request';
 import {
@@ -48,7 +37,6 @@ import {
   writeSessionContextWindowBudget,
 } from '../maker-host/session-context-budget-store.js';
 
-/** 事务提交时正在写入的新会话 id（由 createBusinessSessionId 生成，测试从 txMock 入参里取）。 */
 function forkedSessionIdFromTx(): string {
   const call = txCalls.find((c) => c.name === 'fork.session');
   if (!call) throw new Error('no fork.session tx call recorded');
@@ -64,11 +52,6 @@ import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-// ── mocks (must be hoisted before late import) ────────────────────────────
-
-// maker.forkSdkSession 内部已包含 SDK 调用 + uuidMap 构建; 业务测试只关心其入参
-// (确认 fork 把对的 sourceSdkSessionId / upToMessageId / title / workingDir 传下去)
-// 和返回值 (uuidMap 决定 messages.agentMeta remap 结果)。
 const { ipcHandlers, sessionCreatedMock, readBoundClaudeConfigDirMock } = vi.hoisted(() => ({
   ipcHandlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   sessionCreatedMock: vi.fn(),
@@ -86,12 +69,6 @@ vi.mock('electron', () => ({
       ipcHandlers.set(channel, handler);
     },
   },
-  // 预算用例经真实的 session-context-budget-store → ownerScopedUserDataPath →
-  // app.getPath('userData')；mock 必须暴露 app，否则报「No "app" export is defined
-  // on the electron mock」。指向 beforeEach 建的临时目录（userDataDirRef），随
-  // tempDirs 生命周期一起清理，绝不碰真实 userData。
-  // `temp` 也要一起隔离：未登录时 ownerScopedUserDataPath 退到 app.getPath('temp')，
-  // 固定路径会让同一进程内的用例共享同一份偏好文件（Greptile P2，2026-10-24）。
   app: {
     getPath: (name: string) => (
       name === 'userData' || name === 'temp' ? userDataDirRef.current : `/tmp/cindy-fork-test/${name}`
@@ -108,6 +85,10 @@ vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: (...args: unknown[]) => remoteInvokeMock(...args),
   openRemoteLink: async () => undefined,
   getRemoteLinkCloseEpoch: () => 0,
+  isPeerRestarting: () => false,
+  wasPeerRecentlyRestarted: () => false,
+  notePeerRestartAuthorized: () => {},
+  onPeerRestartRecovered: () => () => {},
 }));
 vi.mock('../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionProviderShareTarget: () => false,
@@ -116,6 +97,9 @@ vi.mock('../device-link/providerShareCrossRegion.js', () => ({
 vi.mock('../device-link/providerShareGuest.js', () => ({
   parseProviderShareAgentDeviceId: (device: string) => device.startsWith('share:') ? device.slice(6) : null,
   findReceivedShare: () => undefined,
+  providerShareAccessEpoch: () => 0,
+  getConfirmedReceivedShareIds: () => null,
+  isReceivedShareExplicitlyLeft: () => false,
 }));
 vi.mock('../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://device-link.example.invalid',
@@ -127,14 +111,14 @@ vi.mock('../maker-host/index.js', () => ({
 }));
 
 const inferProviderIdForModelMock = vi.fn();
-// Fork route/history tests use isolated storage and no live provider directory.
-vi.mock('../maker-host/model-context-settings.js', () => ({ resolveDesktopHandoffWindow: async () => null }));
+const handoffWindow = vi.hoisted(() => ({ calls: [] as unknown[][], next: null as number | null }));
+vi.mock('../maker-host/model-context-settings.js', () => ({
+  resolveDesktopHandoffWindow: async (...args: unknown[]) => { handoffWindow.calls.push(args); return handoffWindow.next; },
+}));
 vi.mock('../maker-host/provider-route.js', () => ({
   inferProviderIdForModel: inferProviderIdForModelMock,
 }));
 
-// fake drizzle: select 链返回 thenable。写入侧 MR2.2 后走 DbClient.tx。
-// 每个 select() 调用按入栈顺序消费 selectQueue 的下一个返回值。
 type SelectStep = unknown[] | Error;
 const selectQueue: SelectStep[] = [];
 let messageDb: ReturnType<typeof drizzle> | null = null;
@@ -188,15 +172,10 @@ vi.mock('../localDb/client/current', () => ({
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
 const originalXdtUserDataDir = process.env.XDT_USER_DATA_DIR;
 const tempDirs: string[] = [];
-/** electron mock 的 app.getPath('userData') 指向的临时目录；beforeEach 里建、afterEach 随 tempDirs 清。 */
 const userDataDirRef: { current: string } = { current: '' };
 
-// Load the production module once during collection, after the mock state exists.
-// Loading it in the first beforeEach charged Vite's cold dependency graph to that
-// case's 10s setup budget (PR #9386, client-ci 42468165931 attempts 1–3).
-// Keep per-case filesystem isolation and the existing hook timeout unchanged.
 const { forkSessionAtMessage, createSideChat, listSideChats, forkSessionStripEncrypted } =
-  await import('../maker-orchestration/fork');
+  await import('../maker-orchestration/fork.desktop');
 const { runForkRequest, configureForkTargetAdmission } = await import('../maker-orchestration/fork-request');
 
 beforeEach(async () => {
@@ -209,10 +188,11 @@ beforeEach(async () => {
   else process.env.XDT_USER_DATA_DIR = originalXdtUserDataDir;
   selectQueue.length = 0;
   txCalls.length = 0;
-  // 预算文件的 userData 隔离：每个用例一个新的临时目录（electron mock 的 app.getPath 指向它）。
-  // 必须 await：否则用例可能在目录建好之前就写偏好，落到上一个用例的目录里。
   userDataDirRef.current = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-fork-userdata-'));
   tempDirs.push(userDataDirRef.current);
+  configureUserDataDir(userDataDirRef.current);
+  configureOwnerContext({ read: () => ({ dataOwnerId: 'fixture-owner', generation: 1, boundaryPending: false }),
+    fallbackBaseDir: () => userDataDirRef.current });
   txMock.mockClear();
   queryOneMock.mockReset();
   queryOneMock.mockResolvedValue(null);
@@ -224,7 +204,6 @@ beforeEach(async () => {
   remoteInvokeMock.mockReset();
   inferProviderIdForModelMock.mockReset();
   inferProviderIdForModelMock.mockReturnValue(null);
-  // 默认空 uuidMap 让 agentMeta 字段被去掉 (无映射)。具体测试按需 override。
   forkSdkSessionMock.mockResolvedValue({
     newSdkSessionId: 'sdk-new-session-uuid',
     uuidMap: new Map<string, string>(),
@@ -239,8 +218,6 @@ afterEach(async () => {
   else process.env.XDT_USER_DATA_DIR = originalXdtUserDataDir;
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
-
-// ── helpers ────────────────────────────────────────────────────────────────
 
 function makeSourceRow(over: Partial<Record<string, unknown>> = {}) {
   return {
@@ -311,8 +288,6 @@ async function writeClaudeJsonlInConfigDir(
   return filePath;
 }
 
-// ── tests ──────────────────────────────────────────────────────────────────
-
 async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => Promise<void>) {
   const sqlite = new Database(':memory:');
   configureOwnerContext({ read: () => ({ dataOwnerId: 'fixture-owner', generation: 1, boundaryPending: false }),
@@ -346,10 +321,231 @@ const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, acti
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
 
 describe('recoverable fork requests', () => {
-  // Public creation/status entry + isolated real SQLite and per-test receipt files.
-  // Old fork had no request identity or alternate target: offline B / current C,
-  // a dropped response or a repeated click could not recover one complete child.
-  // Tier unit; native work is deferred or rejected in-process, with no live peer.
+  it.each(['owners', 'owner', 'requests'])('refuses fork receipts under a linked %s directory', async level => {
+    await withForkReceiptDb(async db => {
+      const requests = ownerScopedPath('fork-requests');
+      const owner = path.dirname(requests);
+      const link = level === 'owners' ? path.dirname(owner) : level === 'owner' ? owner : requests;
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-fork-external-'));
+      tempDirs.push(outside);
+      const destination = path.join(outside, path.relative(link, requests));
+      await fs.mkdir(destination, { recursive: true });
+      await fs.mkdir(path.dirname(link), { recursive: true });
+      await fs.symlink(outside, link, 'junction');
+      const request = receiptRequest();
+      await expect(runForkRequest({ ...request, action: 'status' })).rejects.toThrow('Invalid history directory');
+      await expect(runForkRequest(request)).rejects.toThrow('Invalid history directory');
+      expect(await fs.readdir(destination)).toEqual([]);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    });
+  });
+
+  it.each(['owners', 'owner', 'requests'])('rejects a pre-existing history directory link at %s', async level => {
+    await withForkReceiptDb(async () => {
+      const requests = ownerScopedPath('side-chat-requests');
+      const owner = path.dirname(requests);
+      const link = level === 'owners' ? path.dirname(owner) : level === 'owner' ? owner : requests;
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-fork-external-'));
+      tempDirs.push(outside);
+      const destination = path.join(outside, path.relative(link, requests));
+      await fs.mkdir(destination, { recursive: true });
+      await fs.mkdir(path.dirname(link), { recursive: true });
+      await fs.symlink(outside, link, 'junction');
+      const result = await createSideChat('src-session', randomUUID()).catch(error => error);
+      expect(await fs.readdir(destination)).toEqual([]);
+      expect(result).toMatchObject({ message: 'Invalid history directory' });
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(['claim', 'source'])('cleans an incomplete %s reservation and retries the mobile ID after ENOSPC', async extension => {
+    await withForkReceiptDb(async db => {
+      const directory = ownerScopedPath('side-chat-requests');
+      const childId = randomUUID();
+      const failure = Object.assign(new Error('no space for reservation'), { code: 'ENOSPC' });
+      const sync = syncFs.fsyncSync;
+      let injected = false;
+      const fault = vi.spyOn(syncFs, 'fsyncSync').mockImplementation(fd => {
+        const file = syncFs.readdirSync(directory).find(entry => entry.endsWith('.' + extension));
+        if (!injected && file && syncFs.statSync(path.join(directory, file), { bigint: true }).ino === syncFs.fstatSync(fd, { bigint: true }).ino) {
+          injected = true;
+          throw failure;
+        }
+        sync(fd);
+      });
+      try {
+        await expect(createSideChat('src-session', childId)).rejects.toBe(failure);
+      } finally { fault.mockRestore(); }
+      expect(injected).toBe(true);
+      expect(await fs.readdir(directory)).toEqual([]);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(0);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId });
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('retries the same mobile child after a definite local fork failure and keeps its parent binding', async () => {
+    await withForkReceiptDb(async db => {
+      const childId = randomUUID();
+      const [source] = db.select().from(sessions).all();
+      db.insert(sessions).values({ ...source, id: 'other' }).run();
+      db.insert(messages).values({ id: 'other-a', sessionId: 'other', clientId: 'other-reply',
+        role: 'assistant', content: '"answer"', createdAt: 101 }).run();
+      forkSdkSessionMock.mockRejectedValueOnce(new Error('pi fork: session load failed: unavailable'));
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('session load failed');
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(0);
+      await expect(createSideChat('other', childId)).rejects.toThrow('creation request');
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(2);
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(1);
+    });
+  });
+
+  it('keeps a child reserved when a native clone may already exist', async () => {
+    await withForkReceiptDb(async () => {
+      const childId = randomUUID();
+      forkSdkSessionMock.mockRejectedValueOnce(new Error('pi fork: forked session file path unavailable'));
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('file path unavailable');
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('creation request');
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('preserves a replacement claim when a failed local request tries to release its own', async () => {
+    await withForkReceiptDb(async () => {
+      const childId = randomUUID();
+      const directory = ownerScopedPath('side-chat-requests');
+      let file = '';
+      forkSdkSessionMock.mockImplementationOnce(async () => {
+        file = path.join(directory, (await fs.readdir(directory)).find(name => name.endsWith('.claim'))!);
+        const claim = JSON.parse(await fs.readFile(file, 'utf8'));
+        await fs.writeFile(file, JSON.stringify({ ...claim, claimId: 'replacement' }));
+        throw new Error('pi fork: session load failed: unavailable');
+      });
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('reservation changed');
+      expect(JSON.parse(await fs.readFile(file, 'utf8')).claimId).toBe('replacement');
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('creation request');
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('retries a failed remote capability read but retains the child after a lost remote fork reply', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentDeviceId: 'device-b' }).run();
+      const childId = randomUUID();
+      remoteInvokeMock.mockResolvedValueOnce({ ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048 } })
+        .mockResolvedValueOnce({ ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048, nativeFork: true } })
+        .mockResolvedValueOnce({ ok: false, error: { code: 'TIMEOUT', message: 'unknown outcome' } });
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+      await expect(createSideChat('src-session', childId)).rejects.toThrow(/unknown outcome|TIMEOUT/);
+      await expect(createSideChat('src-session', childId)).rejects.toThrow('creation request');
+      expect(remoteInvokeMock.mock.calls.map(([, , [request]]) => request.op)).toEqual(['caps', 'caps', 'fork']);
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(0);
+    });
+  });
+
+  it('refuses a persistent child in a process-private signed-out directory', async () => {
+    await withForkReceiptDb(async () => {
+      const fallback = path.join(userDataDirRef.current, 'signed-out', String(process.pid));
+      configureOwnerContext({ read: () => ({ dataOwnerId: null, generation: 2, boundaryPending: false }),
+        fallbackBaseDir: () => fallback });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toThrow('owner');
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      await expect(fs.stat(fallback)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+
+  it.each([
+    ['initial receipt', 'fsync'], ['temporary update', 'fsync'],
+    ['initial receipt', 'writer'], ['temporary update', 'writer'],
+  ] as const)('rolls back the %s when %s fails after exclusive creation', async (phase, fault) => {
+    await withForkReceiptDb(async db => {
+      const directory = ownerScopedPath('fork-requests');
+      const request = receiptRequest();
+      const failure = Object.assign(new Error('no space for fork receipt'), { code: 'ENOSPC' });
+      const openSync = syncFs.openSync;
+      const fsyncSync = syncFs.fsyncSync;
+      let failedFd: number | undefined;
+      let readsUntilRevocation = 0;
+      configureOwnerContext({
+        read: () => {
+          const generation = readsUntilRevocation > 0 && --readsUntilRevocation === 0 ? 2 : 1;
+          return { dataOwnerId: 'fixture-owner', generation, boundaryPending: false };
+        },
+        fallbackBaseDir: () => userDataDirRef.current,
+      });
+      const open = vi.spyOn(syncFs, 'openSync').mockImplementation((destination, flags, mode) => {
+        const fd = openSync(destination, flags, mode);
+        if (failedFd === undefined && typeof destination === 'string' && path.dirname(destination) === directory
+          && typeof flags === 'number' && (flags & syncFs.constants.O_EXCL) !== 0
+          && destination.endsWith(phase === 'initial receipt' ? '.json' : '.tmp')) {
+          failedFd = fd;
+          if (fault === 'writer') readsUntilRevocation = 2;
+        }
+        return fd;
+      });
+      let syncFailed = false;
+      const sync = vi.spyOn(syncFs, 'fsyncSync').mockImplementation(fd => {
+        if (fault === 'fsync' && fd === failedFd && !syncFailed) {
+          syncFailed = true;
+          throw failure;
+        }
+        fsyncSync(fd);
+      });
+      syncBuiltinESMExports();
+      try {
+        const operation = runForkRequest(request);
+        if (fault === 'fsync') await expect(operation).rejects.toBe(failure);
+        else await expect(operation).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      } finally {
+        sync.mockRestore();
+        open.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(failedFd).toBeDefined();
+      const entries = await fs.readdir(directory);
+      if (phase === 'initial receipt') expect(entries).toEqual([]);
+      else {
+        expect(entries).toEqual([expect.stringMatching(/^[a-f0-9]{64}\.json$/)]);
+        await expect(runForkRequest({ ...request, action: 'status' })).resolves.toEqual({ state: 'failed' });
+      }
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'native-child', uuidMap: new Map() });
+      await expect(runForkRequest(request)).resolves.toMatchObject({ state: 'complete', outcome: 'native' });
+      expect(forkSdkSessionMock).toHaveBeenCalledOnce();
+      expect(db.select().from(sessions).all()).toHaveLength(2);
+    });
+  });
+
+  it.each(['context_rebuild', 'agent_switch'] as const)('hands visible history to a chosen supplier despite a legacy %s', async role => {
+    await withForkReceiptDb(async db => {
+      db.insert(messages).values({ id: 'legacy', clientId: 'legacy', sessionId: 'src-session', role,
+        content: '{}', createdAt: 150 }).run();
+      if (role === 'agent_switch') {
+        db.insert(messages).values({ id: 'later', clientId: 'later', sessionId: 'src-session', role: 'assistant',
+          content: '"reply after switching engines"', createdAt: 175 }).run();
+      }
+      const request = receiptRequest({ agentKind: 'codex', model: 'chosen-model', providerId: 'chosen-provider', agentDeviceId: null });
+      const result = await runForkRequest(request);
+      expect(result).toMatchObject({ state: 'complete', outcome: 'history-handoff', session: {
+        sdkSessionId: null, model: 'chosen-model', providerId: 'chosen-provider',
+      } });
+      const handoff = await findPendingAgentHandoff(result.session!.id);
+      expect(handoff).toContain('question');
+      expect(handoff).toContain('answer');
+      expect(handoff).not.toContain('excluded turn');
+      expect(handoff).not.toContain('reply after switching engines');
+      expect((await runForkRequest(request)).session?.id).toBe(result.session?.id);
+      expect(db.select().from(sessions).all()).toHaveLength(2);
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    });
+  });
   it.each([null, 'device-d', 'share:fixture'] as const)('hands an old offline segment to the explicit target %s', async device => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentDeviceId: 'device-c' }).run();
@@ -397,8 +593,6 @@ describe('recoverable fork requests', () => {
   });
 
   it('keeps the handoff outcome when its completion receipt is lost and the child later runs', async () => {
-    // A committed child's SDK ID changes on its first turn. It cannot identify
-    // how the fork was created after losing the final receipt write (unit).
     await withForkReceiptDb(async db => {
       const rename = fs.rename.bind(fs);
       const write = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
@@ -420,9 +614,6 @@ describe('recoverable fork requests', () => {
     });
   });
 
-  // Review 6112060686 (P1-1): real runForkRequest + forkSessionAtMessage + isolated SQLite,
-  // unit tier. Previously any in-process native rejection after beforeNativeWrite became permanent
-  // unknown. Minimal inputs: local Codex/Pi rejections, remote explicit rejection, remote timeout.
   it.each([
     ['codex', () => new CodexResumePreparationBlockedError('resume not ready'), 'CODEX_FORK_STATE_UNAVAILABLE'],
     ['pi', () => new Error('pi rpc rejected'), undefined],
@@ -509,8 +700,6 @@ describe('recoverable fork requests', () => {
     });
   });
 
-  // Review 6112060686 (P1-3): real receipt + SQLite, unit tier. Deleting a completed child
-  // (soft or hard) must yield terminal NOT_FOUND on status rather than permanent unknown.
   it.each(['soft', 'hard'] as const)('reports NOT_FOUND when a completed child is later %s-deleted', async mode => {
     await withForkReceiptDb(async db => {
       const request = receiptRequest({ agentKind: 'pi', model: 'other-model', providerId: 'other-provider', agentDeviceId: null });
@@ -529,8 +718,6 @@ describe('recoverable fork requests', () => {
   });
 
   it('does not replay a history-handoff transaction whose acknowledgement is unknown', async () => {
-    // The DB write can still be in flight when its transport rejects. A missing
-    // child at this instant is not proof of failure, even without a native write.
     await withForkReceiptDb(async () => {
       const tx = vi.spyOn(snapshotClient!, 'tx').mockRejectedValueOnce(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'transaction reply unavailable'));
@@ -603,11 +790,6 @@ describe('disabled Cindy Make fork boundaries', () => {
 });
 
 describe('forkSessionAtMessage', () => {
-  // Regression: fallback used to commit the child before saving its handoff/card.
-  // Existing mocked persistence assertions could not detect an incomplete child. Exercise
-  // the public fork entry and real SQLite transaction with a failing marker/card insert.
-  // Minimal input: one remote Claude reply, an explicit native fork failure, and a write error.
-  // Tier: unit (isolated in-memory SQLite; no live devices or model requests).
   it.each([
     ['cc', 'success'], ['cc', 'context_rebuild'], ['cc', 'card'],
     ['pi', 'success'], ['acp', 'success'],
@@ -639,8 +821,6 @@ describe('forkSessionAtMessage', () => {
           createdAt: futureTime + 3, rewindAt: futureTime + 3,
         }).run();
         snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
-        // Keep the old post-commit path real too: before the fix these writes fail
-        // after the child already exists. Other cases retain their narrow mocks.
         commitContextRebuildMock.mockImplementationOnce((sessionId, handoff, meta) => commitContextRebuildWithPorts({
           now: Date.now, createId: randomUUID, tx: (name, args) => snapshotClient!.tx(name, args),
         }, sessionId, handoff, meta));
@@ -674,9 +854,6 @@ describe('forkSessionAtMessage', () => {
           expect(marker.handoff).toContain('question');
           expect(marker.handoff).not.toContain('excluded future turn');
           await expect(findPendingAgentHandoff(child.id)).resolves.toBe(marker.handoff);
-          // Imported timestamps must not carry this fresh handoff past a
-          // controlled-host /clear. Query directly again (no registry cache),
-          // as after a restart, while preserving the source's original times.
           const clearAt = Date.now();
           expect(rows[1]!.created_at - rows[0]!.created_at).toBe(1);
           expect(rows[1]!.created_at).toBeLessThan(rows[2]!.created_at);
@@ -701,9 +878,6 @@ describe('forkSessionAtMessage', () => {
       }
     },
   );
-  // #11482, unit: real createSideChat and fork.session on isolated SQLite.
-  // Existing queue fixtures cannot see source changes while the native fork awaits.
-  // Minimal races: q@1000, a@1100, then a same-millisecond append or a new Pi turn.
   it.each([
     ['append', 'inproc'], ['rewind', 'inproc'], ['delete', 'inproc'], ['edit', 'inproc'], ['unchanged', 'inproc'],
     ['append', 'file'], ['append', 'inline'], ['remote-append', 'inproc'],
@@ -750,8 +924,6 @@ describe('forkSessionAtMessage', () => {
           });
         }
         if (change === 'unchanged') {
-          // #13643: commit to SQLite and lose only the receipt. The caller must still
-          // receive the child with its copied prefix, including on a same-ID retry.
           const commit = snapshotClient.tx.bind(snapshotClient);
           vi.spyOn(snapshotClient, 'tx').mockImplementationOnce(async (name, args) => {
             await commit(name, args);
@@ -775,10 +947,8 @@ describe('forkSessionAtMessage', () => {
           await gate;
           return { ok: true, result: { newSdkSessionId: 'child-sdk', uuidMap: [['native-anchor', 'child-anchor']] } };
         });
-        // A phone retry with the same ID must reuse the committed snapshot, even after losing the first reply.
         const childId = change === 'unchanged' || transport === 'inline' ? '1262e2db-f2b9-408d-9523-ee4e4d781409' : undefined;
         const opening = createSideChat('src-session', childId);
-        // Attach rejection handling before changing the source.
         const outcome = opening.then(value => ({ value, error: null }), error => ({ value: null, error }));
         await Promise.race([waiting, opening]);
         if (childId) {
@@ -811,7 +981,7 @@ describe('forkSessionAtMessage', () => {
             .all(result.value!.id)).toEqual([{ role: 'user', content: '"question"' }, { role: 'assistant', content: '"answer"' }]);
           if (change === 'remote-append') {
             expect(forkSdkSessionMock).not.toHaveBeenCalled();
-            expect(remoteInvokeMock).toHaveBeenLastCalledWith('device-b', 'maker:remote-agent:v1', [expect.objectContaining({ op: 'fork', upToMessageId: 'native-anchor' })]);
+            expect(remoteInvokeMock).toHaveBeenLastCalledWith('device-b', 'maker:remote-agent:v1', [expect.objectContaining({ op: 'fork', upToMessageId: 'native-anchor' })], { preSend: expect.any(Function) });
           } else if (!isPi && !isCodex) {
             expect(forkSdkSessionMock).toHaveBeenCalledWith('claude-code', expect.objectContaining({ upToMessageId: 'native-anchor' }));
           }
@@ -828,8 +998,6 @@ describe('forkSessionAtMessage', () => {
       }
     },
   );
-  // Unit, Host tool lifecycle: an install/owner revoked while native fork awaits must not
-  // create a database task. Existing UI tests have no asynchronous authorization scope.
   it('rejects an expired caller after native fork and before creating the task', async () => {
     selectQueue.push([makeSourceRow({})], [makeMessageRow({ id: 'target-user', role: 'user', createdAt: 3000 })],
       [makeMessageRow({ id: 'assistant', role: 'assistant', createdAt: 2500, agentMeta: JSON.stringify({ uuid: 'prior' }) })]);
@@ -899,19 +1067,14 @@ describe('forkSessionAtMessage', () => {
 
     try {
       await expect(forkSessionAtMessage('src-session', 'target-user')).rejects.toThrow('tx boom');
-      // 事务里能读到它 = 写在提交之前：写失败时不会出现「任务已建好却报整体失败」。
       expect(budgetSeenAtCommit).toBe(262_144);
-      // 事务失败 → 刚写的条目被撤掉，不留指向不存在任务的孤儿。
       expect(readSessionContextWindowBudget(committedSessionId)).toBeNull();
     } finally {
-      // 一次性实现必须收回：否则会漏给下一个用例的 fork.session 事务。
       txMock.mockReset();
       pruneSessionContextWindowBudget('src-session');
     }
   });
 
-  // #13643, unit: a single native fork loses its transaction reply. Definite-failure
-  // coverage cannot detect a committed child being reported as an orphan or losing its budget.
   it.each(['missing', 'different parent', 'different thread', 'read failure', 'strip committed'])(
     'reconciles a lost fork receipt: %s', async outcome => {
       const strip = outcome === 'strip committed';
@@ -956,7 +1119,7 @@ describe('forkSessionAtMessage', () => {
     selectQueue.push([
       makeSourceRow({ agentKind: 'codex', model: 'gpt-5.5', sdkSessionId: 'codex-thread-source' }),
     ]);
-    selectQueue.push([]); // 没有已存在的剥离 fork 子会话
+    selectQueue.push([]);
     selectQueue.push([first, second]);
     selectQueue.push([
       makeSourceRow({
@@ -982,9 +1145,6 @@ describe('forkSessionAtMessage', () => {
     }
   });
 
-  // Unit, PR #6529 archived-discovery regression: evaluate the real list WHERE
-  // against SQLite. The old queue fake cannot detect status filtering. Minimal
-  // input: active/archived/deleted children plus a different parent and source.
   it('lists archived side chats with active siblings, excluding deleted and unrelated tasks', async () => {
     const sqlite = new Database(':memory:');
     try {
@@ -1007,9 +1167,6 @@ describe('forkSessionAtMessage', () => {
     }
   });
 
-  // Unit, #6529: the old queue fake never evaluated anchor ordering/WHERE.
-  // A running turn with two steers must copy only the preceding completed turn.
-  // Execute both production message lookups against SQLite; keep SDK/writes fake.
   it.each([3000, 2501])('excludes the entire running turn even after steers (question at %i)', async questionAt => {
     const sqlite = new Database(':memory:');
     try {
@@ -1032,8 +1189,6 @@ describe('forkSessionAtMessage', () => {
       sqlite.close();
     }
   });
-  // Side-chat creation must preserve the parent runtime and route while making an independent child.
-  // Existing message-level forks lack the automatic busy-parent boundary and source marker (unit).
   it('opens a separate side task before the busy parent question', async () => {
     const source = makeSourceRow({ source: 'desktop', activeTurnStartedAt: 3001, lastTurnEndedAt: 2501 });
     const question = makeMessageRow({ clientId: 'busy-question', createdAt: 3000 });
@@ -1048,8 +1203,6 @@ describe('forkSessionAtMessage', () => {
     expect(txCalls).toHaveLength(1);
   });
 
-  // Unit, #6529: future-dated inherited rows must not move the child's visible
-  // boundary beyond its first live message. Existing creation cases use old dates.
   it('keeps a side chat creation boundary at wall-clock time with future history', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
     try {
@@ -1063,8 +1216,6 @@ describe('forkSessionAtMessage', () => {
     } finally { clock.mockRestore(); }
   });
 
-  // Unit, #6529: an archived parent was accepted although it cannot own new work.
-  // Existing cases covered deletion/nesting only; no SDK call or child may result.
   it.each([{ status: 'deleted' }, { status: 'archived' }, { source: 'side-chat' }, { source: 'review' }])('rejects unavailable or nested side-chat sources: %j', async overrides => {
     selectQueue.push([makeSourceRow(overrides)]);
     await expect(createSideChat('src-session')).rejects.toMatchObject({
@@ -1100,12 +1251,12 @@ describe('forkSessionAtMessage', () => {
       createdAt: 2000,
     });
 
-    selectQueue.push([makeSourceRow({ contextWindowRuntime: marker })]); // source session
-    selectQueue.push([target]); // target message
-    selectQueue.push([priorUser, priorAssistant]); // prior messages asc (for bulk copy)
+    selectQueue.push([makeSourceRow({ contextWindowRuntime: marker })]);
+    selectQueue.push([target]);
+    selectQueue.push([priorUser, priorAssistant]);
     selectQueue.push([
       makeSourceRow({
-        id: 'expected-new-id', // 仅占位; 实际 id 由 createBusinessSessionId() 生成 UUID
+        id: 'expected-new-id',
         title: '[Fork] Project A',
         sdkSessionId: 'sdk-new-session-uuid',
         parentSessionId: 'src-session',
@@ -1124,7 +1275,6 @@ describe('forkSessionAtMessage', () => {
 
     const result = await forkSessionAtMessage('src-session', 'target-user');
 
-    // maker 入参: 用最近一条带 uuid 的 assistant
     expect(forkSdkSessionMock).toHaveBeenCalledWith('claude-code', {
       sourceSdkSessionId: 'sdk-uuid-source',
       model: 'claude-sonnet-4-6',
@@ -1132,11 +1282,9 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'sdk-msg-uuid-1',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
 
-    // fork.session tx: cost 重置、context 快照写入、parent/forkedAt 落对、userSendAt 不为 null
     const txCall = txCalls.find((c) => c.name === 'fork.session');
     expect(txCall).toBeDefined();
     const txArgs = txCall!.args as {
@@ -1149,8 +1297,6 @@ describe('forkSessionAtMessage', () => {
     expect(sv.parentSessionId).toBe('src-session');
     expect(sv.forkedAtMessageId).toBe('target-user');
     expect(sv.sdkSessionId).toBe('sdk-new-session-uuid');
-    // providerId 必须继承:丢掉会让 fork 会话与原会话凭证形态漂移,首发触发共享
-    // codex 进程重启,任何会话在忙即永远排队(2026-07-03 实报回归锚点)。
     expect(sv.providerId).toBe('xd');
     expect(sv.id).toMatch(UUID_V4_RE);
     expect(sv.title).toBe('[Fork] Project A');
@@ -1159,7 +1305,6 @@ describe('forkSessionAtMessage', () => {
     expect(sv.contextTokens).toBe(123456);
     expect(sv.contextWindow).toBe(200000);
     expect(sv.contextWindowRuntime).toBe(marker === 200000 ? 200000 : null);
-    // list/get apply this projection after loading the inserted fork row.
     const projected = projectSessionContextWindow({
       contextWindow: sv.contextWindow as number,
       contextWindowRuntime: sv.contextWindowRuntime as number | null,
@@ -1169,7 +1314,6 @@ describe('forkSessionAtMessage', () => {
     expect(sv.pinnedAt).toBeNull();
     expect(typeof sv.userSendAt).toBe('number');
 
-    // message id 由 main 侧预生成, 顺序对应 source messages asc。
     expect(txArgs.newMessageIds).toHaveLength(2);
     expect(txArgs.newMessageIds[0].id).not.toBe('user-1');
     expect(txArgs.newMessageIds[0].clientId).not.toBe('client-id');
@@ -1202,7 +1346,7 @@ describe('forkSessionAtMessage', () => {
       }),
     ]);
     selectQueue.push([target]);
-    selectQueue.push([priorUser, priorAssistant]); // bulk copy: only target之前
+    selectQueue.push([priorUser, priorAssistant]);
     selectQueue.push([
       makeSourceRow({
         agentKind: 'codex',
@@ -1232,7 +1376,6 @@ describe('forkSessionAtMessage', () => {
       forkAtTimestampMs: 2500,
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
 
@@ -1370,7 +1513,6 @@ describe('forkSessionAtMessage', () => {
     ]);
     selectQueue.push([target]);
     selectQueue.push([priorUser, olderAnchoredAssistant, priorAssistant,
-      // Error rows have a synthetic display timestamp, not native event time.
       makeMessageRow({ id: 'failed-error', role: 'error', createdAt: 2600 }),
     ]);
     selectQueue.push([
@@ -1641,9 +1783,9 @@ describe('forkSessionAtMessage', () => {
     const first = makeMessageRow({ id: 'user-1', role: 'user', createdAt: 1000 });
     const second = makeMessageRow({ id: 'asst-1', role: 'assistant', createdAt: 2000 });
 
-    selectQueue.push([source]); // source session
-    selectQueue.push([]); // no existing strip-fork child
-    selectQueue.push([first, second]); // source messages for max + ids
+    selectQueue.push([source]);
+    selectQueue.push([]);
+    selectQueue.push([first, second]);
     selectQueue.push([
       makeSourceRow({
         agentKind: 'codex',
@@ -1670,7 +1812,6 @@ describe('forkSessionAtMessage', () => {
       title: '[Fork·已剥离] Project A',
       workingDir: '/work',
       stripEncryptedReasoning: true,
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
 
@@ -1720,8 +1861,8 @@ describe('forkSessionAtMessage', () => {
     });
     selectQueue.push([source]);
     selectQueue.push([existing]);
-    selectQueue.push([]); // source has not advanced
-    selectQueue.push([]); // child copied boundary still covers source
+    selectQueue.push([]);
+    selectQueue.push([]);
 
     const result = await forkSessionStripEncrypted('src-session');
 
@@ -1810,11 +1951,6 @@ describe('forkSessionAtMessage', () => {
   });
 
   it('remaps agentMeta uuid via maker uuidMap so chained fork (B → C) keeps valid uuids', async () => {
-    // 场景: A → fork → B 时, SDK 把 jsonl 里 uuid 全部 remap。源 DB 里的 agentMeta
-    // 携带的是 A 的旧 uuid; 写入 B 时必须替换成 B jsonl 里的新 uuid (从 uuidMap),
-    // 否则 B → C 时反查到的 uuid 在 B jsonl 找不到, SDK forkSession 会报错。
-    // ClaudeCodeAgent.forkSdkSession 内部已经把建好的 uuidMap 直接返回, 这里只测
-    // fork 用 uuidMap 正确 remap 了 agentMeta 列。
     await writeClaudeJsonl('sdk-uuid-source', '/work', [
       {
         type: 'assistant',
@@ -1842,7 +1978,7 @@ describe('forkSessionAtMessage', () => {
 
     selectQueue.push([makeSourceRow()]);
     selectQueue.push([target]);
-    selectQueue.push([priorUser, priorAssistant]); // bulk copy
+    selectQueue.push([priorUser, priorAssistant]);
 
     forkSdkSessionMock.mockResolvedValue({
       newSdkSessionId: 'sdk-new-session-uuid',
@@ -1869,8 +2005,6 @@ describe('forkSessionAtMessage', () => {
     expect(txArgs.newMessageIds).toHaveLength(2);
   });
 
-  // Shared-model fork: the original bug rejected agentDeviceId before reading history.
-  // Unit coverage of the real orchestration + wire client; no live devices or model calls.
   it.each(['ready', 'old-peer', 'timeout'])('forks on the provider device without a local fallback: %s', async (mode) => {
     selectQueue.push([makeSourceRow({ agentDeviceId: 'device-b', providerId: 'shared-provider' })]);
     selectQueue.push([makeMessageRow({ clientId: 'target-user', createdAt: 3000 })]);
@@ -1902,9 +2036,6 @@ describe('forkSessionAtMessage', () => {
     expect(forkSdkSessionMock).not.toHaveBeenCalled();
   });
 
-  // Direct-share regression: orchestration previously sent M's native ID to O.
-  // Existing remote fork cases use physical device IDs, not the persisted share alias.
-  // Unit: only M owns the native source; authorize both source and child before fork.
   it.each(['ready', 'fork-failed', 'wrong-executor', 'wrong-child', 'member-denied'] as const)(
     'pins shared native fork to M and preserves the source authorization: %s', async mode => {
       const owner = 'share:history-share';
@@ -1956,8 +2087,6 @@ describe('forkSessionAtMessage', () => {
         expect(args.newSession).toMatchObject({ agentDeviceId: owner, sdkSessionId: 'native-child-on-m' });
         expect(authorizedTasks.has(String(args.newSession.id))).toBe(true);
       } else if (mode === 'fork-failed') {
-        // M is reachable and authorized but cannot fork natively: the child starts from a chat-history
-        // handoff, and the child executor grant made for the native fork is still released.
         await forkSessionAtMessage('src-session', 'target-user');
         const args = txCalls[0].args as { newSession: Record<string, unknown> };
         expect(args.newSession).toMatchObject({ agentDeviceId: owner, sdkSessionId: null });
@@ -1977,11 +2106,6 @@ describe('forkSessionAtMessage', () => {
     },
   );
 
-  // Production incident 2026-11-27: the task ran on another computer, compacted, and its later turns moved
-  // to a new native conversation, so the older reply was no longer in it. The host answered
-  // "Message <uuid> not found in session <id>" and the user could not fork at all.
-  // Unit through the real controller and host; only the native harness is stubbed. Unreachable or
-  // denied computers still reject (covered by the provider-device cases above).
   it('hands a remote Claude fork over from chat history when the anchor is gone from the native conversation', async () => {
     const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-f-'));
     tempDirs.push(fixtureRoot);
@@ -2004,7 +2128,6 @@ describe('forkSessionAtMessage', () => {
       selectQueue.push([]);
       selectQueue.push([makeMessageRow({ id: 'user-1', role: 'user', createdAt: 2000 }), reply]);
       selectQueue.push([makeSourceRow({ id: 'child', agentDeviceId: 'device-b', sdkSessionId: null })]);
-      // Desktop dispatch carries the host's domain error inside the IPC_ERROR message.
       remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) =>
         host.handle('controller-a', JSON.parse(JSON.stringify(request))).then(
           result => ({ ok: true, result }),
@@ -2037,7 +2160,6 @@ describe('forkSessionAtMessage', () => {
         expect(device).toBe(owner);
         if (request.op === 'direct-locate') return mode === 'legacy-null' || mode === 'malformed'
           ? { ok: true, result: mode === 'legacy-null' ? null : {} }
-          // Desktop dispatch carries domain errors inside the IPC_ERROR message.
           : { ok: false, error: { code: 'IPC_ERROR', message: `[${mode}] unsupported operation` } };
         if (request.op === 'caps') return { ok: true, result: { version: 1, agents: [],
           maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048, nativeFork: true } };
@@ -2056,14 +2178,11 @@ describe('forkSessionAtMessage', () => {
     },
   );
 
-  // Same regression through both actual hosts and their guest-native ownership index.
-  // Only the native harness boundary is stubbed; O has never received this source.
   it('forks M-owned native history through orchestration while O and another guest reject it', async () => {
     const ownerRoute = 'share:history-share';
     const target = providerShareHostPeer('history-share', 'executor-m');
     const authorizedTasks = new Set(['src-session']);
     const nativeFork = vi.fn(async () => ({ newSdkSessionId: 'native-child-on-m', uuidMap: new Map<string, string>() }));
-    // Shadow workspaces include 24 ancestor levels; keep the fixture below Windows MAX_PATH.
     const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-f-'));
     tempDirs.push(fixtureRoot);
     const createHost = (name: string) => createRemoteAgentHost({
@@ -2122,8 +2241,6 @@ describe('forkSessionAtMessage', () => {
       expect(nativeFork).toHaveBeenCalledTimes(1);
     } finally {
       await client.close('close', 'navigation');
-      // dispose() schedules file removal without awaiting it. Drain the real
-      // guest cleanup first so afterEach does not race its Windows rmdir calls.
       await executor.purgeControllers(() => true);
       await owner.purgeControllers(() => true);
       await executor.dispose();
@@ -2131,8 +2248,6 @@ describe('forkSessionAtMessage', () => {
     }
   });
 
-  // Review #6563: native history stays on the recorded device across switches.
-  // Cover remote->remote, local->remote and remote->local through orchestration.
   it.each([
     ['old-device', 'current-device'],
     [null, 'current-device'],
@@ -2272,10 +2387,44 @@ describe('forkSessionAtMessage', () => {
     });
   });
 
-  // Unit, docs/plans/acp-plugin-bridge.md: plugin engine history belongs to the plugin's agent, so a
-  // fork copies Cindy's record and hands it over to a fresh session on the same engine. Before, every
-  // plugin engine task was refused (UNSUPPORTED_HISTORY) and a segment the task had left could not be
-  // read. Minimal input: one completed reply on a plugin engine, current or before a switch away.
+  it('sizes the fork handoff with the window resolved for the source route', async () => {
+    const forkWithWindow = async (window: number | null) => {
+      const rows = Array.from({ length: 6 }, (_, index) => makeMessageRow({
+        id: `row-${index}`, clientId: `row-${index}-client`, role: index % 2 ? 'assistant' : 'user',
+        content: JSON.stringify(`turn ${index} `.repeat(3000)), createdAt: 2000 + index, rowid: 10 + index,
+      }));
+      const target = rows[rows.length - 1];
+      selectQueue.push([makeSourceRow({ agentKind: 'pi', sdkSessionId: 'fresh-after-rebuild' })]);
+      selectQueue.push([target]);
+      selectQueue.push([]);
+      selectQueue.push(rows);
+      selectQueue.push([makeSourceRow({
+        id: 'forked-id', title: '[Fork] Project A', agentKind: 'pi', sdkSessionId: null, parentSessionId: 'src-session',
+      })]);
+      queryOneMock.mockResolvedValueOnce({
+        id: 'later-overflow-rebuild',
+        content: JSON.stringify({ reason: 'context-overflow', handoff: 'hidden', consumed: true }),
+      });
+      txCalls.length = 0;
+      handoffWindow.calls = [];
+      handoffWindow.next = window;
+      try {
+        await forkSessionAtMessage('src-session', target.clientId);
+      } finally {
+        handoffWindow.next = null;
+      }
+      return String(forkRecoveryContentFromTx().handoff);
+    };
+
+    const unsized = await forkWithWindow(null);
+    const sized = await forkWithWindow(8_000);
+
+    expect(handoffWindow.calls).toEqual([['src-session', expect.objectContaining({
+      agentKind: 'pi', model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null,
+    })]]);
+    expect(sized.length).toBeLessThan(unsized.length);
+  });
+
   const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
   it.each([
     {
@@ -2324,7 +2473,6 @@ describe('forkSessionAtMessage', () => {
     });
   });
 
-  // Same plugin engine rule at the first message: nothing was said yet, so no empty handoff is queued.
   it('forks a plugin engine task before its first message without queuing a handoff', async () => {
     const first = makeMessageRow({ id: 'u1', clientId: 'u1-client', role: 'user', createdAt: 2000, rowid: 10 });
     selectQueue.push(
@@ -2344,12 +2492,6 @@ describe('forkSessionAtMessage', () => {
     expect(createMessageMock).not.toHaveBeenCalled();
   });
 
-  // 2026-11-27 regression (protocol-compatibility/plugin-harnesses.md): plugin engine tasks running
-  // on another computer or a direct share fork through Cindy's record (sdkSessionId = null + handoff),
-  // and the remote host runs full admission when the child starts its first turn. Coverage gap: this
-  // branch previously threw UNSUPPORTED_HISTORY for every remote agentDeviceId. Minimal failing input:
-  // an acp session with agentDeviceId 'device-b' or 'share:share-1' forked via forkSessionAtMessage
-  // and createSideChat. Tier: unit.
   it.each(['device-b', 'share:share-1'])('forks and opens a side chat for a plugin engine task running on %s', async (agentDeviceId) => {
     const source = makeSourceRow({
       source: 'desktop',
@@ -2390,8 +2532,6 @@ describe('forkSessionAtMessage', () => {
     expect(forkRecoveryContentFromTx()).toMatchObject({ sourceAgentKind: 'acp', consumed: false });
   });
 
-  // Security boundary (unit): plugin engine forks must still fail closed on missing engine identity
-  // or invalid peer agentDeviceId values (matching createUserSession / admitPluginEngineSessionElsewhere).
   it.each([
     { name: 'missing engine providerId', providerId: null, agentDeviceId: null },
     { name: 'shared-task peer device', providerId: PLUGIN_PROVIDER, agentDeviceId: sharedTaskGuestPeer('task-1', 'member-1', 'device-b') },
@@ -2407,7 +2547,6 @@ describe('forkSessionAtMessage', () => {
     expect(commitContextRebuildMock).not.toHaveBeenCalled();
   });
 
-  // Side chats of a plugin engine task were refused before reaching the fork (unit, same rule).
   it('opens a side chat of a plugin engine task on the same engine', async () => {
     const source = makeSourceRow({
       source: 'desktop', agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', lastTurnEndedAt: 2600,
@@ -2429,8 +2568,49 @@ describe('forkSessionAtMessage', () => {
     expect(forkRecoveryContentFromTx()).toMatchObject({ sourceAgentKind: 'acp', consumed: false });
   });
 
-  // Review #6563: native-session routing tests did not cover rebuild-before-switch.
-  // Public fork entry must persist the historical device even without a reusable SDK session (unit).
+  it('keeps stable read_report references for long Orca worker reports in recovery fork handoffs', async () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const source = makeSourceRow({
+      source: 'desktop', agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', lastTurnEndedAt: 2600,
+    });
+    const reportRow = makeMessageRow({
+      id: 'm-rep',
+      clientId: 'report-orig-1',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: JSON.stringify({
+        origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: longReport, reportSummary: '已修复', reportOutcome: 'completed' },
+      }),
+      createdAt: 2000,
+      rowid: 10,
+    });
+    const forkedReportRow = makeMessageRow({
+      id: 'm-rep-2',
+      clientId: 'forked-client-2',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: JSON.stringify({
+        orcaReportId: 'report-orig-2',
+        origin: { kind: 'orca', senderLabel: 'Frontend', senderSessionId: 'ws-2', displayText: longReport, reportSummary: '已验证', reportOutcome: 'completed' },
+      }),
+      createdAt: 2200,
+      rowid: 15,
+    });
+    const reply = makeMessageRow({ role: 'assistant', clientId: 'r-client', createdAt: 2500, rowid: 20 });
+    selectQueue.push(
+      [source], [{ clientId: 'r-client' }], [source], [reply], [], [reportRow, forkedReportRow, reply],
+      [makeSourceRow({ id: 'child', source: 'side-chat', agentKind: 'acp', sdkSessionId: null })],
+    );
+
+    await createSideChat('src-session');
+
+    const recovery = forkRecoveryContentFromTx();
+    expect(String(recovery.handoff)).toContain('read_report(report_id: "report-orig-1")');
+    expect(String(recovery.handoff)).toContain('read_report(report_id: "report-orig-2")');
+    expect(String(recovery.handoff)).not.toContain('forked-client-2');
+    expect(String(recovery.handoff)).not.toContain('排查细节。排查细节。排查细节。');
+  });
+
   it.each([
     ['device-b', 'device-c', 'device-b'],
     [null, 'device-c', null],
@@ -2525,11 +2705,11 @@ describe('forkSessionAtMessage', () => {
       }),
     ]);
     selectQueue.push([target]);
-    selectQueue.push([]); // no user message after the assistant target
+    selectQueue.push([]);
     selectQueue.push([
       makeMessageRow({ role: 'user', createdAt: 2000 }),
       target,
-    ]); // visible history copied into the fork
+    ]);
     selectQueue.push([
       makeSourceRow({
         id: 'forked-id',
@@ -2604,7 +2784,7 @@ describe('forkSessionAtMessage', () => {
       }),
     ]);
     selectQueue.push([target]);
-    selectQueue.push([]); // no next user before the engine leaves
+    selectQueue.push([]);
     selectQueue.push([priorUser, target]);
     selectQueue.push([
       makeSourceRow({
@@ -2615,7 +2795,7 @@ describe('forkSessionAtMessage', () => {
       }),
     ]);
     queryOneMock
-      .mockResolvedValueOnce(null) // no context_rebuild after target
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
         content: JSON.stringify({
           fromAgentKind: 'cc',
@@ -2642,7 +2822,6 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'historical-claude-uuid',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
     const txArgs = txCalls.find((call) => call.name === 'fork.session')!.args as {
@@ -2864,7 +3043,11 @@ describe('forkSessionAtMessage', () => {
     );
   });
 
-  it('re-arms the copied handoff when forking from the first user after an engine switch', async () => {
+  it.each([false, true])('preserves the handoff when forking from the first user after a switch (compacted=%s)', async (compacted) => {
+    const originalUser = makeMessageRow({
+      id: 'original-user', clientId: 'original-user-client', role: 'user', createdAt: 1000, rowid: 1,
+      content: 'Keep the original implementation constraint.',
+    });
     const boundary = makeMessageRow({
       id: 'switch-boundary',
       clientId: 'switch-boundary-client',
@@ -2875,7 +3058,8 @@ describe('forkSessionAtMessage', () => {
         fromModel: 'gpt-5.4',
         toModel: 'claude-sonnet-4-6',
         fromSdkSessionId: 'parked-codex',
-        handoff: 'full handoff',
+        handoff: compacted ? 'shortened preview' : 'full handoff',
+        ...(compacted ? { handoffChars: 5000 } : {}),
         consumed: true,
       }),
       createdAt: 2500,
@@ -2886,12 +3070,13 @@ describe('forkSessionAtMessage', () => {
       clientId: 'first-claude-user-client',
       role: 'user',
       agentKind: 'cc',
+      content: 'Do not include this anchor in the replay.',
       createdAt: 3000,
       rowid: 20,
     });
     selectQueue.push([makeSourceRow({ sdkSessionId: 'fresh-claude-session' })]);
     selectQueue.push([target]);
-    selectQueue.push([boundary]);
+    selectQueue.push([originalUser, boundary]);
     selectQueue.push([
       makeSourceRow({
         sdkSessionId: null,
@@ -2907,9 +3092,16 @@ describe('forkSessionAtMessage', () => {
       resetHandoffBoundaryClientId: string | null;
       newSession: Record<string, unknown>;
     };
-    expect(txArgs.resetHandoffBoundaryClientId).toBe('switch-boundary-client');
+    expect(txArgs.resetHandoffBoundaryClientId).toBe(compacted ? null : 'switch-boundary-client');
     expect(txArgs.newSession.sdkSessionId).toBeNull();
     expect(txArgs.newSession.agentKind).toBe('cc');
+    if (compacted) {
+      const recovery = forkRecoveryContentFromTx();
+      expect(recovery).toMatchObject({ consumed: false, reason: 'native-session-recovery' });
+      expect(recovery.handoff).toContain(originalUser.content);
+      expect(recovery.handoff).not.toContain(target.content);
+      expect(recovery.handoff).not.toContain('shortened preview');
+    }
   });
 
   it('does not reuse an older Codex turn anchor for the first user after an engine switch', async () => {
@@ -3091,7 +3283,6 @@ describe('forkSessionAtMessage', () => {
       tailTurnsToDrop: 2,
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
     expect(inferProviderIdForModelMock).toHaveBeenCalledWith('gpt-5.4', 'codex');
@@ -3105,9 +3296,6 @@ describe('forkSessionAtMessage', () => {
       ['parked-codex-thread', 'forked-codex-thread'],
     ]);
   });
-
-  // ── assistant 目标（fork-from-reply）────────────────────────────────────
-  // 语义: 复制到该回复所在 turn 的末尾（边界 = 下一条未回滚 user 消息）。
 
   it('assistant target (claude): copies through end of the turn, anchors at the turn-final assistant', async () => {
     const target = makeMessageRow({
@@ -3126,10 +3314,10 @@ describe('forkSessionAtMessage', () => {
     const nextUser = makeMessageRow({ id: 'user-next', role: 'user', createdAt: 3000 });
     const priorUser = makeMessageRow({ id: 'user-1', role: 'user', createdAt: 2000 });
 
-    selectQueue.push([makeSourceRow()]); // source session
-    selectQueue.push([target]); // target message
-    selectQueue.push([nextUser]); // next user after target
-    selectQueue.push([priorUser, target, turnFinalAssistant]); // bulk copy (含 target 所在 turn)
+    selectQueue.push([makeSourceRow()]);
+    selectQueue.push([target]);
+    selectQueue.push([nextUser]);
+    selectQueue.push([priorUser, target, turnFinalAssistant]);
     selectQueue.push([
       makeSourceRow({
         sdkSessionId: 'sdk-new-session-uuid',
@@ -3140,8 +3328,6 @@ describe('forkSessionAtMessage', () => {
 
     await forkSessionAtMessage('src-session', 'asst-mid-cid');
 
-    // 锚点是边界(下一条 user)之前最后一条带 uuid 的 assistant — turn 末尾那条,
-    // 而不是 target 本身 (turn 中间截断会留 dangling tool_use)。
     expect(forkSdkSessionMock).toHaveBeenCalledWith('claude-code', {
       sourceSdkSessionId: 'sdk-uuid-source',
       model: 'claude-sonnet-4-6',
@@ -3149,7 +3335,6 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'uuid-a2',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
 
@@ -3160,14 +3345,11 @@ describe('forkSessionAtMessage', () => {
       newSession: Record<string, unknown>;
       newMessageIds: Array<{ id: string; clientId: string }>;
     };
-    // 复制边界 = 下一条 user 消息的 createdAt
     expect(txArgs.targetCreatedAt).toBe(3000);
     expect(txArgs.newMessageIds).toHaveLength(3);
     expect(txArgs.newSession.forkedAtMessageId).toBe('asst-mid-cid');
   });
 
-  // Standard regression: the same synthetic reply must fork from a secondary profile,
-  // even when default/legacy homes have no copy of its native JSONL.
   it.each([false, true])('assistant target (claude): resolves synthetic block uuid through JSONL request id (secondary=%s)', async (secondary) => {
     const jsonlPath = await writeClaudeJsonl('sdk-uuid-source', '/work', [
       {
@@ -3219,7 +3401,6 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: '4652fd61-a4df-411a-87e7-cdc0b311cc39',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
     const txCall = txCalls.find((c) => c.name === 'fork.session');
@@ -3235,8 +3416,6 @@ describe('forkSessionAtMessage', () => {
     ).toContain('4652fd61-a4df-411a-87e7-000000000001');
   });
 
-  // Same incident on this computer: after compaction the current transcript no longer holds the older reply.
-  // Before the fix this rejected with NO_PRIOR_ASSISTANT ("fork after an AI reply"), which was misleading.
   it('assistant target (claude): hands over from chat history when the current transcript lacks the reply', async () => {
     await writeClaudeJsonl('sdk-uuid-source', '/work', [{
       type: 'assistant', uuid: 'post-compact-reply', sessionId: 'sdk-uuid-source',
@@ -3313,7 +3492,6 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'real-imported-assistant-uuid',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
     const txCall = txCalls.find((call) => call.name === 'fork.session');
@@ -3373,7 +3551,6 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'isolated-real-assistant-uuid',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
   });
@@ -3429,7 +3606,6 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'top-level-assistant-uuid',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
     const txCall = txCalls.find((call) => call.name === 'fork.session');
@@ -3449,10 +3625,10 @@ describe('forkSessionAtMessage', () => {
     });
     const priorUser = makeMessageRow({ id: 'user-1', role: 'user', createdAt: 2000 });
 
-    selectQueue.push([makeSourceRow()]); // source
-    selectQueue.push([target]); // target
-    selectQueue.push([]); // no next user
-    selectQueue.push([priorUser, target]); // bulk copy = 全部
+    selectQueue.push([makeSourceRow()]);
+    selectQueue.push([target]);
+    selectQueue.push([]);
+    selectQueue.push([priorUser, target]);
     selectQueue.push([makeSourceRow({ sdkSessionId: 'sdk-new-session-uuid' })]);
 
     await forkSessionAtMessage('src-session', 'asst-last-cid');
@@ -3464,12 +3640,10 @@ describe('forkSessionAtMessage', () => {
       upToMessageId: 'uuid-last',
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
     const txCall = txCalls.find((c) => c.name === 'fork.session');
     const txArgs = txCall!.args as { targetCreatedAt: number; targetRowid: number };
-    // Include the selected tail, excluding later inserts even in the same millisecond.
     expect(txArgs.targetCreatedAt).toBe(2500);
     expect(txArgs.targetRowid).toBe(2);
   });
@@ -3491,8 +3665,8 @@ describe('forkSessionAtMessage', () => {
       }),
     ]);
     selectQueue.push([target]);
-    selectQueue.push([nextUser]); // next user after target
-    selectQueue.push([priorUser, target]); // bulk copy (含 target 所在 turn)
+    selectQueue.push([nextUser]);
+    selectQueue.push([priorUser, target]);
     selectQueue.push([
       makeSourceRow({
         agentKind: 'codex',
@@ -3517,7 +3691,6 @@ describe('forkSessionAtMessage', () => {
       forkAtTimestampMs: 2500,
       title: '[Fork] Project A',
       workingDir: '/work',
-      // 轮 26:Pi fork 守卫透传 remoteHostId(本地源 → null)。
       remoteHostId: null,
     });
   });
@@ -3539,9 +3712,9 @@ describe('forkSessionAtMessage', () => {
   it('throws NO_PRIOR_ASSISTANT when target user msg has no preceding assistant with uuid', async () => {
     const target = makeMessageRow({ id: 'first-user', role: 'user', createdAt: 1500 });
 
-    selectQueue.push([makeSourceRow()]); // source
-    selectQueue.push([target]); // target
-    selectQueue.push([]); // prior assistants — empty
+    selectQueue.push([makeSourceRow()]);
+    selectQueue.push([target]);
+    selectQueue.push([]);
 
     await expect(forkSessionAtMessage('src-session', 'first-user')).rejects.toMatchObject({
       code: 'NO_PRIOR_ASSISTANT',
@@ -3554,9 +3727,13 @@ describe('forkSessionAtMessage', () => {
 
 describe('isCodexNativeThreadStart (#4994)', () => {
   const user = (createdAt: number) => ({ role: 'user', content: '', agentMeta: null, createdAt });
-  const agentSwitch = (createdAt: number, fromAgentKind: 'cc' | 'codex', fromSdkSessionId: string | null) => ({
+  const agentSwitch = (
+    createdAt: number,
+    fromAgentKind: 'cc' | 'codex' | 'acp',
+    fromSdkSessionId: string | null,
+  ) => ({
     role: 'agent_switch',
-    content: JSON.stringify({ fromAgentKind, toAgentKind: fromAgentKind === 'cc' ? 'codex' : 'cc', fromSdkSessionId }),
+    content: JSON.stringify({ fromAgentKind, toAgentKind: fromAgentKind === 'codex' ? 'cc' : 'codex', fromSdkSessionId }),
     agentMeta: null,
     createdAt,
   });
@@ -3617,5 +3794,119 @@ describe('isCodexNativeThreadStart (#4994)', () => {
       user(1000),
       agentSwitch(2000, 'cc', null),
     ], 'thread-x')).toBe(false);
+  });
+
+  it('allows a pre-first-turn switch with null fromSdkSessionId when no user turn precedes it', async () => {
+    const { isCodexNativeThreadStart } = await import('../maker-orchestration/fork');
+    expect(isCodexNativeThreadStart([
+      agentSwitch(1000, 'acp', null),
+    ], 'thread-x')).toBe(true);
+    expect(isCodexNativeThreadStart([
+      user(1000),
+      agentSwitch(2000, 'cc', 'claude-sdk'),
+      agentSwitch(3000, 'acp', null),
+    ], 'thread-x')).toBe(true);
+    expect(isCodexNativeThreadStart([
+      user(1000),
+      contextRebuild(2000),
+      agentSwitch(3000, 'acp', null),
+    ], 'thread-x')).toBe(true);
+  });
+
+  it('still rejects an unparseable switch boundary even with no preceding user row', async () => {
+    const { isCodexNativeThreadStart } = await import('../maker-orchestration/fork');
+    expect(isCodexNativeThreadStart([
+      { role: 'agent_switch', content: '{not-json', agentMeta: null, createdAt: 1000 },
+    ], 'thread-x')).toBe(false);
+  });
+
+  it('still detects a resumed parked thread across an idle switch with null fromSdkSessionId', async () => {
+    const { isCodexNativeThreadStart } = await import('../maker-orchestration/fork');
+    expect(isCodexNativeThreadStart([
+      user(1000),
+      agentSwitch(2000, 'codex', 'thread-x'),
+      agentSwitch(3000, 'acp', null),
+    ], 'thread-x')).toBe(false);
+  });
+});
+
+describe('Codex native boundary helpers skip synthetic assistant cards', () => {
+  const realAnchorMeta = JSON.stringify({
+    turnCompleted: true,
+    nativeForkAnchor: {
+      agentKind: 'codex',
+      kind: 'turn',
+      sdkSessionId: 'thread-x',
+      id: 'turn-1',
+    },
+  });
+
+  it.each([
+    ['pluginModelRoute', '', { pluginModelRoute: { pluginName: '专家', outcome: 'routed', modelName: 'Auto' } }],
+    ['contextRebuild', '', { contextRebuild: { reason: 'context-overflow' } }],
+    ['modelChange', '', { modelChange: { fromModel: 'gpt-5', toModel: 'gpt-5.4' } }],
+    ['mcpApp', '', { mcpApp: true }],
+    ['systemCardType', '', { systemCardType: 'context' }],
+    ['goalNotice', '', { goalNotice: 'usage-resumed' }],
+    ['goalCompletion', '', { goalCompletion: { turnsUsed: 1 } }],
+    ['cindyMakeCompletion', '', { cindyMakeCompletion: { reportedAt: 1 } }],
+    ['reviewRun', '', { reviewRun: { status: 'completed' } }],
+    ['scheduleSkip', '', { scheduleSkip: { reason: 'idle' } }],
+    ['voiceCall', '', { voiceCall: { version: 1 } }],
+    ['botCollaboration', '', { botCollaboration: { v: 1, role: 'interjection' } }],
+    ['botDirectMessage', '', { botDirectMessage: { v: 1 } }],
+    ['botAuthorization', '', { botAuthorization: { requestId: 'req-1' } }],
+    ['botStarterOptions', '', { botStarterOptions: [{ label: 'Start' }] }],
+    ['sessionImport', '', { sessionImport: { phase: 'end' } }],
+    ['__cindyMakeCard', JSON.stringify({ __cindyMakeCard: { kind: 'doctor' } }), null],
+  ])('ignores %s synthetic assistant card before turn 1 and after a real turn', async (_label, content, cardMeta) => {
+    const { resolveCodexTurnAnchor, resolveCodexForkEventTimestamp } = await import('../maker-orchestration/fork');
+    const syntheticCard = {
+      role: 'assistant',
+      content,
+      agentMeta: cardMeta ? JSON.stringify(cardMeta) : null,
+      createdAt: 1500,
+    };
+
+    expect(resolveCodexTurnAnchor([syntheticCard], 'thread-x')).toBeUndefined();
+    expect(resolveCodexForkEventTimestamp([syntheticCard])).toBeUndefined();
+
+    const rowsAfterTurn = [
+      { role: 'user', content: '"q1"', agentMeta: null, createdAt: 1000 },
+      { role: 'assistant', content: 'a1', agentMeta: realAnchorMeta, createdAt: 1200 },
+      syntheticCard,
+    ];
+    expect(resolveCodexTurnAnchor(rowsAfterTurn, 'thread-x')).toBe('turn-1');
+    expect(resolveCodexForkEventTimestamp(rowsAfterTurn)).toBe(1200);
+
+    const rowsAfterNewerUser = [
+      { role: 'user', content: '"q1"', agentMeta: null, createdAt: 1000 },
+      { role: 'assistant', content: 'a1', agentMeta: realAnchorMeta, createdAt: 1200 },
+      { role: 'user', content: '"q2"', agentMeta: null, createdAt: 1400 },
+      syntheticCard,
+    ];
+    expect(resolveCodexTurnAnchor(rowsAfterNewerUser, 'thread-x')).toBeUndefined();
+    expect(resolveCodexForkEventTimestamp(rowsAfterNewerUser)).toBeUndefined();
+  });
+
+  it('does not treat explicit null or false synthetic-card flags as synthetic rows', async () => {
+    const { resolveCodexTurnAnchor, resolveCodexForkEventTimestamp } = await import('../maker-orchestration/fork');
+    const realRowWithFalsyFlags = {
+      role: 'assistant',
+      content: 'legacy reply without anchor',
+      agentMeta: JSON.stringify({ pluginModelRoute: null, mcpApp: false }),
+      createdAt: 1500,
+    };
+    expect(resolveCodexForkEventTimestamp([realRowWithFalsyFlags])).toBe(1500);
+    expect(
+      resolveCodexTurnAnchor(
+        [
+          { role: 'user', content: '"q1"', agentMeta: null, createdAt: 1000 },
+          { role: 'assistant', content: 'a1', agentMeta: realAnchorMeta, createdAt: 1200 },
+          realRowWithFalsyFlags,
+        ],
+        'thread-x',
+      ),
+    ).toBeUndefined();
   });
 });

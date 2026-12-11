@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcut_create_label">Atalho do Cindy</string>
+  <string name="cindy_shortcut_create_title">Escolher atalho do Cindy</string>
+  <string name="cindy_shortcut_pick_computer">Escolher computador</string>
+  <string name="cindy_shortcut_pick_buddy">Escolher Buddy</string>
+  <string name="cindy_shortcut_computer_auto">Automático (online)</string>
+  <string name="cindy_shortcut_buddy_default">Cindy (predefinição)</string>
+  <string name="cindy_shortcut_voice_new_task_short">Tarefa por voz</string>
+  <string name="cindy_shortcut_voice_new_task_long">Nova tarefa por voz</string>
+  <string name="cindy_shortcut_voice_new_task_named">Voz · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">Chamada de voz</string>
+  <string name="cindy_shortcut_voice_call_long">Chamada de voz com Cindy</string>
+  <string name="cindy_shortcut_call_named">Ligar a %1$s</string>
+  <string name="cindy_shortcut_new_task_short">Nova tarefa</string>
+  <string name="cindy_shortcut_new_task_long">Nova tarefa</string>
+  <string name="cindy_shortcut_new_task_named">Tarefa · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">Pendentes</string>
+  <string name="cindy_shortcut_pending_tasks_long">Abrir tarefas pendentes</string>
+  <string name="cindy_shortcut_remote_desktop_short">Ambiente remoto</string>
+  <string name="cindy_shortcut_remote_desktop_long">Abrir ambiente de trabalho remoto</string>
+  <string name="cindy_shortcut_remote_desktop_named">Desktop · %1$s</string>
+  <string name="cindy_shortcut_usage_short">Utilização</string>
+  <string name="cindy_shortcut_usage_long">Utilização e quota</string>
+  <string name="cindy_shortcut_automations_short">Automações</string>
+  <string name="cindy_shortcut_automations_long">Abrir automações</string>
+  <string name="cindy_tile_voice_new_task_label">Voz Cindy</string>
+  <string name="cindy_tile_voice_new_task_subtitle">Nova tarefa</string>
+  <string name="cindy_tile_voice_call_label">Ligar Cindy</string>
+  <string name="cindy_tile_voice_call_subtitle">Chamada</string>
+  <string name="cindy_tile_pending_tasks_label">Tarefas Cindy</string>
+  <string name="cindy_tile_pending_tasks_subtitle">Pendentes</string>
+  <string name="cindy_tile_status_waiting">%1$d em espera</string>
+  <string name="cindy_tile_status_unread">%1$d por ler</string>
+  <string name="cindy_tile_status_running">%1$d em curso</string>
+  <string name="cindy_tile_status_all_clear">Tudo tratado</string>
+</resources>

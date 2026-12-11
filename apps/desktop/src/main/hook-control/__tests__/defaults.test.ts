@@ -1,12 +1,3 @@
-/**
- * defaults.ts(Hook 新会话 agent/model/effort/permissionMode/providerId 合成)单测:
- * 取值链「显式 override > 草稿默认 > capabilities 兜底」与非法值回落;
- * permissionMode 取值链是「显式且该 agent 支持 > 显式但不支持时回落该 agent 最严档
- * > 无显式偏好时 bypassPermissions」(无草稿层; 不支持时只能更严不能更宽, 见下方
- * 安全修正注释); providerId 无 override 通道, 恒取最终 agentKind 的草稿默认
- * (空白归一 null; 连接态校验在 session-runner 异步做, 不在本纯函数)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { resolveHookSessionConfig, type HookDefaultsDeps } from '../defaults';
@@ -39,7 +30,6 @@ function deps(over?: Partial<HookDefaultsDeps>): HookDefaultsDeps {
   };
 }
 
-/** override 缺省全 null 的快捷构造。 */
 function over(
   patch?: Partial<{ agentKind: string; model: string; effort: string; permissionMode: string }>,
 ): { agentKind: string | null; model: string | null; effort: string | null; permissionMode: string | null } {
@@ -107,7 +97,7 @@ describe('resolveHookSessionConfig', () => {
 
   it('override effort 不被该模型支持: 回落草稿默认档, 草稿也不支持时用模型默认档', () => {
     const r = resolveHookSessionConfig(deps(), over({ effort: 'ultra' }));
-    expect(r.effort).toBe('xhigh'); // 草稿档合法, 用草稿
+    expect(r.effort).toBe('xhigh');
     const r2 = resolveHookSessionConfig(
       deps({
         readDefaults: () => ({
@@ -121,7 +111,7 @@ describe('resolveHookSessionConfig', () => {
       }),
       over({ effort: 'ultra' }),
     );
-    expect(r2.effort).toBe('high'); // 模型 defaultEffort
+    expect(r2.effort).toBe('high');
   });
 
   it('模型不支持调档(efforts 空): effort 为 undefined', () => {
@@ -153,10 +143,6 @@ describe('resolveHookSessionConfig', () => {
     ).toBe('acceptEdits');
   });
 
-  // 2026-07 安全修正:原实现在「显式档不被该 agent 支持」时回落 bypassPermissions
-  // (最宽档)。用户填过显式档 = 表达过「不要默认的完全访问」,换 agent 后被静默放宽成
-  // 完全访问,而这是无人值守的 IM 派发链路,没有人在旁边确认。现在一律回落该 agent 的
-  // **最严**档(permissionModes 从严到宽声明,取 [0])。
   it('permissionMode: 显式档不被该 agent 支持时回落最严档而非 bypass(codex 无 acceptEdits)', () => {
     const warns: string[] = [];
     const r = resolveHookSessionConfig(
@@ -187,7 +173,6 @@ describe('resolveHookSessionConfig', () => {
   });
 
   it('providerId: 跟随最终 agentKind 的草稿默认(agent override 切换后取对应组)', () => {
-    // 默认 agent 是 claude-code(providerId null); override 到 codex 后取 codex 组的 'xd'
     expect(resolveHookSessionConfig(deps(), over()).providerId).toBeNull();
     expect(
       resolveHookSessionConfig(deps(), over({ agentKind: 'codex' })).providerId,

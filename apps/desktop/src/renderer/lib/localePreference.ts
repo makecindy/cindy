@@ -20,15 +20,14 @@ function mirrorLocale(preference: LocalePreference, storage?: Storage): boolean 
   }
 }
 
-/** Before first paint, import a valid legacy choice or restore the saved profile choice. */
 export function restoreStoredLocale(): Promise<void> | undefined {
   const restore = typeof window !== 'undefined' && window.electronAPI?.restoreDisplayLanguage;
   if (!restore) return;
   let legacy: string | null = null;
-  try { legacy = localStorage.getItem(LOCALE_STORAGE_KEY); } catch { /* Storage may be blocked. */ }
+  try { legacy = localStorage.getItem(LOCALE_STORAGE_KEY); } catch { }
   return restore(isLocalePreference(legacy) ? legacy : null).then(saved => {
     if (saved && saved !== legacy) mirrorLocale(saved);
-  }, () => { /* Keep the legacy value if the host is unavailable. */ });
+  }, () => { });
 }
 
 export function writeStoredLocale(
@@ -57,7 +56,6 @@ export function readStoredLocale(): LocalePreference {
     const raw = localStorage.getItem(LOCALE_STORAGE_KEY);
     if (isLocalePreference(raw)) return raw;
   } catch {
-    // Storage may be unavailable in sandboxed windows.
   }
   return 'system';
 }
@@ -71,7 +69,6 @@ export function effectiveOf(pref: LocalePreference): SupportedLocale {
     : DEFAULT_LOCALE;
 }
 
-/** Read before providers mount, without React, i18next initialization or IPC. */
 export function getEffectiveLocale(): SupportedLocale {
   return effectiveOf(readStoredLocale());
 }
@@ -81,12 +78,6 @@ const CLASSICAL_STYLE_STORAGE_KEYS = {
   modern: 'classicalReplyStyle.modern',
 } as const satisfies Record<ClassicalReplyStyleContext, string>;
 
-/**
- * Stored reply style for one context (classical interface / modern Chinese interface),
- * or null when the user never chose one there; each context starts from
- * defaultClassicalReplyStyleFor. The classical key keeps its historical name so
- * existing installs keep their choice.
- */
 export function readStoredClassicalStyle(
   context: ClassicalReplyStyleContext,
 ): ClassicalReplyStyleId | null {
@@ -94,7 +85,6 @@ export function readStoredClassicalStyle(
     const raw = localStorage.getItem(CLASSICAL_STYLE_STORAGE_KEYS[context]);
     if (isClassicalReplyStyle(raw)) return raw;
   } catch {
-    // Storage may be unavailable in sandboxed windows.
   }
   return null;
 }
@@ -106,6 +96,5 @@ export function writeStoredClassicalStyle(
   try {
     localStorage.setItem(CLASSICAL_STYLE_STORAGE_KEYS[context], style);
   } catch {
-    // A blocked write keeps the in-memory choice for this window.
   }
 }

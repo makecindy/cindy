@@ -14,7 +14,6 @@ vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({ useCodexSessionExpiredPrompt: () => mocks.prompt, isCodexSessionExpiredError: () => false }));
 vi.mock('@/hooks/useCodexAuth', () => ({ useCodexAuth: () => ({ state: { kind: 'disconnected' } }), isChatGptConnectionConnected: () => false }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({ getVoiceInputSettings: () => mocks.settings, subscribeVoiceInputSettings: () => () => {}, adviseAndRecordVoiceInputDictionaryLearning: vi.fn() }));
-vi.mock('@/hooks/useVoiceInputHistory', () => ({ recordVoiceInputHistory: () => null, updateVoiceInputHistoryEntry: vi.fn() }));
 vi.mock('@/hooks/useVoiceInputUsageStats', () => ({ recordVoiceInputUsage: vi.fn(), recordVoiceInputRefinementUsage: vi.fn() }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
 vi.mock('../audioContextPool', () => ({ prewarmVoiceInputAudio: vi.fn().mockResolvedValue(undefined) }));
@@ -47,7 +46,6 @@ function mount() {
     const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
     engines.push(engine);
     options.setEngine(engine);
-    // Model retained PCM so the real start-cue gate releases this recording's mute.
     options.onCaptureReady?.();
     options.onSoundDetected();
     return { ok: true, drainPendingChunks: vi.fn() };
@@ -65,6 +63,8 @@ function mount() {
     muteSystemAudio: vi.fn().mockResolvedValue({ ok: true }), restoreSystemAudio: vi.fn().mockResolvedValue({ ok: true }),
     appendAudio: vi.fn(), drainAudioQueue: vi.fn().mockResolvedValue({ ok: true }),
     pasteIntoFocusedTarget: vi.fn().mockResolvedValue({ ok: true }),
+    recordOverlayHistory: vi.fn().mockResolvedValue(null),
+    updateOverlayHistory: vi.fn().mockResolvedValue(undefined),
   };
   vi.stubGlobal('electronAPI', { platform: 'darwin', voiceInput: api });
   const view = render(<VoiceInputOverlay />);
@@ -75,9 +75,27 @@ beforeEach(() => { vi.useFakeTimers(); mocks.capture.mockReset(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', () => {
-  // Unit: the real overlay's native command/Escape/event entry points. Existing
-  // source guards never render the cached window or delay provider replies.
-  // Hardware capture/ASR are simulated; no Electron or OS audio claim is made.
+  it('updates the history selected by Main even when refinement arrives before the record receipt', async () => {
+    const h = mount();
+    const record = deferred<{ id: string; ownerGeneration: number }>();
+    h.api.recordOverlayHistory.mockReturnValueOnce(record.promise);
+    await act(async () => h.command('start'));
+    const segment = { id: 'segment-1', source: 'mic' as const, updatedAt: 0 };
+    await act(async () => {
+      h.receive({ type: 'submitted', runId: 'run-1', text: 'raw', segment: { ...segment, status: 'submitted', text: 'raw' } });
+      h.receive({
+        type: 'refined', runId: 'run-1', text: 'refined',
+        segment: { ...segment, status: 'refined', text: 'refined', basedOnText: 'raw' },
+        range: { id: 'range-1', segmentIds: [segment.id], startOffset: 0, endOffset: 3, userTouched: false },
+      });
+    });
+    expect(h.api.recordOverlayHistory).toHaveBeenCalledExactlyOnceWith('raw');
+    expect(h.api.updateOverlayHistory).not.toHaveBeenCalled();
+    const receipt = { id: 'existing-row', ownerGeneration: 4 };
+    await act(async () => record.resolve(receipt));
+    expect(h.api.updateOverlayHistory).toHaveBeenCalledExactlyOnceWith(receipt, 'refined', 'raw');
+  });
+
   it('hides on Escape before a queued provider stop/cancel settles', async () => {
     const h = mount();
     const stop = deferred<{ ok: true }>();
@@ -158,8 +176,6 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     expect(h.api.start).toHaveBeenCalledTimes(2);
   });
 
-  // A cached window can reopen while its old show acknowledgement is pending.
-  // Advancing fake time exposes an obsolete error-close timer without real waits.
   it('does not close a new recording when an old startup failure show acknowledges late', async () => {
     const h = mount();
     const shown = deferred<{ ok: true }>();
@@ -176,11 +192,29 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
   });
 
-  // 依据：大项 B v2 — 通用 Wayland 语音识别完成后复制到剪贴板，浮窗必须呈现中性
-  // 「已复制到剪贴板」状态并明确提示按 Ctrl+V 粘贴，随后自动收起。
-  // 覆盖缺口：已有浮窗生命周期测试只覆盖 ok:true 与错误失败，未覆盖 copiedToClipboard 兜底态。
-  // 最小失败输入：pasteIntoFocusedTarget 返回 `{ ok: false, errorCode: 'copiedToClipboard', error: '...' }`。
-  // tier: unit/jsdom。
+  it('cancels a late-resolving ASR run immediately after cancel while microphone capture is still pending', async () => {
+    const h = mount();
+    const capture = deferred<{ ok: true; drainPendingChunks: () => void }>();
+    const start = deferred<{ ok: true; runId: string }>();
+    mocks.capture.mockImplementationOnce((options) => {
+      const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
+      h.engines.push(engine);
+      options.setEngine(engine);
+      return capture.promise;
+    });
+    h.api.start.mockReturnValueOnce(start.promise);
+
+    await act(async () => h.command('start'));
+    await act(async () => h.command('cancel'));
+    h.api.cancel.mockClear();
+
+    await act(async () => { start.resolve({ ok: true, runId: 'overlay-late-run' }); });
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'overlay-late-run' });
+
+    await act(async () => { capture.resolve({ ok: true, drainPendingChunks: vi.fn() }); });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the clipboard-copied Ctrl+V prompt and auto-closes on Wayland clipboard fallback', async () => {
     const h = mount();
     h.api.pasteIntoFocusedTarget.mockResolvedValueOnce({

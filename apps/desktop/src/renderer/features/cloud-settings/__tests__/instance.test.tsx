@@ -28,7 +28,6 @@ const mock = vi.hoisted(() => ({
   confirm: vi.fn<(input: { title?: string; description?: string }) => Promise<boolean>>().mockResolvedValue(true),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => mock }));
-// Save and request outcomes are toasts, as the local About page and auto-update switch.
 const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismissAll: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: toasts }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: vi.fn() }));
@@ -48,8 +47,6 @@ afterEach(() => {
   vi.clearAllMocks();
   mock.confirm.mockResolvedValue(true);
 });
-// The common namespace as the app loads it: common.json plus the cloud copy. Only the
-// cloud copy is typed; the common catalog is far too large to type-check as an intersection.
 const withCloud = <B extends object>(common: object, cloud: B) =>
   mergeCloudStrings(common as Record<string, unknown>, cloud as Record<string, unknown>) as B;
 const zhCN = withCloud(zhCNCommon, zhCNCloud);
@@ -65,14 +62,12 @@ const DEFAULT_EFFECTIVE = {
     windows: [{ id: 'daily', weekdays: [1, 2, 3, 4, 5, 6, 7], startLocal: '03:00', endLocal: '05:00' }],
   },
 };
-/** Waits for the automatic save in flight to finish (its toast, or its failure toast). */
 const saved = (count = 1) =>
   waitFor(() => expect(toasts.success.mock.calls.length + toasts.error.mock.calls.length).toBe(count));
 async function setup({
   running = false,
   language = 'zh-CN',
   panel = false,
-  /** A saved custom schedule; the default otherwise. */
   calendar = undefined as CloudMaintenanceCalendar | undefined,
   revision = false,
   focusMaintenance = false,
@@ -134,7 +129,6 @@ async function setup({
       return value.upgradeOperation;
     }),
     power: vi.fn<(action: 'wake' | 'sleep') => Promise<void>>().mockResolvedValue(undefined),
-    // The instance keeps what was saved, on a new revision each time (b…, c…, …).
     maintenance: vi.fn(async (change: CloudMaintenanceEdit) => {
       const before = value.maintenance!;
       const custom = change.policyMode === 'custom';
@@ -208,7 +202,6 @@ it('sleep requires confirmation and double clicks send only one request', async 
   finish();
   await screen.findByText('正在进入休眠…');
 });
-// An unknown sleep or wake is read back from the instance, never sent again.
 it('reads an uncertain power request back and never resubmits it', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
@@ -216,19 +209,16 @@ it('reads an uncertain power request back and never resubmits it', async () => {
     f.client.power.mockRejectedValueOnce(Error('network'));
     fireEvent.click(screen.getByRole('button', { name: '唤醒' }));
     await waitFor(() => expect(f.client.power).toHaveBeenCalledTimes(1));
-    // While it is read back the button only spins; another click sends nothing.
     fireEvent.click(screen.getByRole('button', { name: '唤醒' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
-    // The instance is still asleep: the wake did not arrive, and it says so.
     await screen.findByText(zhCN.cloudSettings.instance.wakeNotTaken);
     expect(f.client.power).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }
 });
-// The switch saves as it changes, with the local switch's toast.
 it('saves auto update as it changes, without waking the instance', async () => {
   const f = await setup();
   fireEvent.click(screen.getByRole('switch', { name: '自动更新' }));
@@ -248,13 +238,9 @@ it('a save that meets a newer revision shows what the instance holds, never over
   fireEvent.click(screen.getByRole('switch'));
   await saved();
   expect(toasts.error.mock.calls[0]![0]).toBe(zhCN.cloudSettings.instance.policyChanged);
-  // The instance still has auto update on: that is shown, and nothing is written again.
   await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true'));
   expect(f.client.maintenance).toHaveBeenCalledTimes(1);
 });
-// One dropdown for the update hours, the default or every day for two
-// hours from a whole hour in this computer's time zone. A custom schedule it cannot show stays as
-// it was until another choice is saved.
 const SHANGHAI = Intl.DateTimeFormat().resolvedOptions();
 beforeEach(() => {
   vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
@@ -289,10 +275,8 @@ const pick = (name: string) => {
 it('offers the default and the other 23 daily two-hour windows in this computer\'s time zone', async () => {
   await setup();
   expect(schedule().textContent).toBe('每天 03:00–05:00（默认）');
-  // In this computer's time zone it goes unsaid, as local schedules do.
   expect(screen.queryByText(/时区/)).toBeNull();
   const options = openSchedule().map((option) => option.textContent);
-  // The default is not offered a second time as a plain daily window.
   expect(options).toHaveLength(24);
   expect(options.filter((option) => option?.startsWith('每天 03:00–05:00'))).toEqual(['每天 03:00–05:00（默认）']);
   expect(options.slice(0, 5)).toEqual([
@@ -304,8 +288,6 @@ it('offers the default and the other 23 daily two-hour windows in this computer\
   ]);
   expect(options.at(-1)).toBe('每天 23:00–01:00');
 });
-// A custom schedule that is the default shows as the default and stays custom unless the user
-// chooses the default again after another option.
 it('shows a saved custom schedule equal to the default as the default, without rewriting it', async () => {
   const calendar = daily('03:00', '05:00');
   const f = await setup({ calendar });
@@ -358,7 +340,6 @@ it('saves a daily two-hour window in this computer\'s time zone, as a custom sch
 it('shows a saved daily window as its option and saves the default as following it', async () => {
   const f = await setup({ calendar: daily('01:00', '03:00') });
   expect(schedule().textContent).toBe('每天 01:00–03:00');
-  // CIS gives the default only while the instance follows it.
   expect(openSchedule()[0]!.textContent).toBe('每天 03:00–05:00（默认）');
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   pick('每天 03:00–05:00（默认）');
@@ -381,7 +362,6 @@ it.each([
   expect(schedule().textContent).toBe(current);
   expect(screen.getByText(`自定义时段：${kept}`)).toBeTruthy();
   expect(f.client.maintenance).not.toHaveBeenCalled();
-  // Saving another setting leaves the schedule exactly as it was.
   fireEvent.click(screen.getByRole('switch', { name: '自动更新' }));
   await saved();
   expect(f.client.maintenance).toHaveBeenCalledExactlyOnceWith({
@@ -391,7 +371,6 @@ it.each([
     policyMode: 'custom',
     calendar,
   });
-  // Another choice asks before replacing it; declined, nothing is saved and it stays.
   mock.confirm.mockResolvedValueOnce(false);
   pick('每天 04:00–06:00');
   await waitFor(() => expect(mock.confirm).toHaveBeenCalledOnce());
@@ -432,7 +411,6 @@ it('maintenance shortcut scrolls to the policy after loading, without changing i
   }
 });
 
-// The upgrade asks first, once, even for a double click.
 it('requests an upgrade with auto-update disabled and preserves schedules after one confirmation', async () => {
   const f = await setup({
     running: true,
@@ -493,7 +471,6 @@ it('does not resubmit an uncertain request and recovers persisted progress on ex
   const f = await setup({ running: true, revision: true, manualUpgrade: true });
   f.client.upgrade.mockRejectedValueOnce(Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED'));
   fireEvent.click(screen.getByRole('button', { name: zhCN.cloudSettings.instance.upgradeNow }));
-  // The result is read back: the button only spins, and another click sends nothing.
   await waitFor(() => expect(screen.getByRole('button', { name: zhCN.cloudSettings.instance.upgradeNow }).hasAttribute('disabled')).toBe(true));
   fireEvent.click(screen.getByRole('button', { name: zhCN.cloudSettings.instance.upgradeNow }));
   expect(f.client.upgrade).toHaveBeenCalledOnce();
@@ -519,7 +496,6 @@ it('does not resubmit an uncertain request and recovers persisted progress on ex
   await screen.findByText('已更新到 0.1.108-cloud.10-cn-amd64');
   expect(screen.getByText('0.1.108-cloud.10-cn-amd64')).toBeTruthy();
   expect(screen.getByText('暂无')).toBeTruthy();
-  // No inert upgrade button when there is nothing to install.
   expect(screen.queryByRole('button', { name: zhCN.cloudSettings.instance.upgradeNow })).toBeNull();
 });
 it('stops showing an upgrade that ended long ago, but keeps a held one', async () => {

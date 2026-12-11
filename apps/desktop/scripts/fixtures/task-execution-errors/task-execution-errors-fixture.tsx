@@ -3,7 +3,7 @@ import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMes
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { UnreadFailedScheduleBanner } from '../../../src/renderer/components/chat/UnreadFailedScheduleBanner';
 import { SubagentErrorNotice } from '../../../src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome';
-import { mountPage } from '../../ui-page/harness';
+import { mountPage, subscription } from '../../ui-page/harness';
 
 const error = 'queued heartbeat Codex thread provider identity does not match the current session route; api_key=private-fixture-value';
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
@@ -17,9 +17,24 @@ function Fixture({ kind }: { kind: string }) {
   const [retryCount, setRetryCount] = useState(0);
   const [chooseCount, setChooseCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
+  const embedded = kind === 'embedded-schedule';
   return (
     <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
-      {kind.startsWith('review-') ? (
+      {kind === 'moved-source-unavailable' ? (
+        <ErrorBanner error="LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable"
+          agentKind="pi" inputNotDispatched retryText="Continue the moved task"
+          onRetry={() => setRetryCount(value => value + 1)} />
+      ) : kind === 'plugin-resume-timeout' ? (
+        <ErrorBanner error="LAZY_CREATE_FAILED: [PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/load did not answer within 60000 ms"
+          agentKind="acp" queuedSendRecovery inputNotDispatched retryText="Original queued message"
+          getRecoveryClientId={() => 'original-client'}
+          onRetry={(text, id) => { if (text === 'Original queued message' && id === 'original-client') setRetryCount(value => value + 1); }} />
+      ) : kind === 'unsent-recovery' || kind === 'started-recovery' ? (
+        <ErrorBanner error="[REHYDRATE_FAILED] Could not complete the project operation."
+          agentKind="codex" inputNotDispatched={kind === 'unsent-recovery'} retryText="Original queued message"
+          getRecoveryClientId={() => 'original-client'}
+          onRetry={(_text, clientId) => { if (clientId === 'original-client') setRetryCount(value => value + 1); }} />
+      ) : kind.startsWith('review-') ? (
         kind === 'review-remote-narrow'
           ? <ErrorBanner error={reviewError} deviceLinkDeviceId="mock-execution-computer" />
           : kind === 'review-history-narrow'
@@ -55,10 +70,25 @@ function Fixture({ kind }: { kind: string }) {
               kind: 'dns', host: 'api.github.com', device: 'Build Mac', failures: 3, retryAt: Date.UTC(2026, 10, 19, 14, 4),
             } }),
           }}
-          onDiagnose={onDiagnose} />
+          allowAiResolve={!embedded}
+          onDiagnose={embedded ? undefined : onDiagnose} />
       )}
     </div>
   );
 }
 
-void mountPage({ route: '/tasks/fixture', render: (ctx) => <Fixture kind={ctx.case} /> });
+void mountPage({
+  route: '/tasks/fixture',
+  host: {
+    maker: {
+      codexRuntimeRouteGet: async () => ({ authInjection: 'env-key' }),
+      onCodexRuntimeRouteChanged: subscription('codexRuntimeRouteChanged'),
+      auth: {
+        getState: async () => ({ authenticated: false }),
+        onStateChanged: subscription('authStateChanged'),
+        onLoginProgress: subscription('loginProgress'),
+      },
+    },
+  },
+  render: (ctx) => <Fixture kind={ctx.case} />,
+});

@@ -1,7 +1,3 @@
-/**
- * subscriptionRefcount 单测 —— 控制端多窗口订阅引用计数。
- * 守住「关一个窗口不拆掉其它窗口还在用的订阅」这条核心安全性。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   recordSubscribe,
@@ -25,11 +21,9 @@ describe('subscriptionRefcount', () => {
     recordSubscribe(2, 'devA', ['sessions']);
     expect(__testing.refCount('devA', 'sessions')).toBe(2);
 
-    // 窗口 1 取消:仍有窗口 2 持有 → 不降零 → 不转发 unsubscribe
     expect(recordUnsubscribe(1, 'devA', ['sessions'])).toEqual([]);
     expect(__testing.refCount('devA', 'sessions')).toBe(1);
 
-    // 窗口 2 取消:最后一个 → 降零 → 转发 unsubscribe
     expect(recordUnsubscribe(2, 'devA', ['sessions'])).toEqual(['sessions']);
     expect(__testing.refCount('devA', 'sessions')).toBe(0);
   });
@@ -38,7 +32,7 @@ describe('subscriptionRefcount', () => {
     recordSubscribe(1, 'devA', ['sessions']);
     recordSubscribe(1, 'devA', ['sessions']);
     expect(__testing.refCount('devA', 'sessions')).toBe(1);
-    expect(recordUnsubscribe(1, 'devA', ['sessions'])).toEqual(['sessions']); // 一次取消即降零
+    expect(recordUnsubscribe(1, 'devA', ['sessions'])).toEqual(['sessions']);
   });
 
   it('从未记录的 topic 取消 → 视作降零返回(保持总转发幂等语义)', () => {
@@ -47,15 +41,14 @@ describe('subscriptionRefcount', () => {
 
   it('recordWindowGone:释放该窗口全部引用,按 device 聚合降零;其它窗口持有的不降零', () => {
     recordSubscribe(1, 'devA', ['sessions', 'session:s1']);
-    recordSubscribe(2, 'devA', ['sessions']); // devA/sessions 被两窗口持有
+    recordSubscribe(2, 'devA', ['sessions']);
     recordSubscribe(1, 'devB', ['sessions']);
 
     const gone = recordWindowGone(1);
-    // devA:sessions 仍有窗口 2 → 不降零;session:s1 仅窗口 1 → 降零。devB:sessions 仅窗口 1 → 降零。
     const byDevice = Object.fromEntries(gone.map((g) => [g.deviceId, g.topics.sort()]));
     expect(byDevice['devA']).toEqual(['session:s1']);
     expect(byDevice['devB']).toEqual(['sessions']);
-    expect(__testing.refCount('devA', 'sessions')).toBe(1); // 窗口 2 还在
+    expect(__testing.refCount('devA', 'sessions')).toBe(1);
     expect(__testing.refCount('devA', 'session:s1')).toBe(0);
     expect(__testing.refCount('devB', 'sessions')).toBe(0);
   });
