@@ -59,7 +59,6 @@ function recordingLogger(entries: Array<{ message: string; ctx?: Record<string, 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
     let b = '';
-    // Decode across chunk boundaries; per-chunk decoding splits multibyte characters.
     req.setEncoding('utf8');
     req.on('data', (c) => { b += c; });
     req.on('end', () => resolve(b));
@@ -1184,7 +1183,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     const call = { ghost_id: 'calendar', tool: 'call_tool', args: { name: 'list_calendars', args: { include_hidden: false } } };
     const toolNames = (requests[0].tools as Array<{ name: string }>).map(tool => tool.name);
     expect(toolNames).toContain('mcp__cindy__ghost_call');
-    // The system prompt the model receives must steer plugin calls to a tool it actually has.
     const system = (requests[0].system as Array<{ text?: string }>).map(part => part.text ?? '').join('\n');
     const promptedTool = system.match(/When the top-level tool (\S+) is available, call plugin tools with it directly/)?.[1];
     expect(toolNames).toContain(promptedTool);
