@@ -10,6 +10,8 @@ vi.mock('../worktree/gitExec', () => ({
 import {
   gitDriverIsolationArgs,
   isolatedGitExec,
+  parseConfiguredFilterDrivers,
+  readConfiguredFilterDrivers,
   snapshotGitIsolationArgs,
   SnapshotGitIsolationError,
 } from '../git-snapshot/isolatedGitExec';
@@ -255,5 +257,36 @@ describe('isolatedGitExec', () => {
       budget.run(() => isolatedGitExec(['add', '-A'], '/repo')),
     ).rejects.toBe(deadlineReason);
     expect(gitExecMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('parses effective configured filter drivers while respecting later empty overrides', async () => {
+    const stdout = [
+      'filter.lfs.clean\ngit-lfs clean -- %f',
+      'filter.lfs.smudge\ngit-lfs smudge -- %f',
+      'filter.lfs.clean\n',
+      'filter.lfs.smudge\n',
+      'filter.b64.clean\nbase64',
+      'filter..smudge\ncat',
+      'filter.clean\nignored',
+      'filter.My.Filter.smudge\ncat',
+      'filter.reqOnly.required',
+      'filter.reqFalse.required\nfalse',
+      'user.name\nTester',
+    ].join('\0');
+
+    expect([...parseConfiguredFilterDrivers(stdout)].sort()).toEqual([
+      '',
+      'My.Filter',
+      'b64',
+      'reqOnly',
+    ]);
+
+    gitExecMock.mockResolvedValueOnce({ stdout, stderr: '' });
+    const active = await readConfiguredFilterDrivers('/repo');
+    expect([...active].sort()).toEqual(['', 'My.Filter', 'b64', 'reqOnly']);
+    const args = gitExecMock.mock.calls[0][0] as string[];
+    expect(args.slice(-3)).toEqual(['config', '--null', '--list']);
+    expect(args).not.toContain('filter.lfs.clean=');
+    expect(args).not.toContain('filter.lfs.smudge=');
   });
 });

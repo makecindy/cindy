@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { GitExecError } from '../worktree/gitExec';
 import { buildCommitMessage, type SnapshotMeta } from './snapshotTrailers';
 import { getHead } from './gitSnapshotService';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { isolatedGitExec, readConfiguredFilterDrivers } from './isolatedGitExec';
+import {
+  assertSafeMaterializedCheckout,
+  type SnapshotCheckoutCommitTarget,
+  type SnapshotCheckoutGitExec,
+} from './snapshotCheckoutSafety';
 import type { CodexRewindPlan } from './codexFileRewindPlanner';
 
 export class CodexFileRewindExecutionError extends Error {
@@ -19,13 +24,13 @@ export interface CodexFileRewindExecutionResult {
 
 type CompletedCodexFileRewindExecutionResult = CodexFileRewindExecutionResult & { rollbackCommit: string };
 
-interface CodexFileRewindExecutorDeps { gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>; getHead: (repoRoot: string) => Promise<string>; createRollbackId: () => string; }
+interface CodexFileRewindExecutorDeps { gitExec: SnapshotCheckoutGitExec; getHead: (repoRoot: string) => Promise<string>; createRollbackId: () => string; }
 export interface CodexFileRewindLockedRollbackHooks<T> {
   commitThreadRollback: (execution: CodexFileRewindExecutionResult | null) => Promise<T>;
   onCompensationError?: (error: unknown, execution: CompletedCodexFileRewindExecutionResult) => void;
 }
 
-const defaultDeps: CodexFileRewindExecutorDeps = { gitExec, getHead, createRollbackId: randomUUID };
+const defaultDeps: CodexFileRewindExecutorDeps = { gitExec: isolatedGitExec, getHead, createRollbackId: randomUUID };
 const BLOCKED_GIT_STATE_MARKERS = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'] as const;
 
 export async function executeCodexFileRewindPlan(plan: CodexRewindPlan, deps: Partial<CodexFileRewindExecutorDeps> = {}): Promise<CodexFileRewindExecutionResult | null> {
@@ -68,7 +73,12 @@ async function executeCodexFileRewindPlanLocked(plan: Extract<CodexRewindPlan, {
 
   if (await d.getHead(plan.repoRoot) !== plan.currentHead) throw new CodexFileRewindExecutionError('REWIND_GIT_FAILED', 'Git HEAD 已变化，已中止 Codex 文件 rewind');
   await ensureCleanWorktree(plan.repoRoot, d);
-  await d.gitExec(['update-ref', protectRef, 'HEAD'], plan.repoRoot);
+  await assertSafeRevertCommits(plan.repoRoot, plan.currentHead, plan.revertCommitsNewestFirst, d);
+  try {
+    await d.gitExec(['update-ref', protectRef, 'HEAD'], plan.repoRoot);
+  } catch (err) {
+    throw toRewindGitFailed(err);
+  }
 
   const applied = await applyProtectedReverts(plan.repoRoot, protectRef, plan.revertCommitsNewestFirst, 'Codex 文件 rewind 遇到 Git 冲突，已中止，当前工作区未改变', d);
   const revertedCommits = plan.revertCommitsNewestFirst.filter((commit) => !applied.skippedCommits.includes(commit));
@@ -94,7 +104,12 @@ async function compensateCodexFileRewindExecutionLocked(execution: CompletedCode
   const protectRef = `refs/xdt/pre-undo-rollback/${rollbackId}`;
 
   await ensureCleanWorktree(execution.repoRoot, d);
-  await d.gitExec(['update-ref', protectRef, 'HEAD'], execution.repoRoot);
+  await assertSafeRevertCommits(execution.repoRoot, await d.getHead(execution.repoRoot), [execution.rollbackCommit], d);
+  try {
+    await d.gitExec(['update-ref', protectRef, 'HEAD'], execution.repoRoot);
+  } catch (err) {
+    throw toRewindGitFailed(err);
+  }
   await applyProtectedReverts(execution.repoRoot, protectRef, [execution.rollbackCommit], 'Codex 文件 rewind 补偿遇到 Git 冲突，已中止', d);
   if (!(await hasStagedChanges(execution.repoRoot, d))) { await abortAndDeleteProtectRef(execution.repoRoot, protectRef, d); return; }
 
@@ -128,17 +143,8 @@ async function applyRevertsNoCommit(repoRoot: string, commitsNewestFirst: readon
 }
 
 async function commitXdtRewind(repoRoot: string, label: string, meta: SnapshotMeta, deps: CodexFileRewindExecutorDeps): Promise<string> {
-  await withDisabledHooks((hooksPath) => deps.gitExec(['-c', `core.hooksPath=${toGitConfigPath(hooksPath)}`, 'commit', '--no-verify', '--no-gpg-sign', '-m', buildCommitMessage(label, meta)], repoRoot));
+  await deps.gitExec(['commit', '--no-verify', '--no-gpg-sign', '-m', buildCommitMessage(label, meta)], repoRoot);
   return deps.getHead(repoRoot);
-}
-
-async function withDisabledHooks<T>(fn: (hooksPath: string) => Promise<T>): Promise<T> {
-  const hooksPath = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-hooks-'));
-  try { return await fn(hooksPath); } finally { await fs.rm(hooksPath, { recursive: true, force: true }); }
-}
-
-function toGitConfigPath(filePath: string): string {
-  return filePath.replace(/\\/g, '/');
 }
 
 async function commitProtectedRewind(repoRoot: string, label: string, meta: SnapshotMeta, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<string> {
@@ -219,6 +225,104 @@ function isEmptyRevertError(err: unknown): boolean {
   if (!(err instanceof GitExecError)) return false;
   const text = `${err.stderr}\n${err.stdout}`;
   return /nothing to commit|is empty|previous .* is now empty|empty commit set/i.test(text);
+}
+
+async function assertSafeRevertCommits(
+  repoRoot: string,
+  currentHead: string,
+  commitsNewestFirst: readonly string[],
+  deps: CodexFileRewindExecutorDeps,
+): Promise<void> {
+  const targets: SnapshotCheckoutCommitTarget[] = [];
+  const allAffected = new Set<string>();
+  const priorTopologyPaths = new Set<string>();
+  let activeFilters: ReadonlySet<string> | undefined;
+  let mayRelocatePaths = false;
+  try {
+    for (const commit of commitsNewestFirst) {
+      const historical = await readRevertTreeChanges(repoRoot, ['-m', '--first-parent', '--root', commit], deps);
+      if (historical.paths.length === 0) continue;
+      const revert = { added: historical.removed, removed: historical.added };
+      activeFilters ??= await readConfiguredFilterDrivers(repoRoot);
+      const current = commit === currentHead ? { added: [], removed: [] } :
+        await readRevertTreeChanges(repoRoot, ['--diff-filter=AD', commit, currentHead], deps);
+      const currentAdds = [...current.added, ...priorTopologyPaths];
+      const currentRemoves = [...current.removed, ...priorTopologyPaths];
+      mayRelocatePaths ||= (
+        mayRelocateAddedPath(revert.added, currentRemoves, currentAdds)
+        || mayRelocateAddedPath(currentAdds, revert.removed, revert.added)
+      );
+      if (activeFilters.size > 0 && mayRelocatePaths) {
+        throw new Error('Codex 文件 rewind 无法确认目录重命名后的 Git 过滤路径，已在写入前中止');
+      }
+      const affected = new Set(historical.paths);
+      const possibleDestinations = currentRemoves.some((filePath) => affected.has(filePath)) ? currentAdds : [];
+      const paths = [...affected, ...possibleDestinations];
+      for (const filePath of paths) allAffected.add(filePath);
+      for (const filePath of [...revert.added, ...revert.removed, ...possibleDestinations]) priorTopologyPaths.add(filePath);
+      targets.push({ commit, paths });
+      const parentCommit = await resolveParentCommit(repoRoot, commit, deps);
+      if (parentCommit) targets.push({ commit: parentCommit, paths });
+    }
+    if (allAffected.size === 0) return;
+    targets.push({ commit: currentHead, paths: [...allAffected] });
+    await assertSafeMaterializedCheckout(repoRoot, targets, deps.gitExec, activeFilters, mayRelocatePaths);
+  } catch (err) {
+    throw toRewindGitFailed(err);
+  }
+}
+
+async function readRevertTreeChanges(repoRoot: string, refs: readonly string[], deps: CodexFileRewindExecutorDeps) {
+  const { stdout } = await deps.gitExec(
+    ['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', ...refs], repoRoot,
+  );
+  const paths: string[] = [];
+  const added: string[] = [];
+  const removed: string[] = [];
+  const fields = stdout.split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [status, filePath] = [fields[i], fields[i + 1]];
+    paths.push(filePath);
+    if (status === 'A') added.push(filePath);
+    if (status === 'D') removed.push(filePath);
+  }
+  return { paths, added, removed };
+}
+
+function mayRelocateAddedPath(otherAdded: readonly string[], removed: readonly string[], added: readonly string[]): boolean {
+  if (!otherAdded.length || !removed.length || !added.length) return false;
+  const addedDirs = new Set(added.map((filePath) => path.posix.dirname(filePath)));
+  const possibleSources = new Set<string>();
+  for (const filePath of removed) {
+    const dir = path.posix.dirname(filePath);
+    if (addedDirs.size === 1 && addedDirs.has(dir)) continue;
+    for (let ancestor = dir; ancestor !== '.'; ancestor = path.posix.dirname(ancestor)) {
+      possibleSources.add(ancestor);
+    }
+  }
+  return otherAdded.some((filePath) => {
+    for (let dir = path.posix.dirname(filePath); dir !== '.'; dir = path.posix.dirname(dir)) {
+      if (possibleSources.has(dir)) return true;
+    }
+    return false;
+  });
+}
+
+async function resolveParentCommit(
+  repoRoot: string,
+  commit: string,
+  deps: CodexFileRewindExecutorDeps,
+): Promise<string | null> {
+  try {
+    const { stdout } = await deps.gitExec(['rev-parse', '--verify', '--quiet', `${commit}^1^{commit}`], repoRoot);
+    const parent = stdout.trim();
+    return parent || null;
+  } catch (err) {
+    if (err instanceof GitExecError && (err.exitCode === 1 || err.exitCode === 128)) {
+      return null;
+    }
+    throw toRewindGitFailed(err);
+  }
 }
 
 function toRewindGitFailed(err: unknown): CodexFileRewindExecutionError {

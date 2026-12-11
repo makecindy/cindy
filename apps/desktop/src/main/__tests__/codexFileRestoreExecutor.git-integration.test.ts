@@ -1,16 +1,19 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TestDirectoryTemplate } from '../../test/vitest/testDirectoryTemplate';
 import {
+  compensateCodexFileRestoreExecution,
   executeCodexFileRestorePlan,
   executeCodexFileRestorePlanWithThreadRollback,
 } from '../git-snapshot/codexFileRestoreExecutor';
 import type { CodexFileRestorePlan } from '../git-snapshot/codexFileRewindPlanner';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 import { createShadowSavepoint, listShadowSavepoints } from '../git-snapshot/gitSnapshotService';
+import { isolatedGitExec } from '../git-snapshot/isolatedGitExec';
 import { readSavepointTip, savepointRefForSession } from '../git-snapshot/savepointRefs';
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
@@ -151,6 +154,109 @@ afterAll(async () => {
 });
 
 describe('executeCodexFileRestorePlan', () => {
+  it.each(['baseline', 'pre-rollback'] as const)(
+    'keeps the worktree and index intact when the %s snapshot only has an LFS pointer',
+    async (pointerSource) => {
+      const asset = 'asset sample.bin';
+      const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 4096\n`;
+      const isBaseline = pointerSource === 'baseline';
+      await writeFile('.gitattributes', '*.bin -diff -text\n');
+      await writeFile('app.txt', 'original\n');
+      if (isBaseline) await writeFile(asset, pointer);
+      await commitAll('baseline');
+      const turnStart = await shadowSavepoint('turn-start');
+
+      await writeFile(asset, isBaseline ? 'edited asset bytes\n' : pointer);
+      await writeFile('app.txt', 'edited\n');
+      await writeFile('turn-created.txt', 'new\n');
+      if (!isBaseline) await commitAll('after-edit');
+      const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage']);
+      const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+      await expect(executeCodexFileRestorePlanWithThreadRollback(
+        buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], currentHead),
+        SESSION,
+        { commitThreadRollback },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('Git LFS') });
+
+      expect(await readFile(asset)).toBe(isBaseline ? 'edited asset bytes\n' : pointer);
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('turn-created.txt')).toBe('new\n');
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage'])).toBe(indexBefore);
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
+  it.each(['b64', 'set', 'unset', 'unspecified'])('aborts before restoring a clean file stored with filter=%s', async (driver) => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-b64-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', `filter.${driver}.clean`, `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', `filter.${driver}.smudge`, `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+
+      const attrs = `*.dat filter=${driver}\n`;
+      await writeFile('.gitattributes', attrs);
+      await writeFile('secret.dat', 'original secret payload\n');
+      await writeFile('plain.txt', 'plain base\n');
+      await commitAll('baseline with b64 filter');
+
+      const storedBlob = await gitStdout(['show', 'HEAD:secret.dat']);
+      expect(storedBlob).toBe(`${Buffer.from('original secret payload\n').toString('base64')}\n`);
+      expect(await readFile('secret.dat')).toBe('original secret payload\n');
+      expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
+
+      const turnStart = await shadowSavepoint('turn-start');
+      await writeFile('secret.dat', 'edited secret\n');
+      await writeFile('plain.txt', 'plain edited\n');
+      const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage']);
+      if (driver === 'unset') await writeFile('.gitattributes', '');
+      const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+      await expect(executeCodexFileRestorePlanWithThreadRollback(
+        buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], currentHead),
+        SESSION,
+        { commitThreadRollback },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(`filter=${driver}`) });
+
+      expect(await readFile('secret.dat')).toBe('edited secret\n');
+      expect(await readFile('plain.txt')).toBe('plain edited\n');
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage'])).toBe(indexBefore);
+
+      if (driver === 'unset') await writeFile('.gitattributes', attrs);
+      await writeFile('secret.dat', 'original secret payload\n');
+      const plainBaseline = await shadowSavepoint('turn-start');
+      await writeFile('plain.txt', 'plain turn 2\n');
+      const plainAfterEdit = await shadowSavepoint('after-edit', { baselineCommit: plainBaseline });
+      const plainResult = await executeCodexFileRestorePlan(
+        buildPlan([{ commit: plainAfterEdit, baselineCommit: plainBaseline }], await head()),
+        { createRollbackId: () => 'rb-plain-sibling' },
+      );
+      expect(plainResult?.restoredFiles).toEqual(['plain.txt']);
+      expect(await readFile('plain.txt')).toBe('plain edited\n');
+      expect(await readFile('secret.dat')).toBe('original secret payload\n');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('restores edits, deletes turn-created files, recreates missing baseline files and keeps unrelated dirty state', async () => {
     const { turnStart, afterEdit, plan } = await seedTurnFixture();
     const headBefore = await head();
@@ -450,5 +556,212 @@ describe('executeCodexFileRestorePlan', () => {
     await expect(
       gitExec(['show-ref', '--verify', '--quiet', savepointRefForSession(SESSION)], repoPath),
     ).resolves.toBeTruthy();
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('checks a deleted path against target attributes before file restore starts', async () => {
+    await writeFile('.gitattributes', '*.dat filter=restore-preflight\n');
+    const currentHead = await commitAll('seed attributes');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile('.gitattributes', '*.dat -filter\n');
+    await writeFile('created.dat', 'keep until safe\n');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    await gitExec(['config', 'filter.restore-preflight.required', 'true'], repoPath);
+    const plan = buildPlan([{ commit: afterEdit, baselineCommit }], currentHead);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn(async () => 'thread rollback');
+
+    await expect(executeCodexFileRestorePlanWithThreadRollback(plan, SESSION, { commitThreadRollback }))
+      .rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('created.dat') });
+
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await readFile('created.dat')).toBe('keep until safe\n');
+    expect(await readFile('.gitattributes')).toBe('*.dat -filter\n');
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await head()).toBe(currentHead);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('rejects scoped attribute changes before restoring with an active filter', async () => {
+    await writeFile('.gitattributes', '*.dat filter=fixture\n');
+    await writeFile('nested/.gitattributes', '*.dat -filter\n');
+    await writeFile('nested/data.dat', 'baseline\n');
+    const currentHead = await commitAll('seed data and attributes');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile('.gitattributes', '*.dat -filter\n');
+    await writeFile('nested/data.dat', 'edited\n');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    await writeFile('nested/.gitattributes', '# retained workspace edit\n');
+    await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const gitExecBeforeMutation = vi.fn(async (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'restore') throw new Error('unexpected worktree write');
+      return isolatedGitExec(...args);
+    });
+
+    await expect(executeCodexFileRestorePlanWithThreadRollback(
+      buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION,
+      { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('属性规则') });
+
+    expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('restore');
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await readFile('.gitattributes')).toBe('*.dat -filter\n');
+    expect(await readFile('nested/.gitattributes')).toBe('# retained workspace edit\n');
+    expect(await readFile('nested/data.dat')).toBe('edited\n');
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await head()).toBe(currentHead);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('isolates hostile smudge/process filters and diff drivers during file restore and compensation', async () => {
+    await writeFile('other.bin', 'tracked unrelated\n');
+    const { plan } = await seedTurnFixture();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-filter-probe-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'driver-executed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.bin filter=evil\n*.txt diff=evil\n',
+        'utf8',
+      );
+      await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.smudge', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.clean', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.required', 'true'], repoPath);
+      await gitExec(['config', 'diff.evil.textconv', pwnCmd], repoPath);
+      await gitExec(['config', 'diff.external', pwnCmd], repoPath);
+
+      expect(await gitStdout(['check-attr', '-z', 'filter', '--', 'other.bin']))
+        .toBe(['other.bin', 'filter', 'evil', ''].join('\0'));
+      expect(await gitStdout(['check-attr', '-z', 'diff', '--', 'app.txt']))
+        .toBe(['app.txt', 'diff', 'evil', ''].join('\0'));
+      expect((await gitStdout(['config', '--get', 'filter.evil.process'])).trim()).toBe(pwnCmd);
+
+      const result = await executeCodexFileRestorePlan(plan, {
+        createRollbackId: () => 'rb-filter-isolated',
+      });
+
+      expect(result?.rollbackCommit).toBeTruthy();
+      expect(await readFile('app.txt')).toBe('base\n');
+      expect(await readFile('gone.txt')).toBe('gone base\n');
+      await expect(readFile('nested/new.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile('keep.txt')).toBe('keep dirty\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await compensateCodexFileRestoreExecution(result, SESSION, {
+        createRollbackId: () => 'rb-filter-comp',
+      });
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('nested/new.txt')).toBe('created\n');
+      await expect(readFile('gone.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil diff=evil\n',
+        'utf8',
+      );
+      await expect(
+        executeCodexFileRestorePlan(plan, { createRollbackId: () => 'rb-filter-affected' }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=evil') });
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('nested/new.txt')).toBe('created\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === 'win32')(
+    'disables repository post-checkout and reference-transaction hooks during file restore and compensation',
+    async () => {
+      const { plan } = await seedTurnFixture();
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-hook-probe-'));
+      try {
+        const hooksDir = path.join(probeDir, 'hooks');
+        const postCheckoutFlag = path.join(probeDir, 'post-checkout.flag');
+        const refTxFlag = path.join(probeDir, 'reference-transaction.flag');
+        await fs.mkdir(hooksDir, { recursive: true });
+        await fs.writeFile(
+          path.join(hooksDir, 'post-checkout'),
+          `#!/bin/sh\nprintf 'post-checkout' > "${postCheckoutFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await fs.writeFile(
+          path.join(hooksDir, 'reference-transaction'),
+          `#!/bin/sh\nprintf 'ref-tx' > "${refTxFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await gitExec(['config', 'core.hooksPath', hooksDir], repoPath);
+
+        const result = await executeCodexFileRestorePlan(plan, {
+          createRollbackId: () => 'rb-hooks-isolated',
+        });
+
+        expect(result?.rollbackCommit).toBeTruthy();
+        expect(await readFile('app.txt')).toBe('base\n');
+        expect(await readFile('gone.txt')).toBe('gone base\n');
+        await expect(readFile('nested/new.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await compensateCodexFileRestoreExecution(result, SESSION, {
+          createRollbackId: () => 'rb-hooks-comp',
+        });
+        expect(await readFile('app.txt')).toBe('edited\n');
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
+  it('fails closed on unsafe driver config keys without modifying worktree files or chain', async () => {
+    const { plan } = await seedTurnFixture();
+    const tipBefore = await chainTip();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-failclosed-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'failclosed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil=x\n',
+        'utf8',
+      );
+      await gitExec(['config', 'filter.evil=x.process', pwnCmd], repoPath);
+
+      await expect(
+        executeCodexFileRestorePlan(plan, { createRollbackId: () => 'rb-failclosed' }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('nested/new.txt')).toBe('created\n');
+      await expect(readFile('gone.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile('keep.txt')).toBe('keep dirty\n');
+      expect(await chainTip()).toBe(tipBefore);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });

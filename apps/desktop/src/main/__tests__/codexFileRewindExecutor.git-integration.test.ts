@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
@@ -13,6 +14,8 @@ import {
 import type { CodexFileRewindPlan } from '../git-snapshot/codexFileRewindPlanner';
 import { createSnapshot } from '../git-snapshot/gitSnapshotService';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
+import { isolatedGitExec } from '../git-snapshot/isolatedGitExec';
+import { buildCommitMessage } from '../git-snapshot/snapshotTrailers';
 import { gitExec, GitExecError } from '../worktree/gitExec';
 
 const REAL_GIT_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : 20_000;
@@ -275,6 +278,7 @@ describe('executeCodexFileRewindPlan', () => {
       calls.push([...args]);
       if (args[0] === 'rev-parse' && args[1] === '--git-path') return { stdout: `.git/${args[2]}\n`, stderr: '' };
       if (args[0] === 'status') return { stdout: '', stderr: '' };
+      if (args[0] === 'diff-tree') return { stdout: '', stderr: '' };
       if (args[0] === 'update-ref') return { stdout: '', stderr: '' };
       if (args[0] === 'revert' && args[1] === '--no-commit' && args[2] === 'newer') {
         staged = true; return { stdout: '', stderr: '' };
@@ -308,10 +312,10 @@ describe('executeCodexFileRewindPlan', () => {
   it('aborts compensation and cleans its protect ref when the commit fails', async () => {
     const savepoint = await editedSavepoint();
     const result = await executeCodexFileRewindPlan(await plan(savepoint));
-    const failingGitExec = (args: readonly string[], cwd?: string) =>
+    const failingGitExec = (args: readonly string[], cwd?: string, opts?: Parameters<typeof gitExec>[2]) =>
       args.includes('commit')
         ? Promise.reject(new GitExecError({ args, exitCode: 1, stderr: 'commit failed', stdout: '' }))
-        : gitExec(args, cwd);
+        : gitExec(args, cwd, opts);
 
     await expect(compensateCodexFileRewindExecution(result, 'sess-1', { createRollbackId: () => 'rb-comp-fail', gitExec: failingGitExec })).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
 
@@ -319,4 +323,354 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await gitStdout(['show', 'HEAD:app.txt'])).toBe('base\n');
     expect(await refExists('refs/xdt/pre-undo-rollback/rb-comp-fail')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('isolates hostile filters and drivers during file rewind and fails closed on unsafe driver keys', async () => {
+    await commitFile('other.bin', 'tracked unrelated\n', 'add unrelated');
+    const savepoint = await editedSavepoint();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-filter-probe-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'driver-executed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.bin filter=evil\n*.txt diff=evil merge=evil\n',
+        'utf8',
+      );
+      await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.smudge', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.clean', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.required', 'true'], repoPath);
+      await gitExec(['config', 'diff.evil.textconv', pwnCmd], repoPath);
+      await gitExec(['config', 'diff.external', pwnCmd], repoPath);
+      await gitExec(['config', 'merge.evil.driver', pwnCmd], repoPath);
+
+      const result = await executeCodexFileRewindPlan(await plan(savepoint), {
+        createRollbackId: () => 'rb-rewind-isolated',
+      });
+      expect(result?.rollbackCommit).toBeTruthy();
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('base\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await compensateCodexFileRewindExecution(result, 'sess-1', {
+        createRollbackId: () => 'rb-rewind-comp-isolated',
+      });
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const headBeforeAffectedFilter = await head();
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil diff=evil merge=evil\n',
+        'utf8',
+      );
+      await expect(
+        executeCodexFileRewindPlan(await plan(savepoint), {
+          createRollbackId: () => 'rb-rewind-filter-affected',
+        }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=evil') });
+      expect(await head()).toBe(headBeforeAffectedFilter);
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
+      expect(await refExists('refs/xdt/pre-rollback/rb-rewind-filter-affected')).toBe(false);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const headBeforeFailClosed = await head();
+      await gitExec(['config', 'filter.evil=x.process', pwnCmd], repoPath);
+      await expect(
+        executeCodexFileRewindPlan(await plan(savepoint), {
+          createRollbackId: () => 'rb-rewind-failclosed',
+        }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+      expect(await head()).toBe(headBeforeFailClosed);
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
+      expect(await refExists('refs/xdt/pre-rollback/rb-rewind-failclosed')).toBe(false);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('aborts legacy file rewind before mutation when a clean stat-cached baseline only has an LFS pointer', async () => {
+    const asset = 'asset sample.bin';
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'b'.repeat(64)}\nsize 4096\n`;
+    await commitFile('.gitattributes', '*.bin -diff -text\n', 'attrs');
+    await commitFile(asset, pointer, 'lfs pointer baseline');
+    await writeFile(asset, 'edited asset bytes\n');
+    const savepoint = await snapshot();
+
+    const currentHead = await head();
+    const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+    await expect(
+      executeCodexFileRewindPlanWithThreadRollback(
+        await plan(savepoint as string),
+        'sess-1',
+        { commitThreadRollback },
+        { createRollbackId: () => 'rb-legacy-lfs' },
+      ),
+    ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('Git LFS') });
+
+    expect(await head()).toBe(currentHead);
+    expect(await fs.readFile(path.join(repoPath, asset), 'utf8')).toBe('edited asset bytes\n');
+    expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
+    expect(await refExists('refs/xdt/pre-rollback/rb-legacy-lfs')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('aborts legacy file rewind before mutation when a clean stat-cached file uses a non-LFS transforming clean/smudge filter', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-b64-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', 'filter.b64.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', 'filter.b64.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+
+      await commitFile('.gitattributes', '*.dat filter=b64\n', 'b64 attrs');
+      await commitFile('secret.dat', 'original secret payload\n', 'b64 baseline');
+      expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe(
+        `${Buffer.from('original secret payload\n').toString('base64')}\n`,
+      );
+      expect(await fs.readFile(path.join(repoPath, 'secret.dat'), 'utf8')).toBe('original secret payload\n');
+
+      const editedContent = 'edited secret\n';
+      const assetPath = path.join(repoPath, 'secret.dat');
+      await writeFile('secret.dat', editedContent);
+      const stableFileTime = new Date('2020-01-01T00:00:00Z');
+      await fs.utimes(assetPath, stableFileTime, stableFileTime);
+      await gitExec(['add', '--', 'secret.dat'], repoPath);
+      const message = buildCommitMessage('after m1', { sessionId: 'sess-1', kind: 'after-edit', anchor: 'm1' });
+      await gitExec(['commit', '--no-gpg-sign', '-m', message], repoPath);
+      const currentHead = await head();
+      expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe(
+        `${Buffer.from(editedContent).toString('base64')}\n`,
+      );
+      expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+      await expect(
+        executeCodexFileRewindPlanWithThreadRollback(
+          await plan(currentHead),
+          'sess-1',
+          { commitThreadRollback },
+          { createRollbackId: () => 'rb-legacy-b64' },
+        ),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=b64') });
+
+      expect(await head()).toBe(currentHead);
+      expect(await fs.readFile(assetPath, 'utf8')).toBe(editedContent);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+      expect(await refExists('refs/xdt/pre-rollback/rb-legacy-b64')).toBe(false);
+
+      const plainSavepoint = await editedSavepoint('plain edited\n');
+      const plainResult = await executeCodexFileRewindPlan(await plan(plainSavepoint), {
+        createRollbackId: () => 'rb-legacy-plain-sibling',
+      });
+      expect(plainResult?.rollbackCommit).toBeTruthy();
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('base\n');
+      expect(await fs.readFile(path.join(repoPath, 'secret.dat'), 'utf8')).toBe('edited secret\n');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('rejects a legacy rewind before it can write to a later filtered rename destination', async () => {
+    await commitFile('old.txt', 'before edit\n', 'seed');
+    await writeFile('old.txt', 'after edit\n');
+    const savepoint = await snapshot();
+    await gitExec(['mv', '--', 'old.txt', 'renamed asset.dat'], repoPath);
+    const currentHead = await commitFile('.gitattributes', '*.dat filter=renamed\n', 'rename edited file');
+    await gitExec(['config', 'filter.renamed.smudge', 'cat'], repoPath);
+    expect(await gitStdout(['diff', '--name-status', '--find-renames', savepoint, currentHead]))
+      .toContain('R100\told.txt\trenamed asset.dat\n');
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await plan(savepoint), 'sess-1', { commitThreadRollback }, { createRollbackId: () => 'rb-renamed' },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('renamed asset.dat') });
+
+    expect(await head()).toBe(currentHead);
+    expect(await fs.readFile(path.join(repoPath, 'renamed asset.dat'), 'utf8')).toBe('after edit\n');
+    await expect(fs.access(path.join(repoPath, 'old.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+    expect(await refExists('refs/xdt/pre-rollback/rb-renamed')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('checks earlier affected paths against every selected rewind attribute tree', async () => {
+    await commitFile('document.dat', 'baseline\n', 'seed document');
+    const earlier = await commitFile('document.dat', 'edited\n', 'edit document');
+    await commitFile('.gitattributes', '*.dat filter=rewind-preflight\n', 'record document attributes');
+    const later = await commitFile('.gitattributes', '*.dat -filter\n', 'remove document filter');
+    await gitExec(['config', 'filter.rewind-preflight.required', 'true'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const gitExecBeforeMutation = vi.fn(async (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'update-ref' || args[0][0] === 'revert') throw new Error('unexpected Git mutation');
+      return isolatedGitExec(...args);
+    });
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await planFor([later, earlier]), 'sess-1', { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('document.dat') });
+
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(later);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await fs.readFile(path.join(repoPath, 'document.dat'), 'utf8')).toBe('edited\n');
+    expect(await fs.readFile(path.join(repoPath, '.gitattributes'), 'utf8')).toBe('*.dat -filter\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('rejects changes to a tracked config include even when it defines no filters', async () => {
+    await writeFile('config/entry.gitconfig', '[include]\n\tpath = preferences.gitconfig\n');
+    await commitFile('config/preferences.gitconfig', '[test]\n\tvalue = before\n', 'seed preferences');
+    const currentHead = await commitFile('config/preferences.gitconfig', '', 'clear preferences');
+    await gitExec(['config', '--local', '--add', 'include.path', '../config/entry.gitconfig'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const gitExecBeforeMutation = vi.fn(async (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'update-ref' || args[0][0] === 'revert') throw new Error('unexpected Git mutation');
+      return isolatedGitExec(...args);
+    });
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await plan(currentHead), 'sess-1', { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('config/preferences.gitconfig') });
+
+    expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('update-ref');
+    expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('revert');
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(currentHead);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each(['current', 'revert'] as const)(
+    'stops before mutation when the %s side can relocate a path and filters are configured',
+    async (side) => {
+      const currentHead = await commitFile('app.txt', 'current\n', 'seed');
+      await gitExec(['config', 'filter.asset.required', 'true'], repoPath);
+      const move = 'D\0docs/guide.txt\0A\0manual/guide.txt\0';
+      const gitExecBeforeMutation = vi.fn(async (args: readonly string[]) => {
+        switch (args[0]) {
+          case 'rev-parse': return { stdout: `.git/${args[2]}\n`, stderr: '' };
+          case 'status': return { stdout: '', stderr: '' };
+          case 'diff-tree': {
+            const currentDiff = args.includes('--diff-filter=AD');
+            const stdout = side === 'current'
+              ? (currentDiff ? move : 'D\0docs/intro.txt\0')
+              : (currentDiff ? 'A\0manual/intro.txt\0' : move);
+            return { stdout, stderr: '' };
+          }
+          default: throw new Error(`unexpected git command before safety check: ${args[0]}`);
+        }
+      });
+      const commitThreadRollback = vi.fn();
+
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await plan('savepoint'), 'sess-1', { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('目录重命名') });
+
+      expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('update-ref');
+      expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('revert');
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await head()).toBe(currentHead);
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
+  it('reports an overlapping revert as a conflict instead of accepting a configured merge driver', async () => {
+    const savepoint = await editedSavepoint('snapshot\n');
+    const currentHead = await commitFile('app.txt', 'later edit\n', 'later edit');
+    await fs.writeFile(await gitInternalPath('info/attributes'), 'app.txt merge=keep-current\n', 'utf8');
+    await gitExec(['config', 'merge.keep-current.driver', 'true'], repoPath);
+
+    await expect(executeCodexFileRewindPlan(await plan(savepoint), {
+      createRollbackId: () => 'rb-overlapping-revert',
+    })).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT', conflictFiles: ['app.txt'] });
+
+    expect(await head()).toBe(currentHead);
+    expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('later edit\n');
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+    expect(await refExists('refs/xdt/pre-rollback/rb-overlapping-revert')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === 'win32')(
+    'disables post-checkout and reference-transaction hooks across file rewind, compensation, and conflict abort',
+    async () => {
+      const savepoint = await editedSavepoint('snapshot\n');
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-hook-probe-'));
+      try {
+        const hooksDir = path.join(probeDir, 'hooks');
+        const postCheckoutFlag = path.join(probeDir, 'post-checkout.flag');
+        const refTxFlag = path.join(probeDir, 'reference-transaction.flag');
+        await fs.mkdir(hooksDir, { recursive: true });
+        await fs.writeFile(
+          path.join(hooksDir, 'post-checkout'),
+          `#!/bin/sh\nprintf 'post-checkout' > "${postCheckoutFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await fs.writeFile(
+          path.join(hooksDir, 'reference-transaction'),
+          `#!/bin/sh\nprintf 'ref-tx' > "${refTxFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await gitExec(['config', 'core.hooksPath', hooksDir], repoPath);
+
+        const result = await executeCodexFileRewindPlan(await plan(savepoint), {
+          createRollbackId: () => 'rb-rewind-hooks',
+        });
+        expect(result?.rollbackCommit).toBeTruthy();
+        expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('base\n');
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await compensateCodexFileRewindExecution(result, 'sess-1', {
+          createRollbackId: () => 'rb-rewind-hooks-comp',
+        });
+        expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('snapshot\n');
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await gitExec(['config', '--unset', 'core.hooksPath'], repoPath);
+        await commitFile('app.txt', 'user conflict\n', 'user conflict');
+        await gitExec(['config', 'core.hooksPath', hooksDir], repoPath);
+
+        await expect(
+          executeCodexFileRewindPlan(await plan(savepoint), {
+            createRollbackId: () => 'rb-rewind-hooks-conflict',
+          }),
+        ).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+        expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('user conflict\n');
+        expect(await refExists('refs/xdt/pre-rollback/rb-rewind-hooks-conflict')).toBe(false);
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
 });
