@@ -13319,41 +13319,39 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ) : null}
                 </>} />
               )}
-              {!companionChat ? (
+              {!companionChat
+                && (showComposerActivity
+                  || (pendingRecoveryStatus && (pendingRecoveryStatus.recoveryAction || !remoteSessionRunStatus.reconnectAttempt)))
+                && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                 <View
                   pointerEvents="box-none"
                   style={[
                     styles.composerActivityFrame,
-                    {
-                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
-                      minHeight: 44,
-                    },
+                    { paddingHorizontal: composerTouchLayout.composerPaddingHorizontal },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
-                    <ComposerActivityStatus
-                      availableRegion={composerRegion}
-                      key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                      sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                      reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
-                      pendingRecovery={pendingRecoveryStatus}
-                      preparationLabel={preparationLabel}
-                      sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
-                      startedAt={composerActivityStartedAtMs}
-                      rateStartedAt={remoteSessionRunStatus.startedAt}
-                      streaming={isSessionStreaming}
-                      tokenUsage={composerActivityTokenUsage}
-                      outputTokens={remoteSessionRunStatus.outputTokens}
-                      generationDurationMs={remoteSessionRunStatus.generationDurationMs}
-                      generationReliable={remoteSessionRunStatus.generationReliable}
-                      tokenSpeed={remoteSessionRunStatus.tokenSpeed}
-                      generationActive={remoteSessionRunStatus.generationActive}
-                      replyStreaming={makerTurnRunning && currentTurnStreaming
-                        && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
-                      visible={showComposerActivity}
-                      slowSendPhase={creationSlowPhase}
-                    />
-                  ) : null}
+                  <ComposerActivityStatus
+                    availableRegion={composerRegion}
+                    key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+                    sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+                    reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
+                    pendingRecovery={pendingRecoveryStatus}
+                    preparationLabel={preparationLabel}
+                    sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
+                    startedAt={composerActivityStartedAtMs}
+                    rateStartedAt={remoteSessionRunStatus.startedAt}
+                    streaming={isSessionStreaming}
+                    tokenUsage={composerActivityTokenUsage}
+                    outputTokens={remoteSessionRunStatus.outputTokens}
+                    generationDurationMs={remoteSessionRunStatus.generationDurationMs}
+                    generationReliable={remoteSessionRunStatus.generationReliable}
+                    tokenSpeed={remoteSessionRunStatus.tokenSpeed}
+                    generationActive={remoteSessionRunStatus.generationActive}
+                    replyStreaming={makerTurnRunning && currentTurnStreaming
+                      && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
+                    visible={showComposerActivity}
+                    slowSendPhase={creationSlowPhase}
+                  />
                 </View>
               ) : null}
               {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
@@ -13675,7 +13673,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </DockKeyboardLift>
             )}
         </SessionChromeLayer>
-        <DockKeyboardViewportSpacer active={dockKeyboardFollow} />
+        <DockKeyboardViewportSpacer
+          active={dockKeyboardFollow}
+          restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
+          keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
+        />
       </ComposerKeyboardAvoidingView>
       </PaneViewportProvider>
 
