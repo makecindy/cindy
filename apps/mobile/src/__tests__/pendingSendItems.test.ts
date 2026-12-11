@@ -859,6 +859,12 @@ describe('buildPendingSendItems', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ clientId, phase: 'queued', queueIndex: 1, actions: { remove: { disabled: false } } });
       expect(pendingSendSpins(rows[0].phase)).toBe(false);
+      const failed = outboxItem(clientId, { failed: true, errorText: 'enqueue refused' });
+      expect(render(deviceId, epoch, { outbox: [failed] })).toMatchObject([
+        { clientId, phase: 'failed', queueIndex: null, errorText: 'enqueue refused' },
+      ]);
+      expect(render(deviceId, epoch, { outbox: [failed], unsent: [{ item: queued(clientId), generation: 'g1' }] }))
+        .toMatchObject([{ clientId, phase: 'failed', unsentGeneration: 'g1' }]);
       expect(render('other')[0].phase).toBe('sending');
       expect(render(deviceId, epoch + 1)[0].phase).toBe('sending');
       expect(render(deviceId, epoch, { editingClientId: clientId })[0].phase).toBe('editing');
