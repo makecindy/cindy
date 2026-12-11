@@ -7,16 +7,57 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: spawnMock }));
 
-import { ShellSession } from '../shell';
+import { runOnce, ShellSession } from '../shell';
 
 function fakeChild() {
-  return Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null, kill: vi.fn() });
+  return Object.assign(new EventEmitter(), { pid: 123, exitCode: null as number | null, signalCode: null, kill: vi.fn() });
 }
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   spawnMock.mockReset();
+});
+
+describe('foreground command termination', () => {
+  it.each(['timeout', 'abort', 'signal', 'timeout-after-exit', 'abort-after-exit'] as const)('returns a terminal result without close (%s)', async kind => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'shell-foreground-'));
+    const child = fakeChild();
+    const controller = new AbortController();
+    let launched!: () => void;
+    const started = new Promise<void>(resolve => { launched = resolve; });
+    spawnMock.mockImplementationOnce(() => {
+      launched();
+      return child;
+    }).mockImplementation(() => new EventEmitter());
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      vi.useFakeTimers();
+      const timedOut = kind.startsWith('timeout');
+      const aborted = kind.startsWith('abort');
+      const rootExited = kind.endsWith('after-exit');
+      const result = runOnce('echo hello', { cwd: dir, timeoutMs: timedOut ? 100 : undefined, signal: controller.signal });
+      await started;
+      if (rootExited) {
+        child.exitCode = 0;
+        child.emit('exit', 0, null);
+      }
+      if (aborted) controller.abort();
+      if (kind === 'signal') child.emit('exit', null, 'SIGKILL');
+      await vi.advanceTimersByTimeAsync(2_600);
+      expect(await result).toMatchObject({
+        exitCode: rootExited ? 0 : null,
+        timedOut,
+        aborted,
+        observationUnconfirmed: true,
+        ...(kind === 'signal' ? { signal: 'SIGKILL' } : {}),
+      });
+      if (rootExited && process.platform !== 'win32') expect(kill).toHaveBeenCalledWith(-123, 'SIGTERM');
+      child.emit('close', 0, null);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ShellSession background observation', () => {

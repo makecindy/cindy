@@ -16,6 +16,7 @@ import path from 'node:path';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
 import { ownChildProcess, type ObservedProcess } from '../utils/process-observation.js';
+import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import {
   isShellDesktopInputCommand,
   SHELL_DESKTOP_INPUT_DENIAL_CODE,
@@ -140,7 +141,7 @@ type CommandExit = {
   spawnError?: string;
 };
 type ObservedExit = CommandExit & { outputCapped: boolean };
-type CompletedCommand = ObservedExit & { tail: string };
+type CompletedCommand = ObservedExit & { tail: string; treeUnconfirmed: boolean; hostKilled: boolean };
 type CommandReport = { text: string; persistedContent: string };
 type CommandIdentity = { sessionId: string; runId: string; command: string };
 
@@ -190,6 +191,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     logPath: string;
     metaPath: string | null;
     terminationDelivered: boolean;
+    terminalRecorded: boolean;
     terminationHandoff?: Promise<void>;
     killTree: () => Promise<boolean>;
     active: boolean;
@@ -243,6 +245,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
   }
 
   function buildReport(input: {
+    runId: string;
     command: string;
     logPath: string;
     logTruncated: boolean;
@@ -257,23 +260,20 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     const seconds = Math.max(0, Math.round(input.durationMs / 1000));
     const duration =
       seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+    const exitStatus = input.exit.code !== null
+      ? `exit ${input.exit.code}`
+      : input.exit.signal ? `被信号终止（${input.exit.signal}）` : '退出结果未知';
     const status = input.exit.hostTerminated
       ? '宿主失去观察（应用退出/重启/崩溃），结果未知——命令可能仍在运行、已完成或已终止'
       : input.exit.hostKilled
-        ? `被宿主终止（${
-            input.exit.signal
-              ? `信号 ${input.exit.signal}`
-              : input.exit.code !== null
-                ? `exit ${input.exit.code}`
-                : '结果确定'
-          }）——切账号/作废时宿主主动结束，非命令自身失败`
+        ? `宿主请求终止（${exitStatus}）`
         : input.exit.spawnError
-        ? `启动失败（${input.exit.spawnError}）`
-        : input.exit.timedOut
-          ? `超过时限（${input.exit.code !== null ? `exit ${input.exit.code}` : `信号 ${input.exit.signal ?? 'unknown'}`}；若命令有副作用请先核实）`
-          : input.exit.code !== null
-            ? `exit ${input.exit.code}`
-            : `被信号终止（${input.exit.signal ?? 'unknown'}）`;
+          ? `启动失败（${input.exit.spawnError}）`
+          : input.exit.timedOut
+            ? `超过时限（${exitStatus}；若命令有副作用请先核实）`
+            : input.logTruncated
+              ? `输出超限（${exitStatus}）`
+              : exitStatus;
     const head = input.command.length > 160 ? `${input.command.slice(0, 160)}…` : input.command;
     const lastLines = input.tail
       .split(/[\r\n]+/)
@@ -287,6 +287,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       !input.exit.hostTerminated &&
       !input.exit.spawnError &&
       !input.exit.timedOut &&
+      !input.exit.hostKilled &&
+      !input.logTruncated &&
       input.exit.code !== null;
     const releaseUnconfirmed = input.exit.hostTerminated || input.exit.treeUnconfirmed;
     const logLine = input.logTruncated
@@ -300,7 +302,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         : `〔${title}〕这条消息由宿主在后台命令结束时自动发来，不是用户输入。`;
     const text =
       `${intro}\n` +
-      `命令：${head}\n状态：${status}\n耗时：${duration}\n` +
+      `运行 ID：${input.runId}\n命令：${head}\n状态：${status}\n耗时：${duration}\n` +
       (input.tail.trim() ? `日志尾部：\n---\n${input.tail}\n---\n` : '') +
       `${logLine}\n` +
       (input.exit.treeUnconfirmed ? '资源状态：进程树终止未确认。\n' : '') +
@@ -314,9 +316,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     };
   }
 
-  function interruptedReport(command: string, logPath: string, durationMs: number): CommandReport {
+  function interruptedReport(runId: string, command: string, logPath: string, durationMs: number): CommandReport {
     return buildReport({
-      command, logPath, logTruncated: false, durationMs,
+      runId, command, logPath, logTruncated: false, durationMs,
       exit: { code: null, signal: null, timedOut: false, hostTerminated: true, treeUnconfirmed: true },
       tail: readTailFromFile(logPath),
     });
@@ -459,6 +461,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     }
   }
 
+  function ownsReceipt(full: string): boolean {
+    const runId = path.basename(full, '.meta.json');
+    return running.has(runId) || pendingReports.has(runId);
+  }
+
   function reconcileInterruptedRuns(): void {
     const logDir = deps.resolveLogDir();
     void readdir(logDir)
@@ -486,26 +493,31 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           }),
         );
         if (deferred.length === 0) return;
-        const recheck = setTimeout(() => {
-          for (const item of deferred) {
-            void (async () => {
-              let info: Awaited<ReturnType<typeof stat>>;
+        const recheck = (items: typeof deferred) => {
+          if (disposed || !items.length) return;
+          const timer = setTimeout(() => {
+            if (disposed) return;
+            void Promise.all(items.map(async item => {
               try {
-                info = await stat(item.full);
+                const info = await stat(item.full);
+                if (ownsReceipt(item.full)) return;
+                if (info.mtimeMs > item.seenMtimeMs) {
+                  return { full: item.full, seenMtimeMs: info.mtimeMs };
+                }
+                await reconcileOne(item.full, Date.now());
               } catch {
-                return;
               }
-              if (info.mtimeMs > item.seenMtimeMs) return;
-              await reconcileOne(item.full, Date.now());
-            })().catch(() => {});
-          }
-        }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
-        recheck.unref?.();
+            })).then(next => recheck(next.filter(item => item !== undefined)));
+          }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
+          timer.unref?.();
+        };
+        recheck(deferred);
       })
       .catch(() => {});
   }
 
   async function reconcileOne(full: string, now: number): Promise<void> {
+    if (disposed || ownsReceipt(full)) return;
     let meta: {
       sessionId?: string;
       command?: string;
@@ -531,7 +543,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       meta.state === 'settled' && meta.report?.text && meta.report?.persistedContent
         ? { text: meta.report.text, persistedContent: meta.report.persistedContent }
         : undefined;
-    const observationReport = preset ?? interruptedReport(meta.command, meta.logPath, durationMs);
+    const observationReport = preset ?? interruptedReport(meta.runId, meta.command, meta.logPath, durationMs);
     const staging = `${full}.reconcile.tmp`;
     try {
       await writeFile(
@@ -751,13 +763,21 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       };
       let timedOut = false;
       let hostKilled = false;
-      let terminationDeadline: number | undefined;
+      let terminalWait: Promise<void> | undefined;
       let terminationAttempt: Promise<boolean> | undefined;
       let nextTerminationRetry = 0;
       const requestTermination = () => {
         if (terminationAttempt) return terminationAttempt;
-        terminationDeadline ??= Date.now() + TERMINATION_WAIT_MS;
-        owner.boundCompletion(TERMINATION_WAIT_MS, () => {});
+        if (!terminalWait) {
+          terminalWait = owner.waitForRelease(TERMINATION_WAIT_MS).then(async released => {
+            if (!released) await settle({
+              code: owner.exit?.code ?? null,
+              signal: owner.exit?.signal ?? null,
+              timedOut,
+              outputCapped,
+            }, true);
+          });
+        }
         terminationAttempt = owner.terminate(TERMINATION_WAIT_MS).then(confirmed => {
           if (!confirmed) deps.logger.warn?.('[background-command] process tree termination unconfirmed', { runId });
           return confirmed;
@@ -783,10 +803,12 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       let outputCapped = false;
       const capPoll = setInterval(() => {
         owner.checkScopeRelease();
-        try {
-          const now = new Date();
-          utimesSync(metaPath, now, now);
-        } catch {
+        if (!settled) {
+          try {
+            const now = new Date();
+            utimesSync(metaPath, now, now);
+          } catch {
+          }
         }
         if (!outputCapped) {
           try {
@@ -798,7 +820,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             { runId, logPath },
           );
         }
-        if ((disposed || outputCapped || timedOut) && !terminationAttempt && Date.now() >= nextTerminationRetry) {
+        if ((disposed || outputCapped || timedOut || terminalWait) && !terminationAttempt && Date.now() >= nextTerminationRetry) {
           void requestTermination();
         }
       }, 500);
@@ -809,37 +831,40 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       const settledWithinGrace = new Promise<CompletedCommand>((resolve) => {
         notifySettled = resolve;
       });
-      const settle = async (exit: ObservedExit) => {
+      const settle = async (exit: ObservedExit, treeUnconfirmed = false) => {
         if (settled) return;
         settled = true;
+        entry.terminalRecorded = true;
+        clearTimeout(timeoutTimer);
         if (entry.terminationDelivered) return;
-        const treeUnconfirmed = terminationDeadline !== undefined && !owner.treeConfirmed;
         const tail = readTailFromFile(logPath);
         const preset = buildReport({
+          runId,
           command,
           logPath,
           logTruncated: exit.outputCapped,
           durationMs: Date.now() - startedAt,
-          exit: { ...exit, hostKilled: hostKilled && owner.treeConfirmed, treeUnconfirmed },
+          exit: { ...exit, hostKilled, treeUnconfirmed },
           tail,
         });
+        let staging: string | undefined;
         try {
-          writeFileSync(
-            metaPath,
-            JSON.stringify({
-              ...record,
-              state: 'settled',
-              report: preset,
-            }),
-            'utf8',
-          );
-        } catch {
-          deps.logger.warn?.('[background-command] settled meta write failed', { runId });
+          staging = stageExclusiveFileSync(metaPath, JSON.stringify({
+            ...record,
+            state: 'settled',
+            report: preset,
+          }), 0o600, '.bg-settle.tmp');
+          renameSyncWithRetry(staging, metaPath, true);
+        } catch (error) {
+          if (staging) void unlink(staging).catch(() => {});
+          deps.logger.warn?.('[background-command] settled meta write failed', {
+            runId, error: error instanceof Error ? error.message : String(error),
+          });
         }
         const handoff = entry.terminationHandoff;
         if (handoff) await handoff;
         if (entry.terminationDelivered) return;
-        if (!hostKilled && !handoff) notifySettled?.({ ...exit, tail });
+        if (!hostKilled && !handoff) notifySettled?.({ ...exit, tail, treeUnconfirmed, hostKilled });
         const grace = setTimeout(() => reportOnce(preset), SETTLE_READ_DELAY_MS);
         grace.unref?.();
       };
@@ -848,9 +873,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         ...record,
         metaPath,
         terminationDelivered: false,
+        terminalRecorded: false,
         killTree: async () => {
           hostKilled = true;
-          const [confirmed] = await Promise.all([requestTermination(), owner.completion]);
+          const [confirmed] = await Promise.all([requestTermination(), terminalWait]);
           return confirmed;
         },
         active: true,
@@ -869,6 +895,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const exit = result.kind === 'exit'
           ? { code: result.code, signal: result.signal, timedOut, outputCapped }
           : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
+        if (result.kind === 'exit' && result.code !== 0 && !owner.treeConfirmed) void requestTermination();
         await owner.ownershipReleased;
         await settle({ ...exit, timedOut, outputCapped });
       });
@@ -953,11 +980,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     async flushTerminationReports(): Promise<void> {
       if (disposed) return;
       const pending = [...running.values()].filter(
-        (entry) => entry.active && !entry.terminationDelivered && !entry.terminationHandoff,
+        (entry) => entry.active && !entry.terminalRecorded && !entry.terminationDelivered && !entry.terminationHandoff,
       );
       await Promise.allSettled(
         pending.map((entry) => entry.terminationHandoff = (async () => {
-          const report = interruptedReport(entry.command, entry.logPath, Math.max(0, Date.now() - entry.startedAt));
+          const report = interruptedReport(entry.runId, entry.command, entry.logPath, Math.max(0, Date.now() - entry.startedAt));
           const deadline = Date.now() + BACKGROUND_COMMAND_FLUSH_BUDGET_MS;
           let persisted!: () => void;
           let persistedFlag = false;

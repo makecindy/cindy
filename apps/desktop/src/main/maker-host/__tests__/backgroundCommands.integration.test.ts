@@ -177,7 +177,7 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
   expect(report.persistedContent).toContain('后台命令完成');
-  expect(report.text).toContain('被宿主终止');
+  expect(report.text).toContain('宿主请求终止');
   expect(report.text).toContain('完整日志：');
   expect(report.text).not.toContain('观察中断');
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
@@ -519,8 +519,8 @@ it('in-grace completion preserves observed exit independently of termination con
   }
 }, 15_000);
 
-it('reports the real exit after a bounded termination attempt expires', async () => {
-  const capture = vi.fn().mockResolvedValue({ duplicate: true });
+it('reports a bounded timeout once even when process release is delayed', async () => {
+  const capture = vi.fn();
   const kill = interceptTermination().mockImplementation((_pid, _child, callback) => {
     callback?.(false);
   });
@@ -528,20 +528,55 @@ it('reports the real exit after a bounded termination attempt expires', async ()
   try {
     const result = await service.start({
       sessionId: 'late-result',
-      command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('late-tail'); process.exit(7) }, 6800)"`,
+      command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('late-tail'); process.exit(7) }, 8000)"`,
       cwd: logDir,
       timeoutMs: 1_000,
     });
-    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('start should succeed');
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-    expect(firstReport(capture).text).toContain('exit 7');
-    expect(firstReport(capture).text).toContain('late-tail');
-    expect(firstReport(capture).text).not.toContain('观察中断');
+    const report = firstReport(capture);
+    expect(report.sessionId).toBe('late-result');
+    expect(report.origin.scheduleId).toBe(`bgcmd:${result.runId}`);
+    expect(report.text).toContain(`运行 ID：${result.runId}`);
+    expect(report.text).toContain('超过时限');
+    expect(report.text).toContain('退出结果未知');
+    expect(report.text).toContain('进程树终止未确认');
+    expect(service.ownedCount()).toBe(1);
+    await service.whenReleased();
+    expect(await readFile(result.logPath, 'utf8')).toContain('late-tail');
+    expect(capture).toHaveBeenCalledTimes(1);
   } finally {
     kill.mockImplementation(kill.real);
     await service.dispose();
     kill.restore();
   }
+}, 20_000);
+
+it('reports abnormal root exit even when descendants prevent scope release', async () => {
+  const capture = vi.fn();
+  const kill = interceptTermination().mockImplementation((_pid, _child, callback) => { callback?.(false); });
+  const service = buildService(capture, logDir, { startGraceMs: 0 });
+  try {
+    const result = await service.start({
+      sessionId: 'failed-root',
+      command: `${JSON.stringify(process.execPath)} -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore', detached: ${process.platform === 'win32'} }); setTimeout(() => process.exit(7), 500)"`,
+      cwd: logDir,
+      timeoutMs: 60_000,
+    });
+    if (!result.ok) throw new Error('start should succeed');
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(firstReport(capture)).toMatchObject({ sessionId: 'failed-root', origin: { scheduleId: `bgcmd:${result.runId}` } });
+    expect(firstReport(capture).text).toContain('exit 7');
+    expect(firstReport(capture).text).toContain('进程树终止未确认');
+    expect(firstReport(capture).text).not.toContain('超过时限');
+    expect(service.ownedCount()).toBe(1);
+  } finally {
+    kill.mockImplementation(kill.real);
+    await service.dispose();
+    await service.whenReleased();
+    kill.restore();
+  }
+  expect(capture).toHaveBeenCalledTimes(1);
 }, 20_000);
 
 it('投递诊断：运行中条目可见，dispose 丢弃的回注进入诊断态', async () => {
@@ -755,17 +790,17 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('termination unconfirmed'), { runId: started.runId });
     expect(service.runningCount()).toBe(0);
     expect(capture).not.toHaveBeenCalled();
-    expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'running' });
-    expect(service.getStatusSnapshot().pendingReports).toHaveLength(0);
+    expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'settled' });
     expect(service.getStatusSnapshot().entries).toHaveLength(0);
     kill.mockImplementation(kill.real);
     await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
       { runId: started.runId, state: 'discarded' },
     ]), { timeout: 15_000 });
-    expect(kill).toHaveBeenCalledTimes(2);
     const report = JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8')).report;
-    expect(report.text).not.toContain('观察中断');
-    expect(report.persistedContent).not.toContain('释放未确认');
+    expect(report.text).toContain('宿主请求终止');
+    expect(report.persistedContent).toContain('释放未确认');
+    await service.whenReleased();
+    expect(kill).toHaveBeenCalledTimes(2);
     pendingCallback?.(true);
     await service.dispose();
     expect(kill).toHaveBeenCalledTimes(2);

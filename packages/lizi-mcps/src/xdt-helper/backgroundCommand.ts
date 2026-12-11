@@ -28,6 +28,8 @@ export interface BackgroundCommandToolDeps {
           signal: string | null;
           timedOut: boolean;
           outputCapped: boolean;
+          treeUnconfirmed?: boolean;
+          hostKilled?: boolean;
           spawnError?: string;
           tail: string;
         };
@@ -41,7 +43,7 @@ const DESCRIPTION =
   "仍在运行的立即返回 run_id 与 log_path,本回合可以结束或继续做别的;命令结束时宿主会自动向本任务发来一条「后台命令完成」消息(退出码 + 日志尾部 + 完整日志路径),无需轮询等待。" +
   "适用:预计超过一两分钟的测试、构建、门禁、`gh run watch --exit-status` 等;短命令仍用普通 bash。" +
   "注意:命令以当前任务工作目录为 cwd 在本机执行(远程/SSH 会话不可用),由 shell 参数点名的解释器执行——bash(Git Bash -lc,默认)或 powershell(pwsh 优先、Windows PowerShell 兜底),与前台 bash/powershell 工具同一份菜单:用什么语法写就报什么,不需要为后台改写口径;日志文件保留 14 天、单条输出上限 5MB(超过即终止命令树,完成报告会标记超限并附终止前的日志尾部——预估输出很大的命令请自行分步或重定向);应用重启不会恢复命令,资源释放未确认时会记录在后续报告中,日志文件保留;并发上限 8 条;Windows Job 或 POSIX 进程组中的后代在作用域释放前同样计入名额(POSIX 自行脱离进程组的后代除外)。" +
-  "不要让命令自行后台化:请让命令自身持续运行,宿主会在 24h 硬顶到点时连同子进程树一起结束它。Windows Job 中的后代和 POSIX 同进程组的后代随硬顶一并清理。完成报告等待受管理的进程作用域释放。" +
+  "不要让命令自行后台化:请让命令自身持续运行,宿主会在 24h 硬顶到点时连同子进程树一起结束它。Windows Job 中的后代和 POSIX 同进程组的后代随硬顶一并清理。完成报告在作用域释放后发送；终止确认超时则先发送结果和释放未确认状态，宿主继续管理剩余进程。" +
   "启动成功后不要 sleep 或反复查看;完成报告在本回合边界之后才投递(会话正忙时排队,回合结束后派发),依赖本结果的步骤在受理成功后即可结束回合,不依赖的可以继续做别的。" +
   "分工:若本任务已启用 /pr 后台跟进(PR 心跳门),CI、bot review、维护者动作等外部事件的等待不要再起本工具,直接结束回合交由门唤醒(含 PR 状态变化即触发);本工具留给本地长命令(测试/构建/门禁)和未启用跟进时的等待。";
 
@@ -112,26 +114,34 @@ export function registerBackgroundCommandTool(
           `后台命令启动失败:${result.message}`,
         );
       if (result.completed) {
-        const { code, signal, timedOut, outputCapped, spawnError, tail } = result.completed;
+        const { code, signal, timedOut, outputCapped, spawnError, tail, treeUnconfirmed, hostKilled } = result.completed;
         const tailText = tail.trim() ? `\n日志尾部:\n---\n${tail.trim()}\n---\n` : '';
-        const logLine = `\n完整日志: ${result.logPath}`;
+        const logLine = `\n${treeUnconfirmed ? '当前日志' : '完整日志'}: ${result.logPath}`;
+        const details = {
+          run_id: result.runId,
+          log_path: result.logPath,
+          exit_code: code,
+          signal,
+          tree_unconfirmed: treeUnconfirmed ?? null,
+        };
+        const releaseStatus = treeUnconfirmed === false ? '受管理的进程作用域已释放' : '进程树终止未确认';
         if (spawnError) {
-          return errorPayload("SPAWN_FAILED", `命令启动失败:${spawnError}${tailText}${logLine}`);
+          return errorPayload("SPAWN_FAILED", `命令启动失败:${spawnError}${tailText}${logLine}`, details);
         }
-        const status = code !== null ? `exit ${code}` : `被信号终止(${signal ?? 'unknown'})`;
+        const status = code !== null ? `exit ${code}` : signal ? `被信号终止(${signal})` : '退出结果未知';
         if (timedOut) {
           return errorPayload(
             "COMMAND_TIMED_OUT",
-            `命令超过时限(${status});进程树终止未由此结果确认,若有副作用请先核实${tailText}${logLine}`,
+            `命令超过时限(${status});${releaseStatus},若有副作用请先核实${tailText}${logLine}`,
+            details,
           );
         }
-        if (outputCapped || code !== 0) {
-          const cap = outputCapped ? '输出超过宿主上限(5MB),进程树终止未由此结果确认;' : '';
-          return errorPayload("COMMAND_FAILED", `命令已结束(${cap}${status}),成败看输出${tailText}${logLine}`);
+        if (outputCapped || code !== 0 || treeUnconfirmed || hostKilled) {
+          const reason = outputCapped ? '输出超过宿主上限(5MB);' : hostKilled ? '宿主请求终止;' : '';
+          return errorPayload("COMMAND_FAILED", `命令终态(${reason}${status});${releaseStatus},成败看输出${tailText}${logLine}`, details);
         }
         return okPayload({
-          run_id: result.runId,
-          log_path: result.logPath,
+          ...details,
           pid: result.pid ?? null,
           ...(tail.trim() ? { log_tail: tail } : {}),
           note: "命令在受理窗口内已结束(exit 0),成败看输出;不会再有「后台命令完成」回报。",
@@ -141,7 +151,7 @@ export function registerBackgroundCommandTool(
         run_id: result.runId,
         log_path: result.logPath,
         pid: result.pid ?? null,
-        note: "命令已在后台运行。本任务会在它结束时自动收到退出码与日志尾部;应用若在期间重启,回报会丢失但日志保留。结束回合即可,不要轮询。",
+        note: "命令已在后台运行。本任务会在它结束时自动收到退出码与日志尾部;应用若在期间重启,命令不会恢复,下次启动会补交终态或观察中断报告。结束回合即可,不要轮询。",
       });
     },
   });

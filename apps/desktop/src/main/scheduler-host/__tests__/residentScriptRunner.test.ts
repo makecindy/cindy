@@ -210,12 +210,18 @@ describe('ResidentScriptExecutor (real child process)', () => {
       const owned = original(...args);
       return { ...owned, terminate: settled => { retry = () => owned.terminate(settled); } };
     });
-    const { instance, onExit } = executor(await fixtureCommand(fixture));
+    const onTerminated = vi.fn();
+    const { instance, onExit } = executor(await fixtureCommand(noisyFixture), { onTerminated });
     try {
       instance.start();
       await instance.waitForReady(5_000);
+      const event = instance.sendEvent(1, { trigger: 'manual' }, Date.now(), 'event-1');
+      const rejected = expect(event).rejects.toThrow('事件完成前退出');
       instance.finishLifecycle();
-      await instance['owner']!.physicalCompletion;
+      await rejected;
+      expect(instance.hasTerminated).toBe(true);
+      expect(onTerminated).toHaveBeenCalledTimes(1);
+      await expect(instance.sendEvent(2, { trigger: 'manual' }, Date.now(), 'event-2')).rejects.toThrow('已退出');
       expect(await instance.waitForExit(20)).toBeNull();
       expect(instance.hasExited).toBe(false);
       retry();
@@ -580,6 +586,7 @@ rl.on('line', line => {
     const { instance, onExit } = executor(await fixtureCommand('process.exit(3);'));
     instance.start();
     await expect(instance.waitForReady(30_000)).rejects.toThrow('常驻执行体已退出');
+    expect(await instance.waitForExit(5_000)).toMatchObject({ code: 3 });
     expect(onExit).toHaveBeenCalled();
     expect(instance.hasExited).toBe(true);
     expect(instance['ready'].pendingWaiters).toBe(0);

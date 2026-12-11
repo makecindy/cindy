@@ -213,7 +213,7 @@ export class ResidentSupervisor {
     }
     if (ctx.signal.aborted) throw abortError();
     const executor = inst.executor;
-    if (!executor || executor.hasExited) throw new Error('执行体未就绪');
+    if (!executor || executor.hasExited || executor.hasTerminated) throw new Error('执行体未就绪');
 
     inst.eventCancelled = false;
     const seq = ++inst.nextSeq;
@@ -530,6 +530,7 @@ export class ResidentSupervisor {
     waitMs: number,
   ): Promise<void> {
     if (inst.stopping || inst.stopJob) throw stopUnconfirmed('Previous resident executor is stopping');
+    if (inst.executor?.hasTerminated && !inst.executor.hasExited) throw stopUnconfirmed(inst.lastError ?? undefined);
     if (inst.executor && !inst.executor.hasExited && (inst.state === 'ready' || inst.state === 'busy')) {
       return;
     }
@@ -560,6 +561,7 @@ export class ResidentSupervisor {
   }
 
   private waitForReady(inst: Instance, signal: AbortSignal, waitMs: number): Promise<void> {
+    if (inst.executor?.hasTerminated && !inst.executor.hasExited) return Promise.reject(stopUnconfirmed(inst.lastError ?? undefined));
     if (inst.state === 'ready' || inst.state === 'busy') return Promise.resolve();
     if (inst.state === 'circuit_open' && inst.hardCircuit) {
       return Promise.reject(codeError('RESIDENT_CIRCUIT_OPEN', '执行体已熔断，需要手动重启'));
@@ -653,6 +655,12 @@ export class ResidentSupervisor {
       inst.pid = null;
       let executor: ResidentScriptExecutor | null = null;
       const stillCurrent = () => executor !== null && inst.executor === executor;
+      let terminalDelivered = false;
+      const reportTermination = (error: Error) => {
+        if (!stillCurrent() || terminalDelivered) return;
+        terminalDelivered = true;
+        this.handleExecutorTerminated(inst, error);
+      };
       const previousStderr = inst.executor?.stderrTail ?? '';
       executor = this.createExecutor({
         initialStderrLines: previousStderr ? previousStderr.split('\n') : undefined,
@@ -697,8 +705,11 @@ export class ResidentSupervisor {
         onViolation: message => {
           if (stillCurrent()) this.handleViolation(inst, message);
         },
+        onTerminated: reportTermination,
         onExit: info => {
-          if (stillCurrent()) this.handleExecutorExit(inst, info);
+          if (!stillCurrent()) return;
+          reportTermination(new Error(`执行体已退出（${info.error?.message ?? (info.signal ? `signal=${info.signal}` : `code=${info.code ?? 'null'}`)}）`));
+          this.handleExecutorExit(inst, info);
         },
       });
       inst.executor = executor;
@@ -730,6 +741,7 @@ export class ResidentSupervisor {
   private waitForStartOutcome(inst: Instance, signal?: AbortSignal): Promise<void> {
     if (inst.stopping || this.shuttingDown) return Promise.reject(abortError());
     if (inst.startTimedOut) return Promise.reject(new Error(inst.lastError ?? '启动超时'));
+    if (inst.executor?.hasTerminated && !inst.executor.hasExited) return Promise.reject(stopUnconfirmed(inst.lastError ?? undefined));
     if (inst.state === 'ready' || inst.state === 'busy') return Promise.resolve();
     if (inst.state === 'circuit_open' || inst.state === 'failed' || inst.state === 'stopped') {
       return Promise.reject(new Error(inst.lastError ?? '执行体启动失败'));
@@ -838,18 +850,26 @@ export class ResidentSupervisor {
     this.killExecutor(inst, 'protocol-violation');
   }
 
+  private handleExecutorTerminated(inst: Instance, error: Error): void {
+    this.clearStartDeadline(inst);
+    if (inst.state !== 'completed' && !inst.stopping) {
+      inst.state = 'failed';
+      if (!inst.startTimedOut) inst.lastError = error.message;
+    }
+    if (inst.pendingEvent) {
+      const pending = inst.pendingEvent;
+      inst.pendingEvent = null;
+      pending.reject(error);
+    }
+    this.finalizeCapabilityCalls(residentRunId(inst));
+    this.settleReady(inst, error);
+  }
+
   private handleExecutorExit(
     inst: Instance,
     info: { code: number | null; signal: NodeJS.Signals | null; error?: Error },
   ): void {
     inst.pid = null;
-    this.clearStartDeadline(inst);
-    if (inst.pendingEvent) {
-      const pending = inst.pendingEvent;
-      inst.pendingEvent = null;
-      pending.reject(new Error('执行体已退出'));
-    }
-    this.finalizeCapabilityCalls(residentRunId(inst));
     if (inst.stopping) {
       void this.recordStopped(inst, new Error('执行体已停止'));
       return;
@@ -861,7 +881,7 @@ export class ResidentSupervisor {
     }
     if (inst.restartScheduledGeneration === inst.generation) return;
     const dropped = inst.executor?.stderrDroppedCount ?? 0;
-    const detail = (info.error?.message ?? `code=${info.code ?? 'null'}`) +
+    const detail = (info.error?.message ?? (info.signal ? `signal=${info.signal}` : `code=${info.code ?? 'null'}`)) +
       (dropped > 0 ? `；stderr 超过每秒上限，丢弃 ${dropped} 行` : '');
     if (!inst.everReady) {
       if (!inst.startTimedOut) {
@@ -1128,6 +1148,10 @@ export class ResidentSupervisor {
     for (const id of ids) {
       const inst = this.instances.get(id);
       if (!inst) continue;
+      if (inst.executor?.hasTerminated && !inst.executor.hasExited) {
+        inst.executor.kill();
+        continue;
+      }
       if (inst.state === 'completed' || inst.state === 'failed') continue;
       if (inst.state === 'circuit_open' && !inst.hardCircuit && inst.circuitUntil !== null &&
         now >= inst.circuitUntil && inst.desired && !inst.stopping && !this.shuttingDown) {

@@ -44,6 +44,7 @@ export interface ResidentExecutorOptions {
   onHeartbeat: (frame: HeartbeatFrame) => void;
   onComplete: (frame: CompleteFrame) => void;
   onViolation: (message: string) => void;
+  onTerminated?: (error: Error) => void;
   onExit: (info: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => void;
 }
 
@@ -72,7 +73,7 @@ export class ResidentScriptExecutor {
   readonly startedAt = Date.now();
   private child: ObservedProcess | null = null;
   private owner: ProcessOwner | null = null;
-  private exited = false;
+  private terminationError: Error | null = null;
   private readonly exit = completionSignal<Parameters<ResidentExecutorOptions['onExit']>[0]>();
   private readonly stdout = new ScriptLineBuffer();
   private readonly stderr = new ScriptLineBuffer();
@@ -99,6 +100,10 @@ export class ResidentScriptExecutor {
 
   get pid(): number | null {
     return this.child?.pid ?? null;
+  }
+
+  get hasTerminated(): boolean {
+    return this.terminationError !== null;
   }
 
   get hasExited(): boolean {
@@ -128,7 +133,7 @@ export class ResidentScriptExecutor {
   }
 
   async waitForReady(timeoutMs: number): Promise<ReadyFrame> {
-    if (this.exited && !this.ready.value) throw new Error('常驻执行体已退出');
+    if (this.terminationError) throw this.terminationError;
     const result = await this.ready.wait(timeoutMs);
     if (!result) throw new Error('等待 ready 帧超时');
     if (result instanceof Error) throw result;
@@ -185,7 +190,7 @@ export class ResidentScriptExecutor {
   }
 
   sendEvent(seq: number, event: ResidentStartEvent, firedAt: number, runId: string): Promise<EventResultFrame> {
-    if (this.exited) return Promise.reject(new Error('常驻执行体已退出'));
+    if (this.terminationError) return Promise.reject(this.terminationError);
     if (this.eventWaiter) return Promise.reject(new Error('上一个事件尚未返回，不能并发投递'));
     this.session.expectEvent(seq);
     const promise = new Promise<EventResultFrame>((resolve, reject) => {
@@ -347,8 +352,16 @@ export class ResidentScriptExecutor {
   }
 
   private handleExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): void {
-    if (this.exited) return;
-    this.exited = true;
+    if (this.terminationError) return;
+    const detail = error?.message ?? (signal ? `signal=${signal}` : `code=${code ?? 'null'}`);
+    this.terminationError = new Error(`常驻执行体已退出（${detail}）`);
+    this.ready.settle(this.terminationError);
+    if (this.eventWaiter) {
+      const waiter = this.eventWaiter;
+      this.eventWaiter = null;
+      waiter.reject(new Error(`常驻执行体在事件完成前退出（${detail}）`));
+    }
+    this.options.onTerminated?.(this.terminationError);
     void this.finalizeExit(code, signal, error);
   }
 
@@ -358,12 +371,6 @@ export class ResidentScriptExecutor {
     if (owner) await owner.ownershipReleased;
     const info = { code, signal, ...(error ? { error } : {}) };
     this.exit.settle(info);
-    this.ready.settle(new Error('常驻执行体已退出'));
-    if (this.eventWaiter) {
-      const waiter = this.eventWaiter;
-      this.eventWaiter = null;
-      waiter.reject(new Error(`常驻执行体在事件完成前退出(code=${code ?? 'null'})`));
-    }
     this.options.onExit(info);
   }
 }
