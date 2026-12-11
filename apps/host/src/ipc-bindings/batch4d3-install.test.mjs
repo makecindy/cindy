@@ -275,7 +275,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   const linkedSource = path.join(root, 'linked-skill');
   fs.renameSync(nestedDir, linkedSource);
   await scan();
-  // This discovery link was added after scanning, so only the on-disk guard sees it.
   fs.symlinkSync(linkedSource, nestedDir, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(invoke('import-local', {
     grantToken: namespacePick.grantToken, installPath: localDir, force: true,
@@ -291,7 +290,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   })).success, true);
   assert.equal(fs.readFileSync(path.join(localDir, 'SKILL.md'), 'utf8'), md('local', 'Changed'));
   assert.equal(fs.existsSync(localNotes), false);
-  // A manifest added since the last scan still requires a current Skill grant.
   const unscannedSkill = await pick();
   await assert.rejects(invoke('import-local', {
     grantToken: unscannedSkill.grantToken, installPath: localDir, force: true,

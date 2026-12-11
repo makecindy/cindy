@@ -293,13 +293,11 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
         }
       };
       checkRoot();
-      // A plain directory is user-owned even though it cannot appear in a Skill scan.
       const hasManifestEntry = (directory: string) => ['SKILL.md', 'skill.md'].some(file =>
         fs.lstatSync(path.join(directory, file), { bigint: true, throwIfNoEntry: false }) !== undefined);
       const needsSkillGrant = () => linked || hasManifestEntry(target)
         || activeSnapshot(ctx)?.grants?.records.some(({ skill }) =>
           [skill.absolutePath, ...(skill.discoveryPaths ?? [skill.discoveredPath])].some(source => isPathWithin(target, source)))
-        // Skill discovery supports a namespace directory with one level of nested Skills.
         || fs.readdirSync(target, { withFileTypes: true }).some(entry => {
           const child = path.join(target, entry.name);
           const directory = entry.isDirectory() || (entry.isSymbolicLink()
