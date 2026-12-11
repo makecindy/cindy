@@ -30,7 +30,6 @@ import {
   storedCustomProviderId,
   type AgentKind,
   type CustomProviderConfig,
-  type ProviderModelDiscoveryFailure,
   type ProviderView,
 } from '@cindy/model-providers';
 
@@ -56,16 +55,7 @@ import {
   MAX_PROVIDER_ORDER_ID_LENGTH,
   MAX_PROVIDER_ORDER_ITEMS,
 } from '../../shared/providerOrder.js';
-import {
-  BUILTIN_REFRESHABLE_PROVIDER_IDS,
-  isBuiltinRefreshableProviderId,
-  isProviderModelAutoRefreshRendererTrigger,
-  PROVIDER_MODEL_AUTO_REFRESH_RENDERER_TRIGGERS,
-  type BuiltinRefreshableProviderId,
-  type ProviderModelAutoRefreshRendererTrigger,
-  type ProviderModelAutoRefreshResult,
-  type ProviderModelRefreshResult,
-} from '../../shared/providerModelRefresh.js';
+import { createProviderModelRefreshCore, type ProviderModelRefreshPorts } from './providerModelRefreshCore.js';
 
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -223,9 +213,9 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   selectProviderImportFile?(event: unknown): Promise<string | null>;
   confirmLocalProviderDestination?(event: unknown, destination: string): Promise<boolean>;
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
-  refreshBuiltinModels(providerId: BuiltinRefreshableProviderId): Promise<void>;
-  requestModelsAutoRefresh(trigger: ProviderModelAutoRefreshRendererTrigger): Promise<void>;
-  rediscoverModels(providerId: string): Promise<ProviderModelDiscoveryFailure | null>;
+  refreshBuiltinModels: ProviderModelRefreshPorts['refreshBuiltinModels'];
+  requestModelsAutoRefresh: ProviderModelRefreshPorts['requestModelsAutoRefresh'];
+  rediscoverModels: ProviderModelRefreshPorts['rediscoverModels'];
   assertTrustedSender?(event: unknown): void;
   isTrustedSender?(event: unknown): boolean;
   isRemoteContextRead?(): boolean;
@@ -682,44 +672,15 @@ export function registerProviderHandlers(
     return modelSettingsList(deps.isTrustedSender?.(event) === true);
   });
 
-  registry.handle(
-    MAKER_INVOKE.PROVIDER_MODELS_REFRESH,
-    async (event, providerId: unknown): Promise<ProviderModelRefreshResult> => {
-      assertTrustedProviderMutationSender(event);
-      if (!isBuiltinRefreshableProviderId(providerId)) {
-        throwIpcError(
-          'INVALID_PARAMS',
-          `providerId must be one of: ${BUILTIN_REFRESHABLE_PROVIDER_IDS.join(', ')}`,
-        );
-      }
-      try {
-        await deps.refreshBuiltinModels(providerId);
-      } catch (err) {
-        if (isIpcError(err)) throw err;
-        log.warn('built-in provider model refresh failed', {
-          providerId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        throwIpcError('INTERNAL', `model list refresh failed for '${providerId}'`);
-      }
-      return { ok: true, providerId };
-    },
-  );
-
-  registry.handle(
-    MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH,
-    async (event, trigger: unknown): Promise<ProviderModelAutoRefreshResult> => {
-      assertTrustedProviderMutationSender(event);
-      if (!isProviderModelAutoRefreshRendererTrigger(trigger)) {
-        throwIpcError(
-          'INVALID_PARAMS',
-          `trigger must be one of: ${PROVIDER_MODEL_AUTO_REFRESH_RENDERER_TRIGGERS.join(', ')}`,
-        );
-      }
-      await deps.requestModelsAutoRefresh(trigger);
-      return { ok: true };
-    },
-  );
+  const modelRefresh = createProviderModelRefreshCore(deps, log);
+  registry.handle(MAKER_INVOKE.PROVIDER_MODELS_REFRESH, async (event, providerId: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    return modelRefresh.refresh(providerId);
+  });
+  registry.handle(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, async (event, trigger: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    return modelRefresh.autoRefresh(trigger);
+  });
 
   const providerImportScope = (): { dataOwnerId: string | null; generation: number } =>
     captureProviderOwnerSession() ?? { dataOwnerId: null, generation: 0 };
@@ -1982,30 +1943,9 @@ export function registerProviderHandlers(
     }
   });
 
-  const modelSettingsRediscover = async (input: unknown) => {
-    const providerId = requireProviderId(input);
-    let failure: ProviderModelDiscoveryFailure | null;
-    try {
-      if (isBuiltinRefreshableProviderId(providerId)) {
-        await deps.refreshBuiltinModels(providerId);
-        return { ok: true };
-      }
-      failure = await deps.rediscoverModels(providerId);
-    } catch (err) {
-      log.warn('rediscover models failed', {
-        providerId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throwIpcError('INTERNAL', 'rediscover models failed');
-    }
-    if (!failure) return { ok: true };
-    const failureView = { ...failure };
-    delete failureView.detail;
-    return { ok: false, failure: failureView };
-  };
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
-    return modelSettingsRediscover(input);
+    return modelRefresh.rediscover(input);
   });
 
   function requireProviderId(input: unknown): string {
@@ -2204,7 +2144,7 @@ export function registerProviderHandlers(
       }
     },
   );
-  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
+  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelRefresh.rediscover,
     broadcastChanged: () => deps.broadcastChanged(),
     owner: () => { const owner = captureProviderOwnerSession(); return { dataOwnerId: owner?.dataOwnerId ?? null, ownerGeneration: owner?.generation ?? 0 }; },
     connections: {

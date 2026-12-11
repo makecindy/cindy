@@ -2069,6 +2069,34 @@ it('persists companion identity across restart and refuses a changed resource be
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
 });
 
+it.each([true, false])('revalidates a tapped companion message in the background before enqueue (valid=%s)', async (valid) => {
+  const { store, deps } = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  const record = { ...message(), resourceRef };
+  const release = vi.fn();
+  const validateResource = vi.fn(async () => {
+    if (!valid) throw new Error('ACCESS_REVOKED');
+  });
+  const end = beginOutboxBackgroundSend(record, () => release, async () => ({ budgetMs: 8_000, end() {} }));
+  try {
+    await store.add(record);
+    const runner = createDurableOutboxDelivery({
+      ...deps, canRun: hasOutboxBackgroundSend, validateResource, retryable: () => false,
+    });
+    await runner.run();
+    expect(validateResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }), resourceRef);
+    if (valid) {
+      await runner.run();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(validateResource.mock.invocationCallOrder[0]).toBeLessThan(deps.enqueue.mock.invocationCallOrder[0]);
+    } else {
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+    }
+  } finally { end(); }
+  expect(release).toHaveBeenCalledOnce();
+});
+
 it('does not drop the resource gate when its persisted identity is corrupt', async () => {
   const storage = disk();
   const store = createDurableOutbox(storage); await store.activate('alice');

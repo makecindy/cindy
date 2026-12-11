@@ -390,7 +390,7 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.getCollaborationSettings).toHaveBeenCalledOnce();
 
     settings.resolve({ workerSoftLimit: 4, workerHardLimit: 7 });
-    await expect(first).resolves.toEqual({ status: 'applied', hardLimit: 7 });
+    await expect(first).resolves.toEqual({ status: 'applied', hardLimit: 7, softLimit: 4 });
   });
 
   it('makes an authoritative refresh wait for the final trailing request', async () => {

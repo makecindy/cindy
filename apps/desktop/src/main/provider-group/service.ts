@@ -1388,24 +1388,25 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
   }
 
-  async function waitBeforeSendUnboundRemote(
+  async function waitBeforeSendRemoteRestart(
     sessionId: string,
     options: ProviderGroupBeforeSendOptions | undefined,
-  ): Promise<void> {
-    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return;
-    if (options?.signal?.aborted) return;
-    const row: ProviderGroupRemoteSessionRow | null = await (
+    assignedRow?: ProviderGroupRemoteSessionRow,
+  ): Promise<boolean> {
+    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return false;
+    if (options?.signal?.aborted) return false;
+    const row = assignedRow ?? await (
       deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
     ).catch(() => null);
-    if (!row?.agentDeviceId || row.remoteHostId) return;
-    const direct = deps.directGuestSession?.(sessionId);
+    if (!row?.agentDeviceId || row.remoteHostId) return false;
+    const direct = assignedRow ? null : deps.directGuestSession?.(sessionId);
     const peerKey = direct?.target ?? row.agentDeviceId;
     const restarting = deps.isPeerRestarting?.(peerKey) === true;
     const locallyOffline = deps.isPeerLocallyOffline?.(peerKey) === true;
-    if (!restarting && !locallyOffline) return;
-    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return;
-    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return;
-    if (options?.signal?.aborted) return;
+    if (!restarting && !locallyOffline) return false;
+    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return false;
+    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return false;
+    if (options?.signal?.aborted) return false;
     const route: ProviderGroupRoute = { agentDeviceId: row.agentDeviceId, providerId: row.providerId };
     await waitBeforeSend(
       sessionId,
@@ -1427,6 +1428,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           : {}),
       },
     );
+    return true;
   }
 
   async function waitBeforeSendWithoutGroup(
@@ -2015,8 +2017,12 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async beforeSend(sessionId, options) {
-      const pluginBinding = deps.readBinding(sessionId);
-      if (pluginBinding && isPluginGroupProviderId(pluginBinding.providerId)) {
+      for (let afterRestartWait = false; ; afterRestartWait = true) {
+        const pluginBinding = deps.readBinding(sessionId);
+        if (!pluginBinding || !isPluginGroupProviderId(pluginBinding.providerId)) {
+          if (afterRestartWait) return;
+          break;
+        }
         if (deps.isTurnRunning(sessionId)) return;
         const row = await deps.readPluginSessionRow?.(sessionId);
         if (!row || row.remoteHostId) return;
@@ -2042,7 +2048,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           });
         }
         const pausedBlocked = !!member && member.paused && member.kind !== 'local';
-        if (!pausedBlocked && !removedFromGroup) return;
+        if (!pausedBlocked && !removedFromGroup) {
+          if (afterRestartWait || !(await waitBeforeSendRemoteRestart(sessionId, options, row)) || options?.signal?.aborted) return;
+          continue;
+        }
         const blockedReason: 'paused' | 'removed' = pausedBlocked ? 'paused' : 'removed';
         const blockedKey = member?.key ?? pluginBinding.memberKey;
         const canSwitch = Boolean(row.model) && config.autoSwitch
@@ -2123,7 +2132,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       if (deps.isTurnRunning(sessionId)) return;
       if (!deps.readBinding(sessionId)) {
-        await waitBeforeSendUnboundRemote(sessionId, options);
+        await waitBeforeSendRemoteRestart(sessionId, options);
         return;
       }
       const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);

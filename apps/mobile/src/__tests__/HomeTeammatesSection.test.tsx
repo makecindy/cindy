@@ -13,7 +13,9 @@ const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none'
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
-  View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+  View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID,
+    'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,
+  }, children),
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel, style }: any) => {
     if (testID?.startsWith('home.teammatesStrip.bot.')) h.stripRenders.push(testID);
@@ -395,6 +397,34 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
+it.each(['light', 'dark'] as const)('shows green for group task completion until an unread mention or a wait takes priority (%s)', async mode => {
+  h.mode = mode;
+  h.collapsed = true;
+  h.showAvatars = false;
+  const group = { ...item, key: 'host:group', chatUnread: { count: 0, threadCount: 0, mentioned: false, threadMentioned: false },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
+  groups.items = [group];
+  const taskSummary = {
+    inbox: [], working: [], snoozed: [], archived: [], allTasks: [], sidebarTasks: [],
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1,
+  };
+  const renderGroup = (overrides = {}) => render(0, {
+    activeTasksByGroup: new Map([['group', { ...taskSummary, ...overrides }]]),
+  });
+  const dotColor = () => byId('home.teammatesAttention')?.getAttribute('data-fill');
+
+  await renderGroup();
+  expect(dotColor()).toBe(palettes[mode].statusDone);
+  expect(byId('home.teammatesHeader')?.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+
+  group.chatUnread = { count: 1, threadCount: 1, mentioned: true, threadMentioned: true };
+  await renderGroup();
+  expect(dotColor()).toBe(palettes[mode].botUnread);
+
+  await renderGroup({ awaitingCount: 1 });
+  expect(dotColor()).toBe(palettes[mode].statusAwaiting);
+});
+
 it.each([
   { collapsed: false, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
   { collapsed: true, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
@@ -426,6 +456,26 @@ it.each([
   expect(node.textContent).toContain('four');
   expect(byId(dot)).toBeNull();
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
+});
+
+it('ignores legacy error activity on group rows in the home teammates section', async () => {
+  h.collapsed = true;
+  const erroredGroup = {
+    key: 'chat:g-err',
+    host: { deviceId: '', deviceName: '' },
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g-err' },
+      display: { title: 'Group', teammateActivity: { phase: 'error' } },
+      revision: '1',
+      links: [],
+    },
+  };
+  await render(0, { context: { navigation: null, route: null, shared: {
+    roster: { ...roster, items: [] },
+    groups: { ...groups, items: [erroredGroup] },
+  } } } as any);
+  expect(byId('home.teammatesAttention')).toBeNull();
+  expect(byId('home.teammatesHeader')?.getAttribute('aria-label') ?? '').not.toContain('devices.companions.error');
 });
 
 it('consistently claims visible teammate and group tasks even when collapsed or behind show-all', async () => {

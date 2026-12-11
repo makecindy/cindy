@@ -4923,6 +4923,28 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    const clientId = 'bot-group:g1:turn:bot-a';
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
+    h.emit(event('error', {
+      isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
+    }));
+    await microtasks();
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    if (pending) {
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
+      expect(settleLaneTurn).not.toHaveBeenCalled();
+    } else {
+      expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(terminal);
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).not.toHaveBeenCalled();
+    }
+    await h.dispose();
+  });
+
   it('settles a recovered group reply against its original input and holds recoverable failures', async () => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);

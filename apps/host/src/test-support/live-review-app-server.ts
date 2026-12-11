@@ -1,11 +1,16 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const ledger = 'wire.jsonl';
 const reply = (frame: unknown) => process.stdout.write(JSON.stringify(frame) + '\n');
 let pending: { turnId: string; input: { type: string; text: string }[] } | undefined;
-const record = (threadId: string, turnId: string, input: unknown, itemId: string) => {
+const record = async (threadId: string, turnId: string, input: unknown, itemId: string) => {
   appendFileSync('source-history', JSON.stringify({ threadId, turnId, input, itemId }) + '\n');
+  if (threadId !== 'reviewer-thread' && existsSync('snapshot-db-path')) {
+    const { DatabaseSync, backup } = await import('node:sqlite');
+    const db = new DatabaseSync(readFileSync('snapshot-db-path','utf8'), { readOnly: true });
+    try { await backup(db, 's1'); copyFileSync('source-history', 's1.history'); } finally { db.close(); }
+  }
   reply({ method: 'item/completed', params: { threadId, turnId, item: { type: 'userMessage', id: itemId, content: Array.isArray(input) ? input.map(p => ({ ...p, text_elements: [] })) : input } } });
 };
 function whenReleased(marker: string, complete: () => void) {
@@ -26,6 +31,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id === undefined) continue;
   if (method === 'turn/start') {
     const { threadId, input } = params;
+    if (input[0]?.text === 'empty-start-reply') { reply({ id, result: {} }); continue; }
     if (input[0]?.text === 'fail-start-without-id') {
       reply({ id, error: { code: -32000, message: 'temporary start error' } });
       continue;
@@ -34,7 +40,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     appendFileSync(ledger, JSON.stringify({ threadId, input }) + '\n');
     if (input[0]?.text === 'findings:buffered-before-reply') {
       reply({ method: 'turn/started', params: { threadId, turn } });
-      record(threadId, turn.id, input, 'native-' + turn.id);
+      await record(threadId, turn.id, input, 'native-' + turn.id);
       reply({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
       reply({ id, result: { turn } });
       continue;
@@ -46,7 +52,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply({ method: 'item/agentMessage/delta', params: { threadId, turnId: turn.id, itemId: 'ready', delta: 'ready for steer' } });
       continue;
     }
-    record(threadId, turn.id, input, 'native-' + turn.id);
+    await record(threadId, turn.id, input, 'native-' + turn.id);
+    if (threadId === 'reviewer-thread') {
+      const text = existsSync('zero-findings') ? 'No issues found\n<review-findings count="0"/>' : 'Synthetic finding\n<review-findings count="1"/>';
+      reply({ method: 'item/agentMessage/delta', params: { threadId, turnId: turn.id, itemId: 'result', delta: text } });
+      reply({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'result', type: 'agentMessage', text } } });
+    }
     whenReleased('finish-turn', () => {
       reply({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
     });
@@ -58,7 +69,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const pendingInput = pending.input;
     const mode = pendingInput[0].text;
     pending = undefined;
-    record(threadId, expectedTurnId, input, 'steer');
+    await record(threadId, expectedTurnId, input, 'steer');
     if (mode === '/findings-identical-live') {
       reply({ id, result: { turnId: expectedTurnId } });
       whenReleased('finish-identical-live', () => {
@@ -76,14 +87,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       continue;
     }
-    if (mode === 'findings:late') record(threadId, expectedTurnId, pendingInput, 'original');
+    if (mode === 'findings:late') await record(threadId, expectedTurnId, pendingInput, 'original');
     reply({ id, result: { turnId: expectedTurnId } });
     reply({ method: 'turn/completed', params: { threadId, turn: { id: expectedTurnId, status: 'completed' } } });
     continue;
   }
+  if (method === 'turn/interrupt' && existsSync('reviewer-fixture')) {
+    reply({id,result:{}});
+    reply({method:'turn/completed',params:{threadId:params.threadId,turn:{id:params.turnId,status:'completed'}}});
+    continue;
+  }
   const results: Record<string, unknown> = {
-    initialize: { userAgent: 'fixture', codexHome: process.cwd(), platformOs: process.platform },
-    'thread/start': { thread: { id: 'source-thread' }, model: 'gpt-5.4', modelProvider: 'openai', cwd: process.cwd() },
+    initialize: { userAgent: existsSync('reviewer-fixture') ? 'fixture/0.156.0' : 'fixture', codexHome: process.cwd(), platformOs: process.platform },
+    'thread/start': { thread: { id: existsSync('reviewer-fixture') ? 'reviewer-thread' : 'source-thread' }, model: 'gpt-5.4', modelProvider: 'openai', cwd: process.cwd() },
     'thread/resume': { thread: { id: params?.threadId }, model: 'gpt-5.4', modelProvider: 'openai', cwd: process.cwd() },
     'skills/list': { data: (params?.cwds ?? []).map((cwd: string) => ({ cwd, skills: [], errors: [] })) },
     'model/list': { data: [], nextCursor: null }, 'mcpServerStatus/list': { data: [], nextCursor: null },
