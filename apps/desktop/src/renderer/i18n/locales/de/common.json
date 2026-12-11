@@ -1545,6 +1545,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modell nicht gewechselt: Cindy bereitet den Kontext dieser Aufgabe bereits vor. Warte, bis dies abgeschlossen ist, und versuch es dann erneut.",
     "SESSION_RUNNING": "Diese Aufgabe läuft noch. Versuch es in Kürze erneut.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "Bildeingaben sind für das aktuelle Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt, oder aktiviere „Unterstützt Bildeingaben“ in den Modelleinstellungen und versuche es erneut.",
     "CREDENTIAL_SWITCH_BUSY": "Eine andere Codex-Aufgabe läuft noch, daher wurde dieser Anbieterwechsel nicht angewendet (die Aufgabe behält ihren bisherigen Anbieter). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Das Neuladen des Modellkatalogs wurde nicht bestätigt, daher wurde diese Aufgabe gestoppt. Öffne die Aufgabe erneut und wechsle das Modell noch einmal.",
     "REMOTE_WORKDIR_INVALID": "Der entfernte Projektpfad ist ungültig. Wähle das Projektverzeichnis erneut aus.",

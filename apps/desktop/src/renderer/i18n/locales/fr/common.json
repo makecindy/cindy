@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modèle non changé : Cindy prépare déjà le contexte de cette tâche. Attendez la fin, puis réessayez.",
     "SESSION_RUNNING": "Cette tâche est actuellement en cours d’exécution. Réessayez dans un instant.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "CREDENTIAL_SWITCH_BUSY": "Une autre tâche Codex est toujours en cours d'exécution ; ce changement de fournisseur n'a donc pas été appliqué (la tâche conserve son fournisseur précédent). Réessayez une fois ces tâches terminées.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Le rechargement du catalogue de modèles n'a pas été confirmé ; cette tâche a donc été arrêtée. Rouvrez la tâche et changez à nouveau de modèle.",
     "REMOTE_WORKDIR_INVALID": "Le chemin du projet distant est invalide. Choisissez à nouveau le répertoire du projet.",

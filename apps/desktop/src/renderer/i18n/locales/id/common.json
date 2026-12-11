@@ -1545,6 +1545,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Model tidak diganti: Cindy sedang menyiapkan konteks tugas ini. Tunggu sampai selesai, lalu coba lagi.",
     "SESSION_RUNNING": "Tugas ini masih berjalan. Coba lagi setelah selesai.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "Input gambar tidak aktif untuk model Pi saat ini. Beralih ke model yang mendukung gambar. Untuk model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu mulai tugas Pi baru.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "Input gambar tidak aktif untuk model saat ini. Beralih ke model yang mendukung gambar, atau aktifkan “Mendukung input gambar” di pengaturan model lalu coba lagi.",
     "CREDENTIAL_SWITCH_BUSY": "Tugas Codex lain masih berjalan, jadi pergantian penyedia ini tidak berlaku (tugas tetap memakai penyedia sebelumnya). Coba lagi setelah tugas itu selesai.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Muat ulang katalog model tidak terkonfirmasi, jadi tugas ini dihentikan. Buka lagi tugasnya lalu ganti model.",
     "REMOTE_WORKDIR_INVALID": "Path proyek jarak jauh tidak valid. Pilih direktori proyek lagi.",

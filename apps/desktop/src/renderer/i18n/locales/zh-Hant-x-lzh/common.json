@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未易：方整理今差事之上下文。請俟其畢而後再試",
     "SESSION_RUNNING": "今差事方行，請稍後再試。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "今 Pi 模型未啟圖片輸入。請易至支援圖片之模型；若為自訂模型，請於供方設定中啟“支援圖片輸入”，而後新開 Pi 差事。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "今模型未啟圖片輸入。請易至支援圖片之模型，或於模型設定中啟「支援圖片輸入」後重試。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 方於他差事中執行，此番來源之易未生效（此差事仍用原來源）。俟其畢而後再試。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目錄重載未經確認，已終此差事。請重啟差事而後再易模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目標模型或來源須異之遠端路由，請闔而重立遠端差事，乃生效。",
