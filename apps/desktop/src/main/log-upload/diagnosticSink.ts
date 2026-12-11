@@ -43,7 +43,7 @@ const IPC_DETAIL_CODES = new Set([
   'UNSUPPORTED_CAPABILITY', 'CONFLICT', 'BUSY', 'TIMEOUT', 'DEVICE_UNRESPONSIVE',
 ]);
 
-function syncFailureReason(code: string, rawError?: string): string | undefined {
+export function syncFailureReason(code: string, rawError?: string): string | undefined {
   if (code === 'IPC_ERROR') {
     const detail = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(rawError?.slice(0, 96) ?? '')?.[1];
     if (detail && IPC_DETAIL_CODES.has(detail)) return detail;

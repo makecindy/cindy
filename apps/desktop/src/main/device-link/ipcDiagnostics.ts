@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
+import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic, syncFailureReason } from '../log-upload/diagnosticSink';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -130,7 +130,8 @@ export function createDeviceLinkIpcDiagnostics(
           ? channel
           : 'UNKNOWN'
         : operation;
-    const key = JSON.stringify([windowId, peer, operation, safeChannel, code]);
+    const reason = code === 'IPC_ERROR' ? syncFailureReason(code, rawError) : undefined;
+    const key = JSON.stringify([windowId, peer, operation, safeChannel, code, reason]);
     const existing = buckets.get(key);
     if (existing) {
       existing.completed++;

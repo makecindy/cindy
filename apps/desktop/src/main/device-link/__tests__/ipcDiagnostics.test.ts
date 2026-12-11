@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { setStructuredDiagnosticRecorder, type StructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
 import { createDeviceUnresponsiveError } from '../responsivenessTracker';
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  setStructuredDiagnosticRecorder(null);
+  vi.useRealTimers();
+});
 
 function harness() {
   const emit = vi.fn();
@@ -232,6 +236,25 @@ describe('device-link IPC diagnostics', () => {
     expect(failure.peer).toMatch(/^[0-9a-f]{16}$/);
     expect(JSON.stringify(failure)).not.toContain('private-peer-id');
     diagnostics.flush();
+  });
+
+  it('reports each allowlisted IPC failure reason once per aggregation window', async () => {
+    const h = harness();
+    const recorder = vi.fn<StructuredDiagnosticRecorder>();
+    setStructuredDiagnosticRecorder(recorder);
+
+    for (const reason of ['NOT_FOUND', 'PERMISSION_DENIED', 'PERMISSION_DENIED']) {
+      h.invoke.mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'IPC_ERROR', message: `[IPC_ERROR] [${reason}]` },
+      });
+      await h.observed.invoke('peer', CHANNEL, []);
+    }
+
+    expect(recorder.mock.calls.map(([event]) => event.meta)).toEqual([
+      expect.objectContaining({ reason: 'NOT_FOUND' }),
+      expect.objectContaining({ reason: 'PERMISSION_DENIED' }),
+    ]);
   });
 
   it('keeps transport results intact when the structured sink throws', async () => {
