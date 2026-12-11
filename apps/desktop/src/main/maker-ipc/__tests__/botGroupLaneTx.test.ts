@@ -7,10 +7,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ sqlite: null as import('better-sqlite3').Database | null }));
 vi.mock('../../mcp-integrations/projectManagementCore.js', () => ({ registeredTaskProject: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => '/unused-user-data' } }));
-vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => '/unused-owner-root' }));
+vi.mock('../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: () => '/unused-owner-root',
+  activeOwnerScopeKey: () => 'bot-lane-test-owner:1',
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../localDb/client/current.js', async () => {
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
-  return { getDbClient: () => ({ drizzle: drizzle(h.sqlite!) }) };
+  const snapshot = {
+    entry: null as { client: { drizzle: ReturnType<typeof drizzle> }; ownerId: string } | null,
+    sqlite: null as import('better-sqlite3').Database | null,
+  };
+  const getEntry = () => {
+    if (snapshot.sqlite !== h.sqlite || !snapshot.entry) {
+      snapshot.sqlite = h.sqlite;
+      snapshot.entry = { client: { drizzle: drizzle(h.sqlite!) }, ownerId: 'bot-lane-test-owner' };
+    }
+    return snapshot.entry;
+  };
+  return {
+    getDbClient: () => getEntry().client,
+    getCurrentDbClientSnapshot: () => getEntry(),
+  };
 });
 
 import { tx } from '../../localDb/worker/opHandlers/tx.js';
@@ -408,14 +426,18 @@ describe('Bot group lane transactions', () => {
 
     it.each([
       { label: 'without write admission', assertWritable: undefined },
-      { label: 'with write admission', assertWritable: () => undefined },
+      { label: 'with write admission', assertWritable: vi.fn(() => undefined) },
     ])('starts a channel lane in the Bot Home workspace $label', async ({ assertWritable }) => {
       tx(db, { name: 'bots.createChannelLane', args: { botId: 'mimi', routeKey: groupKey, session: laneSession('im-lane-1') } });
-      const ensureWorkspaceDir = vi.fn(async () => '/bots/mimi/workspace');
+      const ensureWorkspaceDir = vi.fn(async (_root: string, _botId: string, _legacy?: string, guard?: () => void) => {
+        guard?.();
+        return '/bots/mimi/workspace';
+      });
       const opts: MakerSessionCreateOpts = { id: 'im-lane-1', agentKind: 'claude-code', model: 'model-a', workingDir: '/stale', workspaceKind: 'project', remoteHostId: 'stale-host' };
       await prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, ensureWorkspaceDir, legacyUserDataPath: () => '/legacy', assertWritable });
       expect(opts).toMatchObject({ workingDir: '/bots/mimi/workspace', workspaceKind: 'dialogue', remoteHostId: undefined });
-      expect(ensureWorkspaceDir).toHaveBeenCalledWith(ownerRoot, 'mimi', '/legacy', assertWritable);
+      expect(ensureWorkspaceDir).toHaveBeenCalledWith(ownerRoot, 'mimi', '/legacy', expect.any(Function));
+      if (assertWritable) expect(assertWritable).toHaveBeenCalledOnce();
     });
 
     it('deletes channel lanes instead of keeping them as task history when a Bot is deleted', () => {
