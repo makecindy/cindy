@@ -71,6 +71,10 @@ describe("isMacosHeadlessChromeBundleCommand", () => {
     `echo \`echo hi # comment\` && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless`,
     `eval '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/a.png'`,
     `APP="Google Chrome"; eval 'open -a "$APP" --args --headless'`,
+    `bash <<'EOF'\n"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/a.png\nEOF`,
+    `cat <<'EOF' | bash\n"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/a.png\nEOF`,
+    `cat <<EOF\n$("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --dump-dom http://127.0.0.1:3000)\nEOF`,
+    `cat <<'EOF' > /tmp/note.txt\nsafe\nEOF\n"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless`,
   ])("blocks macOS desktop Chrome bundle headless invocation: %s", (command) => {
     expect(isMacosHeadlessChromeBundleCommand(command, "darwin")).toBe(true);
   });
@@ -117,6 +121,11 @@ describe("isMacosHeadlessChromeBundleCommand", () => {
     `export EXAMPLE='"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
     `node -e 'console.log("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless")'`,
     `sh -${"c".repeat(4000)}! '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
+    `git commit -m "$(cat <<'EOF'\nfix: block "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/a.png (don't pollute Dock)\nEOF\n)"`,
+    `cat <<'EOF' > notes.md\n"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/a.png\nEOF`,
+    `cat <<EOF\n"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/a.png\nEOF`,
+    `cat <<-'EOF'\n\t"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless\n\tEOF`,
+    `bash <<'EOF'\n# "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless\nEOF`,
     ``,
   ])("leaves safe or read-only command alone on darwin: %s", (command) => {
     expect(isMacosHeadlessChromeBundleCommand(command, "darwin")).toBe(false);
@@ -126,6 +135,20 @@ describe("isMacosHeadlessChromeBundleCommand", () => {
     const cmd = `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/a.png http://127.0.0.1:3000`;
     expect(isMacosHeadlessChromeBundleCommand(cmd, "linux")).toBe(false);
     expect(isMacosHeadlessChromeBundleCommand(cmd, "win32")).toBe(false);
+  });
+
+  it("stays linear and bounded on deeply nested unclosed command substitutions and oversized inputs", () => {
+    const nestedUnclosed = `echo ${'$("$('.repeat(25)}`;
+    const heredocNested = `cat <<'EOF'\n${'$("$('.repeat(40)}\nEOF`;
+    const massiveUnclosed = `echo ${'$("$('.repeat(400)}`;
+    const oversized = `${"a".repeat(70_000)} "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless`;
+
+    const startedAt = performance.now();
+    expect(isMacosHeadlessChromeBundleCommand(nestedUnclosed, "darwin")).toBe(false);
+    expect(isMacosHeadlessChromeBundleCommand(heredocNested, "darwin")).toBe(false);
+    expect(isMacosHeadlessChromeBundleCommand(massiveUnclosed, "darwin")).toBe(false);
+    expect(isMacosHeadlessChromeBundleCommand(oversized, "darwin")).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(200);
   });
 
   it("never auto-approves macOS headless Chrome in classifyShellCommand and gives actionable guidance", () => {
