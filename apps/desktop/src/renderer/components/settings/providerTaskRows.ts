@@ -85,6 +85,15 @@ function providerTaskDeviceId(deviceId: string | null | undefined, index: Provid
   return deviceId && deviceId !== index.selfDeviceId ? deviceId : null;
 }
 
+function hostRoutedTaskModelName(catalog: readonly ProviderView[], provider: ProviderView | undefined, model: string) {
+  const targetProvider = provider?.subscriptionPoolAlias
+    ? catalog.find(item => item.id === (provider.subscriptionPoolTarget ?? 'openai')) ?? provider
+    : provider;
+  return findCatalogModel(targetProvider, model, 'pi')?.name
+    ?? findCatalogModel(targetProvider, model, 'codex')?.name
+    ?? findCatalogModel(targetProvider, model, 'claude-code')?.name;
+}
+
 export function attributeProviderTask(session: Session, index: ProviderTaskRouteIndex): ProviderTaskAttribution | null {
   if (session.status !== 'active' || session.hiddenAt || session.deviceLinkDeviceId
     || (session.remoteHostId && session.agentKind === 'codex')) return null;
@@ -110,10 +119,7 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
       const available = catalog ?? [];
       const provider = available.find(item => item.id === hostProviderId);
       const alias = provider?.subscriptionPoolAlias ? provider.subscriptionPoolTarget ?? 'openai' : undefined;
-      const targetProvider = alias ? available.find(item => item.id === alias) ?? provider : provider;
-      modelName = findCatalogModel(targetProvider, route.model, 'pi')?.name
-        ?? findCatalogModel(targetProvider, route.model, 'codex')?.name
-        ?? findCatalogModel(targetProvider, route.model, 'claude-code')?.name;
+      modelName = hostRoutedTaskModelName(available, provider, route.model);
       source = alias ?? hostProviderId;
     } else {
       const entry = index.engines.find(item => item.deviceId === deviceId && item.engine.providerId === explicit);
@@ -202,8 +208,10 @@ export function resolveProviderTaskNextTurn(
       ?? share?.providerId
       ?? sessionProviderSource(pending, catalog);
     const engine = taskEngine(index, providerId, pending.deviceId);
-    const provider = catalog.find(item => item.id === (pluginEngineHostProviderIdFromProviderId(providerId) ?? providerId));
-    const modelName = engine?.models.find(model => model.id === pending.model)?.displayName
+    const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+    const provider = catalog.find(item => item.id === (hostProviderId ?? providerId));
+    const modelName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, pending.model))
+      ?? engine?.models.find(model => model.id === pending.model)?.displayName
       ?? findCatalogModel(provider, pending.model, dbToMakerAgentKind(pending.agentKind))?.name
       ?? displayNameOfStoredModelId(pending.model);
     const currentCatalog = currentDeviceId ? index.remote.get(currentDeviceId)?.providers ?? [] : index.local;

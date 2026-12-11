@@ -51,6 +51,23 @@ describe('provider tasks in use', () => {
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, model: session.model })).toBeUndefined();
   });
 
+  it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name before and after switching via the %s catalogue', (agent) => {
+    const model = 'custom-model-8c2a';
+    const modelName = 'Custom model display name';
+    const host = provider('host', { models: {
+      [agent]: [{ id: model, name: modelName, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+    } });
+    const alias = provider('host-alias', { subscriptionPoolAlias: true, subscriptionPoolTarget: host.id });
+    const providerId = 'acp-plugin:example:engine@host-alias';
+    const index = localProviderTaskIndex([host, alias], providerTaskKey(null, host.id), 'self');
+    const current = task('current');
+    const settled = task('settled', { agentKind: 'acp' as Session['agentKind'], providerId, model });
+
+    expect(attributeProviderTask(settled, index)).toMatchObject({ modelName });
+    expect(resolveProviderTaskNextTurn(current, index, { routes: [] }, { target: 'acp', providerId, model }))
+      .toEqual({ kind: 'pendingSwitch', modelName });
+  });
+
   it('resolves the next turn against the destination catalogue in a projected cross-device switch', () => {
     const model = 'gpt-5.5';
     const namedProvider = (name: string, displayName: string) => provider('openai', { name, models: {
