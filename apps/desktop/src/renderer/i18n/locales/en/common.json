@@ -24186,7 +24186,9 @@
         "blank": "Blank setup",
         "modified": "Modified",
         "saveChanges": "Save changes",
-        "restore": "Restore saved version"
+        "restore": "Restore saved version",
+        "removeModifiedWarning": "This favorite has unsaved changes. Removing it will discard those changes.",
+        "keepFavorite": "Keep it"
       },
       "templates": "Templates",
       "developmentReview": "Develop + review",

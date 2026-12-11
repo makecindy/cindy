@@ -24049,7 +24049,9 @@
         "blank": "空白编排",
         "modified": "已修改",
         "saveChanges": "保存修改",
-        "restore": "还原为收藏原样"
+        "restore": "还原为收藏原样",
+        "removeModifiedWarning": "这条收藏还有没保存的修改，取消收藏后修改也会一起丢掉。",
+        "keepFavorite": "先不"
       },
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",

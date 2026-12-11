@@ -24464,7 +24464,9 @@
         "blank": "Configuração em branco",
         "modified": "Modificado",
         "saveChanges": "Guardar alterações",
-        "restore": "Restaurar versão guardada"
+        "restore": "Restaurar versão guardada",
+        "removeModifiedWarning": "Este favorito tem alterações por guardar. Ao removê-lo, as alterações também serão descartadas.",
+        "keepFavorite": "Manter"
       },
       "templates": "Modelos de equipa",
       "developmentReview": "Desenvolvimento + revisão",

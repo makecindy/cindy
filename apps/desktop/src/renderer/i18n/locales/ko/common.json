@@ -24049,7 +24049,9 @@
         "blank": "빈 구성",
         "modified": "수정됨",
         "saveChanges": "변경 사항 저장",
-        "restore": "즐겨찾기 원본으로 복원"
+        "restore": "즐겨찾기 원본으로 복원",
+        "removeModifiedWarning": "이 즐겨찾기에 저장하지 않은 변경 사항이 있습니다. 즐겨찾기를 해제하면 변경 사항도 사라집니다.",
+        "keepFavorite": "그대로 두기"
       },
       "templates": "공통 템플릿",
       "developmentReview": "개발 + 검토",

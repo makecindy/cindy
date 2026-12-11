@@ -24464,7 +24464,9 @@
         "blank": "Configuration vierge",
         "modified": "Modifié",
         "saveChanges": "Enregistrer les modifications",
-        "restore": "Restaurer la version enregistrée"
+        "restore": "Restaurer la version enregistrée",
+        "removeModifiedWarning": "Ce favori contient des modifications non enregistrées. Le retirer effacera aussi ces modifications.",
+        "keepFavorite": "Garder"
       },
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",

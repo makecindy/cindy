@@ -24149,7 +24149,9 @@
         "blank": "Susunan kosong",
         "modified": "Diubah",
         "saveChanges": "Simpan perubahan",
-        "restore": "Pulihkan versi tersimpan"
+        "restore": "Pulihkan versi tersimpan",
+        "removeModifiedWarning": "Favorit ini memiliki perubahan yang belum disimpan. Menghapus favorit ini juga akan membuang perubahannya.",
+        "keepFavorite": "Pertahankan"
       },
       "templates": "Templat tim",
       "developmentReview": "Pengembangan + tinjauan",

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -856,6 +856,7 @@ describe('team favorites', () => {
 
     const container = location === 'navigation' ? nav : screen.getByRole('dialog').querySelector('footer')!;
     await act(async () => fireEvent.click(within(container).getByRole('button', { name: 'orca.teamView.favorites.removeNamed' })));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).not.toBeNull();
     const parked = within(nav).getByRole('button', { name: 'orca.teamView.favorites.blank' });
@@ -863,6 +864,61 @@ describe('team favorites', () => {
     fireEvent.click(parked);
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
+  });
+
+  it.each(['active', 'parked'])('confirms before discarding edits to an %s favorite and preserves the unsaved setup', async (source) => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review', undefined, { role: 'tester' });
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review the new test case.' } });
+    if (source === 'parked') {
+      fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    }
+
+    const remove = nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' });
+    fireEvent.click(remove);
+    const warning = within(screen.getByRole('alertdialog'));
+    expect(warning.getByText('orca.teamView.favorites.removeModifiedWarning')).toBeTruthy();
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
+    fireEvent.click(warning.getByRole('button', { name: 'orca.teamView.favorites.keepFavorite' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(remove));
+    expect(within(nav.getByRole('button', { name: favorite.name })).getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    if (source === 'active') expect(screen.getByDisplayValue('Review the new test case.')).toBeTruthy();
+
+    fireEvent.click(remove);
+    await act(async () => fireEvent.click(within(screen.getByRole('alertdialog'))
+      .getByRole('button', { name: 'orca.teamView.favorites.remove' })));
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
+    expect(nav.queryByRole('button', { name: favorite.name })).toBeNull();
+    expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeNull();
+    if (source === 'parked') {
+      expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    }
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
+  });
+
+  it('warns from the footer when a just-saved favorite still has unsent tasks', async () => {
+    setUpFavoriteStorage();
+    openFavorites();
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    await act(async () => fireEvent.click(footer.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    const [favorite] = listOrcaTeamFavorites(ownerId);
+    expect(screen.queryByText('orca.teamView.favorites.modified')).toBeNull();
+    fireEvent.click(footer.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+    const warning = within(screen.getByRole('alertdialog'));
+    expect(warning.getByText('orca.teamView.favorites.removeModifiedWarning')).toBeTruthy();
+    fireEvent.click(warning.getByRole('button', { name: 'orca.teamView.favorites.keepFavorite' }));
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    expect(screen.getByDisplayValue('Check the patch.')).toBeTruthy();
   });
 
   it('keeps the current team editable after removing a favorite with no parked setup', async () => {

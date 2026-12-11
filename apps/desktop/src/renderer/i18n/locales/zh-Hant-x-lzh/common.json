@@ -24049,7 +24049,9 @@
         "blank": "空白編排",
         "modified": "已改",
         "saveChanges": "存所改",
-        "restore": "復收藏之舊"
+        "restore": "復收藏之舊",
+        "removeModifiedWarning": "此收藏尚有未存之改，除收藏則改亦失。",
+        "keepFavorite": "暫緩"
       },
       "templates": "通用範式",
       "developmentReview": "營造與審閱",

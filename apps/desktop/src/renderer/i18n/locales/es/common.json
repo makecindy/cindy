@@ -24464,7 +24464,9 @@
         "blank": "Configuración en blanco",
         "modified": "Modificado",
         "saveChanges": "Guardar cambios",
-        "restore": "Restaurar versión guardada"
+        "restore": "Restaurar versión guardada",
+        "removeModifiedWarning": "Este favorito tiene cambios sin guardar. Si lo quitas, también se perderán los cambios.",
+        "keepFavorite": "Mantener"
       },
       "templates": "Plantillas",
       "developmentReview": "Desarrollo + revisión",

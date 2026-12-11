@@ -24188,7 +24188,9 @@
         "blank": "Leere Zusammenstellung",
         "modified": "Geändert",
         "saveChanges": "Änderungen speichern",
-        "restore": "Gespeicherte Version wiederherstellen"
+        "restore": "Gespeicherte Version wiederherstellen",
+        "removeModifiedWarning": "Dieser Favorit enthält ungespeicherte Änderungen. Beim Entfernen gehen die Änderungen verloren.",
+        "keepFavorite": "Behalten"
       },
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
