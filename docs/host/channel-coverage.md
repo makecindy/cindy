@@ -1412,6 +1412,10 @@
 | `model-favorites:host-changed` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `maker-ipc/modelFavoritesSync.ts` |
 | `model-favorites:host-ready` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 1 | `maker-ipc/modelFavoritesSync.ts` |
 | `model-favorites:host-reply` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `maker-ipc/modelFavoritesSync.ts` |
+| `model-groups:alignment-apply` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
+| `model-groups:alignment-pending` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
+| `model-groups:alignment-plan` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
+| `model-groups:alignment-undo` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
 | `model-groups:apply-switch-offer` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `model-groups/ipc.ts` |
 | `model-groups:bind-session` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
 | `model-groups:commit` | invoke | contract | — | 0 | `model-groups/ipc.ts` |

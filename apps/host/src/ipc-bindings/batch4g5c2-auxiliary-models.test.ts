@@ -12,6 +12,7 @@ import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 
 import '../boot-settings.ts';
 import { createHostServer } from '../server.mjs';
+import { createHostService } from '../service.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -473,6 +474,47 @@ function subscriptionThenManaged(modelId: string, modelName: string): ProviderVi
     models: { codex: [{ id: modelId, name: modelName, mode: 'chat', contextWindow: 128_000, defaultEffort: null, efforts: [] }] },
   }));
 }
+
+test('Host model-group alignment plans and persists local changes via the four local service paths', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = 'fixture/first';
+  const [, template] = subscriptionThenManaged(model, 'Fixture model');
+  const providers = ['first', 'second'].map(id => ({
+    ...template, id, name: id, auth: { method: 'none' as const },
+  }));
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  const selection = { type: 'route' as const, id: ROUTE_ID };
+  const candidates = providers.map(p => ({ agentKind: 'codex' as const, providerId: p.id, model }));
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Alignment', strategy: 'rotate', candidates }] });
+  const now = Date.now();
+  const sessionIds = Array.from({ length: 4 }, (_, i) => `fixture-alignment-${i}`);
+  await getDbClient().drizzle.insert(sessions).values([
+    ...sessionIds.map(id => ({ id, createdAt: now, updatedAt: now, lastActivityAt: now, ...candidates[0] })),
+    { id: 'old', createdAt: now, updatedAt: now, lastActivityAt: now - 86_401_000, ...candidates[0] },
+    { id: 'archive', createdAt: now, updatedAt: now, lastActivityAt: now, archivedAt: now, status: 'archived' as const, ...candidates[0] },
+    { id: 'remote', createdAt: now, updatedAt: now, lastActivityAt: now, remoteHostId: 'remote-fixture', ...candidates[0] },
+  ]).run();
+  for (const id of [...sessionIds, 'old', 'archive', 'remote']) {
+    assert.equal(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidates[0])), true);
+  }
+
+  const service = createHostService({ modelGroups: h.groups.handlers, profileHold: h.queue.profileHoldReason });
+  const request = { routeId: ROUTE_ID };
+  const plan = (await service('/api/model-groups/alignment-plan', request)).body as Awaited<ReturnType<typeof h.groups.handlers.alignmentPlan>>;
+  assert.equal(plan.total, 4);
+  assert.deepEqual(plan.sources.map(item => [item.actual, item.projected]), [[4, 3], [0, 1]]);
+  assert.equal(plan.moves.length, 1);
+  const change = { ...request, planId: plan.planId };
+  assert.deepEqual((await service('/api/model-groups/alignment-apply', change)).body, { planId: plan.planId, pending: 1 });
+  assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, [{
+    sessionId: plan.moves[0].sessionId, planId: plan.planId, targetKey: modelGroupCandidateKey(candidates[1]),
+  }]);
+  assert.deepEqual(h.groups.projectBinding(plan.moves[0].sessionId, candidates[0])?.alignmentTarget, candidates[1]);
+  assert.deepEqual((await service('/api/model-groups/alignment-undo', change)).body, { undone: 1 });
+  assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, []);
+  h.hold();
+  await assert.rejects(service('/api/model-groups/alignment-apply', change), { code: 'PRECONDITION_FAILED' });
+});
 
 test('Host session reads and binding updates both project the live account for an automatic route', { timeout: TEST_TIMEOUT_MS }, async t => {
   const model = 'gpt-5.5';

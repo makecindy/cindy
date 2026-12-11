@@ -1,0 +1,119 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
+import {
+  bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, projectModelGroupSessionBinding,
+  readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
+} from '../sessionBindings.js';
+
+const owner = vi.hoisted(() => ({ file: '' }));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'fixture-owner',
+  ownerScopedPath: () => owner.file,
+}));
+
+const now = 1_800_000_000_000;
+const selection = { type: 'route', id: 'route' } as const;
+const from: ModelGroupCandidate = { agentKind: 'codex', providerId: 'source-a', model: 'model' };
+const to: ModelGroupCandidate = { agentKind: 'codex', providerId: 'source-b', model: 'model' };
+const fromKey = modelGroupCandidateKey(from);
+const targetKey = modelGroupCandidateKey(to);
+const alignment = { id: 'a'.repeat(64), routeId: selection.id, targetKey };
+const config: ModelGroupsConfig = { routes: [{ id: selection.id, name: 'Group', strategy: 'weighted', candidates: [from, to] }] };
+const row = { ...from, source: 'desktop', agentDeviceId: null };
+
+function prepare(sessionId = 'session') {
+  expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+  const binding = readModelGroupSessionBinding(sessionId)!;
+  expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
+}
+
+function beforeSend(quotaAvailable: boolean, failedSwitch = false) {
+  const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => {
+    if (failedSwitch) throw new Error('target unavailable during apply');
+    return { effectiveProviderId: to.providerId };
+  });
+  const ports: RunModelGroupBeforeSendPorts = {
+    readSession: async () => row,
+    evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch,
+      clearAlignment: (sessionId, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sessionId); },
+      config: () => config,
+      now: () => now,
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, acceptsImage: true,
+        windows: candidate.providerId === to.providerId && !quotaAvailable ? [
+          { usedPercent: 100, resetAtMs: now + 3600_000, windowMs: 24 * 3600_000 },
+        ] : null,
+      })),
+    }, id, current, turn),
+    applySameEngineRoute,
+    performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    commitRoutePick: vi.fn(),
+  };
+  return { applySameEngineRoute, run: () => runModelGroupBeforeSend(ports, 'session') };
+}
+
+describe('persisted alignment', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-test-'));
+    owner.file = path.join(dir, 'bindings.json');
+  });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('reads the pending target after restarting and projects it without replacing the current route', async () => {
+    prepare();
+    vi.resetModules();
+    const restarted = await import('../sessionBindings.js');
+    const binding = await restarted.readModelGroupBindingForDispatch('session');
+    expect(binding).toMatchObject({ alignment, pickedKey: fromKey });
+    expect(projectModelGroupSessionBinding({ binding, config, current: row, readTaskAccount: () => undefined }))
+      .toMatchObject({ alignmentTarget: to, autoSwitch: true });
+  });
+
+  it('uses the existing unattended same-engine selection and records completion only on success', async () => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(true);
+    expect(await run()).toMatchObject({ switched: true, decision: { cause: 'alignment', target: to } });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      model: to.model, providerId: to.providerId, applyingUnattendedSelection: true,
+    }));
+    const next = readModelGroupSessionBinding('session');
+    expect(next).toMatchObject({ pickedKey: targetKey, alignedAt: expect.any(Number) });
+    expect(next?.alignment).toBeUndefined();
+    expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(0);
+  });
+
+  it.each(['limited', 'apply-failed'] as const)('clears the pending target and sends normally if it cannot switch (%s)', async reason => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(reason !== 'limited', reason === 'apply-failed');
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).toHaveBeenCalledTimes(reason === 'limited' ? 0 : 1);
+    const next = readModelGroupSessionBinding('session');
+    expect(next?.pickedKey).toBe(fromKey);
+    expect(next?.alignment).toBeUndefined();
+    expect(next?.alignedAt).toBeUndefined();
+  });
+
+  it('undoes only moves that have not started or completed', async () => {
+    prepare();
+    prepare('other-session');
+    const release = claimModelGroupAlignment('session', alignment)!;
+    try {
+      expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(1);
+      expect(readModelGroupSessionBinding('other-session')?.alignment).toBeUndefined();
+      expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+    } finally {
+      release();
+    }
+    expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(1);
+    const { run, applySameEngineRoute } = beforeSend(true);
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+  });
+});
