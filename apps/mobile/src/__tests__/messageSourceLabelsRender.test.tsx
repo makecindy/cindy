@@ -378,6 +378,13 @@ import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
+import { collectConversationShareMessages } from "@/session/conversationShareMessages";
+import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
+import {
+  buildConversationShareHtml,
+  type ConversationShareWebViewColors,
+} from "@/session/conversationShareWebViewHtml";
+import { shareSelectionStore } from "@/session/shareSelectionStore";
 import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
 import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
@@ -1797,6 +1804,90 @@ it('keeps the model fallback notice visible when a scheduled request is collapse
     expect(row.querySelector('[data-testid="message.automationRequestBody"]')?.textContent).toContain('汇总构建结果');
   } finally {
     mounted.unmount();
+  }
+});
+
+it('preserves a collapsed scheduled automation request body in mobile conversation share image export', () => {
+  const promptText = '每天 08:30 汇总昨天 GitHub 与邮件重点，按紧急度排序。';
+  const replyText = '今早共有 2 项待处理：回归检查通过，测试构建已恢复。';
+  const rawMessages: RemoteMessage[] = [
+    msg('auto-share-1', promptText, {
+      origin: { kind: 'scheduler', scheduleId: 'sched-daily', scheduleName: '晨间日报' },
+    }),
+    { ...msg('auto-reply-1', replyText, null), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rawMessages, { isSessionStreaming: false });
+  const shareColors: ConversationShareWebViewColors = {
+    background: palettes.light.surface,
+    border: palettes.light.border,
+    codeSurface: palettes.light.chatCodeSurface,
+    dark: false,
+    inlineCode: palettes.light.chatInlineCodeText,
+    surfaceChip: palettes.light.surfaceChip,
+    surfaceElevated: palettes.light.surfaceElevated,
+    syntax: {
+      comment: palettes.light.syntaxComment,
+      function: palettes.light.syntaxFunction,
+      keyword: palettes.light.syntaxKeyword,
+      number: palettes.light.syntaxNumber,
+      property: palettes.light.syntaxProperty,
+      string: palettes.light.syntaxString,
+    },
+    textPrimary: palettes.light.textPrimary,
+    textSecondary: palettes.light.textSecondary,
+    textTertiary: palettes.light.textTertiary,
+  };
+  shareSelectionStore.enter('s', 'auto-reply-1');
+  const mounted = mount(rawMessages, { companion: true, shareSelectionActive: true });
+  try {
+    const row = mounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    expect(row).not.toBeNull();
+    expect(mounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    const checkbox = mounted.host.querySelector<HTMLElement>('[data-testid="session.shareImage.checkbox.auto-share-1"]');
+    expect(checkbox).not.toBeNull();
+    act(() => checkbox!.click());
+
+    expect(shareSelectionStore.isSelected('auto-share-1')).toBe(true);
+    expect(mounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    const shareMessages = collectConversationShareMessages(items, () => false);
+    const allShareableIds = shareMessages.map((message) => message.clientId);
+    const selectedMessages = shareSelectionStore
+      .getSelectedIdsInOrder(allShareableIds)
+      .map((clientId) => shareMessages.find((message) => message.clientId === clientId))
+      .filter((message): message is NonNullable<typeof message> => message !== undefined);
+
+    expect(selectedMessages.map((message) => message.clientId)).toEqual(['auto-share-1', 'auto-reply-1']);
+    expect(selectedMessages[0]?.body).toBe(promptText);
+
+    const html = buildConversationShareHtml({
+      allShareableIds,
+      colors: shareColors,
+      contentWidth: 390,
+      selectedMessages,
+    });
+    expect(html).toContain(promptText);
+    expect(html).toContain(replyText);
+    expect(html).not.toContain('sched-daily');
+    expect(html).not.toContain('晨间日报');
+
+    const svgLayout = buildConversationShareSvgLayout({
+      allShareableIds,
+      colors: shareColors,
+      messages: selectedMessages,
+      width: 390,
+    });
+    const svgText = svgLayout.bubbles
+      .flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join('');
+    expect(svgText).toContain(promptText);
+    expect(svgText).toContain(replyText);
+    expect(svgText).not.toContain('sched-daily');
+    expect(svgText).not.toContain('晨间日报');
+  } finally {
+    mounted.unmount();
+    shareSelectionStore.exit();
   }
 });
 
