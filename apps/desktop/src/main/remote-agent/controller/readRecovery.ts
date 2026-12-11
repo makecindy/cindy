@@ -103,6 +103,7 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
     if (!run.missing && !data.length && !run.done) return 'pending';
 
     const bytes = prefix.length && data.length ? Buffer.concat([prefix, data]) : data;
+    const sourceEvents: RecoveredRemoteEvent[] = [];
     const events: RecoveredRemoteEvent[] = [];
     const nextProjection = projection?.fork();
     const append = (offset: number, projected: readonly AgentEvent[]) => {
@@ -123,7 +124,7 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
       const item = parseRemoteAgentStreamItem(bytes.toString('utf8', start, end));
       start = end + 1;
       if (item?.t === 'request') {
-        if (!requests.has(item.requestId)) requests.set(item.requestId, { offset, eventCount: events.length, readFailed });
+        if (!requests.has(item.requestId)) requests.set(item.requestId, { offset, eventCount: sourceEvents.length, readFailed });
       } else if (item?.t === 'cancel') {
         requests.delete(item.requestId);
       } else if (item?.t === 'closed') {
@@ -138,34 +139,33 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
           terminalOffset = offset;
           readOutcome = readFailed || outcome?.cancelled === true || outcome?.status === 'cancelled' || outcome?.status === 'failed' ? 'invalid' : 'completed';
         } else {
-          append(offset, nextProjection?.project(event) ?? [event]);
+          sourceEvents.push({ offset, event });
         }
       }
     }
     const tail = bytes.subarray(start);
     const unresolved = !readOutcome && requests.values().next().value;
+    let nextCursor = run.missing ? cursor : run.cursor;
+    let partialLine = tail.length ? tail.toString('base64') : undefined;
     if (unresolved) {
-      events.length = unresolved.eventCount;
-      const next: RemoteRunReadCheckpoint = {
-        ...position,
-        cursor: Math.max(cursor, unresolved.offset),
-        partialLine: unresolved.offset < cursor ? position.partialLine : undefined,
-        readFailed: unresolved.readFailed,
-        readOutcome: 'unresolved-request',
-      };
-      position = persistPage ? await persistPage(next, events) : next;
-      return 'unresolved-request';
+      sourceEvents.length = unresolved.eventCount;
+      nextCursor = Math.max(cursor, unresolved.offset);
+      partialLine = unresolved.offset < cursor ? position.partialLine ?? undefined : undefined;
+      readFailed = unresolved.readFailed;
+      terminalOffset = unresolved.offset;
+      readOutcome = 'unresolved-request';
     }
     if (run.done && !readOutcome) readOutcome = 'invalid';
     if (!readOutcome && tail.length > MAX_REMOTE_READ_PARTIAL_BYTES) readOutcome = 'invalid';
     const next: RemoteRunReadCheckpoint = {
       ...position,
-      cursor: run.missing ? cursor : run.cursor,
-      partialLine: !readOutcome && tail.length ? tail.toString('base64') : undefined,
+      cursor: nextCursor,
+      partialLine: !readOutcome || unresolved ? partialLine : undefined,
       readFailed,
       readOutcome,
     };
-    if (nextProjection && (readOutcome === 'completed' || readOutcome === 'ended')) {
+    for (const { offset, event } of sourceEvents) append(offset, nextProjection?.project(event) ?? [event]);
+    if (nextProjection && readOutcome && readOutcome !== 'invalid') {
       append(terminalOffset, nextProjection.flush());
     }
     position = persistPage && readOutcome !== 'invalid' ? await persistPage(next, events) : next;

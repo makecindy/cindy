@@ -6,6 +6,8 @@ import { createRemoteRunReader, isRemoteRunReadCheckpoint, type RemoteRunReadPos
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { RemoteAgentPoller } from '../controller/poller';
 import { EventLog } from '../eventLog';
+import { RemoteEventProjection } from '../controller/eventProjection';
+import { ExecutorWorkspace } from '../executor/workspace';
 
 const runId = '12345678-1234-4234-8234-123456789012';
 const checkpoint = {
@@ -66,6 +68,21 @@ describe('reading the original run after a controller restart', () => {
     await expect(createRemoteRunReader(checkpoint)(async () => page(Buffer.concat([prefix, line(cancelled)])))).resolves.toBe('pending');
     const terminal = Buffer.concat([rows, line({ t: 'event', event: { type: 'done' } })]);
     await expect(createRemoteRunReader(checkpoint)(async () => page(terminal))).resolves.toBe('completed');
+  });
+
+  it('flushes buffered text exactly at the manual recovery boundary', async () => {
+    const workspace = new ExecutorWorkspace({ workingDir: process.cwd() });
+    workspace.setVirtualRoot('/remote/workspace');
+    const projection = new RemoteEventProjection(workspace);
+    const text = (value: string) => line({ t: 'event', event: { type: 'text', source: 'codex', data: { text: value, isFinal: false } } });
+    const before = text('before]');
+    const bytes = Buffer.concat([before, line(request), text('after')]);
+    const read = createRemoteRunReader(checkpoint, projection);
+    const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async next => next);
+    await expect(read(async () => page(bytes), persist)).resolves.toBe('unresolved-request');
+    const [next, recovered] = persist.mock.calls[0];
+    expect(next.cursor).toBe(checkpoint.cursor + before.length);
+    expect(recovered.map(({ event }) => (event.data as { text: string }).text).join('')).toBe('before]');
   });
 
   it.each([
