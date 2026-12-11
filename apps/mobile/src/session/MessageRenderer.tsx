@@ -19,6 +19,7 @@ import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
@@ -299,6 +300,7 @@ import {
   parseMobileMarkdownIncremental,
   rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
+  svgFenceBlocksAsCode,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
   type MobileMarkdownBlockGroup,
@@ -6729,6 +6731,7 @@ function MarkdownBodyBase({
   pinContentWidth = false,
   selectable: selectionAllowed,
   streaming,
+  svgPreview = true,
   text,
 }: {
   androidTableSelection?: boolean;
@@ -6747,6 +6750,7 @@ function MarkdownBodyBase({
   codeCopyEnabled?: boolean;
   selectable?: boolean;
   streaming?: boolean;
+  svgPreview?: boolean;
   text: string;
 }) {
   const { colors, mode } = useTheme();
@@ -6810,7 +6814,11 @@ function MarkdownBodyBase({
   useEffect(() => {
     if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
   }, [markdownParse, streaming, text]);
-  const blocks = markdownParse.result.blocks;
+  const parsedBlocks = markdownParse.result.blocks;
+  const blocks = useMemo(
+    () => (svgPreview ? parsedBlocks : svgFenceBlocksAsCode(parsedBlocks)),
+    [parsedBlocks, svgPreview],
+  );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
@@ -7010,6 +7018,15 @@ function MarkdownBodyBase({
             />
           ) : null}
         </View>
+      );
+    }
+    if (block.type === 'svg') {
+      return (
+        <SvgFenceBlock
+          key={block.key}
+          text={block.text}
+          source={renderSingleBlock({ type: 'code', key: `${block.key}:source`, language: 'svg', text: block.text })}
+        />
       );
     }
     if (block.type === 'math') {
@@ -10884,7 +10901,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

@@ -66,7 +66,8 @@ export function projectionContainsInput(projection: InputDeliveryProjection & {
 }
 
 export function remoteInputRefusal(message: string):
-  'taskInactive' | 'profileInUseByDesktop' | 'inputNotSupported' | 'invalidInput' | 'taskClearedBeforeSend' | 'other' | undefined {
+  'taskInactive' | 'maintenanceRetry' | 'profileInUseByDesktop' | 'inputNotSupported' | 'invalidInput' | 'taskClearedBeforeSend' | 'other' | undefined {
+  if (message.startsWith('[PRECONDITION_FAILED] MAINTENANCE_RETRY:')) return 'maintenanceRetry';
   if (message === 'session is not active' || message === '[PRECONDITION_FAILED] Session is not active') return 'taskInactive';
   if (message.startsWith('[PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP:')) return 'profileInUseByDesktop';
   if (message.startsWith('[UNSUPPORTED_CAPABILITY] ')) return 'inputNotSupported';
