@@ -802,6 +802,13 @@
 | `local-themes:open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `local-themes/register.ts` |
 | `local-themes:write` | invoke | A（设置与偏好） | — | 0 | `local-themes/register.ts` |
 | `log-upload:accept-manual-consent` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/index.ts` |
+| `log-upload:diagnostics-preview` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
+| `log-upload:diagnostics-record` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
+| `log-upload:diagnostics-report-crash` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
+| `log-upload:diagnostics-send-crash-summary` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
+| `log-upload:diagnostics-snapshot` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
+| `log-upload:diagnostics-status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
+| `log-upload:network-online` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
 | `log-upload:preview-manual` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/index.ts` |
 | `log-upload:reset-crash-auto` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `log-upload/index.ts` |
 | `log-upload:set-crash-auto` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `log-upload/index.ts` |
@@ -876,6 +883,7 @@
 | `maker:chat-folder:upload` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:editMessage` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:hiddenGroups` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1081,7 +1089,7 @@
 | `maker:machine:status` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:set-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:mark-orca-role` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
+| `maker:mark-orca-role` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:mcp-apps:v1` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:mcp:custom:create` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` 等 2 个文件 |
 | `maker:mcp:custom:delete` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` 等 2 个文件 |
@@ -1224,7 +1232,7 @@
 | `maker:resolve-interaction` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:resolve-session-workspace-kind` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:retry-plugin-write-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:review:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/reviewStartHandler.ts` |
+| `maker:review:start` | invoke | contract | — | 0 | `maker-ipc/reviewStartHandler.ts` 等 2 个文件 |
 | `maker:rewind:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rewind:preview` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rsb-window:close` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
@@ -1364,10 +1372,10 @@
 | `maker:worker:dispatch-ui-assignment` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:worker:idle` | invoke | C-设备互联（两半已接通）（Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。 见 apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
 | `maker:worker:list` | invoke | C-设备互联（两半已接通）（Host 已注册此名称，未找到产品端按此名称发起请求；手机 listWorkers 使用另一条 local-db 路由。底层成员查询有实际调用。 见 apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:323、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
-| `maker:worker:project-context` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
+| `maker:worker:project-context` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:worker:project-label` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
-| `maker:worker:switch-focus` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
-| `maker:worker:update` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
+| `maker:worker:switch-focus` | invoke | contract | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` 等 2 个文件 |
+| `maker:worker:update` | invoke | contract | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` 等 2 个文件 |
 | `maker:working-status` | invoke | contract | — | 0 | `maker-ipc/workingStatus.ts` 等 2 个文件 |
 | `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` 等 2 个文件 |
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -1382,8 +1390,8 @@
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 2 | `menubar/ipc.ts` |
 | `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `menubar/deviceIconsIpc.ts` |
 | `menubar:set-enabled` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `menubar/ipc.ts` |
-| `model-access:byok-retry` | invoke | A（供应商与模型） | — | 0 | `model-access/byokIpc.ts` |
-| `model-access:byok-status` | invoke | A（供应商与模型） | — | 0 | `model-access/byokIpc.ts` |
+| `model-access:byok-retry` | invoke | contract | — | 0 | `model-access/byokIpc.ts` 等 2 个文件 |
+| `model-access:byok-status` | invoke | contract | — | 0 | `model-access/byokIpc.ts` 等 2 个文件 |
 | `model-access:get-status` | invoke | contract | — | 10 | `model-access/index.ts` |
 | `model-access:retry` | invoke | contract | — | 0 | `model-access/index.ts` |
 | `model-access:rotate` | invoke | A（供应商与模型） | — | 0 | `model-access/index.ts` |
