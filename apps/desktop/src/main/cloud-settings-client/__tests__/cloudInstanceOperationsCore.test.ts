@@ -44,6 +44,10 @@ function upgradeHarness() {
       updateAvailable: true, latestReleaseTag: '1.2', upgrade: { state: 'idle' }, observedAtMs: 100,
     },
   };
+  const secondTarget = {
+    ...target, instanceId: 'instance-b', deviceId: 'cloud-b', customLabel: 'Cloud B', nameSequence: 2,
+    status: { ...target.status, instanceId: 'instance-b', deviceId: 'cloud-b' },
+  };
   const state = {
     identity: { key: 'account-a', generation: 1, accessToken: 'fixture', baseUrl: 'https://cloud.example.test' } as
       { key: string; generation: number; accessToken: string; baseUrl: string } | null,
@@ -54,14 +58,16 @@ function upgradeHarness() {
   };
   const operation = { operationId: 'own-operation', phase: 'requested', active: true, updatedAtMs: 130 };
   const operations = createCloudInstanceOperations({ identity: () => state.identity, http: { async request(_identity, path, method, body) {
-    if (path === '/instance-login/api/manage/instances') return { instances: [target] };
+    if (path === '/instance-login/api/manage/instances') return { instances: [target, secondTarget] };
+    const requestedTarget = path === '/instances/instance-b/maintenance/upgrade' ? secondTarget : target;
+    expect(path).toBe(`/instances/${requestedTarget.instanceId}/maintenance/upgrade`);
     if (method === 'POST') {
       state.posts.push(body);
       const next = state.reject.shift();
       if (next) next();
       return { operation };
     }
-    return { instanceId: target.instanceId, manualUpgrade: true, updateAvailable: true, latestReleaseTag: state.release,
+    return { instanceId: requestedTarget.instanceId, manualUpgrade: true, updateAvailable: true, latestReleaseTag: state.release,
       operation: state.active ? { operationId: 'other-operation', phase: 'requested', active: true, updatedAtMs: 125 } : null };
   } } });
   return { operations, state, operation, caller: { id: 2, assertCurrent() {} } };
@@ -105,4 +111,23 @@ it('does not adopt an active upgrade for a newer release while an earlier one is
   h.state.active = false;
   await expect(h.operations.upgrade(h.caller, 'cloud-a', original)).rejects.toThrow('SAVE_UNCONFIRMED');
   expect(h.state.posts).toEqual([{ requestId: original }, { requestId: next }]);
+});
+
+it('reclaims pending upgrade quota for another instance after a newer release is confirmed', async () => {
+  const { operations, state, operation, caller } = upgradeHarness();
+  const loseResponse = () => { throw Error('response lost'); };
+  for (let version = 1; version <= 255; version++) {
+    state.release = `2.${version}`;
+    state.reject.push(loseResponse);
+    await expect(operations.upgrade(caller, 'cloud-a', `request-${version}`)).rejects.toThrow('SAVE_UNCONFIRMED');
+  }
+
+  state.release = '2.256';
+  await expect(operations.upgrade(caller, 'cloud-a', 'request-256')).resolves.toEqual(operation);
+  state.release = '2.257';
+  state.reject.push(loseResponse);
+  await expect(operations.upgrade(caller, 'cloud-a', 'request-257')).rejects.toThrow('SAVE_UNCONFIRMED');
+  await expect(operations.upgrade(caller, 'cloud-b', 'request-other-instance')).resolves.toEqual(operation);
+  expect(state.posts).toHaveLength(258);
+  expect(state.posts.at(-1)).toEqual({ requestId: 'request-other-instance' });
 });

@@ -15,6 +15,9 @@ import type { CloudClientCaller } from './cloudSessionOperationsCore';
 import { isCloudRefusal } from '../../shared/cloudSettingsErrors';
 import { CloudClientError, type CloudClientHttp, type CloudClientIdentity } from './transport';
 
+const MAX_UNCONFIRMED_UPGRADES = 256;
+const MAX_SUPERSEDED_UPGRADES = 256;
+
 export function createCloudInstanceOperations(deps: {
   identity(): CloudClientIdentity | null;
   http: CloudClientHttp;
@@ -99,12 +102,13 @@ export function createCloudInstanceOperations(deps: {
           throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
         const attempt = JSON.stringify([ownerKey, target.instanceId, requestId]);
         const release = JSON.stringify([ownerKey, target.instanceId, current.latestReleaseTag]);
-        const pending = [...unconfirmed].filter(([key, value]) => {
+        const pending = [...unconfirmed].filter(([, value]) => {
           const [owner, instance] = JSON.parse(value) as [string, string];
-          return owner === ownerKey && instance === target.instanceId && !superseded.has(key);
+          return owner === ownerKey && instance === target.instanceId;
         });
         if (
           unconfirmed.has(attempt) ||
+          superseded.has(attempt) ||
           pending.some(([, value]) => value === release) ||
           (pending.length > 0 && current.operation?.active)
         )
@@ -120,12 +124,20 @@ export function createCloudInstanceOperations(deps: {
           projectCloudInstance(target, owned).resourceChanging
         )
           throw new CloudClientError('CLOUD_SETTINGS_CONFLICT');
-        if (unconfirmed.size >= 256) throw new CloudClientError('CLOUD_SETTINGS_BUSY');
+        if (unconfirmed.size >= MAX_UNCONFIRMED_UPGRADES)
+          throw new CloudClientError('CLOUD_SETTINGS_BUSY');
         unconfirmed.set(attempt, release);
         try {
           const receipt = parse(cloudUpgradeReceiptSchema, await call(path, 'POST', { requestId }));
           unconfirmed.delete(attempt);
-          for (const [key] of pending) superseded.add(key);
+          for (const [key] of pending) {
+            unconfirmed.delete(key);
+            superseded.add(key);
+          }
+          for (const key of superseded) {
+            if (superseded.size <= MAX_SUPERSEDED_UPGRADES) break;
+            superseded.delete(key);
+          }
           return receipt.operation;
         } catch (error) {
           if (
