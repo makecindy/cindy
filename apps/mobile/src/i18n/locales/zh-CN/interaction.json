@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "需要你代为输入",
       "label": "代输入"
+    },
+    "plugin_publish_confirm": {
+      "title": "选择可见范围",
+      "label": "发布"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "署名：{{name}}",
     "environment": "附带运行环境",
     "identitySettings": "署名与账号"
+  },
+  "pluginPublish": {
+    "confirmTitle": "发布 {{name}}",
+    "cancel": "取消",
+    "confirm": "发布",
+    "denied": {
+      "title": "无法发布这个插件",
+      "forbidden": "本企业未开启成员发布，或你没有发布权限。可以联系管理员。",
+      "archived": "这个插件已归档，不能再发布新版本。",
+      "commonManaged": "这个插件由管理员统一管理，不能在这里发布或修改。",
+      "repositoryManaged": "这个插件由代码仓库发布管理，请通过仓库发布新版本。"
+    },
+    "all": "全部成员",
+    "specified": "指定部门和成员",
+    "keepCurrent": "沿用当前范围",
+    "blockedLocked": "你不能修改这个插件的可见范围，或暂时读不到它。可以取消后不指定范围发布，或请插件作者修改。",
+    "blockedLegacyRoles": "这个插件当前的范围含旧的角色条件，发布时不能修改。可以取消后不指定范围发布，发布后到插件详情修改范围。",
+    "notFound": "没找到",
+    "ambiguous": "有多个同名，请在选择器里选",
+    "roleLabels": {
+      "owner": "超管",
+      "admin": "管理员",
+      "finance": "财务",
+      "department_manager": "部门管理员",
+      "member": "普通成员"
+    },
+    "tooMany": "{{kind}}最多 {{max}} 项，当前 {{count}} 项，请先删减。",
+    "search": "搜索部门、成员姓名或邮箱",
+    "remove": "移除 {{name}}",
+    "addEmail": "按邮箱添加 {{email}}",
+    "loadMore": "加载更多",
+    "selected": "已选 {{count}} 项",
+    "retry": "重试",
+    "members": "成员",
+    "departments": "部门",
+    "loadFailed": "加载失败"
   }
 }

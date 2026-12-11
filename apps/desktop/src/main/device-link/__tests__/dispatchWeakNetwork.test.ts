@@ -15,6 +15,7 @@ import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
@@ -819,6 +820,55 @@ describe('[1] link-accept 发送失败的有限重试', () => {
       projectOwner.current = undefined;
     }
   });
+  it('sends a publish confirmation only to capable same-account viewers of the task', async () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    projectOwner.current = stamp;
+    try {
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      sharedTask.capture.mockReturnValue({ author: { displayName: 'Guest' } });
+      sharedTask.refresh.mockResolvedValue(undefined);
+      for (const peer of ['phone', 'legacy', 'elsewhere', guest]) {
+        const capabilities = peer === 'legacy' ? [] : [PLUGIN_PUBLISH_CONFIRM_CAPABILITY];
+        if (peer === guest) capabilities.push(SHARED_TASK_CAPABILITY);
+        __testing.handleLinkOpen(client as never, peer, 'open-' + peer, { ...backgroundOpen, capabilities });
+        await Promise.resolve();
+        subscriptions.subscribe(peer, [peer === 'elsewhere' ? 'session:other' : 'session:task'], peer, capabilities);
+      }
+      client.sendPush.mockClear();
+      const event = { sessionId: 'task', request: { kind: 'plugin_publish_confirm', requestId: 'publish' } };
+      const payload = { ...event, publisherConfirmation: true };
+      tapWindowBroadcast('maker:interaction-request', payload, { ...stamp, ownerGeneration: 3 });
+      tapWindowBroadcast('maker:interaction-request', payload, stamp);
+      expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', event, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
+  it.each(['maker:interaction-request', 'maker:interaction-dismissed'])('repairs the publish confirmation after %s hits backpressure', async channel => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    const capabilities = [PLUGIN_PUBLISH_CONFIRM_CAPABILITY, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1];
+    projectOwner.current = stamp;
+    try {
+      __testing.handleLinkOpen(client as never, 'phone', 'open', { ...backgroundOpen, capabilities });
+      subscriptions.subscribe('phone', ['session:task'], 'Phone', capabilities);
+      client.sendPush.mockImplementationOnce(() => { throw backpressure(); });
+      const event = channel === 'maker:interaction-request'
+        ? { request: { kind: 'plugin_publish_confirm', requestId: 'publish' } }
+        : { requestId: 'publish', reason: 'resolved' };
+      tapWindowBroadcast(channel, { ...event, sessionId: 'task', publisherConfirmation: true }, stamp);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(client.sendPush.mock.calls).toContainEqual(['phone', SESSION_SYNC_CHANNEL,
+        expect.objectContaining({ sessionId: 'task', resyncRequired: true }), stamp]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });

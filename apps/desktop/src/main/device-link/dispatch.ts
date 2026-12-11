@@ -56,6 +56,7 @@ import {
   type RemoteAgentTeardownReason,
   PROVIDER_SHARE_GUEST_RUNNING_FIELD,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   isListMessagePush,
   mapMessageBodies,
@@ -2813,6 +2814,22 @@ function forwardProviderGroupChange(
 }
 
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
+      && payload && typeof payload === 'object' && 'publisherConfirmation' in payload) {
+    const { publisherConfirmation, ...event } = payload as { publisherConfirmation: unknown; sessionId?: string };
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!activeClient || publisherConfirmation !== true || !event.sessionId || !ownerStamp ||
+        !makerEventBatchOwnerStampEquals(ownerStamp, owner.ownerStamp) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    const settings = readDeviceLinkSettings();
+    for (const dst of acceptedLinkControllers.keys()) {
+      if (isCatalogPeerAllowed(dst, settings) && subscriptions.controllerHasTopic(dst, `session:${event.sessionId}`)
+          && subscriptions.controllerSupports(dst, PLUGIN_PUBLISH_CONFIRM_CAPABILITY)
+          && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
+        sendPushBestEffortAuthorized(dst, channel, event, ownerStamp);
+      }
+    }
+    return;
+  }
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'phoneDiagnosticTarget' in payload) {
     const { phoneDiagnosticTarget: dst, ...outgoing } = payload as {

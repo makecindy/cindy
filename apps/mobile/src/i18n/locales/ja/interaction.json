@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "代理入力が必要です",
       "label": "代理入力"
+    },
+    "plugin_publish_confirm": {
+      "title": "公開範囲を選択",
+      "label": "公開"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "署名：{{name}}",
     "environment": "動作環境を添付",
     "identitySettings": "署名とアカウント"
+  },
+  "pluginPublish": {
+    "confirmTitle": "{{name}} を公開",
+    "cancel": "キャンセル",
+    "confirm": "公開",
+    "denied": {
+      "title": "このプラグインは公開できません",
+      "forbidden": "組織でメンバーによる公開がオフになっているか、公開する権限がありません。管理者に連絡してください。",
+      "archived": "このプラグインはアーカイブ済みのため、新しいバージョンを公開できません。",
+      "commonManaged": "このプラグインは管理者が一括管理しているため、ここでは公開や変更はできません。",
+      "repositoryManaged": "このプラグインはコードリポジトリから公開されています。新しいバージョンはリポジトリから公開してください。"
+    },
+    "all": "全メンバー",
+    "specified": "部門とメンバーを指定",
+    "keepCurrent": "現在の公開範囲を維持",
+    "blockedLocked": "このプラグインの公開範囲を変更できないか、現在読み込めません。キャンセルして範囲を指定せずに公開するか、プラグインの作成者に変更を依頼してください。",
+    "blockedLegacyRoles": "このプラグインの現在の公開範囲には以前のロール条件が含まれているため、公開時には変更できません。キャンセルして範囲を指定せずに公開し、その後プラグインの詳細で変更してください。",
+    "notFound": "見つかりません",
+    "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
+    "roleLabels": {
+      "owner": "オーナー",
+      "admin": "管理者",
+      "finance": "経理",
+      "department_manager": "部門管理者",
+      "member": "一般メンバー"
+    },
+    "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+    "search": "部門、メンバー名、メールアドレスを検索",
+    "remove": "{{name}} を削除",
+    "addEmail": "メールアドレスで追加 {{email}}",
+    "loadMore": "さらに表示",
+    "selected": "{{count}} 件を選択中",
+    "retry": "再試行",
+    "members": "メンバー",
+    "departments": "部門",
+    "loadFailed": "読み込めませんでした"
   }
 }

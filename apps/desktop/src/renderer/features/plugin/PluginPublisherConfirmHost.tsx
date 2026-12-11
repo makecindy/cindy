@@ -70,6 +70,10 @@ export function PluginPublisherConfirmHost() {
 
   useEffect(() => {
     return window.electronAPI.pluginPublisher.onConfirm((raw) => {
+      if (raw && typeof raw === 'object' && 'dismissed' in raw && typeof raw.dismissed === 'string') {
+        setQueue(current => current.filter(item => item.requestId !== raw.dismissed));
+        return;
+      }
       if (!isConfirmRequest(raw)) return;
       if (!isDataOwnerPushStampCurrent(raw.ownerStamp)) {
         void window.electronAPI.pluginPublisher.resolveConfirm(raw.requestId, false).catch(() => undefined);

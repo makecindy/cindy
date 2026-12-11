@@ -3287,11 +3287,17 @@ function getCindyGhostsMcpDeps(
             };
       }
       try {
+        const context = resolveSessionContext();
+        const sessionId = context?.sessionId;
+        const instanceId = context?.sessionInstanceId;
+        const task = sessionId && instanceId && hostDeps.getLiveSessionGrantState && !context?.remoteHostId && !context?.hostCaller
+          ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
+          : undefined;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
-        }, audienceHint);
+        }, audienceHint, task);
         return {
           ok: true,
           transferId: started.transferId,

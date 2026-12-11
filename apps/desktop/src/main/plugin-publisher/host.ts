@@ -23,7 +23,9 @@ import {
   releasePreparedContribution,
 } from '../plugin-contributions/prepared.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { PluginPublisherConfirmBridge } from './confirmBridge.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
+import { publisherConfirmBridge as confirmBridge, type PluginPublisherConfirmBridge } from './confirmBridge.js';
 import {
   createPluginPublisherOrchestrator,
   PluginPublisherOrchestrator,
@@ -36,7 +38,6 @@ const ORG_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const PLUGIN_PUBLISHER_PROGRESS_CHANNEL = 'plugin-publisher:progress';
 export const PLUGIN_PUBLISHER_CONFIRM_CHANNEL = 'plugin-publisher:confirm';
 
-const confirmBridge = new PluginPublisherConfirmBridge();
 const trackedConfirmRequesters = new WeakSet<WebContents>();
 let orchestratorSingleton: PluginPublisherOrchestrator | null = null;
 let quitHooked = false;
@@ -231,6 +232,7 @@ export function startPluginPublish(
   requester: WebContents | null = null,
   sourceBinding?: PluginPublisherSourceBinding,
   audienceHint?: PublisherAudienceHint,
+  task?: { sessionId: string; isCurrent(): boolean },
 ) {
   const identity = currentPublisherIdentity();
   if (!identity) {
@@ -241,6 +243,7 @@ export function startPluginPublish(
     ...(sourceBinding ? { sourceBinding } : {}),
     ...(audienceHint ? { audienceHint } : {}),
     confirm: (facts, signal, audience) => {
+      if (task && !task.isCurrent()) return Promise.resolve({ confirmed: false });
       const ownerStamp = getActiveDataOwnerPushStamp();
       const requesterId = requester && !requester.isDestroyed() ? requester.id : 0;
       if (requester && !requester.isDestroyed()) trackPublisherConfirmRequester(requester);
@@ -257,6 +260,16 @@ export function startPluginPublish(
         },
         signal,
         audience,
+        task ? {
+          sessionId: task.sessionId,
+          show: request => tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST,
+            { sessionId: task.sessionId, request, publisherConfirmation: true }, ownerStamp),
+          dismiss: requestId => {
+            sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, { dismissed: requestId });
+            tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED,
+              { sessionId: task.sessionId, requestId, reason: 'resolved', publisherConfirmation: true }, ownerStamp);
+          },
+        } : undefined,
       );
     },
   });

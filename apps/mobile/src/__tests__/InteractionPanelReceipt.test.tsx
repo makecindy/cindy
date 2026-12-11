@@ -14,7 +14,7 @@ import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
-import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft } from '@/session/interactionDraftStore';
+import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft, readPluginPublishDraft, savePluginPublishDraft } from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
@@ -32,6 +32,12 @@ vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: s
 
 const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
+const publishDirectory = vi.hoisted(() => vi.fn());
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ apiFetch: publishDirectory }) }));
+vi.mock('@/session/SheetModal', () => ({
+  SheetModal: ({ visible, children, keyboardAvoidingBehavior }: { visible: boolean; children: ReactNode; keyboardAvoidingBehavior?: string }) =>
+    visible ? <div data-keyboard-behavior={keyboardAvoidingBehavior}>{children}</div> : null,
+}));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
 const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
@@ -72,7 +78,7 @@ vi.mock('react-native', async () => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
-  return { View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+  return { Platform: { OS: 'ios' }, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
     Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
@@ -1885,4 +1891,45 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
   });
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
+});
+
+
+it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
+  publishDirectory.mockResolvedValue({ departments: [{ id: 'art', name: 'Art', parentId: null }] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-keyboard-behavior="padding"]')).not.toBeNull();
+  const specify = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.specified');
+  await act(async () => specify!.click());
+  const confirm = host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')!;
+  expect(confirm.disabled).toBe(true);
+  const department = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Art');
+  expect(department).toBeDefined();
+  await act(async () => department!.click());
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness />));
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: { type: 'matchAny', departmentIds: ['art'] },
+  });
+  expect(readPluginPublishDraft('s1', requestId)).toBeUndefined();
+});
+
+it('clears only the matching publish draft on desktop dismissal or an authoritative pending snapshot', () => {
+  const draft = { specified: true, selection: { type: 'matchAny' as const, emails: ['dev@example.test'] }, memberNames: new Map<string, string>() };
+  savePluginPublishDraft('s1', 'settled', draft);
+  savePluginPublishDraft('s1', 'still-pending', draft);
+  savePluginPublishDraft('s2', 'other-task', draft);
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'plugin_publish_confirm', requestId: 'still-pending' } }]);
+  expect(readPluginPublishDraft('s1', 'settled')).toBeUndefined();
+  expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
+  remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
+  expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();
+  expect(readPluginPublishDraft('s2', 'other-task')).toEqual(draft);
 });
