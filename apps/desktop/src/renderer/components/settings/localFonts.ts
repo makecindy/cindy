@@ -1,3 +1,5 @@
+import { hasUnquotedComma, quoteFontFamily, unquoteFontFamily } from './fontFamilyValue';
+
 interface LocalFontRecord {
   readonly family?: string;
 }
@@ -87,7 +89,7 @@ const BLOCKED_ORNAMENTS_RE = /\bornaments$/i;
 export function isBlockedFontFamilyName(value: string): boolean {
   const raw = value.trim();
   if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(')) return false;
-  const cleaned = raw.replace(/^['"]+|['"]+$/g, '').trim();
+  const cleaned = unquoteFontFamily(raw);
   if (!cleaned) return false;
   if (cleaned.startsWith('.')) return true;
   return BLOCKED_SYMBOL_FONT_RE.test(cleaned) || BLOCKED_ORNAMENTS_RE.test(cleaned);
@@ -189,11 +191,14 @@ export function searchFontFamilies(
 
 let cache: Promise<LocalFontAvailability> | null = null;
 const glyphUsabilityCache = new Map<string, boolean>();
+const fallbackProbeSupportCache = new Map<string, boolean>();
 
 function getQueryLocalFonts(): QueryLocalFonts | null {
   if (typeof window === 'undefined') return null;
-  const candidate = (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts;
-  return typeof candidate === 'function' ? (candidate as QueryLocalFonts) : null;
+  const win = window as unknown as { queryLocalFonts?: unknown };
+  const candidate = win.queryLocalFonts;
+  if (typeof candidate !== 'function') return null;
+  return () => (candidate as QueryLocalFonts).call(win);
 }
 
 export function collectFontFamilies(fonts: ReadonlyArray<LocalFontRecord>): string[] {
@@ -233,10 +238,11 @@ export async function loadLocalFontFamilies(): Promise<LocalFontAvailability> {
 export function resetLocalFontFamiliesCache(): void {
   cache = null;
   glyphUsabilityCache.clear();
+  fallbackProbeSupportCache.clear();
 }
 
 export function isFontFamilyStack(value: string): boolean {
-  return value.includes(',');
+  return hasUnquotedComma(value);
 }
 
 export function isFontFamilyInstalled(families: readonly string[], value: string): boolean {
@@ -251,10 +257,10 @@ export function familyHasUsableGlyphs(family: string): boolean {
   if (isBlockedFontFamilyName(raw)) return false;
   if (typeof document === 'undefined') return true;
   if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return true;
-  const cleaned = raw.replace(/["'\\,]/g, ' ').trim();
-  if (!cleaned) return true;
+  const unquoted = unquoteFontFamily(raw);
+  if (!unquoted) return true;
 
-  const cacheKey = cleaned.toLowerCase();
+  const cacheKey = unquoted.toLowerCase();
   const cached = glyphUsabilityCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
@@ -264,11 +270,10 @@ export function familyHasUsableGlyphs(family: string): boolean {
     canvas.height = 64;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return true;
-    const pixels = (ch: string, fallback: string) => {
+    const renderGlyph = (ch: string, fontSpec: string) => {
       ctx.clearRect(0, 0, 64, 64);
-      ctx.font = `48px "${cleaned}", ${fallback}`;
+      ctx.font = fontSpec;
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#000';
       ctx.fillText(ch, 2, 32);
       return ctx.getImageData(0, 0, 64, 64).data;
     };
@@ -279,31 +284,43 @@ export function familyHasUsableGlyphs(family: string): boolean {
       return true;
     };
     const identical = (left: Uint8ClampedArray, right: Uint8ClampedArray) => {
+      if (left.length !== right.length) return false;
       for (let i = 0; i < left.length; i += 1) {
         if (left[i] !== right[i]) return false;
       }
       return true;
     };
+    const isPairBroken = (left: Uint8ClampedArray, right: Uint8ClampedArray) =>
+      isBlank(left) || isBlank(right) || identical(left, right);
 
-    const latinA = pixels('a', 'monospace');
-    const latinB = pixels('b', 'monospace');
-    if (isBlank(latinA) || identical(latinA, latinB)) {
-      glyphUsabilityCache.set(cacheKey, false);
-      return false;
+    const quotedFamily = quoteFontFamily(unquoted);
+    const probePairs: ReadonlyArray<readonly [string, string, string]> = [
+      ['a', 'b', 'monospace'],
+      ['1', '2', 'monospace'],
+      ['中', '文', 'sans-serif'],
+    ];
+
+    for (const [firstChar, secondChar, fallback] of probePairs) {
+      const probeKey = `${firstChar}:${secondChar}:${fallback}`;
+      let fallbackSupportsPair = fallbackProbeSupportCache.get(probeKey);
+      if (fallbackSupportsPair === undefined) {
+        const fbFirst = renderGlyph(firstChar, `48px ${fallback}`);
+        const fbSecond = renderGlyph(secondChar, `48px ${fallback}`);
+        fallbackSupportsPair = !isPairBroken(fbFirst, fbSecond);
+        fallbackProbeSupportCache.set(probeKey, fallbackSupportsPair);
+      }
+      if (!fallbackSupportsPair) continue;
+
+      const candidateFirst = renderGlyph(firstChar, `48px ${quotedFamily}, ${fallback}`);
+      const candidateSecond = renderGlyph(secondChar, `48px ${quotedFamily}, ${fallback}`);
+      if (isPairBroken(candidateFirst, candidateSecond)) {
+        glyphUsabilityCache.set(cacheKey, false);
+        return false;
+      }
     }
 
-    const digit1 = pixels('1', 'monospace');
-    const digit2 = pixels('2', 'monospace');
-    if (isBlank(digit1) || identical(digit1, digit2)) {
-      glyphUsabilityCache.set(cacheKey, false);
-      return false;
-    }
-
-    const cjk1 = pixels('中', 'sans-serif');
-    const cjk2 = pixels('文', 'sans-serif');
-    const usable = !(isBlank(cjk1) || identical(cjk1, cjk2));
-    glyphUsabilityCache.set(cacheKey, usable);
-    return usable;
+    glyphUsabilityCache.set(cacheKey, true);
+    return true;
   } catch {
     return true;
   }

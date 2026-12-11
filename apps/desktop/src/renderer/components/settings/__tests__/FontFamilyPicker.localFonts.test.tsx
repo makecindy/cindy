@@ -81,7 +81,12 @@ function openPicker() {
 }
 
 function stubLocalFonts(impl: () => Promise<unknown>) {
-  const spy = vi.fn(impl);
+  const spy = vi.fn(function (this: unknown) {
+    if (this !== window) {
+      throw new TypeError('Illegal invocation');
+    }
+    return impl();
+  });
   vi.stubGlobal('queryLocalFonts', spy);
   return spy;
 }
@@ -143,8 +148,12 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     openPicker();
     const codePreview = screen.getByTestId('font-family-preview');
     const codeSizer = screen.getByTestId('font-family-preview-sizer');
+    const codeLive = screen.getByTestId('font-family-preview-live');
+    const codeElement = codeLive.querySelector('code');
     expect(codePreview.className).not.toMatch(/\bh-\[\d+px\]/);
     expect(codeSizer.className).toContain('whitespace-pre');
+    expect(codeLive.className).toContain('overflow-x-auto');
+    expect(codeElement?.className).not.toContain('overflow-hidden');
   });
 
   it('采用二级视图切换：进入浏览自动聚焦搜索框，Esc 与返回按钮先退回一级面板', async () => {
@@ -216,7 +225,35 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     ]);
 
     fireEvent.click(pingMatches[0]);
-    expect(onChange).toHaveBeenCalledWith('PingFang SC');
+    expect(onChange).toHaveBeenCalledWith('"PingFang SC"');
+  });
+
+  it('本机列表选中和预览单个字体（含数字开头如 0xProto）均添加转义 CSS 引号，同时保留手填字体栈', async () => {
+    stubLocalFonts(async () => [
+      { family: '0xProto' },
+      { family: 'Weird "Font"' },
+    ]);
+    const onChange = vi.fn();
+    renderPicker({ onChange });
+
+    openPicker();
+    fireEvent.click(screen.getByRole('button', { name: '浏览本机字体' }));
+    const protoOption = await screen.findByRole('option', { name: '0xProto' });
+    const preview = screen.getByTestId('font-family-preview-live');
+
+    fireEvent.mouseEnter(protoOption);
+    expect(preview.style.fontFamily).toBe('"0xProto", var(--app-font-ui-default)');
+
+    fireEvent.click(protoOption);
+    expect(onChange).toHaveBeenCalledWith('"0xProto"');
+
+    onChange.mockClear();
+    openPicker();
+    fireEvent.change(screen.getByPlaceholderText('输入字体名称，如 Arial'), {
+      target: { value: '-apple-system, "Segoe UI"' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '应用字体' }));
+    expect(onChange).toHaveBeenCalledWith('-apple-system, "Segoe UI"');
   });
 
   it('直接禁止选用缺失可用字形或纯符号的坏字体（列表点击、键盘 Enter 与手填均硬拦截）', async () => {
@@ -263,7 +300,7 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     fireEvent.mouseEnter(validOption);
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(validOption);
-    expect(onChange).toHaveBeenCalledWith('PingFang SC');
+    expect(onChange).toHaveBeenCalledWith('"PingFang SC"');
   });
 
   it('二级面板严格锁定一级内容区高度，一二级切换、搜索缩窄或 0 命中均保持 0px 高度变化', async () => {
@@ -328,7 +365,7 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     expect(screen.getByRole('combobox', { name: '搜索本机字体' })).toBeTruthy();
 
     fireEvent.keyDown(searchInput, { key: 'Enter' });
-    expect(onChange).toHaveBeenCalledWith('JetBrains Mono');
+    expect(onChange).toHaveBeenCalledWith('"JetBrains Mono"');
   });
 
   it('滚轮快速滚动期间抑制悬停预览风暴，真实移动光标后恢复预览', async () => {
@@ -377,7 +414,7 @@ describe('FontFamilyPicker 本机字体浏览', () => {
       target: { value: 'PingFang SC' },
     });
     fireEvent.click(screen.getByRole('button', { name: '应用字体' }));
-    expect(onChange).toHaveBeenCalledWith('PingFang SC');
+    expect(onChange).toHaveBeenCalledWith('"PingFang SC"');
   });
 
   it('接口抛错时同样降级为「无法检测」，不影响自由输入', async () => {

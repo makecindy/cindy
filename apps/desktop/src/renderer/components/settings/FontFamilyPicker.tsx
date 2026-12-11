@@ -20,7 +20,11 @@ import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SearchInput } from '@/components/ui/search-input';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
-import { unquoteFontFamily } from './fontFamilyValue';
+import {
+  formatFontFamilyCss,
+  quoteFontFamily,
+  unquoteFontFamily,
+} from './fontFamilyValue';
 import {
   familyHasUsableGlyphs,
   isBlockedFontFamilyName,
@@ -150,6 +154,25 @@ function LocalFontBrowser({
             : { width: 320, height: fallbackViewportHeight },
         );
       }),
+    observeElementOffset: (instance, cb) => {
+      const element = instance.scrollElement;
+      if (!element) return;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const handler = () => {
+        const offset = element.scrollTop;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = null;
+          cb(offset, false);
+        }, instance.options.isScrollingResetDelay);
+        cb(offset, true);
+      };
+      element.addEventListener('scroll', handler, { passive: true });
+      return () => {
+        if (timer) clearTimeout(timer);
+        element.removeEventListener('scroll', handler);
+      };
+    },
     scrollToFn: (offset, options, instance) => {
       const element = instance.scrollElement;
       if (!element) return;
@@ -204,7 +227,9 @@ function LocalFontBrowser({
     setActiveIndex(0);
     virtualizer.scrollToOffset(0);
     const nextMatches = searchFontFamilies(installedFamilies, nextQuery);
-    onPreviewChange(nextQuery.trim() && nextMatches[0] ? nextMatches[0].family : null);
+    onPreviewChange(
+      nextQuery.trim() && nextMatches[0] ? quoteFontFamily(nextMatches[0].family) : null,
+    );
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -217,7 +242,7 @@ function LocalFontBrowser({
       if (!matches.length) return;
       const next = safeActiveIndex < matches.length - 1 ? safeActiveIndex + 1 : 0;
       setActiveIndex(next);
-      onPreviewChange(matches[next].family);
+      onPreviewChange(quoteFontFamily(matches[next].family));
       virtualizer.scrollToIndex(next, { align: 'auto' });
       return;
     }
@@ -226,14 +251,14 @@ function LocalFontBrowser({
       if (!matches.length) return;
       const prev = safeActiveIndex > 0 ? safeActiveIndex - 1 : matches.length - 1;
       setActiveIndex(prev);
-      onPreviewChange(matches[prev].family);
+      onPreviewChange(quoteFontFamily(matches[prev].family));
       virtualizer.scrollToIndex(prev, { align: 'auto' });
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
       const target = safeActiveIndex >= 0 ? matches[safeActiveIndex] : undefined;
-      if (target) onSelect(target.family);
+      if (target) onSelect(quoteFontFamily(target.family));
       return;
     }
     if (event.key === 'Escape') {
@@ -254,7 +279,7 @@ function LocalFontBrowser({
   const handleOptionMouseEnter = (index: number, family: string) => {
     if (wheelScrollingRef.current) return;
     setActiveIndex(index);
-    onPreviewChange(family);
+    onPreviewChange(quoteFontFamily(family));
   };
 
   const handleOptionMouseMove = (
@@ -267,7 +292,7 @@ function LocalFontBrowser({
     lastPointerRef.current = { x: event.clientX, y: event.clientY };
     wheelScrollingRef.current = false;
     if (safeActiveIndex !== index) setActiveIndex(index);
-    onPreviewChange(family);
+    onPreviewChange(quoteFontFamily(family));
   };
 
   const hasQuery = Boolean(query.trim());
@@ -287,7 +312,7 @@ function LocalFontBrowser({
           data-settings-search-action="local-font-browser-back"
           onClick={onBack}
           className={cn(
-            'flex min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-12 font-medium',
+            'flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-0.5 text-12 font-medium',
             'text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)]',
           )}
         >
@@ -366,7 +391,7 @@ function LocalFontBrowser({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     setActiveIndex(vi.index);
-                    onSelect(match.family);
+                    onSelect(quoteFontFamily(match.family));
                   }}
                   onMouseEnter={() => handleOptionMouseEnter(vi.index, match.family)}
                   onMouseMove={(event) => handleOptionMouseMove(event, vi.index, match.family)}
@@ -375,7 +400,7 @@ function LocalFontBrowser({
                     transform: `translateY(${vi.start}px)`,
                   }}
                   className={cn(
-                    'absolute left-0 top-0 flex w-full items-center justify-between gap-2 rounded-md px-2',
+                    'absolute left-0 top-0 flex w-full items-center justify-between gap-2 rounded-lg px-2',
                     'transition-colors',
                     isActive
                       ? 'bg-[var(--settings-menu-bg-hover)]'
@@ -495,8 +520,9 @@ export function FontFamilyPicker({
       const trimmed = candidate.trim();
       if (!trimmed) return true;
       if (presetOptions.some((option) => option.family === trimmed)) return true;
+      if (isFontFamilyStack(trimmed) || trimmed.startsWith('var(')) return true;
       const unquoted = unquoteFontFamily(trimmed);
-      if (!unquoted || isFontFamilyStack(unquoted) || unquoted.startsWith('var(')) return true;
+      if (!unquoted) return true;
       if (isBlockedFontFamilyName(unquoted)) return false;
       return familyHasUsableGlyphs(unquoted);
     },
@@ -517,20 +543,23 @@ export function FontFamilyPicker({
   );
 
   const handleSelect = (family: string) => {
-    if (!canUseFontFamily(family)) {
-      markUnusable(family);
-      setPreviewFamily(family);
-      setBlockedFamily(family);
+    const trimmed = family.trim();
+    const isPreset = presetOptions.some((option) => option.family === trimmed);
+    const nextValue = isPreset ? trimmed : formatFontFamilyCss(trimmed);
+    if (!canUseFontFamily(nextValue)) {
+      markUnusable(nextValue);
+      setPreviewFamily(nextValue);
+      setBlockedFamily(nextValue);
       return;
     }
     setBlockedFamily(null);
-    onChange(family);
+    onChange(nextValue);
     setOpen(false);
   };
 
   const buildPreviewFamily = (family: string) => {
-    const trimmed = family.trim();
-    return trimmed ? `${trimmed}, ${previewFallbackFamily}` : previewFallbackFamily;
+    const formatted = formatFontFamilyCss(family);
+    return formatted ? `${formatted}, ${previewFallbackFamily}` : previewFallbackFamily;
   };
 
   const activePreviewFamily = buildPreviewFamily(previewFamily ?? value);
@@ -538,29 +567,30 @@ export function FontFamilyPicker({
   const isMultilinePreview = Boolean(previewLanguage) || previewSample.includes('\n');
 
   const installedFamilies = localFonts.status === 'ready' ? localFonts.families : null;
-  const appliedFamily = unquoteFontFamily(value.trim());
+  const trimmedValue = value.trim();
+  const appliedFamily = unquoteFontFamily(trimmedValue);
   const showAliasByDefault = !i18n?.language || i18n.language.toLowerCase().startsWith('zh');
 
   useEffect(() => {
-    const isPreset = presetOptions.some((option) => option.family === value.trim());
-    if (!appliedFamily || isPreset || isFontFamilyStack(appliedFamily)) {
+    const isPreset = presetOptions.some((option) => option.family === trimmedValue);
+    if (!appliedFamily || isPreset || isFontFamilyStack(trimmedValue)) {
       setGlyphWarning(false);
       return;
     }
     const timer = setTimeout(() => {
-      setGlyphWarning(!canUseFontFamily(appliedFamily));
+      setGlyphWarning(!canUseFontFamily(trimmedValue));
     }, 120);
     return () => clearTimeout(timer);
-  }, [appliedFamily, canUseFontFamily, presetOptions, value]);
+  }, [appliedFamily, canUseFontFamily, presetOptions, trimmedValue]);
 
   const showMissingFontHint = useMemo(() => {
     if (!installedFamilies) return false;
     if (!appliedFamily) return false;
-    if (isFontFamilyStack(appliedFamily)) return false;
-    if (appliedFamily.startsWith('var(')) return false;
-    if (presetOptions.some((option) => option.family === value.trim())) return false;
+    if (isFontFamilyStack(trimmedValue)) return false;
+    if (trimmedValue.startsWith('var(')) return false;
+    if (presetOptions.some((option) => option.family === trimmedValue)) return false;
     return !isFontFamilyInstalled(installedFamilies, appliedFamily);
-  }, [appliedFamily, installedFamilies, presetOptions, value]);
+  }, [appliedFamily, installedFamilies, presetOptions, trimmedValue]);
 
   const exitBrowseView = () => {
     setPreviewFamily(null);
@@ -675,23 +705,24 @@ export function FontFamilyPicker({
                 data-testid="font-family-preview-live"
                 style={{ fontFamily: activePreviewFamily }}
                 className={cn(
-                  'absolute inset-0 flex items-center overflow-hidden px-3 py-2',
+                  'absolute inset-0 flex items-center px-3 py-2',
                   isMultilinePreview
-                    ? 'leading-[1.45] whitespace-pre'
-                    : 'leading-[1.45] whitespace-pre-wrap break-words',
+                    ? 'overflow-x-auto overflow-y-hidden overscroll-x-contain leading-[1.45] whitespace-pre'
+                    : 'overflow-hidden leading-[1.45] whitespace-pre-wrap break-words',
                 )}
               >
                 {highlightedPreviewHtml ? (
                   <code
-                    className="block w-full overflow-hidden whitespace-pre"
+                    className="block min-w-full w-max whitespace-pre"
                     style={{ fontFamily: 'inherit' }}
                     dangerouslySetInnerHTML={{ __html: highlightedPreviewHtml }}
                   />
                 ) : (
                   <span
                     className={cn(
-                      'w-full',
-                      isMultilinePreview ? 'whitespace-pre' : 'line-clamp-2 break-words',
+                      isMultilinePreview
+                        ? 'min-w-full w-max whitespace-pre'
+                        : 'w-full line-clamp-2 break-words',
                     )}
                   >
                     {previewSample}
