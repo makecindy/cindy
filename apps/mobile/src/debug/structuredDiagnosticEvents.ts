@@ -118,7 +118,8 @@ export function recordSyncFailureDiagnostic(input: SyncFailureDiagnosticInput, n
   emit(() => {
     const event = buildSyncFailureDiagnostic(input);
     if (!event) return null;
-    const key = `${String(event.code)}:${String((event.meta as Record<string, unknown>).phase)}`;
+    const { phase, reason } = event.meta as StructuredDiagnosticMeta;
+    const key = `${String(event.code)}:${String(phase)}:${String(reason)}`;
     const last = syncThrottle.get(key);
     if (last !== undefined && now - last >= 0 && now - last < SYNC_DIAGNOSTIC_THROTTLE_MS) return null;
     syncThrottle.delete(key);

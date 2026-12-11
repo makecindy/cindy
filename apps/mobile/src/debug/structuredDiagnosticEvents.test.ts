@@ -82,6 +82,18 @@ describe('structured diagnostic events', () => {
     }
   });
 
+  it('reports distinct allowlisted reasons in the same phase and throttles repeats', () => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    recordSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_NOT_FOUND' }, 1_000);
+    recordSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_PERMISSION_DENIED' }, 1_000);
+    recordSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_NOT_FOUND' }, 2_000);
+    expect(sink.mock.calls.map(([event]) => sanitized(event))).toMatchObject([
+      { code: 'SYNC_FAILED', meta: { phase: 'pending', reason: 'SYNC_NOT_FOUND' } },
+      { code: 'SYNC_FAILED', meta: { phase: 'pending', reason: 'SYNC_PERMISSION_DENIED' } },
+    ]);
+  });
+
   it('rate-limits repeated sync failures per code and phase', () => {
     const sink = vi.fn();
     setStructuredDiagnosticSink(sink);
