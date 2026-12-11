@@ -32,13 +32,13 @@ function prepare(sessionId = 'session') {
   expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
 }
 
-function beforeSend(quotaAvailable: boolean, failedSwitch = false) {
+function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?: string) {
   const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => {
     if (failedSwitch) throw new Error('target unavailable during apply');
     return { effectiveProviderId: to.providerId };
   });
   const ports: RunModelGroupBeforeSendPorts = {
-    readSession: async () => row,
+    readSession: async () => ({ ...row, remoteHostId }),
     evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch,
       clearAlignment: (sessionId, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sessionId); },
@@ -99,6 +99,15 @@ describe('persisted alignment', () => {
     expect(next?.pickedKey).toBe(fromKey);
     expect(next?.alignment).toBeUndefined();
     expect(next?.alignedAt).toBeUndefined();
+  });
+
+  it('does not apply a locally planned alignment on an SSH session', async () => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(true, false, 'ssh-fixture');
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')).toMatchObject({ pickedKey: fromKey });
+    expect(readModelGroupSessionBinding('session')?.alignedAt).toBeUndefined();
   });
 
   it('undoes only moves that have not started or completed', async () => {
