@@ -566,7 +566,7 @@ export async function loadAgentInputQueueSnapshotCounts(
   return counts;
 }
 
-export function isRestorableQueuedMessage(value: unknown): value is AgentInputQueuedMessage {
+export function isRestorableQueuedMessage(value: unknown, scope?: 'network-recovery'): value is AgentInputQueuedMessage {
   if (!value || typeof value !== 'object') return false;
   const msg = value as AgentInputQueuedMessage;
   return (
@@ -577,7 +577,8 @@ export function isRestorableQueuedMessage(value: unknown): value is AgentInputQu
     !!msg.createOpts && typeof msg.createOpts === 'object' &&
     (msg.createOpts.agentKind === 'claude-code' ||
       msg.createOpts.agentKind === 'codex' ||
-      msg.createOpts.agentKind === 'pi')
+      msg.createOpts.agentKind === 'pi' ||
+      (scope === 'network-recovery' && msg.createOpts.agentKind === 'acp'))
   );
 }
 

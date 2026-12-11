@@ -364,7 +364,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
       }).catch(() => undefined);
     }
-    deps.broadcastSessionCreated(created.workerSessionId);
+    if (created.hidden !== true) deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {
       ...created,
@@ -588,7 +588,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
       }).catch(() => undefined);
     }
-    deps.broadcastSessionCreated(created.workerSessionId);
+    if (created.hidden !== true) deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {
       ok: true,

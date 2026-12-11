@@ -48,6 +48,33 @@ describe('createScheduledSessionBootstrap', () => {
     expect(starter).toHaveBeenCalledTimes(2);
   });
 
+  it('passes the ordinary-new-task opt-in to the startup funnel only when requested', async () => {
+    commitActiveAppSession('local');
+    const starter = starterOk();
+    const bootstrap = createScheduledSessionBootstrap(starter);
+    await bootstrap(createOpts());
+    await bootstrap(createOpts(), undefined, undefined, true);
+    expect(starter.mock.calls[0]).toHaveLength(2);
+    expect(starter.mock.calls[1]?.[2]).toBe(true);
+  });
+
+  it('retries an opted-in task with the original caller prompt, not the composed startup prompt', async () => {
+    commitActiveAppSession('local');
+    const starter = vi.fn<Starter>()
+      .mockImplementationOnce(async opts => {
+        opts.userPrompt = 'inherited prompt\nproject context';
+        throw new AgentStartupStoppedError(new Error('route unavailable'));
+      })
+      .mockImplementationOnce(async (opts, _assertCurrent, inheritDesktopPrompt) => {
+        expect(opts.userPrompt).toBeUndefined();
+        expect(inheritDesktopPrompt).toBe(true);
+        return { session: { id: opts.id } as never };
+      });
+    const bootstrap = createScheduledSessionBootstrap(starter, async () => true);
+    await expect(bootstrap(createOpts(), undefined, undefined, true)).resolves.toEqual({ id: 'session-1' });
+    expect(starter).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects an owner change between fire entry and session startup', async () => {
     const starter = starterOk();
     const bootstrap = createScheduledSessionBootstrap(starter);
