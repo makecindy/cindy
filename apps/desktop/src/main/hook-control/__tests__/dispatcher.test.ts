@@ -348,6 +348,16 @@ describe('任务失败原因进主日志(issue #5912)', () => {
       expectedReason: 'upstream-overload',
     },
     {
+      requestId: 'req-upstream-server-error',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: 'The upstream model service returned a server error.',
+        errorReason: 'upstream-server-error',
+      },
+      expectedReason: 'upstream-server-error',
+    },
+    {
       requestId: 'req-overload-message-only',
       outcome: {
         status: 'error' as const,

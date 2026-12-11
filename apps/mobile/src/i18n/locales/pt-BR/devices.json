@@ -1298,6 +1298,7 @@
       "disk-full": "Não foi possível importar: espaço em disco insuficiente",
       "native-unloadable": "Não foi possível importar: o histórico original não pode ser carregado"
     },
+    "folderUnconfirmed": "Estado da pasta ainda não confirmado",
     "folderMissing": "Pasta não encontrada",
     "retry": "Tentar novamente",
     "done": "Concluído",

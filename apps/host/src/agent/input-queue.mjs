@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
+import { attemptHandoffSteer } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
@@ -146,6 +147,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
+    if (handoff.expiresAtMs !== undefined) result.expiresAtMs = handoff.expiresAtMs;
     if (handoff.quietArchiveOnSilentComplete) {
       result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
     }
@@ -1504,6 +1506,52 @@ export function createInputQueue(deps) {
             }
             checkNew?.();
             state.lastUserActionAt = Date.now();
+            let handoffSteerFallbackReason;
+            if (handoff?.delivery === 'steer') {
+              const steerOutcome = await attemptHandoffSteer({
+                delivery: handoff.delivery,
+                silent: handoff.silent === true,
+                pluginReply: Boolean(handoff.origin?.kind === 'session' && handoff.origin.pluginReply),
+                expired: handoff.expiresAtMs !== undefined && Date.now() >= handoff.expiresAtMs,
+                deferredUntilIdle: Boolean(deps.isWorktreeProvisioningBlocked?.(id)),
+                getLiveSession: () => deps.getMaker()?.getSession(id),
+                buildItem: async () => prepared.item,
+                beforeSteer: async () => {
+                  await handoff.taskActionDeliveryGuard();
+                  check();
+                },
+                steerControlInput: (steerItem, expectedTurn) =>
+                  coordinator.steerControlInput(id, { item: steerItem }, expectedTurn),
+              });
+              if (steerOutcome.kind === 'steered') {
+                accepted = true;
+                handoff.onQueueAcceptanceStarted?.();
+                if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+                await flushed(id);
+                await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
+                commitAutoTitle?.();
+                return { ok: true, wakeKind: 'steered', queuedMessageId: item.clientId };
+              }
+              if (steerOutcome.kind === 'queued') {
+                accepted = true;
+                handoff.onQueueAcceptanceStarted?.();
+                if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+                await flushed(id);
+                if ((handoff.companion || handoff.requireDurable) && state.persistenceError) throw state.persistenceError;
+                await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
+                commitAutoTitle?.();
+                return {
+                  ok: true,
+                  wakeKind: 'queued',
+                  queuedMessageId: item.clientId,
+                  steerFallbackReason: steerOutcome.steerFallbackReason,
+                };
+              }
+              if (steerOutcome.kind === 'rejected') {
+                return { ok: false, errorCode: 'PERMISSION_DENIED', message: steerOutcome.message };
+              }
+              handoffSteerFallbackReason = steerOutcome.steerFallbackReason;
+            }
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
@@ -1527,6 +1575,14 @@ export function createInputQueue(deps) {
             else releaseWriteGuard();
             const projection = await finishEnqueue();
             remoteAssignment?.assertAccess();
+            if (handoff && handoffSteerFallbackReason) {
+              return {
+                ok: true,
+                wakeKind: 'queued',
+                queuedMessageId: item.clientId,
+                steerFallbackReason: handoffSteerFallbackReason,
+              };
+            }
             return projection;
           } catch (error) {
             if (remoteAssignment && writeStarted)
@@ -1557,7 +1613,16 @@ export function createInputQueue(deps) {
                 await coordinator.ensureQueueRestored(id);
                 assertAdmitted(state);
                 const queued = await enqueue(state, signal);
-                return queued?.ok === false ? queued : target;
+                if (queued?.ok === false) return queued;
+                if (queued?.ok === true && (queued.wakeKind || queued.steerFallbackReason || queued.queuedMessageId)) {
+                  return {
+                    ...target,
+                    ...(queued.wakeKind ? { wakeKind: queued.wakeKind } : {}),
+                    ...(queued.queuedMessageId ? { queuedMessageId: queued.queuedMessageId } : {}),
+                    ...(queued.steerFallbackReason ? { steerFallbackReason: queued.steerFallbackReason } : {}),
+                  };
+                }
+                return target;
               }, signal);
             } catch (error) {
               if (!acquired && signal.aborted) assertAdmitted(state);
