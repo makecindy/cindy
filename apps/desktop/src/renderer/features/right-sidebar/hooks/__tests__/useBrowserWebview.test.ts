@@ -448,6 +448,7 @@ describe('useBrowserWebview', () => {
 
   it.each([
     ['stop', true], ['stop', false], ['reload', true], ['reload', false],
+    ['goBack', false], ['goForward', false],
   ] as const)('%s reconciles an optimistic address (guest URL available: %s)', async (command, canReadGuestUrl) => {
     const pending = Promise.withResolvers<void>();
     mockWebview.loadURL.mockReturnValueOnce(pending.promise);
@@ -461,6 +462,9 @@ describe('useBrowserWebview', () => {
       if (!canReadGuestUrl) throw new Error('detached');
       return committedUrl;
     });
+    if (command === 'goBack' || command === 'goForward') {
+      mockWebview[command].mockImplementationOnce(() => { throw new Error('Invalid guestInstanceId: 7'); });
+    }
 
     act(() => result![command]());
     const restoredUrl = canReadGuestUrl ? committedUrl : 'https://www.taptap.cn/';
@@ -474,9 +478,9 @@ describe('useBrowserWebview', () => {
     expect(mockWebview.setAttribute).not.toHaveBeenCalled();
   });
 
-  it.each(['stop', 'reload', 'goBack', 'goForward'] as const)(
-    '%s reconciles a failed request after a delayed commit event',
-    async (command) => {
+  it.each(['did-navigate', 'did-navigate-in-page'])(
+    'accepts the current guest address on %s after a failed request',
+    async (event) => {
       const pending = Promise.withResolvers<void>();
       mockWebview.loadURL.mockReturnValueOnce(pending.promise);
       let result: UseBrowserWebviewResult | null = null;
@@ -485,16 +489,17 @@ describe('useBrowserWebview', () => {
       const committedUrl = 'https://www.taptap.cn/';
       const requestedUrl = 'https://example.com/unavailable';
       act(() => result!.navigate(requestedUrl));
-      await act(async () => pending.reject(new Error('ERR_CONNECTION_REFUSED (-102)')));
       act(() => {
-        mockWebview.dispatch('did-navigate', { url: committedUrl }, false);
-        mockWebview.dispatch('did-navigate', { url: committedUrl.slice(0, -1) }, false);
-        mockWebview.dispatch('did-navigate', { url: 'https://example.com/obsolete' }, false);
+        mockWebview.dispatch(event, { url: committedUrl.slice(0, -1), isMainFrame: true }, false);
+        mockWebview.dispatch('did-stop-loading');
       });
       expect(result!.url).toBe(requestedUrl);
+      expect(result!.isLoading).toBe(true);
+      await act(async () => pending.reject(new Error('ERR_CONNECTION_REFUSED (-102)')));
+      act(() => mockWebview.dispatch(event, { url: 'https://example.com/obsolete', isMainFrame: true }, false));
+      expect(result!.url).toBe(requestedUrl);
 
-      act(() => result![command]());
-      expect(mockWebview[command]).toHaveBeenCalledOnce();
+      act(() => mockWebview.dispatch(event, { url: committedUrl, isMainFrame: true }));
       expect(result!.url).toBe(committedUrl);
       expect(mockWebview.setAttribute).not.toHaveBeenCalled();
     },
@@ -607,6 +612,7 @@ describe('useBrowserWebview', () => {
   });
 
   it('does not treat a suppressed stale navigation report as a missing favicon', () => {
+    mockWebview.loadURL.mockReturnValueOnce(Promise.withResolvers<void>().promise);
     let result: UseBrowserWebviewResult | null = null;
     render(createElement(HookProbe, {
       visible: true,
