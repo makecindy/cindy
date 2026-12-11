@@ -6,9 +6,32 @@ import { captureHostTaskWriteAdmission } from '../agent/provisional-session-comm
 import type { HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
+const snapshotFields = {
+  'result|0.snapshot': { revision: 'required', favorites: 'required', legacyImport: 'required' },
+  'result|0.snapshot.favorites[]': { id: 'required', name: 'required', createdAt: 'required', members: 'required', revision: 'required' },
+  'result|0.snapshot.favorites[].members[]': {
+    role: 'required', botId: 'optional', agent: 'required', model: 'required', modelGroup: 'optional', effort: 'optional',
+    fast: 'optional', providerId: 'required', workerPermissionMode: 'optional', followsWorkerPermissionDefault: 'optional',
+    executionDeviceId: 'optional', agentDeviceId: 'optional', workingDir: 'optional', projectPath: 'optional',
+    worktree: 'optional', workerDialogue: 'optional',
+  },
+  'result|0.snapshot.favorites[].members[].worktree': { sourceBranch: 'required' },
+  'result|0.snapshot.legacyImport': { importedCount: 'required' },
+  'result|1': { ok: 'required', reason: 'required' },
+} as const;
+
 export const orcaSavedTeamsAssembly = {
   family: 'orca-saved-teams',
-  resultFields: {},
+  resultFields: {
+    'maker:orca-saved-teams:apply': {
+      'result|0': { ok: 'required', snapshot: 'required', valueId: 'optional' },
+      ...snapshotFields,
+    },
+    'maker:orca-saved-teams:get': {
+      'result|0': { ok: 'required', snapshot: 'required', canImport: 'required' },
+      ...snapshotFields,
+    },
+  },
   nativeOwnerPushChannels: [{ channel: ORCA_SAVED_TEAMS_CHANGED, stampedOnly: true }],
   replyChannels: ['maker:orca-saved-teams:get', 'maker:orca-saved-teams:apply'],
   replyScope: () => captureReplyIdentity(),
