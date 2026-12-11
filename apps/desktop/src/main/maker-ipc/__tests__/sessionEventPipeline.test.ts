@@ -285,6 +285,38 @@ function event(
 
 const actualSnapshotWriter = await vi.importActual<typeof import('../../sessionSpendBroadcaster.js')>('../../sessionSpendBroadcaster.js');
 
+function captureContextWrites() {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, context_tokens INTEGER,
+    context_window INTEGER, context_window_runtime INTEGER);
+    INSERT INTO sessions VALUES ('task', 579216, 272000, 272000);`);
+  const transport: DbTransport = {
+    async send<R>(op: string, args: unknown): Promise<R> {
+      const { sql, params } = args as { sql: string; params: unknown[] };
+      const statement = sqlite.prepare(sql);
+      return (op === 'run' ? statement.run(...params) : op === 'rawGet'
+        ? statement.raw().get(...params) : statement.raw().all(...params)) as R;
+    },
+    on() {}, onTerminated() {}, async close() {},
+  };
+  const unexpectedDbCall = async (): Promise<never> => { throw new Error('Expected snapshot Drizzle path'); };
+  const db: DbClient = {
+    drizzle: createDrizzleProxy(transport),
+    query: unexpectedDbCall, queryOne: unexpectedDbCall, exec: unexpectedDbCall, tx: unexpectedDbCall,
+    vecAvailable: false, async dispose() {},
+  };
+  const writes: Promise<void>[] = [];
+  setCurrentDbClient(db, 'compaction-test');
+  effects.fn('getDbClient').mockReturnValue(db);
+  effects.fn('recordSessionContextSnapshot').mockImplementation((id, tokens, window) => {
+    effects.calls.push('recordSessionContextSnapshot');
+    const write = actualSnapshotWriter.recordSessionContextSnapshot(id as string, tokens as number, window as number);
+    writes.push(write);
+    return write;
+  });
+  return { sqlite, db, writes };
+}
+
 function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex') {
   const log = {
     trace: vi.fn(),
@@ -1572,34 +1604,7 @@ describe('production Session event pipeline', () => {
       expect(next.done).toBe(false);
       h.emit(next.value!);
     };
-    const sqlite = new Database(':memory:');
-    sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, context_tokens INTEGER,
-      context_window INTEGER, context_window_runtime INTEGER);
-      INSERT INTO sessions VALUES ('task', 579216, 272000, 272000);`);
-    const transport: DbTransport = {
-      async send<R>(op: string, args: unknown): Promise<R> {
-        const { sql, params } = args as { sql: string; params: unknown[] };
-        const statement = sqlite.prepare(sql);
-        return (op === 'run' ? statement.run(...params) : op === 'rawGet'
-          ? statement.raw().get(...params) : statement.raw().all(...params)) as R;
-      },
-      on() {}, onTerminated() {}, async close() {},
-    };
-    const unexpectedDbCall = async (): Promise<never> => { throw new Error('Expected snapshot Drizzle path'); };
-    const db: DbClient = {
-      drizzle: createDrizzleProxy(transport),
-      query: unexpectedDbCall, queryOne: unexpectedDbCall, exec: unexpectedDbCall, tx: unexpectedDbCall,
-      vecAvailable: false, async dispose() {},
-    };
-    const writes: Promise<void>[] = [];
-    setCurrentDbClient(db, 'compaction-test');
-    effects.fn('getDbClient').mockReturnValue(db);
-    effects.fn('recordSessionContextSnapshot').mockImplementation((id, tokens, window) => {
-      effects.calls.push('recordSessionContextSnapshot');
-      const write = actualSnapshotWriter.recordSessionContextSnapshot(id as string, tokens as number, window as number);
-      writes.push(write);
-      return write;
-    });
+    const { sqlite, db, writes } = captureContextWrites();
     try {
       await deliver(event('status', { isRunning: true }, { source: 'pi' }));
       const boundary = event('compact_boundary', { postTokens: 46703 }, { source: 'pi' });
@@ -2242,6 +2247,23 @@ describe('production Session event pipeline', () => {
 });
 
 describe('plugin engine automatic compaction through the production event pipeline', () => {
+  it('ignores background, stale and continuation snapshots from plugin prompt completion', async () => {
+    const h = harness(undefined, 'acp');
+    const data = { type: 'acp/prompt_end', status: 'completed', stopReason: 'end_turn',
+      contextSnapshot: { contextTokens: 0, contextWindow: 4096 } };
+    const stamp = { source: undefined, sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      for (const scope of [{ turnScope: 'background' as const }, { sessionInstanceId: 'old' },
+        { sessionTurnGeneration: -1 }, { turnContinuationId: 1 }]) {
+        h.emit(event('done', data, { ...stamp, ...scope }));
+      }
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      h.emit(event('done', data, stamp));
+      expect(effects.fn('recordSessionContextSnapshot')).toHaveBeenCalledExactlyOnceWith('task', 0, 4096);
+    } finally {
+      await h.dispose();
+    }
+  });
   it('forwards the divider the agent\'s own compaction produces mid-turn without settling the turn', async () => {
     const lines = new Set<(line: string) => void>();
     const prompts: Array<(result: Record<string, unknown>) => void> = [];
@@ -2268,6 +2290,7 @@ describe('plugin engine automatic compaction through the production event pipeli
     const acp = await openAcpSession({ transport, cwd: '/unused', clientInfo: { name: 'cindy', version: 'test' } });
     const h = harness(acp as unknown as AgentSessionHandle, 'acp');
     h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const { sqlite, db, writes } = captureContextWrites();
     const off = h.session.onEvent(value => h.emit(value));
     const forwarded = () => h.deps.broadcastToAllWindows.mock.calls
       .filter(([channel]) => channel === 'maker:event')
@@ -2286,12 +2309,24 @@ describe('plugin engine automatic compaction through the production event pipeli
       expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
       expect(forwarded().some(value => value.type === 'done')).toBe(false);
 
+      expect(writes).toHaveLength(0);
       prompts[0]!({ stopReason: 'end_turn' });
       await vi.waitFor(() => expect(forwarded().filter(value => value.type === 'done')).toHaveLength(1));
       await microtasks();
       expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
       expect(forwarded().filter(value => value.type === 'compact_boundary')).toHaveLength(1);
+      expect(writes).toHaveLength(1);
+      await Promise.all(writes);
+      const reopened = new Database(sqlite.serialize());
+      try {
+        expect(reopened.prepare('SELECT context_tokens, context_window, context_window_runtime FROM sessions').get()).toEqual({
+          context_tokens: 45_177, context_window: 1_048_576, context_window_runtime: 1_048_576,
+        });
+      } finally { reopened.close(); }
     } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
       off();
       await h.dispose();
     }

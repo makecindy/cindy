@@ -3282,6 +3282,16 @@ describe('makerChatStore text delta batching', () => {
     );
   });
 
+  it('restores a plugin engine reading of zero over the cached usage when reopening a task', async () => {
+    emitStatus({ status: 'Done', isRunning: false, contextTokens: 400, contextWindow: 800 });
+    vi.mocked(sessionService.get).mockResolvedValue({
+      agentKind: 'acp', contextTokens: 0, contextWindow: 500,
+    } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 0, contextWindow: 500 });
+  });
+
   it('accepts valid lower context snapshots on Done status', () => {
     emitStatus({
       status: 'Done',

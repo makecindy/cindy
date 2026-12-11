@@ -12028,7 +12028,8 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            contextTokens: session.contextTokens || s.agentStatus.contextTokens,
+            contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0 && session.contextTokens === 0
+              ? 0 : session.contextTokens || s.agentStatus.contextTokens,
             contextWindow: session.contextWindow || s.agentStatus.contextWindow,
           };
         }
