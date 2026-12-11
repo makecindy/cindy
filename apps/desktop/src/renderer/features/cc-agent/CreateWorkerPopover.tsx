@@ -39,11 +39,13 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
 import { getProjectPickerDisplayName } from '@/hooks/useProjectPickerOptions';
 import {
   connectedProvidersForAgent,
+  displayNameOfStoredModelId,
   effectiveSourceIdForModel,
   getModel,
   isModelSelectableForNewRoute,
@@ -59,7 +61,7 @@ import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelectio
 import { FullAccessConfirmContent } from '@/components/new-chat/FullAccessConfirmContent';
 import { agentKindToVendor } from '@/components/sidebar/VendorIcon';
 import { providersSettingsPath } from '@/features/provider-share/providerShareNavigation';
-import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { useAgentCapabilities, useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
 import { filterChatBridgedCodexProviders } from '@/lib/providerModels';
@@ -687,6 +689,8 @@ function CreateWorkerPopoverForm({
   const activeCapabilitiesState = agent === 'codex' ? codexCaps : agent === 'pi' ? piCaps : ccCaps;
   const activeCaps = activeCapabilitiesState.capabilities;
   const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
+  const newLocalTeam = Boolean(teamEnable && !leadSessionId && !leadDeviceId && !sshRemote && !isSidebarWindow());
+  const newLocalTeamCapabilities = useCachedLocalWorkerHostCapabilities(open && showTeam && newLocalTeam);
   const linkedDevices = useDeviceLinkDeviceList();
   const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId, 'push');
   const leadComputer = linkedDevices?.find(device => device.deviceId === leadDeviceId);
@@ -2271,11 +2275,24 @@ function CreateWorkerPopoverForm({
     const protocol = leadDeviceId || encrypted === undefined ? undefined : encrypted ? 'agent-net' : 'device-link';
     return {
       ...device,
+      name: linked?.name || device.name,
+      platform: linked?.platform ?? device.platform,
       online: linked ? linked.online && linked.remoteControlEnabled && linked.controlEnabled : device.supported,
       protocol,
     };
   }) : [];
   const teamLeadComputer = leadDeviceId ? leadComputer : linkedDevices?.find(device => device.isSelf);
+  const teamLeadName = teamLeadComputer?.isSelf ? selfDeviceName(teamLeadComputer) : teamLeadComputer?.name;
+  const teamLeadModelLabel = (() => {
+    if (!showTeam || !leadModel) return undefined;
+    const { agent, model, providerId } = leadModel;
+    if (agent === 'acp') return displayNameOfStoredModelId(model);
+    const leadProviders = leadAgentDeviceId || leadDeviceId ? providers : localProviders.providers;
+    const preferred = leadProviders.find((provider) => provider.id === providerId);
+    return (preferred && getModel(preferred, model, agent)?.name)
+      || leadProviders.map((provider) => getModel(provider, model, agent)?.name).find(Boolean)
+      || displayNameOfStoredModelId(model);
+  })();
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
     props: {
       leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
@@ -2421,12 +2438,12 @@ function CreateWorkerPopoverForm({
           open={showTeam}
           onClose={handleClose}
           lead={{
-            name: teamEnable.leadName,
+            name: t('orca.teamView.lead', { name: leadSessionId ? teamEnable.leadName : t('ccAgent.common.newSession') }),
             agent: leadModel?.agent,
-            modelLabel: leadModel?.model,
+            modelLabel: teamLeadModelLabel,
             computer: {
-              name: teamLeadComputer?.name ?? leadComputerLabel,
-              platform: teamLeadComputer?.platform ?? null,
+              name: teamLeadName || leadComputerLabel,
+              platform: teamLeadComputer?.platform ?? (!leadDeviceId ? window.electronAPI?.platform ?? null : null),
               isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
             },
           }}
@@ -2437,7 +2454,9 @@ function CreateWorkerPopoverForm({
           roles={listedRoles}
           companions={eligibleCompanions}
           limits={teamLimits}
-          favoritesContext={favoritesContext}
+          favoritesContext={favoritesContext ?? (newLocalTeam
+            ? { leadIsOnCurrentComputer: true, capabilities: newLocalTeamCapabilities }
+            : undefined)}
           restoreMember={restoreTeamMember}
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}

@@ -476,7 +476,8 @@ export function WorkerTeamView({
     const directory = values.executionDeviceId
       ? values.remoteDirMode === 'path' && values.remoteDir
       : values.project.target && 'directory' in values.project.target && values.project.target.directory;
-    const branch = !values.executionDeviceId && values.project.worktreeChecked ? values.project.sourceBranch : '';
+    const branch = !values.executionDeviceId && values.project.worktreeChecked
+      ? values.project.sourceBranch.replace(/^refs\/heads\//, '') : '';
     const usesTaskDirectory = values.executionDeviceId ? values.remoteDirMode === 'dialogue'
       : values.project.target && 'dialogue' in values.project.target;
     const project = branch || (directory && pathBasename(directory))
@@ -708,11 +709,11 @@ export function WorkerTeamView({
                 >
                   <div className="mx-auto grid max-w-[920px] justify-items-center">
                     <div className="flex min-h-[66px] w-full max-w-[300px] items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-2">
-                      <span className="grid size-[38px] shrink-0 place-items-center rounded-full bg-[var(--surface-chip)]">
+                      <span className="worker-team-lead-avatar grid size-[38px] shrink-0 place-items-center rounded-full bg-[var(--surface-chip)]">
                         <Network size={18} aria-hidden />
                       </span>
                       <div className="min-w-0">
-                        <div className="truncate text-14 font-semibold" title={lead.name}>{t('orca.teamView.lead', { name: lead.name })}</div>
+                        <div className="truncate text-14 font-semibold" title={lead.name}>{lead.name}</div>
                         <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
                           {lead.agent && <VendorIcon vendor={engineIconKindOf(lead.agent)} size={13} colorClassName="text-[var(--text-secondary)]" />}
                           <span className="truncate" title={leadSubtitle}>{leadSubtitle}</span>
@@ -911,8 +912,8 @@ function TeamMemberAvatar({ companion }: { companion: SelectableCompanion | null
 function DeviceStatus({ status, protocol }: { status: 'online' | 'offline' | 'needsUpdate'; protocol?: ProtocolKind }) {
   const { t } = useTranslation();
   return (
-    <span className={cn('flex min-w-0 items-center gap-1 text-12', status === 'online' ? 'text-[var(--text-secondary)]' : 'text-[var(--warning-fg)]')}>
-      {status === 'online' && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[var(--status-success)]" />}
+    <span className={cn('flex min-w-0 items-center gap-1 text-12', status === 'online' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]')}>
+      {status === 'online' && <span aria-hidden className="worker-team-online-dot size-1.5 rounded-full bg-[var(--status-success)]" />}
       <span className="truncate">
         {status === 'online' ? [t('orca.createWorker.deviceOnline'), protocolKindLabel(protocol, t)].filter(Boolean).join(' · ')
           : status === 'needsUpdate' ? t('orca.createWorker.deviceNeedsUpdate')

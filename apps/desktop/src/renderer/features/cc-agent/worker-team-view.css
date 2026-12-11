@@ -11,6 +11,10 @@
   background: color-mix(in srgb, var(--surface) 72%, var(--surface-elevated));
 }
 
+.worker-team-lead-avatar {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--text-tertiary) 16%, transparent);
+}
+
 .worker-team-device-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -36,6 +40,12 @@
 
 .worker-team-device[data-online='true'] {
   border-color: color-mix(in srgb, var(--status-success) 42%, var(--border-default));
+  background: color-mix(in srgb, var(--status-success) 9%, var(--surface-elevated));
+}
+
+.worker-team-online-dot {
+  flex-shrink: 0;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--status-success) 55%, transparent);
 }
 
 .worker-team-device[data-creating='true'] {
@@ -50,7 +60,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .worker-team-device[data-creating='true'] {
+  .worker-team-device[data-creating='true'],
+  .worker-team-online-dot {
     box-shadow: none;
   }
 }

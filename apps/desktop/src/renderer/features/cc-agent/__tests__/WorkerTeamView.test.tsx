@@ -534,6 +534,22 @@ describe('team favorites', () => {
     expect(submit.mock.calls[0][0][0].values).toMatchObject({ executionDeviceId: device.deviceId, remoteDir: directory });
   });
 
+  it('applies a favorite that follows the new Lead while blocking pinned projects until a Lead exists', async () => {
+    const projectContext = setUpFavoriteStorage();
+    await makeFavorite('Follow the new task');
+    await makeFavorite('Pinned project', '/repo');
+    const { submit } = openFavorites({ ...localFavoriteContext, leadSessionId: undefined });
+    const nav = screen.getByRole('navigation');
+    await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'Pinned project' })));
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    expect(start.disabled).toBe(true);
+    await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'Follow the new task' })));
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(projectContext).not.toHaveBeenCalled();
+  });
+
   it('saves the selected project root separately and rejects a directory that moved to another repository', async () => {
     const projectContext = setUpFavoriteStorage();
     const directory = '/repo/modules/service';

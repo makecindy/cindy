@@ -10,7 +10,7 @@ import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type Wo
 import type { WorkerTeamDevice } from './workerTeamDraft';
 
 export interface WorkerTeamFavoritesContext {
-  leadSessionId: string;
+  leadSessionId?: string;
   leadIsOnCurrentComputer: boolean;
   leadHostDeviceId?: string;
   capabilities: Pick<AgentCapabilities, 'supportsOrcaWorkerProject' | 'supportsOrcaWorkerDialogue'> | null;
@@ -121,18 +121,20 @@ export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectFiel
 }
 
 export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) {
+  const { leadSessionId } = context;
   const projects = new Map<string | undefined, Promise<WorkerProjectContext | null>>();
   const remoteDirectories = new Map<string, Promise<boolean>>();
   const branches = new Map<string, Promise<readonly string[]>>();
   const branchPreferences = new Map<string, Promise<string | undefined>>();
   const readProject = (directory?: string): Promise<WorkerProjectContext | null> => {
+    if (!leadSessionId) return Promise.resolve(null);
     const existing = projects.get(directory);
     if (existing) return existing;
     const workflows = context.leadHostDeviceId
       ? orcaWorkflowsForDevice(context.leadHostDeviceId) : window.electronAPI.localDb.orcaWorkflows;
     const request = (directory === undefined
-      ? workflows.projectContext(context.leadSessionId)
-      : Promise.all([readProject(), workflows.projectContext(context.leadSessionId, directory)]).then(([base, selected]) =>
+      ? workflows.projectContext(leadSessionId)
+      : Promise.all([readProject(), workflows.projectContext(leadSessionId, directory)]).then(([base, selected]) =>
         base && { ...base, selected },
       )).catch(() => null);
     projects.set(directory, request);
