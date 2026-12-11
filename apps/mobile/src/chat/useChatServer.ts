@@ -12,12 +12,12 @@ import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
-import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, failureReadScope, projectChatRosterRow, type ChatRosterRow, readCachedChatRoster, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult, type ChatOptimisticReadStore } from '@cindy/maker-shared/optimistic-read-state';
 import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatId, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatRoom, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
-import { groupFailureNoticeReadKey, type ChatActivityEvidence } from '@cindy/maker-shared/teammate-status';
+import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createMobileChatHistoryStore, mobileChatHistoryStoreEpoch } from './chatHistoryStore';
@@ -30,11 +30,10 @@ import type { MobileLocalAttachmentUploadDeps } from '@/session/mobileLocalAttac
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { useTranslation } from 'react-i18next';
 
-type RosterEntry = { owner: string; head: string | undefined; room: ChatRoom; value: ChatSnapshot; activity?: ChatActivityEvidence; mainChat?: ChatMessage[]; at: number };
+type RosterEntry = { owner: string; head: string | undefined; room: ChatRoom; value: ChatSnapshot; activity?: TeammateActivity; mainChat?: ChatMessage[]; at: number };
 
-function chatRosterRow(room: ChatRoom, snapshot: ChatSnapshot, selfId: string, activity?: ChatActivityEvidence, mainChat?: ChatMessage[]): ChatRosterRow {
-  const row = chatRoomRow(room, snapshot, selfId, activity && { phase: activity.phase }, mainChat);
-  return activity?.phase === 'error' ? { ...row, failureActivity: activity } : row;
+function chatRosterRow(room: ChatRoom, snapshot: ChatSnapshot, selfId: string, activity?: TeammateActivity, mainChat?: ChatMessage[]): ChatRosterRow {
+  return chatRoomRow(room, snapshot, selfId, activity, mainChat);
 }
 
 let listOwner = '';
@@ -290,7 +289,6 @@ export function useChatServerRoster(enabled: boolean) {
   if (known.current.owner !== api.owner) known.current = { owner: api.owner, ids: new Set(saved?.ids) };
   for (const id of api.client.personalList.ids()) known.current.ids.add(id);
   const snapshots = useRef(new Map<string, RosterEntry>());
-  const cacheRevision = useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const selfIdRef = useRef({ owner: api.owner, id: '' });
   if (selfIdRef.current.owner !== api.owner) selfIdRef.current = { owner: api.owner, id: '' };
   const lastFullSync = useRef({ owner: api.owner, at: 0 });
@@ -354,7 +352,7 @@ export function useChatServerRoster(enabled: boolean) {
               : await api.client.snapshot(room.id, room.head === undefined
                 || run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason)));
             if (!reuseSnapshot) api.optimisticReads.reconcileReads(room.id, value.reads);
-            let activity: ChatActivityEvidence | undefined;
+            let activity: TeammateActivity | undefined;
             let mainChat: ChatMessage[] | undefined;
             if (!value.room.archived) {
               const reuseActivity = reuseRecentConnected
@@ -490,9 +488,7 @@ export function useChatServerRoster(enabled: boolean) {
     void cacheChatRoster(api.userId, api.realm, state.rooms, known.current.ids);
   }, [api, optimisticPersistGen, state.owner, state.rooms]);
   const own = state.owner === api.owner;
-  const items = useMemo(() => own ? state.rooms.map(row => projectChatRosterRow(api.userId, api.realm, row)) : [],
-    [own, state.rooms, api.userId, api.realm, cacheRevision]);
-  return { items, serverIds: known.current.ids, loading: api.enabled && (!own || state.loading),
+  return { items: own ? state.rooms : [], serverIds: known.current.ids, loading: api.enabled && (!own || state.loading),
     refreshing: own && state.refreshing, error: own ? state.error : null, refresh };
 }
 
@@ -1434,11 +1430,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         : old);
     });
   }, [api, enabled, groupId, identity, valid, view]);
-  const markFailureRead = useCallback((noticeId: string, at: number) => {
-    if (!api.current() || active.current !== identity) return;
-    const key = groupFailureNoticeReadKey(groupId, noticeId);
-    if (key) void markRemoteResourceRead(api.userId, failureReadScope(api.realm), key, at);
-  }, [api, identity, groupId]);
   const markRead = useCallback(async (messageIds: readonly string[]) => {
     const latest = page.current;
     if (!api.current() || active.current !== identity || !latest || latest.identity !== identity) return;
@@ -1616,5 +1607,5 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     listThreads, backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
-    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, markFailureRead, uploadAttachment, resolveMessage };
+    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment, resolveMessage };
 }

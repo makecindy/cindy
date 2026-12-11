@@ -7,6 +7,7 @@ import {
 
 const STORAGE_PREFIX = 'cindy.composerDraft.v1:';
 const REMOTE_STORAGE_PREFIX = 'cindy.remoteComposerDraft.v1:';
+const LOCAL_REPLAY_STORAGE_PREFIX = 'cindy.localComposerDraftReplay.v1:';
 export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 400;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
@@ -175,6 +176,47 @@ export function clearMigratedPersistedComposerDrafts(
       store.removeItem(storageKeyFor(`${ownerPrefix}${sessionId}`));
     } catch {
     }
+  }
+}
+
+export function writePersistedLocalComposerDraftReplay(
+  ownerPrefix: string,
+  key: string,
+  replay: StoredComposerDraft,
+): boolean {
+  if (!key.startsWith(ownerPrefix)) return false;
+  try {
+    const store = storage();
+    if (!store) return false;
+    const raw = JSON.stringify(replay);
+    if (raw.length * 2 > COMPOSER_DRAFT_MAX_BYTES + 1024) return false;
+    const currentKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const previousRaw = store.getItem(currentKey);
+    if (previousRaw === raw) return true;
+    const previous = previousRaw ? parseStored(previousRaw) : null;
+    if (previous && previous.updatedAt > replay.updatedAt) return false;
+    store.setItem(currentKey, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function captureLocalComposerDraftStaging(key: string, text: JSONContent | null): (() => void) | undefined {
+  try {
+    const store = storage();
+    const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const raw = store?.getItem(storageKey);
+    const staged = raw && parseStored(raw);
+    if (!store || !staged || JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
+    return () => {
+      try {
+        if (store.getItem(storageKey) === raw) store.removeItem(storageKey);
+      } catch {
+      }
+    };
+  } catch {
+    return;
   }
 }
 

@@ -27,6 +27,7 @@ import {
   selectWorktreeCleanupFailureToastKey,
 } from '@/lib/worktreeCleanupBatches';
 import type { BranchSyncStatus } from '../../../shared/worktreeBranchSync';
+import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
   type WorktreeAutoCleanupDays,
@@ -42,22 +43,42 @@ export interface WorktreeModeCardProps {
   checked: boolean;
   isOneOff?: boolean;
   existingWorktreeBranch?: string | null;
+  existingWorktreePath?: string;
   perProjectScope?: boolean;
   disabled?: boolean;
+  returnToMainDisabled?: boolean;
   cantUseReason?: string;
+  sparseProfiles?: readonly WorktreeSparseProfileOption[];
+  selectedSparseProfile?: string | null | undefined;
+  onSparseProfileChange?: (profileId: string | null) => void;
+  sparseProfileLoadFailed?: boolean;
+  onRetrySparseProfiles?: () => void;
+  onUseFullCheckout?: () => void;
   onToggle: (next: boolean) => void;
+  onReturnToMain?: () => void;
   onPromoteOneOff?: () => void;
   onCancelOneOff?: () => void;
 }
+
+const FULL_WORKTREE_SCOPE_VALUE = '__full__';
 
 export function WorktreeModeCard({
   checked,
   isOneOff = false,
   existingWorktreeBranch,
+  existingWorktreePath,
   perProjectScope = false,
   disabled,
+  returnToMainDisabled,
   cantUseReason,
+  sparseProfiles,
+  selectedSparseProfile,
+  onSparseProfileChange,
+  sparseProfileLoadFailed = false,
+  onRetrySparseProfiles,
+  onUseFullCheckout,
   onToggle,
+  onReturnToMain,
   onPromoteOneOff,
   onCancelOneOff,
 }: WorktreeModeCardProps) {
@@ -90,162 +111,304 @@ export function WorktreeModeCard({
         ? t('newChat.workspaceCapsule.worktreeExistingDesc')
         : t('newChat.workspaceCapsule.worktreeOffDesc');
 
-  return (
-    <div className="border-b border-[var(--border-default)] px-2.5 py-2">
-      <div
-        className={cn(
-          'rounded-xl border bg-[var(--surface)] px-2.5 py-2',
-          isOneOff
-            ? 'border-dashed border-[var(--warning-accent)]'
-            : 'border-[var(--border-default)]',
-        )}
-      >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-12 font-medium text-[var(--text-primary)]">
-                {t('newChat.workspaceCapsule.worktreeTitle')}
-              </span>
-              <span className="rounded bg-[var(--surface-chip)] px-1.5 py-[1px] font-mono text-10 font-medium text-[var(--text-secondary)]">
-                worktree
-              </span>
-              {isOneOff && (
-                <span
-                  data-testid="worktree-oneoff-badge"
-                  className="rounded-full bg-[var(--warning-bg-soft)] px-1.5 py-[1px] text-10 font-medium text-[var(--warning-accent)]"
-                >
-                  {t('newChat.workspaceCapsule.oneOffBadge')}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-secondary)]">
-              {descriptionText}
-            </p>
-          </div>
-          {disabled && cantUseReason ? (
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <span className="inline-flex shrink-0" tabIndex={0}>
-                  {switchEl}
-                </span>
-              </Tooltip.Trigger>
-              <Tooltip.Content side="top">{cantUseReason}</Tooltip.Content>
-            </Tooltip.Root>
-          ) : (
-            <div className="shrink-0 pt-0.5">{switchEl}</div>
-          )}
-        </div>
-
-        {isOneOff && (onPromoteOneOff || onCancelOneOff) && (
-          <div className="mt-2 flex items-center justify-between gap-2 border-t border-dashed border-[var(--border-default)] pt-1.5">
-            <span className="whitespace-nowrap text-11 text-[var(--warning-accent)]">
-              {t('newChat.workspaceCapsule.oneOffDefaultUnchanged')}
+  const modeBody = (
+    <>
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-12 font-medium text-[var(--text-primary)]">
+              {t('newChat.workspaceCapsule.worktreeTitle')}
             </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {onPromoteOneOff && (
-                <Button
-                  compact
-                  size="sm"
-                  variant="secondary"
-                  data-testid="worktree-promote-oneoff-btn"
-                  onClick={onPromoteOneOff}
-                >
-                  {t('newChat.workspaceCapsule.setAsDefault')}
-                </Button>
-              )}
-              {onCancelOneOff && (
-                <Button
-                  compact
-                  size="sm"
-                  tone="quiet"
-                  data-testid="worktree-cancel-oneoff-btn"
-                  onClick={onCancelOneOff}
-                >
-                  {t('commonUi.confirmDialog.cancel')}
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="mt-1.5 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            aria-expanded={explainOpen}
-            onClick={() => setExplainOpen((v) => !v)}
-            className="inline-flex items-center gap-1 rounded text-11 font-medium text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <ChevronRight
-              size={11}
-              strokeWidth={2.2}
-              aria-hidden
-              className={cn(
-                'shrink-0 transition-transform duration-[var(--motion-fast)] motion-reduce:transition-none',
-                explainOpen && 'rotate-90',
-              )}
-            />
-            <span>{t('newChat.workspaceCapsule.worktreeCompareToggle')}</span>
-          </button>
-          {perProjectScope && (
-            <span className="text-10 text-[var(--text-tertiary)]">
-              {t('newChat.workspaceCapsule.perProjectScopeHint')}
+            <span className="rounded bg-[var(--surface-chip)] px-1.5 py-[1px] font-mono text-10 font-medium text-[var(--text-secondary)]">
+              worktree
             </span>
-          )}
-        </div>
-
-        {explainOpen && (
-          <div className="mt-2 grid grid-cols-3 gap-1.5 border-t border-dashed border-[var(--border-default)] pt-2">
-            <div
-              className={cn(
-                'rounded-lg border bg-[var(--surface-elevated)] p-2',
-                !effectiveChecked && !existingWorktreeBranch
-                  ? 'border-[var(--text-tertiary)]'
-                  : 'border-[var(--border-default)]',
-              )}
-            >
-              <div className="truncate text-11 font-medium text-[var(--text-primary)]">
-                {t('newChat.workspaceCapsule.compareDirectTitle')}
-              </div>
-              <p className="mt-0.5 text-10 leading-[1.4] text-[var(--text-tertiary)]">
-                {t('newChat.workspaceCapsule.compareDirectNote')}
-              </p>
-            </div>
-
-            <div
-              className={cn(
-                'rounded-lg border bg-[var(--surface-elevated)] p-2',
-                !effectiveChecked && existingWorktreeBranch
-                  ? 'border-[var(--text-tertiary)]'
-                  : 'border-[var(--border-default)]',
-              )}
-            >
-              <div className="truncate text-11 font-medium text-[var(--text-primary)]">
-                {t('newChat.workspaceCapsule.compareExistingTitle')}
-              </div>
-              <p className="mt-0.5 text-10 leading-[1.4] text-[var(--text-tertiary)]">
-                {t('newChat.workspaceCapsule.compareExistingNote')}
-              </p>
-            </div>
-
-            <div
-              className={cn(
-                'rounded-lg border bg-[var(--surface-elevated)] p-2',
-                effectiveChecked
-                  ? 'border-[var(--text-tertiary)]'
-                  : 'border-[var(--border-default)]',
-              )}
-            >
-              <div className="truncate text-11 font-medium text-[var(--text-primary)]">
-                {t('newChat.workspaceCapsule.compareIsolatedTitle')}
-              </div>
-              <p className="mt-0.5 text-10 leading-[1.4] text-[var(--text-tertiary)]">
-                {t('newChat.workspaceCapsule.compareIsolatedNote')}
-              </p>
-            </div>
+            {isOneOff && (
+              <span
+                data-testid="worktree-oneoff-badge"
+                className="rounded-full bg-[var(--warning-bg-soft)] px-1.5 py-[1px] text-10 font-medium text-[var(--warning-accent)]"
+              >
+                {t('newChat.workspaceCapsule.oneOffBadge')}
+              </span>
+            )}
           </div>
+          <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-secondary)]">
+            {descriptionText}
+          </p>
+        </div>
+        {disabled && cantUseReason ? (
+          <Tooltip.Root>
+            <Tooltip.Trigger asChild>
+              <span className="inline-flex shrink-0" tabIndex={0}>
+                {switchEl}
+              </span>
+            </Tooltip.Trigger>
+            <Tooltip.Content side="top">{cantUseReason}</Tooltip.Content>
+          </Tooltip.Root>
+        ) : (
+          <div className="shrink-0 pt-0.5">{switchEl}</div>
         )}
       </div>
-    </div>
+
+      {effectiveChecked && sparseProfiles && sparseProfiles.length > 0 && onSparseProfileChange && (
+        <div
+          data-testid="worktree-sparse-profile-picker"
+          className="mt-2 border-t border-[var(--border-default)] pt-2"
+        >
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-11 font-medium text-[var(--text-secondary)]">
+              {t('newChat.workspaceCapsule.sparseScopeLabel')}
+            </span>
+            {selectedSparseProfile && (
+              <span className="rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--status-success)]">
+                {t('newChat.workspaceCapsule.sparseScopeFastBadge')}
+              </span>
+            )}
+          </div>
+          <Select
+            id="worktree-sparse-profile-select"
+            size="compact"
+            width="full"
+            truncateOptions
+            disabled={disabled}
+            label={t('newChat.workspaceCapsule.sparseScopeLabel')}
+            value={selectedSparseProfile ?? FULL_WORKTREE_SCOPE_VALUE}
+            onValueChange={(value) => {
+              onSparseProfileChange(value === FULL_WORKTREE_SCOPE_VALUE ? null : value);
+            }}
+            options={[
+              {
+                value: FULL_WORKTREE_SCOPE_VALUE,
+                label: t('newChat.workspaceCapsule.sparseScopeFullLabel'),
+                description: t('newChat.workspaceCapsule.sparseScopeFullDesc'),
+              },
+              ...sparseProfiles.map((profile) => ({
+                value: profile.id,
+                label: profile.label ? `${profile.label} (${profile.id})` : profile.id,
+                description: profile.summary,
+                endAdornment: profile.pathCount > 0 ? (
+                  <span className="rounded bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 text-[var(--text-tertiary)]">
+                    {t('newChat.workspaceCapsule.sparsePathCount', { count: profile.pathCount })}
+                  </span>
+                ) : undefined,
+              })),
+            ]}
+          />
+        </div>
+      )}
+
+      {effectiveChecked && sparseProfileLoadFailed && (
+        <div
+          data-testid="worktree-sparse-profile-error"
+          className="mt-2 border-t border-[var(--border-default)] pt-2"
+        >
+          <div className="flex items-start gap-1.5">
+            <AlertTriangle size={12} className="mt-[2px] shrink-0 text-[var(--warning-accent)]" aria-hidden />
+            <p className="text-11 leading-[1.4] text-[var(--text-secondary)]">
+              {t('newChat.workspaceCapsule.sparseScopeLoadFailed')}
+            </p>
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5">
+            {onUseFullCheckout && (
+              <Button
+                compact
+                size="sm"
+                variant="secondary"
+                data-testid="worktree-sparse-use-full-btn"
+                disabled={disabled}
+                onClick={onUseFullCheckout}
+              >
+                {t('newChat.workspaceCapsule.sparseScopeFullLabel')}
+              </Button>
+            )}
+            {onRetrySparseProfiles && (
+              <Button
+                compact
+                size="sm"
+                variant="secondary"
+                tone="quiet"
+                data-testid="worktree-sparse-retry-btn"
+                disabled={disabled}
+                onClick={onRetrySparseProfiles}
+              >
+                {t('newChat.workspaceCapsule.sparseScopeRetry')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isOneOff && (onPromoteOneOff || onCancelOneOff) && (
+        <div className="mt-2 flex items-center justify-between gap-2 border-t border-dashed border-[var(--border-default)] pt-1.5">
+          <span className="whitespace-nowrap text-11 text-[var(--warning-accent)]">
+            {t('newChat.workspaceCapsule.oneOffDefaultUnchanged')}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onPromoteOneOff && (
+              <Button
+                compact
+                size="sm"
+                variant="secondary"
+                data-testid="worktree-promote-oneoff-btn"
+                onClick={onPromoteOneOff}
+              >
+                {t('newChat.workspaceCapsule.setAsDefault')}
+              </Button>
+            )}
+            {onCancelOneOff && (
+              <Button
+                compact
+                size="sm"
+                tone="quiet"
+                data-testid="worktree-cancel-oneoff-btn"
+                onClick={onCancelOneOff}
+              >
+                {t('commonUi.confirmDialog.cancel')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="mt-1.5 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={explainOpen}
+          onClick={() => setExplainOpen((v) => !v)}
+          className="inline-flex items-center gap-1 rounded text-11 font-medium text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        >
+          <ChevronRight
+            size={11}
+            strokeWidth={2.2}
+            aria-hidden
+            className={cn(
+              'shrink-0 transition-transform duration-[var(--motion-fast)] motion-reduce:transition-none',
+              explainOpen && 'rotate-90',
+            )}
+          />
+          <span>{t('newChat.workspaceCapsule.worktreeCompareToggle')}</span>
+        </button>
+        {perProjectScope && (
+          <span className="text-10 text-[var(--text-tertiary)]">
+            {t('newChat.workspaceCapsule.perProjectScopeHint')}
+          </span>
+        )}
+      </div>
+
+      {explainOpen && (
+        <div className="mt-2 grid grid-cols-3 gap-1.5 border-t border-dashed border-[var(--border-default)] pt-2">
+          <div
+            className={cn(
+              'rounded-lg border bg-[var(--surface-elevated)] p-2',
+              !effectiveChecked && !existingWorktreeBranch
+                ? 'border-[var(--text-tertiary)]'
+                : 'border-[var(--border-default)]',
+            )}
+          >
+            <div className="truncate text-11 font-medium text-[var(--text-primary)]">
+              {t('newChat.workspaceCapsule.compareDirectTitle')}
+            </div>
+            <p className="mt-0.5 text-10 leading-[1.4] text-[var(--text-tertiary)]">
+              {t('newChat.workspaceCapsule.compareDirectNote')}
+            </p>
+          </div>
+
+          <div
+            className={cn(
+              'rounded-lg border bg-[var(--surface-elevated)] p-2',
+              !effectiveChecked && existingWorktreeBranch
+                ? 'border-[var(--text-tertiary)]'
+                : 'border-[var(--border-default)]',
+            )}
+          >
+            <div className="truncate text-11 font-medium text-[var(--text-primary)]">
+              {t('newChat.workspaceCapsule.compareExistingTitle')}
+            </div>
+            <p className="mt-0.5 text-10 leading-[1.4] text-[var(--text-tertiary)]">
+              {t('newChat.workspaceCapsule.compareExistingNote')}
+            </p>
+          </div>
+
+          <div
+            className={cn(
+              'rounded-lg border bg-[var(--surface-elevated)] p-2',
+              effectiveChecked
+                ? 'border-[var(--text-tertiary)]'
+                : 'border-[var(--border-default)]',
+            )}
+          >
+            <div className="truncate text-11 font-medium text-[var(--text-primary)]">
+              {t('newChat.workspaceCapsule.compareIsolatedTitle')}
+            </div>
+            <p className="mt-0.5 text-10 leading-[1.4] text-[var(--text-tertiary)]">
+              {t('newChat.workspaceCapsule.compareIsolatedNote')}
+            </p>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {existingWorktreeBranch && (
+        <div
+          data-testid="worktree-existing-active-banner"
+          className="flex items-center justify-between gap-2.5 border-b border-[var(--border-default)] bg-[var(--surface)] px-3 py-2.5"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-12 font-semibold leading-[1.35] text-[var(--text-primary)]">
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-[var(--status-info)]"
+              />
+              <span className="truncate">
+                {t('newChat.workspaceCapsule.existingActiveTitle')}
+              </span>
+            </div>
+            <div
+              className="mt-0.5 truncate font-mono text-11 text-[var(--text-secondary)]"
+              title={
+                existingWorktreePath
+                  ? `${existingWorktreeBranch} · ${existingWorktreePath}`
+                  : existingWorktreeBranch
+              }
+            >
+              {existingWorktreePath
+                ? `${existingWorktreeBranch} · ${existingWorktreePath}`
+                : existingWorktreeBranch}
+            </div>
+          </div>
+          {onReturnToMain && (
+            <Button
+              compact
+              size="sm"
+              variant="secondary"
+              disabled={returnToMainDisabled}
+              data-testid="worktree-return-to-main-btn"
+              onClick={onReturnToMain}
+            >
+              {t('newChat.workspaceCapsule.returnToMainAction')}
+            </Button>
+          )}
+        </div>
+      )}
+      {isOneOff ? (
+        <div className="border-b border-[var(--border-default)] px-2.5 py-2">
+          <div className="rounded-xl border border-dashed border-[var(--warning-accent)] bg-[var(--surface)] px-2.5 py-2">
+            {modeBody}
+          </div>
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'border-b border-[var(--border-default)] px-3 py-2.5',
+            existingWorktreeBranch ? 'bg-popover' : 'bg-[var(--surface)]',
+          )}
+        >
+          {modeBody}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -653,6 +816,14 @@ export interface WorkspaceCleanupEntryRowProps {
   onOpen: () => void;
 }
 
+function hasOnlyBranchClutter(summary: WorkspaceClutterSummary): boolean {
+  return (
+    summary.tier !== 'healthy' &&
+    summary.idleWorktreeCount === 0 &&
+    summary.failedCleanupCount === 0
+  );
+}
+
 export function WorkspaceCleanupEntryRow({
   summary,
   tier,
@@ -662,10 +833,12 @@ export function WorkspaceCleanupEntryRow({
   const { t } = useTranslation();
   if (!summary || tier === 'healthy') return null;
 
-  const isUrgent = tier === 'urgent';
-  const titleText = isUrgent
-    ? t('newChat.workspaceCleanup.entryUrgentTitle')
-    : t('newChat.workspaceCleanup.entrySuggestTitle');
+  const branchOnly = hasOnlyBranchClutter(summary);
+  const titleText = branchOnly
+    ? t('newChat.workspaceCleanup.branchOnlyTitle')
+    : tier === 'urgent'
+      ? t('newChat.workspaceCleanup.entryUrgentTitle')
+      : t('newChat.workspaceCleanup.entrySuggestTitle');
   const sizeText =
     summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
       ? formatBytes(summary.estimatedIdleBytes)
@@ -719,9 +892,11 @@ export function WorkspaceCleanupEntryRow({
             <div title={titleText} className="truncate text-12 font-medium text-[var(--text-primary)]">
               {titleText}
             </div>
-            <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
-              {subText}
-            </div>
+            {!branchOnly && (
+              <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
+                {subText}
+              </div>
+            )}
           </div>
         </div>
         <div className="inline-flex shrink-0 items-center gap-1">
@@ -1190,7 +1365,9 @@ export function WorkspaceCleanupPane({
                     </div>
                   ) : (
                     <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2.5 text-center text-12 text-[var(--text-secondary)]">
-                      {t('newChat.workspaceCleanup.noSafeItems')}
+                      {candidatesData?.items.length === 0 && hasOnlyBranchClutter(summary)
+                        ? t('newChat.workspaceCleanup.branchOnlyEmpty')
+                        : t('newChat.workspaceCleanup.noSafeItems')}
                     </div>
                   )}
 

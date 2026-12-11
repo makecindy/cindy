@@ -1146,6 +1146,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
   });
 
+  ipcMain.handle('local-db:bots:retry-invitation', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    await updateBotProfile({ id: readText(raw, 'botId', 128, true), retryInvitation: true });
+  });
+
   createBotCanonicalSessionImpl = createBotCanonicalSessionCore({
     captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
@@ -1218,7 +1223,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
     const query = rawQuery === undefined || rawQuery === null ? '' : readText(rawQuery, 'query', 200);
-    return withMemoryOwner(() => memory.list(botId, query));
+    return withMemoryOwner(() => memory.list(botId, query, { includeCoreMemory: true }));
   });
   ipcMain.handle('local-db:bots:memory:read', async (event, rawBotId: unknown, rawFilename: unknown) => {
     assertTrustedAppRendererEvent(event);

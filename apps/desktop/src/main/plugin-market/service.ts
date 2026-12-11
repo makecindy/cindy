@@ -1,3 +1,4 @@
+import { assertDetailMatchesSummary, createOfficialModelPager } from './officialModelPageCore.js';
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
@@ -9,7 +10,6 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
   compareCindyVersions,
-  isPureHostRoutedHarnessDecl,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -155,7 +155,6 @@ import {
   pluginNewInstallRelId,
   knownDeliveryNamespacesDiffer,
   pluginLedgerRecordKey,
-  sameDeliveryNamespaceState,
 } from '../../shared/pluginIdentity.js';
 import { ghostBrokerRedirectPortInstallError } from '../cindy-brain/ghostBrokerRedirectPort.js';
 import {
@@ -492,26 +491,6 @@ function recordFrom(
     rawManifestSha256: identity.rawManifestSha256,
     ...deliveryNamespaceFields(plugin),
   };
-}
-
-function assertDetailMatchesSummary(
-  summary: VisiblePluginSummary,
-  detail: VisiblePluginDetail,
-): void {
-  if (
-    detail.id !== summary.id ||
-    detail.ghostId !== summary.ghostId ||
-    detail.scope !== summary.scope ||
-    detail.organizationId !== summary.organizationId ||
-    !sameDeliveryNamespaceState(detail, summary) ||
-    detail.defaultInstall !== summary.defaultInstall ||
-    detail.currentRelease.id !== summary.currentRelease.id ||
-    detail.currentRelease.version !== summary.currentRelease.version ||
-    detail.currentRelease.sha256 !== summary.currentRelease.sha256 ||
-    detail.currentRelease.sizeBytes !== summary.currentRelease.sizeBytes
-  ) {
-    throwIpcError('PRECONDITION_FAILED', 'Plugin release changed while loading details');
-  }
 }
 
 type ServerSourceReplacementMode =
@@ -1304,8 +1283,7 @@ function removalNoticeKey(owner: ActiveAppSession): string {
 
 export class PluginMarketService {
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
-  private readonly officialEngineReads = new Map<string, Promise<VisiblePluginDetail>>();
-  private readonly officialEngineCapabilities = new Map<string, { digest: string; hasEngine: boolean }>();
+  private readonly officialModelPage = createOfficialModelPager();
   private readonly catalogFlights = new Map<string, { promise: Promise<MarketCatalog>; generation: string }>();
   private readonly localReadFlights = new Map<string, { promise: Promise<LocalInstallSnapshot>; generation: string }>();
   private readonly localRefreshContexts = new Map<string, { context: PluginMarketRefreshContext; lastUsed: number }>();
@@ -1873,53 +1851,8 @@ export class PluginMarketService {
       if (endpoint !== getClientEndpoint('pluginApiBaseUrl')) throwIpcError('PRECONDITION_FAILED', 'Plugin endpoint changed');
     };
     assertCurrent();
-    const page = await this.api.catalog({ scope: 'public', limit: 100, cursor, counts: cursor === null, filter: 'official-model-engines' }).catch(error => {
-      assertCurrent();
-      if (error?.statusCode === 401 || error?.statusCode === 403)
-        throwIpcError('PERMISSION_DENIED', 'Plugin catalog access denied');
-      if (cursor && error?.statusCode === 400 && error?.code === 'INVALID_PARAMS')
-        throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin catalog cursor changed');
-      throw error;
-    });
-    assertCurrent();
-    const candidates = (page.legacyQueryPlugins ?? page.plugins).filter(plugin => plugin.scope === 'public' && plugin.publisherKind === 'official');
-    const items: OfficialModelPluginPage['items'] = [];
-    let incomplete = false;
-    for (const plugin of candidates) {
-      if (!active()) break;
-      const key = JSON.stringify([endpoint, plugin.id]);
-      const digest = plugin.currentRelease.sha256;
-      let capability = this.officialEngineCapabilities.get(key);
-      if (capability?.digest !== digest) {
-        const flightKey = JSON.stringify([key, digest, owner?.dataOwnerId, getActiveAppSession().generation]);
-        let read = this.officialEngineReads.get(flightKey);
-        if (!read) {
-          read = this.api.detail(plugin.id).finally(() => this.officialEngineReads.delete(flightKey));
-          this.officialEngineReads.set(flightKey, read);
-        }
-        const detail = await read.catch(() => null);
-        assertCurrent();
-        if (!detail) {
-          incomplete = true;
-          continue;
-        }
-        if (detail.publisherKind !== 'official') continue;
-        try { assertDetailMatchesSummary(plugin, detail); } catch { continue; }
-        const manifest = validateNormalizedGhostManifest(detail.currentRelease.manifest);
-        if (!manifest.ok) continue;
-        capability = {
-          digest,
-          hasEngine: manifest.manifest.harnesses?.some(
-            engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine),
-          ) === true,
-        };
-        this.officialEngineCapabilities.set(key, capability);
-      }
-      if (capability.hasEngine)
-        items.push({ pluginId: plugin.id, ghostId: plugin.ghostId, ...deliveryNamespaceFields(plugin), name: plugin.name, description: plugin.description });
-    }
-    return { items, incomplete, nextCursor: page.legacyQueryPlugins ? null : page.nextCursor, officialIds: candidates.map(plugin => plugin.id),
-      totalOfficial: page.filterApplied === 'official-model-engines' ? null : page.counts?.official ?? null };
+    return this.officialModelPage(cursor, JSON.stringify([endpoint, owner?.dataOwnerId, getActiveAppSession().generation,
+      getResolvedMainLocale()]), { catalog: options => this.api.catalog(options), detail: id => this.api.detail(id) }, active, assertCurrent);
   }
 
   async query(input: PluginMarketQuery = {}): Promise<PluginMarketPage> {
@@ -5112,6 +5045,8 @@ export class PluginMarketService {
             physicalId,
             approval: ghostInstallApprovalToken(installed.approval),
             version: installed.manifest.version,
+            ...(installed.approval?.state === 'invalid' && installed.approval.fingerprint
+              ? { fingerprint: installed.approval.fingerprint } : {}),
           };
           const assertCurrent = () => {
             requireSameMarketOwner(owner);

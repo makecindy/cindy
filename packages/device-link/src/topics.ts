@@ -21,6 +21,7 @@ export const FILE_BROWSER_EVENT_CHANNEL = 'maker:file-browser:event';
 export const FILE_BROWSER_REMOTE_OP_CHANNEL = 'file-browser:remote-op';
 
 export const GIT_REVIEW_REMOTE_OP_CHANNEL = 'git-review:remote-op';
+export const RECENT_WORKDIRS_CHANGED_CHANNEL = 'local-db:recent-workdirs:changed';
 
 const FS_WATCH_TOPIC_PREFIX = 'fs-watch:';
 
@@ -75,6 +76,7 @@ export interface SessionActivityPayload {
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+  lastActivityAtMs?: number;
 }
 
 export const SESSION_ACTIVITY_CHANNEL = 'local-db:sessions:activity';
@@ -141,6 +143,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'learn:event',
   'sidebar-settings:project-order-changed',
   'local-db:project-aliases:changed',
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   'usage:claude-subscription-changed',
   'subscription-accounts:changed',
   'usage:codex-account-changed',

@@ -73,6 +73,12 @@ import {
   type LegacyManagedPluginDetail,
 } from './remotePluginManagementClient';
 
+function remoteInstalledApprovalToken(ghost: InstalledGhost, kind: string): string {
+  return kind === 'uninstall' && ghost.approval.state === 'invalid' && ghost.approval.fingerprint
+    ? `invalid:${ghost.approval.fingerprint}`
+    : ghostInstallApprovalToken(ghost.approval);
+}
+
 export function RemotePluginCatalogSource({
   device,
   online,
@@ -499,7 +505,7 @@ export function RemotePluginCatalogSource({
           kind,
           ...(snapshot?.uiCapabilityApproval === true ? { uiConsentVersion: 1 } : {}),
           ...(ghost
-            ? { expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) }
+            ? { expectedInstalledApproval: remoteInstalledApprovalToken(ghost, kind) }
             : {}),
           ...(item
             ? {

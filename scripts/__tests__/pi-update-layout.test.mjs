@@ -12,8 +12,12 @@ import {
   extractArchive,
   flattenExtractedDir,
   hasPiThemeAssets,
+  prepareExtractedPiDist,
+  requiredDirDistFiles,
   readCachedAssetDigest,
 } from '../../tools/pi/update.mjs';
+import { isValidDirDist } from '../ensure-agent-binaries.mjs';
+import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-layout-'));
@@ -41,8 +45,26 @@ test('Pi updater still flattens the nested Unix release layout', (t) => {
   assert.ok(fs.statSync(path.join(dir, 'theme')).isDirectory());
 });
 
-test('Pi updater supplies fallback themes when an archive omits them', () => {
+test('Pi requires Photon beside the executable even when the directory matches its manifest', (t) => {
   const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, 'pi.exe');
+  fs.writeFileSync(exe, Buffer.alloc(4096));
+  ensurePiThemeAssets(dir);
+  writeDirDistManifest(dir);
+  assert.equal(verifyDirDistManifest(dir), true);
+  assert.equal(isValidDirDist(dir, exe, requiredDirDistFiles), false);
+  assert.throws(() => prepareExtractedPiDist(dir, 'pi.exe'), /missing required file: .*photon_rs_bg\.wasm/);
+
+  fs.writeFileSync(path.join(dir, 'photon_rs_bg.wasm'), Buffer.from('0061736d01000000', 'hex'));
+  prepareExtractedPiDist(dir, 'pi.exe');
+  writeDirDistManifest(dir);
+  assert.equal(isValidDirDist(dir, exe, requiredDirDistFiles), true);
+});
+
+test('Pi updater supplies fallback themes when an archive omits them', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.equal(hasPiThemeAssets(dir), false);
   ensurePiThemeAssets(dir);
   assert.equal(hasPiThemeAssets(dir), true);

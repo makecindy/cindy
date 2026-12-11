@@ -167,14 +167,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de sessions à distance.",
-        "advice": "Demandez au propriétaire de l’ami d'archiver les sessions inutilisées.",
-        "details": "Demandez au propriétaire de l’ami d'archiver les sessions inutilisées, ou au propriétaire de l'ordinateur distant d'augmenter la limite dans « Accès distant et partage »."
+        "summary": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de tâches à distance.",
+        "advice": "Demandez au propriétaire de l’ami d'archiver les tâches inutilisées.",
+        "details": "Demandez au propriétaire de l’ami d'archiver les tâches inutilisées, ou au propriétaire de l'ordinateur distant d'augmenter la limite dans « Accès distant et partage »."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} ne peut pas répondre : l'ordinateur distant a atteint sa limite totale de sessions à distance.",
-        "advice": "Demandez au propriétaire de l'ordinateur distant de libérer des sessions inutilisées ou d'augmenter la limite.",
-        "details": "Demandez au propriétaire de cet ordinateur de libérer des sessions inutilisées ou d'augmenter la limite dans « Accès distant et partage »."
+        "summary": "{{name}} ne peut pas répondre : l'ordinateur distant a atteint sa limite totale de tâches à distance.",
+        "advice": "Demandez au propriétaire de l'ordinateur distant de libérer des tâches inutilisées ou d'augmenter la limite.",
+        "details": "Demandez au propriétaire de cet ordinateur de libérer des tâches inutilisées ou d'augmenter la limite dans « Accès distant et partage »."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} n'a pas pu répondre : le modèle actuel ne prend pas en charge les images.",
@@ -224,7 +224,7 @@
     },
     "runtimeFailureSetupHint": "Pour changer le modèle ou les paramètres, utilisez l'ordinateur sur lequel cet ami s'exécute.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cette action, car l’autorisation du groupe a expiré ou ne le permet pas.\nLa personne propriétaire du compagnon peut relancer la demande dans ce groupe.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cette action, car l’autorisation du groupe a expiré ou ne le permet pas.\nLa personne propriétaire du ami peut relancer la demande dans ce groupe.",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "Impossible de vérifier l’autorisation du groupe pour {{name}} ; cette action n’a pas été exécutée.\nRéessayez une fois la connexion rétablie.",
       "ATTACHMENTS_UNAVAILABLE": "Certaines pièces jointes n’ont pas été transmises à {{name}} suite à un échec de téléchargement ou à la limite atteinte.\nRenvoyez les fichiers nécessaires.",
       "ATTACHMENTS_DOWNLOAD_FAILED": "Certaines pièces jointes n’ont pas pu être téléchargées pour {{name}}.\nRenvoyez les fichiers nécessaires.",
@@ -350,7 +350,7 @@
     "organizerSaveFailed": "Impossible de changer l'organisateur. Réessayez.",
     "projectDir": "Dossier du projet",
     "projectDirNone": "Aucune sélection",
-    "projectDirNote": "Choisissez un projet existant sur cet ordinateur. Sans sélection, le projet associé au dépôt est utilisé, puis celui du compagnon chargé du travail. Les tâches réparties dans Git utilisent un arbre de travail distinct.",
+    "projectDirNote": "Choisissez un projet existant sur cet ordinateur. Sans sélection, le projet associé au dépôt est utilisé, puis celui de l’ami chargé du travail. Les tâches réparties dans Git utilisent un arbre de travail distinct.",
     "add": "Ajouter un ami",
     "projectDirOnComputer": "Modifiable sur l'ordinateur",
     "memberActions": "Actions pour {{name}}",
@@ -814,11 +814,7 @@
     "title": "Réponses échouées",
     "one": "{{name}} n’a pas pu répondre",
     "oneAnonymous": "1 réponse échouée",
-    "many_one": "{{count}} réponse échouée",
-    "many_many": "{{count}} réponses échouées",
-    "many_other": "{{count}} réponses échouées",
-    "inlineMany": "{{names}} et {{count}} compagnons n’ont pas pu répondre",
-    "dismissAll": "Tout effacer"
+    "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre"
   },
   "topicCard": {
     "replyTopic": "Répondre au sujet",
