@@ -77,6 +77,7 @@ type TaskPorts = Pick<SchedulerRunnerRuntime,
   | 'isSessionInTurn' | 'noteSilentStopUserSend' | 'onSilentStopSettled' | 'agentHandoffPending'>;
 
 export interface HostSchedulerPorts extends TaskPorts {
+  maintenance?: { readonly closed: boolean };
   profileHold(): ProfileHold | null;
   profileHoldGeneration?(): number;
   workingDirectory: HostWorkingDirectoryRecoveryPorts;
@@ -102,6 +103,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   getManagedWorktreeReadinessForSession: Parameters<typeof createScheduledTargetRestorer>[0]['getManagedWorktreeReadinessForSession'];
+  ensureAttachedWorktreeReadyForSession: Parameters<typeof createScheduledTargetRestorer>[0]['ensureAttachedWorktreeReadyForSession'];
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
@@ -289,6 +291,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
         getManagedWorktreeReadinessForSession: (sessionId, workingDir) =>
           ports.getManagedWorktreeReadinessForSession(sessionId, workingDir),
+        ensureAttachedWorktreeReadyForSession: (sessionId, workingDir) =>
+          ports.ensureAttachedWorktreeReadyForSession(sessionId, workingDir),
         statWorkingDirectory: dir => ports.workingDirectory.statDirectory(dir),
         isCindyMakeWorktreePath: dir => ports.workingDirectory.isCindyMakeWorktreePath(dir),
         isWorkingDirectoryFallback: (sessionId, workingDir) =>
@@ -464,13 +468,14 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         importingCompanionAutomation.exit(() =>
           fireProviders.exit(() =>
             runOutsideDeviceLinkInvokeContext(work)))),
-    canTick: () => !stopping && !ports.profileHold(),
+    canTick: () => !stopping && !ports.profileHold() && !ports.maintenance?.closed,
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);
       return withQuietRunArchive({
         async fire(schedule, ctx) {
           return fireProviders.run({}, async () => {
+            if (ports.maintenance?.closed) return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'maintenance' };
             if (ports.profileHold()) return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' };
             try { return await guarded.fire(schedule, ctx); }
             catch (error) {
@@ -680,7 +685,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       broadcast: ports.publish,
       warn: message => ports.logger.warn?.(message),
       onGroupDeliverySaved: enforceHold
-        ? plan => authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted)
+        ? async plan => { await authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted); }
         : undefined,
     });
     const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({
@@ -775,6 +780,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       });
     },
     beginStop() { stopping = true; },
+    maintenanceActiveCount: () => host.getSchedulerIfInitialized()?.listInflightRunIds().length ?? null,
     hasRunningRuns(): Promise<boolean> {
       return readUpdateRelaunchScheduleBusy(host.getScheduleStorageIfInitialized());
     },

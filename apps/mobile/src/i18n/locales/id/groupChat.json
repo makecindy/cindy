@@ -803,10 +803,7 @@
     "title": "Rekan gagal membalas",
     "one": "{{name}} tidak dapat membalas",
     "oneAnonymous": "Rekan tidak dapat membalas",
-    "many_one": "{{count}} kegagalan balasan",
-    "many_other": "{{count}} kegagalan balasan",
-    "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
-    "dismissAll": "Hapus semua"
+    "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas"
   },
   "topicCard": {
     "replyTopic": "Balas topik",

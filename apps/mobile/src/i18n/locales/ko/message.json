@@ -338,6 +338,24 @@
     "you": "나",
     "recentActivity": "최근 활동"
   },
+  "svg": {
+    "viewSource": "소스 보기",
+    "viewImage": "이미지 보기",
+    "copy": "복사",
+    "copied": "복사됨",
+    "copyFailed": "복사하지 못했습니다",
+    "viewOriginal": "원본 이미지 보기",
+    "lossyHint": "일부 효과가 표시되지 않았습니다. 원본 이미지에서 확인하세요",
+    "unsupported": "이미지로 표시할 수 없습니다",
+    "background": "배경",
+    "backgroundLight": "밝게",
+    "backgroundDark": "어둡게",
+    "backgroundChecker": "체크무늬",
+    "fit": "창에 맞추기",
+    "actualSize": "1:1",
+    "download": "다운로드",
+    "downloadFailed": "다운로드하지 못했습니다"
+  },
   "actions": {
     "attachmentsPrefix": "첨부파일: {{names}}",
     "justNow": "방금",

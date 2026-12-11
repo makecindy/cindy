@@ -2,11 +2,13 @@ import { getMaker } from '../maker-host/index.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
-import { listOwnDecisionModels, type OwnDecisionModel } from './ownModels.js';
+import { listOwnDecisionModels, resolveOwnDecisionModel } from './ownModels.js';
 import { evaluationFailure, ownModelFailure } from './ownModelFailure.js';
 import { planTextDecisions, readTextDecisionAnswers } from './textDecisions.js';
 import type { RemoteHostedDecisionModel } from './remoteDecisionClient.js';
 import type { RemoteDecisionOutcome, RemoteDecisionUsage } from './remoteDecisionJobs.js';
+import { readInlineDecisionImage } from './decisionInput.js';
+import { nativeDecisionUsageTokens, runOpenAiNativeDecisions } from './openaiNativeDecisions.js';
 
 const HOSTED_DECISION_TIMEOUT_MS = 60_000;
 const MAX_USAGE_SAMPLES = 64;
@@ -15,34 +17,26 @@ function positiveInt(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
-function readOwnModels(): OwnDecisionModel[] {
-  try {
-    return listOwnDecisionModels();
-  } catch {
-    return [];
-  }
-}
-
 export function listHostedDecisionModels(options: {
   guestProviderId?: string | null;
   isGuest: boolean;
   isAllowed(providerId: string, model: string): boolean;
 }): RemoteHostedDecisionModel[] {
-  const own = readOwnModels();
-  const models: RemoteHostedDecisionModel[] = [];
-  for (const item of own) {
-    if (options.isGuest && item.provider_id !== options.guestProviderId) continue;
-    if (!options.isAllowed(item.provider_id, item.id)) continue;
-    const modelName = item.modelName || item.id;
-    models.push({
-      id: item.id,
-      providerId: item.provider_id,
-      name: options.isGuest ? modelName : item.name,
-      modelName,
-      subscription: item.subscription,
+  if (options.isGuest && !options.guestProviderId) return [];
+  try {
+    return listOwnDecisionModels({
+      providerId: options.isGuest ? options.guestProviderId ?? undefined : undefined,
+      isAllowed: options.isAllowed,
+    }).map(item => {
+      const modelName = item.modelName || item.id;
+      return {
+        id: item.id, providerId: item.provider_id, name: options.isGuest ? modelName : item.name,
+        modelName, subscription: item.subscription, execution_mode: item.execution_mode, capabilities: item.capabilities,
+      };
     });
+  } catch {
+    return [];
   }
-  return models;
 }
 
 export async function runHostedDecision(options: {
@@ -50,13 +44,36 @@ export async function runHostedDecision(options: {
   model: string;
   questions: Record<string, unknown>;
   state: unknown;
+  executionMode?: 'native';
+  ownComputer?: boolean;
   assertAllowed(): void;
   signal: AbortSignal;
   onUsage?(usage: RemoteDecisionUsage): void;
 }): Promise<RemoteDecisionOutcome> {
   options.assertAllowed();
-  const own = readOwnModels().find(item => item.provider_id === options.providerId && item.id === options.model);
+  const own = resolveOwnDecisionModel(options.model, options.providerId);
   if (!own) return evaluationFailure('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
+  if (options.executionMode === 'native' && own.execution_mode !== 'native') {
+    return evaluationFailure('MODEL_NOT_AUTHORIZED', '所选模型的原生决策连接已变化，请重新选择模型');
+  }
+  if (own.execution_mode === 'native') {
+    let usage: RemoteDecisionUsage | undefined;
+    const result = await runOpenAiNativeDecisions({
+      model: own, questions: options.questions, state: options.state,
+      context: { assertCurrent: options.assertAllowed, readImage: readInlineDecisionImage, signal: options.signal },
+      remote: { ownComputer: options.ownComputer === true },
+      onUsage: nativeUsage => {
+        usage = { kind: own.agentKind, samples: [{
+          model: own.id, turns: 1, sdkCostUsd: 0, ...nativeDecisionUsageTokens(nativeUsage),
+        }] };
+        options.onUsage?.(usage);
+      },
+    });
+    return result.ok
+      ? { ok: true, model: own.id, providerId: own.provider_id, answers: result.answers,
+          ...(usage ? { usage } : {}), ...(result.usage ? { nativeUsage: result.usage } : {}) }
+      : { ...result, ...(usage ? { usage } : {}) };
+  }
   const plan = planTextDecisions(options.questions, options.state);
   if (typeof plan === 'string') return evaluationFailure('INVALID_INPUT', plan);
   let answers: Record<string, unknown> | null = null;

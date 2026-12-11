@@ -69,6 +69,7 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
+import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
 import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
@@ -200,20 +201,22 @@ export function ModelGroupsSection(props: {
   focusRoute?: { routeId: string; at: number } | null;
   focusBuddyDevice?: { deviceId: string } | null;
   providerOpener?: ProviderOpener | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   return (
     <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
       <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
-        focusBuddyDevice={props.focusBuddyDevice} />
+        focusBuddyDevice={props.focusBuddyDevice} taskRouteIndex={props.taskRouteIndex} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice }: {
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
   focusBuddyDevice?: { deviceId: string } | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -524,6 +527,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
         config={config}
         options={sourceOptions}
         localProvidersLoaded={localProvidersLoaded}
+        taskRouteIndex={taskRouteIndex}
         save={save}
         onBack={back}
         switchingKind={switchingKind}

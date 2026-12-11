@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { load } from "js-yaml";
 import {
 	RULE_INDEX_PATH,
 	globToRegExp,
@@ -465,7 +466,20 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 3$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 4$/m);
+});
+
+test("Desktop package PR paths and runner classification cover the packaged native ABI smoke entries", () => {
+	const workflow = load(readText(".github/workflows/desktop-package.yml"));
+	const paths = workflow.on.pull_request.paths;
+	assert.ok(paths.every((pattern) => !pattern.startsWith("!")), "Desktop package PR paths must stay additive");
+	for (const entry of [
+		"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+		"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	]) {
+		assert.ok(paths.includes(entry), `Desktop package is missing PR path: ${entry}`);
+		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses native ABI runner coverage: ${entry}`);
+	}
 });
 
 test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {

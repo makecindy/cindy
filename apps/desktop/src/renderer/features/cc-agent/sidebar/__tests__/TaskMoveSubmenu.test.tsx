@@ -225,3 +225,20 @@ it('does not merge a move response into a different account', async () => {
   expect(h.invoke).not.toHaveBeenCalled();
   expect(h.merge).not.toHaveBeenCalled();
 });
+
+it('skips listDevices and avoids showing Retry when Device Link is stopped', async () => {
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: {
+        getState: vi.fn().mockResolvedValue({ linkStatus: 'stopped' }),
+        taskMigration: h.request,
+        invoke: h.invoke,
+        listDevices: h.list,
+      },
+    },
+  });
+  await mount(session, h.elsewhere);
+  await screen.findByText('taskMigration.noDevices');
+  expect(h.list).not.toHaveBeenCalled();
+  expect(screen.queryByRole('menuitem', { name: 'taskMove.retry' })).toBeNull();
+});

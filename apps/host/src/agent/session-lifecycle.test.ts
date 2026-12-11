@@ -9,7 +9,9 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
-import { createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { reconcilePrivateReview } from './private-review-run.js';
+import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 import { createHostMessageStore } from '../message-store.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -291,4 +293,84 @@ test('Host workspace classification uses empty local sidebar state without creat
   const scoped = ownerScopedUserDataPath('sidebar-settings.json');
   assert.equal(await f.resolveKind(f.profile), 'project');
   assert.equal(existsSync(scoped), false);
+});
+
+test('private reviewer creation distinguishes the four locked row outcomes and public creation rejects review options', async t => {
+  const f = await fixture(t);
+  const guard = { assertCurrent() {} };
+  const review = { parentId: 'source', readPaths: [] };
+  const create = (ports: HostRuntimeSessionCreatePorts) => withSendToSessionLock(f.input.id, () =>
+    createHostSessionUnderLock(ports, { ...f.input, workingDir: f.profile }, f.input.id, guard, review));
+  for (const forged of [{ source: 'review' }, { reviewMode: true }, { reviewReadPaths: [f.profile] }])
+    await assert.rejects(f.create(forged), /private review/);
+  const fault = new Error('controlled boundary');
+  const rejected = (row: string) => (error: Error & { row?: string }) => error.row === row && error.cause === fault;
+  await assert.rejects(create({ ...f.ports, readStoredSession: async () => { throw fault; } }), rejected('unknown'));
+  await assert.rejects(create({ ...f.ports, admitLocalRoute: async () => { throw fault; } }), rejected('absent'));
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
+  f.state.afterInsert = () => { throw fault; };
+  await assert.rejects(create(f.ports), rejected('inserted'));
+  const before = await f.db.drizzle.select().from(sessions);
+  await assert.rejects(create(f.ports), (error: Error & { row?: string }) => error.row === 'existing');
+  assert.deepEqual(await f.db.drizzle.select().from(sessions), before);
+  assert.equal(f.state.spawns, 0);
+});
+
+test('a private reviewer startup grant matches one local child row once', async t => {
+  const f = await fixture(t);
+  const graph = f.ports.getAgentGraph()!;
+  const row = { source: 'review', parentSessionId: 'source', status: 'active' };
+  const createSession: Maker['createSession'] = async (opts, ...rest) => {
+    const consume = (facts: Parameters<typeof consumeHostReviewerStart>[2]) => consumeHostReviewerStart(f.input.id, opts, facts);
+    assert.throws(() => consumeHostReviewerStart(f.input.id, JSON.parse(JSON.stringify(opts)), row), /UNSUPPORTED_CAPABILITY/);
+    for (const change of [{ parentSessionId:'other' }, { status:'archived' }, { remoteHostId:'ssh' }, { agentDeviceId:'device' },
+      { orcaRole:'worker' }, { orcaRemoteLead:'lead' }, { botId:'bot' }, { source:'cindy-make' }, { source:'cindy-make-merge' }])
+      assert.throws(() => consume({ ...row, ...change }), /UNSUPPORTED_CAPABILITY/);
+    assert.equal(consume(row), true);
+    assert.throws(() => consume(row), /UNSUPPORTED_CAPABILITY/);
+    return graph.maker.createSession(opts, ...rest);
+  };
+  await createHostSessionUnderLock({ ...f.ports, getAgentGraph: () => ({ maker:{ createSession } }) },
+    { ...f.input, workingDir:f.profile }, f.input.id, { assertCurrent() {} }, { parentId:'source', readPaths:[] });
+});
+
+test('same-process account retirement requires proof the original instance has drained', async t => {
+  const f = await fixture(t);
+  await f.create({ deferRuntimeStart: true });
+  const key = { ownerScope: f.owner.dataOwnerId, sourceSessionId: f.input.id, operationId: 'original' };
+  const old = { instanceId: 'old', processId: process.pid };
+  const receipt = await f.db.tx<ReviewStartReceipt>('reviewStart.receipt', { ...key, action: 'reserveNew',
+    childId: 'child', owner: old, messageId: 'lease', createdAt: Date.now() });
+  let drained = false;
+  const ports = { processOwner: { instanceId: 'replacement', processId: process.pid },
+    admission: { readOwnerStamp: () => f.owner, profileHoldGeneration: () => 0, assertWritable() {}, isOwnerBoundaryPending: () => false },
+    userDataDir: f.profile, runtime: f.ports, currentSession: () => undefined, readResult: async () => '', drain: async () => {}, warn() {},
+    isRetiredAndDrained: (id: string) => drained && id === old.instanceId };
+  const reconcile = () => reconcilePrivateReview(ports, f.owner, key.sourceSessionId, key.operationId);
+  assert.deepEqual(await reconcile(), receipt);
+  drained = true;
+  const final = await reconcile();
+  assert.equal(final?.phase, 'interrupted');
+  assert.equal(final?.holderToken, null);
+  assert.equal(f.state.spawns, 0);
+});
+
+test('the child insert verifies the original token inside its SQLite transaction', async t => {
+  const f = await fixture(t);
+  await f.create({ deferRuntimeStart: true });
+  const key = { ownerScope: f.owner.dataOwnerId, sourceSessionId: f.input.id, operationId: 'reserved' };
+  const row = await f.db.tx<ReviewStartReceipt>('reviewStart.receipt', { ...key, action: 'reserveNew',
+    owner: { instanceId: 'test', processId: process.pid }, childId: 'child', messageId: 'lease', createdAt: Date.now() });
+  await f.db.tx('reviewStart.receipt', { ...key, action: 'createCard', token: row.originalToken, revision: row.revision,
+    messageId: 'card', targetKind: 'task', agentKind: 'pi' });
+  const insert = () => createUserSession({ id: 'child', workingDir: f.profile, agentKind: 'pi', model: 'fixture',
+    workspaceKind: 'project' }, { review: { parentId: f.input.id, operationId: key.operationId, token: row.originalToken },
+    userDataDir: f.profile, senderId: 0, notifyPluginSessionCreated() {} });
+  await f.db.exec("UPDATE messages SET content='replacement' WHERE id='lease'");
+  await assert.rejects(insert(), /reservation changed/);
+  assert.deepEqual(await f.db.query("SELECT id FROM sessions WHERE id='child'"), []);
+  await f.db.exec("UPDATE messages SET content=? WHERE id='lease'", [row.originalToken]);
+  await insert();
+  assert.deepEqual(await f.db.query("SELECT source,parent_session_id,permission_mode FROM sessions WHERE id='child'"),
+    [{ source: 'review', parent_session_id: f.input.id, permission_mode: 'ask' }]);
 });

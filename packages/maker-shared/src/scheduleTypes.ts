@@ -158,6 +158,7 @@ export interface RemoteScheduleRun {
   prCheckDiagnosis?: unknown;
   preRunTransientQuiet?: true;
   preRunHookResult?: {
+    automationHost?: { hostOnly?: boolean };
     decision?: string;
     checkSucceeded?: boolean;
     transientQuiet?: boolean;
