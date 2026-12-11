@@ -41,6 +41,8 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'release_session_queue_hold',
   'archive_sessions',
   'unarchive_sessions',
+  'complete_sessions',
+  'open_session',
   'pin_sessions',
   'unpin_sessions',
   'snooze_sessions',

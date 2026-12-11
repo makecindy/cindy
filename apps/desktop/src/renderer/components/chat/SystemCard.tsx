@@ -22,6 +22,7 @@ import {
   Plug,
   RefreshCw,
   Sparkles,
+  Stethoscope,
   Target,
   X,
 } from 'lucide-react';
@@ -31,10 +32,14 @@ import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker
 import { useNavigate } from 'react-router-dom';
 
 import {
+  autoResumeInterruptionKind,
   hasInterruptionContext,
   readAutoResumeInfo,
   type AutoResumeCardInfo,
+  type AutoResumeInterruptionKind,
 } from '@/lib/autoResumePresentation';
+import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { cn } from '@/lib/utils';
 import { Collapse } from '@/components/ui/collapse';
 import { Spinner } from '@/components/ui/spinner';
@@ -102,6 +107,7 @@ interface SystemCardProps {
   sessionId?: string;
   workingDir?: string;
   voiceCallAssistantLabel?: string;
+  onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
 }
 
 const cardClass = cn(
@@ -939,22 +945,36 @@ function AutoResumeSeparator() {
   );
 }
 
+const NETWORK_RECOVERY_LABEL_KEYS: Record<AutoResumeInterruptionKind, string> = {
+  stream: 'chat.systemCard.autoResume.labelStreamInterrupted',
+  'no-response': 'chat.systemCard.autoResume.labelNoResponse',
+  server: 'chat.systemCard.autoResume.labelServerError',
+  empty: 'chat.systemCard.autoResumeSeparator.label',
+  network: 'chat.systemCard.autoResume.labelNetworkRecovered',
+};
+
 function AutoResumeActionRow({
   state,
   info,
   inFlight,
+  onDiagnose,
 }: {
   state: 'live' | 'recorded';
   info: AutoResumeCardInfo;
   inFlight?: boolean;
+  onDiagnose?: (error: ErrorDiagnosisSource) => void;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const usageLimitReset = info.usageLimitReset === true;
   const networkRecovery = info.networkRecovery === true;
   const hasProgress =
-    !usageLimitReset && !networkRecovery && info.recoveryAction !== 'switch-source'
+    !usageLimitReset && info.recoveryAction !== 'switch-source'
     && info.attempt !== undefined && info.maxAttempts !== undefined;
+  const networkRecoveryLabel = networkRecovery
+    ? t(NETWORK_RECOVERY_LABEL_KEYS[autoResumeInterruptionKind(info)])
+    : null;
+  const showAttemptDetail = hasProgress && networkRecoveryLabel === null;
   const showSessionTotal = !usageLimitReset && !networkRecovery && !info.recoveryAction && info.sessionTotal !== undefined;
   const live = state === 'live' || (inFlight === true && info.outcome === undefined);
   const outcome = live ? undefined : info.outcome;
@@ -973,8 +993,14 @@ function AutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : usageLimitReset
     ? t('chat.systemCard.autoResume.labelUsageReset')
-    : networkRecovery
-    ? t('chat.systemCard.autoResume.labelNetworkRecovered')
+    : networkRecoveryLabel !== null
+    ? hasProgress
+      ? t('chat.systemCard.autoResume.labelWithAttempt', {
+          label: networkRecoveryLabel,
+          attempt: info.attempt,
+          total: info.maxAttempts,
+        })
+      : networkRecoveryLabel
     : routeRecovery !== null
     ? routeRecovery
     : live
@@ -1000,11 +1026,13 @@ function AutoResumeActionRow({
       : outcome === 'failed'
         ? t('chat.systemCard.autoResume.labelFailed')
         : t('chat.systemCard.autoResume.labelNeutral');
-  const shownError = info.groupSwitchPending ? undefined : info.error;
-  const summary = live && info.recoveryAction && !info.agentSwitch ? undefined : info.reconnectStalled && !info.groupSwitchPending
+  const shownError = info.groupSwitchPending || !info.error ? undefined : redactSensitiveText(info.error);
+  const summary = networkRecoveryLabel !== null || (live && info.recoveryAction && !info.agentSwitch)
+    ? undefined
+    : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
-    : summarizeInterruption(shownError);
-  const canExpand = Boolean(shownError) || hasProgress || showSessionTotal;
+    : info.hasFoldedError ? undefined : summarizeInterruption(shownError);
+  const canExpand = Boolean(shownError) || showAttemptDetail || showSessionTotal;
   return (
     <div className="flex flex-col">
       <button
@@ -1067,19 +1095,19 @@ function AutoResumeActionRow({
             'select-text cursor-text',
           )}
         >
-          {info.error && (
+          {shownError && (
             <>
               <div className="text-12 text-[var(--text-secondary)]">
                 {t('chat.systemCard.autoResume.detail.reason')}
               </div>
               <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-[calc(var(--app-code-font-size)_+_4px)]">
-                {info.error}
+                {shownError}
               </pre>
             </>
           )}
-          {(hasProgress || showSessionTotal) && (
-            <div className={cn('flex flex-wrap gap-x-4 gap-y-0.5 text-12', info.error && 'mt-2')}>
-              {hasProgress && (
+          {(showAttemptDetail || showSessionTotal) && (
+            <div className={cn('flex flex-wrap gap-x-4 gap-y-0.5 text-12', shownError && 'mt-2')}>
+              {showAttemptDetail && (
                 <span>
                   {t('chat.systemCard.autoResume.detail.attempt', {
                     attempt: info.attempt,
@@ -1094,6 +1122,21 @@ function AutoResumeActionRow({
                   })}
                 </span>
               )}
+            </div>
+          )}
+          {shownError && onDiagnose && (
+            <div className="mt-2 flex">
+              <Button
+                size="sm"
+                compact
+                type="button"
+                data-split-pane-route-action=""
+                onClick={() => onDiagnose({ message: label, details: shownError, reason: info.interruptionReason })}
+                title={t('chat.errorBanner.diagnoseTitle')}
+              >
+                <Stethoscope size={12} />
+                {t('chat.errorBanner.diagnose')}
+              </Button>
             </div>
           )}
         </div>
@@ -1518,6 +1561,7 @@ export function SystemCard({
   workingDir,
   autoResumeInFlight,
   voiceCallAssistantLabel,
+  onDiagnoseError,
 }: SystemCardProps) {
   if (
     cardType === 'cindy-make-doctor' ||
@@ -1550,13 +1594,18 @@ export function SystemCard({
     case 'auto-resume': {
       const info = readAutoResumeInfo(data);
       return hasInterruptionContext(info) ? (
-        <AutoResumeActionRow state="recorded" info={info} inFlight={autoResumeInFlight === true} />
+        <AutoResumeActionRow
+          state="recorded"
+          info={info}
+          inFlight={autoResumeInFlight === true}
+          onDiagnose={onDiagnoseError}
+        />
       ) : (
         <AutoResumeSeparator />
       );
     }
     case 'auto-resume-pending':
-      return <AutoResumeActionRow state="live" info={readAutoResumeInfo(data)} />;
+      return <AutoResumeActionRow state="live" info={readAutoResumeInfo(data)} onDiagnose={onDiagnoseError} />;
     case 'agent-switch':
       return <AgentSwitchCard data={data} sessionId={sessionId} />;
     case 'context-rebuild':

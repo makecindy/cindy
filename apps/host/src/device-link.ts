@@ -4,6 +4,8 @@ import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
+import { completeHostInboxSession, type HostInboxCompletionPorts } from './agent/inbox-completion.js';
+import { resolveInboxCompletionIntent } from '../../desktop/src/main/localDb/completeSessionsCore.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import type { AccountDeviceDirectory, DeviceDirectoryReadGuard } from './server-api.js';
 import { randomUUID } from 'node:crypto';
@@ -280,6 +282,7 @@ export interface HostDeviceLinkPorts {
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
   invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
+  inboxCompletion?: HostInboxCompletionPorts;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
@@ -1437,6 +1440,32 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
+    const completion = resolveInboxCompletionIntent(raw, getDeviceLinkInvokeContext(), deps.inboxCompletion);
+    if (completion) {
+      const assertController = captureControllerAccess(completion.controllerDeviceId, true, peer => {
+        if (!current()) throwIpcError('OWNER_CHANGED', 'Host account changed');
+        if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+      });
+      const holdGeneration = deps.profileHoldGeneration?.();
+      const result = await completeHostInboxSession(sessionId, {
+        ...completion.complete,
+        assertAccess: () => {
+          assertController();
+          if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');
+        },
+        isBusyForArchive: deps.isBusyForProjectArchive,
+        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(taskId, 'explicit'),
+        publish: event => deps.publish?.(event),
+        schedules: deps.schedules,
+      });
+      if (!result.ok && result.errorCode === 'OWNER_CHANGED') {
+        throwIpcError('OWNER_CHANGED', 'Host account changed before inbox completion');
+      }
+      if (!result.ok && result.errorCode === 'REMOTE_RESULT_UNKNOWN') {
+        throwIpcError('REMOTE_RESULT_UNKNOWN', 'Inbox completion result cannot be confirmed');
+      }
+      return result;
+    }
     for (const key of Object.keys(raw)) {
       if (!REMOTE_EDITABLE_META.has(key)) throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${key}`);
     }
@@ -2673,8 +2702,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
-    getSessionActivitySnapshot: (sessionId: string) =>
-      current() ? activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId) ?? null : null,
+    getSessionActivitySnapshot: (sessionId: string) => {
+      if (!current()) return null;
+      const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);
+      if (!snapshot) return null;
+      return activityTracker.isInboxTurnSilenced(sessionId) ? { ...snapshot, inflightSilenced: true } : snapshot;
+    },
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
       current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
     ),
