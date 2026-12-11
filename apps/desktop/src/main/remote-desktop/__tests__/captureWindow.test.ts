@@ -337,6 +337,7 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(reply).toHaveBeenLastCalledWith(true);
   for (const [candidate, requestDetails] of [
     [null, details],
+    [voice, details],
     [{ ...owner, kind: 'foreign' }, details],
     [owner, { ...details, isMainFrame: false }],
     [owner, { ...details, requestingUrl: 'https://evil.example/' }],
@@ -393,7 +394,7 @@ it('grants registered playback windows only user-initiated fullscreen', () => {
   assertPermission(preview, 'fullscreen', details, false);
   markPlaybackFullscreenWindow(preview as any);
   assertPermission(preview, 'fullscreen', details, true);
-  for (const permission of ['media', 'display-capture', 'clipboard-sanitized-write', 'automatic-fullscreen']) {
+  for (const permission of ['media', 'display-capture', 'clipboard-sanitized-write', 'automatic-fullscreen', 'local-fonts']) {
     assertPermission(preview, permission, { ...details, mediaType: 'audio', mediaTypes: ['audio'] }, false);
   }
   assertPermission({ ...preview }, 'fullscreen', details, false);

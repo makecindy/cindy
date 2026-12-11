@@ -17,6 +17,7 @@ export function denyAppDesktopCapture(
     if (!owner || owner.isDestroyed() || !details.isMainFrame || details.requestingUrl !== owner.mainFrame.url)
       return false;
     const win = BrowserWindow.fromWebContents(owner);
+    if (permission === LOCAL_FONTS_PERMISSION) return isTrustedAppRendererWindow(win);
     return isTrustedAppRendererWindow(win) || (isTrustedCindyRendererWindow(win) && (
       permission === 'fullscreen'
         ? !!win && playbackFullscreenWindows.has(win)
