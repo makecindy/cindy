@@ -382,24 +382,15 @@ export async function handleBrowserRenderAction(
     };
     const rendered = await deps.renderHtmlScreenshot(renderInput);
 
-    const shotSummaries: Array<Record<string, unknown>> = [];
-    const imageBlocks: BrowserToolContentBlock[] = [];
-    const warnings: string[] = [];
+    const preparedInlineShots: Array<{
+      index: number;
+      shot: (typeof rendered.shots)[number];
+      originalBytes: number;
+      inlineBuffer: Buffer;
+      inlineMimeType: string;
+    }> = [];
 
     for (const [index, shot] of rendered.shots.entries()) {
-      const preparedOut = preparedOutputs[index];
-      let saved: Record<string, unknown> | undefined;
-      if (preparedOut && outputRoot && deps.writeRenderOutput) {
-        await commitDocsOutput(
-          deps.writeRenderOutput,
-          outputRoot,
-          preparedOut,
-          shot.buffer,
-          overwrite,
-        );
-        saved = describeOutput(outputRoot, preparedOut.abs, shot.buffer.byteLength);
-      }
-
       const originalBytes = shot.buffer.byteLength;
       let inlineBuffer = shot.buffer;
       let inlineMimeType: string = shot.mimeType;
@@ -420,14 +411,12 @@ export async function handleBrowserRenderAction(
           return renderError(
             'BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE',
             '离屏截图超过模型内联传输上限，且当前主机图片压缩不可用，无法安全内联。',
-            saved ? { saved } : undefined,
           );
         }
         if (compressed.buffer.byteLength > INLINE_IMAGE_TARGET_BYTES) {
           return renderError(
             'BROWSER_SCREENSHOT_TOO_LARGE',
             '离屏截图压缩后仍超过模型内联传输上限。请缩小视口或使用 selector / 分段 scrollY 后重试。',
-            saved ? { saved } : undefined,
           );
         }
         inlineBuffer = compressed.buffer;
@@ -441,27 +430,65 @@ export async function handleBrowserRenderAction(
         );
       }
 
-      shotSummaries.push({
+      preparedInlineShots.push({
         index,
-        ...(shot.name ? { name: shot.name } : {}),
-        mimeType: inlineMimeType,
-        bytes: inlineBuffer.byteLength,
-        ...(inlineBuffer.byteLength !== originalBytes ? { originalBytes } : {}),
-        width: shot.width,
-        height: shot.height,
-        deviceScaleFactor: shot.deviceScaleFactor,
-        ...(shot.truncated ? { truncated: true } : {}),
-        ...(shot.contentSize ? { contentSize: shot.contentSize } : {}),
-        ...(saved ? { saved } : {}),
+        shot,
+        originalBytes,
+        inlineBuffer,
+        inlineMimeType,
       });
-      imageBlocks.push({
-        type: 'image',
-        data: inlineBuffer.toString('base64'),
-        mimeType: inlineMimeType,
-      });
-      if (shot.truncated) {
-        warnings.push(`shots[${index}] 页面高度超出单图上限，已按上限裁切；可用 scrollY 或 selector 分段截取。`);
+    }
+
+    const shotSummaries: Array<Record<string, unknown>> = [];
+    const imageBlocks: BrowserToolContentBlock[] = [];
+    const warnings: string[] = [];
+    const committedOutputs: Array<{ index: number; saved: Record<string, unknown> }> = [];
+
+    try {
+      for (const { index, shot, originalBytes, inlineBuffer, inlineMimeType } of preparedInlineShots) {
+        const preparedOut = preparedOutputs[index];
+        let saved: Record<string, unknown> | undefined;
+        if (preparedOut && outputRoot && deps.writeRenderOutput) {
+          await commitDocsOutput(
+            deps.writeRenderOutput,
+            outputRoot,
+            preparedOut,
+            shot.buffer,
+            overwrite,
+          );
+          saved = describeOutput(outputRoot, preparedOut.abs, shot.buffer.byteLength);
+          committedOutputs.push({ index, saved });
+        }
+
+        shotSummaries.push({
+          index,
+          ...(shot.name ? { name: shot.name } : {}),
+          mimeType: inlineMimeType,
+          bytes: inlineBuffer.byteLength,
+          ...(inlineBuffer.byteLength !== originalBytes ? { originalBytes } : {}),
+          width: shot.width,
+          height: shot.height,
+          deviceScaleFactor: shot.deviceScaleFactor,
+          ...(shot.truncated ? { truncated: true } : {}),
+          ...(shot.contentSize ? { contentSize: shot.contentSize } : {}),
+          ...(saved ? { saved } : {}),
+        });
+        imageBlocks.push({
+          type: 'image',
+          data: inlineBuffer.toString('base64'),
+          mimeType: inlineMimeType,
+        });
+        if (shot.truncated) {
+          warnings.push(`shots[${index}] 页面高度超出单图上限，已按上限裁切；可用 scrollY 或 selector 分段截取。`);
+        }
       }
+    } catch (writeErr) {
+      const savedMeta = committedOutputs.length > 0 ? { savedShots: committedOutputs } : undefined;
+      if (writeErr instanceof DocsPathError) {
+        return renderError(writeErr.code, writeErr.hint, { detail: writeErr.message, ...savedMeta });
+      }
+      const message = writeErr instanceof Error ? writeErr.message : String(writeErr);
+      return renderError('BROWSER_RENDER_FAILED', `离屏渲染写盘失败：${message}`, savedMeta);
     }
 
     if (!rendered.fontsReady) {

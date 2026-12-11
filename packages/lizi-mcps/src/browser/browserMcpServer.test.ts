@@ -2757,6 +2757,81 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
     }
   });
 
+  it('validates all inline shots before writing any outPath and reports earlier savedShots on write failure', async () => {
+    const workdir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-atomic-')));
+    try {
+      const writes: string[] = [];
+      const bigBytes = Buffer.alloc(INLINE_IMAGE_TARGET_BYTES + 2048, 0x42);
+      let secondShotOversized = true;
+      let failSecondWrite = false;
+
+      const h = await makeHarness({
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        writeRenderOutput: async ({ path: absPath, data }) => {
+          if (failSecondWrite && writes.length === 1) {
+            throw new Error('disk full');
+          }
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, data);
+          writes.push(absPath);
+        },
+        renderHtmlScreenshot: async () => ({
+          shots: [
+            { buffer: Buffer.from('first-ok'), mimeType: 'image/png', width: 400, height: 300, deviceScaleFactor: 1 },
+            {
+              buffer: secondShotOversized ? bigBytes : Buffer.from('second-ok'),
+              mimeType: 'image/png',
+              width: 400,
+              height: 300,
+              deviceScaleFactor: 1,
+            },
+          ],
+          fontsReady: true,
+          blockedRequests: 0,
+        }),
+      });
+      try {
+        const failed = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [{ outPath: 'a.png' }, { outPath: 'b.png' }],
+        });
+        expect(failed.isError).toBe(true);
+        expect(failed.body.errorCode).toBe('BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE');
+        expect(writes).toEqual([]);
+
+        secondShotOversized = false;
+        const retried = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [{ outPath: 'a.png' }, { outPath: 'b.png' }],
+        });
+        expect(retried.isError).toBe(false);
+        expect(writes).toHaveLength(2);
+
+        writes.length = 0;
+        failSecondWrite = true;
+        const writeErr = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [{ outPath: 'c.png' }, { outPath: 'd.png' }],
+        });
+        expect(writeErr.isError).toBe(true);
+        expect(writeErr.body.errorCode).toBe('BROWSER_RENDER_FAILED');
+        expect(writeErr.body.savedShots).toEqual([
+          expect.objectContaining({
+            index: 0,
+            saved: expect.objectContaining({ relativePath: 'c.png' }),
+          }),
+        ]);
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
   it('forbids render inside batch, rejects render-only args on other actions, and advertises render in guidance', async () => {
     const h = await makeHarness();
     try {
