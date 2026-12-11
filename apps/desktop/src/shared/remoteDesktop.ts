@@ -120,7 +120,7 @@ export interface DesktopCaptureApi {
   ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
   nativeAudio?(lease: string): Promise<Uint8Array>;
   liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
-  input(lease: string, sequence: number, events: DesktopInput[]): Promise<void>;
+  input(lease: string, sequence: number, events: DesktopInput[], unordered?: boolean): Promise<void>;
   request?(lease: string, request: unknown): Promise<DesktopChannelResult>;
 }
 export type DesktopChannelResult = { ok: true; result: unknown } | { ok: false; error: string };

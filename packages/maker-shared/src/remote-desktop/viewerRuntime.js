@@ -172,6 +172,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pc = null,
     dc = null,
     seq = 0,
+    moveSeq = 0,
     generation = 0,
     epoch = null,
     gestureFrame = null;
@@ -933,7 +934,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let dcFlushTimer = null;
   let lastDcFlush = -Infinity;
-  const DIRECT_INPUT_COALESCE_MS = 8;
+  const DIRECT_INPUT_COALESCE_MS = 4;
+  function isUnorderedMoveBatch(events) {
+    return (
+      events.length > 0 &&
+      events.every(
+        (event) =>
+          event.kind === "move" || (event.kind === "touch" && onlyMoves(event)),
+      )
+    );
+  }
   function directChannelReady() {
     return (
       !pasteOnHost &&
@@ -1025,17 +1035,28 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt)),
-      sequence = ++seq;
+    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt));
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
     if (directChannelReady()) {
       clearTimeout(dcFlushTimer);
       dcFlushTimer = null;
       lastDcFlush = performance.now();
+      const useMoveChannel =
+        !fieldTap &&
+        isUnorderedMoveBatch(events) &&
+        moveDc &&
+        moveDc.readyState === "open" &&
+        moveDc.bufferedAmount < 16384;
       try {
-        dc.send(JSON.stringify({ sequence, events }));
-        if (fieldTap) post({ type: "fieldTap", sequence });
+        if (useMoveChannel) {
+          const sequence = ++moveSeq;
+          moveDc.send(JSON.stringify({ sequence, after: seq, events }));
+        } else {
+          const sequence = ++seq;
+          dc.send(JSON.stringify({ sequence, events }));
+          if (fieldTap) post({ type: "fieldTap", sequence });
+        }
       } catch {
         pending = [];
         control = false;
@@ -1043,6 +1064,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "inputOverflow" });
       }
     } else {
+      const sequence = ++seq;
       sending = true;
       post({ type: "input", sequence, events, ...(fieldTap ? { fieldTap: true } : {}) });
     }
@@ -1873,6 +1895,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   /* BEGIN RTC */
 
+  var moveDc = null;
   let statsTimer = null,
     statsSample = null,
     statsRevision = 0,
@@ -1980,10 +2003,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearInterval(statsTimer);
     statsTimer = null;
     resetStats();
+    if (moveDc) moveDc.close();
     if (dc) dc.close();
     if (pc) pc.close();
     pc = null;
     dc = null;
+    moveDc = null;
     video.onplaying = null;
     video.srcObject = null;
     video.style.display = "none";
@@ -2163,6 +2188,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       });
       pc = rtc;
       dc = rtc.createDataChannel("input-v1");
+      const fastChannel = rtc.createDataChannel("input-move-v1", {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      moveDc = fastChannel && fastChannel !== dc ? fastChannel : null;
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {

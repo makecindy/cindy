@@ -779,6 +779,50 @@ it('flushes discrete inputs immediately and coalesces motion on a short 8ms wind
     { kind: 'key', code: 'Enter', down: true },
   ]);
 });
+it('routes pure pointer moves over unordered input-move-v1 while keeping discrete clicks on input-v1', async () => {
+  const reliable = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  const unordered = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  const configs: Array<{ label: string; init?: RTCDataChannelInit }> = [];
+  class Peer {
+    connectionState = 'connected';
+    iceGatheringState = 'complete';
+    localDescription = { sdp: 'offer' };
+    close = vi.fn();
+    createDataChannel(label: string, init?: RTCDataChannelInit) {
+      configs.push({ label, init });
+      return label === 'input-move-v1' ? unordered : reliable;
+    }
+    addTransceiver() {}
+    async createOffer() {
+      return this.localDescription;
+    }
+    async setLocalDescription() {}
+  }
+  vi.stubGlobal('RTCPeerConnection', Peer);
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600 });
+  const config = messages.findLast((message) => message.type === 'iceConfig')!;
+  viewer.receive({
+    type: 'iceConfig',
+    epoch: 'lease',
+    attemptId: config.attemptId,
+    iceServers: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(configs).toContainEqual({
+    label: 'input-move-v1',
+    init: { ordered: false, maxRetransmits: 0 },
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointermove', 200, 352);
+  expect(unordered.send).toHaveBeenCalledTimes(1);
+  expect(reliable.send).not.toHaveBeenCalled();
+  pointer('pointerdown', 200, 352);
+  expect(reliable.send).toHaveBeenCalledTimes(1);
+  unordered.readyState = 'closed';
+  vi.advanceTimersByTime(4);
+  pointer('pointermove', 300, 352);
+  expect(reliable.send).toHaveBeenCalledTimes(2);
+});
 it('commits IME text once and never forwards local toolbar keyboard input', () => {
   pointer('pointerdown');
   pointer('pointerup');

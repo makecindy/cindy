@@ -22,8 +22,8 @@ const api: DesktopCaptureApi = {
     };
   },
   reply: (id, result) => ipcRenderer.invoke(DESKTOP_LOCAL.REPLY, id, result),
-  input: (lease, sequence, events) =>
-    ipcRenderer.invoke(DESKTOP_LOCAL.INPUT, lease, sequence, events),
+  input: (lease, sequence, events, unordered) =>
+    ipcRenderer.invoke(DESKTOP_LOCAL.INPUT, lease, sequence, events, unordered === true),
   request: (lease, request) => ipcRenderer.invoke(DESKTOP_LOCAL.CHANNEL_REQUEST, lease, request),
   viewHeartbeat: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.VIEW_HEARTBEAT, lease),
   diagnostic: (lease, entry) => ipcRenderer.invoke(DESKTOP_LOCAL.DIAGNOSTIC, lease, entry),

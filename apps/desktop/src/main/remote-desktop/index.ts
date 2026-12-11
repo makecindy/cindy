@@ -2147,7 +2147,7 @@ export function registerRemoteDesktopIpc(
   });
   ipcMain.handle(
     DESKTOP_LOCAL.INPUT,
-    (event, lease: unknown, sequence: unknown, events: unknown) => {
+    (event, lease: unknown, sequence: unknown, events: unknown, unordered?: unknown) => {
       captureWindow.assertSender(event);
       if (
         event.sender !== host ||
@@ -2157,7 +2157,7 @@ export function registerRemoteDesktopIpc(
       )
         throwIpcError('PERMISSION_DENIED', 'Invalid desktop host input');
       try {
-        remoteDesktop.input(lease, sequence, events);
+        remoteDesktop.input(lease, sequence, events, unordered === true);
       } catch (error) {
         if (error instanceof Error && error.message === 'DESKTOP_VIEW_ONLY') return;
         throwIpcError('PERMISSION_DENIED', 'Desktop input rejected');

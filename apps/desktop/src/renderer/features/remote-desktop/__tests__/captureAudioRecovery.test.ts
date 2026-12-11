@@ -1098,3 +1098,98 @@ it('converges a rejected background retune on the next heartbeat tick', async ()
   expect(setParameters).toHaveBeenCalledTimes(calls);
   expect(peer.close).not.toHaveBeenCalled();
 });
+
+it('prefers hardware HEVC ahead of H.264 when supported and power efficient', async () => {
+  const h = setup();
+  const vp8 = { mimeType: 'video/VP8', clockRate: 90000 };
+  const h264 = {
+    mimeType: 'video/H264',
+    clockRate: 90000,
+    sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f',
+  };
+  const h265 = {
+    mimeType: 'video/H265',
+    clockRate: 90000,
+    sdpFmtpLine: 'level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST',
+  };
+  vi.stubGlobal('RTCRtpSender', { getCapabilities: () => ({ codecs: [vp8, h264, h265] }) });
+  Object.defineProperty(navigator, 'mediaCapabilities', {
+    configurable: true,
+    value: {
+      encodingInfo: vi.fn(async () => ({ supported: true, smooth: true, powerEfficient: true })),
+    },
+  });
+  h.offer(false, false, false, 'auto', 60);
+  await flush();
+  expect(h.peers[0].setCodecPreferences).toHaveBeenCalledWith([h265, h264, vp8]);
+});
+
+it('routes unordered input-move-v1 moves monotonically and boosts 30fps capture to 60fps during active input', async () => {
+  const h = setup();
+  h.capture.mockResolvedValueOnce(h.video);
+  h.offer(false, false, false, 'auto', 30);
+  await flush();
+  const [peer] = h.peers as any[];
+  const initialCall = peer.video.setParameters.mock.calls.at(-1)?.[0] as {
+    encodings: Array<{ maxFramerate?: number }>;
+  };
+  expect(initialCall.encodings[0].maxFramerate).toBe(30);
+  const reliable = {
+    label: 'input-v1',
+    readyState: 'open',
+    bufferedAmount: 0,
+    send: vi.fn(),
+    close: vi.fn(),
+    onmessage: null as any,
+  };
+  const move = {
+    label: 'input-move-v1',
+    readyState: 'open',
+    bufferedAmount: 0,
+    send: vi.fn(),
+    close: vi.fn(),
+    onmessage: null as any,
+  };
+  peer.ondatachannel({ channel: reliable });
+  peer.ondatachannel({ channel: move });
+  move.onmessage({
+    data: JSON.stringify({ sequence: 2, after: 0, events: [{ kind: 'move', x: 0.4, y: 0.5 }] }),
+  });
+  await flush();
+  expect(h.api.input).toHaveBeenCalledWith('lease', 2, [{ kind: 'move', x: 0.4, y: 0.5 }], true);
+  const boostedCall = peer.video.setParameters.mock.calls.at(-1)?.[0] as {
+    encodings: Array<{ maxFramerate?: number }>;
+  };
+  expect(boostedCall.encodings[0].maxFramerate).toBe(60);
+  move.onmessage({
+    data: JSON.stringify({ sequence: 1, after: 0, events: [{ kind: 'move', x: 0.1, y: 0.1 }] }),
+  });
+  await flush();
+  expect(h.api.input).toHaveBeenCalledTimes(1);
+  reliable.onmessage({
+    data: JSON.stringify({
+      sequence: 5,
+      events: [{ kind: 'button', button: 0, down: true, x: 0.4, y: 0.5 }],
+    }),
+  });
+  await flush();
+  expect(h.api.input).toHaveBeenCalledTimes(2);
+  move.onmessage({
+    data: JSON.stringify({ sequence: 3, after: 4, events: [{ kind: 'move', x: 0.2, y: 0.2 }] }),
+  });
+  await flush();
+  expect(h.api.input).toHaveBeenCalledTimes(2);
+  move.onmessage({
+    data: JSON.stringify({
+      sequence: 4,
+      after: 5,
+      events: [{ kind: 'button', button: 0, down: false, x: 0.2, y: 0.2 }],
+    }),
+  });
+  expect(move.close).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2000);
+  const decayedCall = peer.video.setParameters.mock.calls.at(-1)?.[0] as {
+    encodings: Array<{ maxFramerate?: number }>;
+  };
+  expect(decayedCall.encodings[0].maxFramerate).toBe(30);
+});

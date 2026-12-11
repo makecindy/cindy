@@ -245,6 +245,7 @@ export class RemoteDesktopController {
           stopReason?: DesktopStopReason;
         };
         sequence: number;
+        moveSequence: number;
         lastClick?: {
           x: number;
           y: number;
@@ -831,7 +832,7 @@ export class RemoteDesktopController {
       active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'media-accepted' });
     }
   }
-  input(lease: string, sequence: number, events: unknown): void {
+  input(lease: string, sequence: number, events: unknown, unordered = false): void {
     const active = this.active;
     if (!active)
       throw new Error(
@@ -850,8 +851,24 @@ export class RemoteDesktopController {
       )
     )
       throw new Error('INVALID_REQUEST');
-    if (sequence <= active.sequence) return;
-    active.sequence = sequence;
+    if (unordered) {
+      if (
+        !request.events.every(
+          (event) =>
+            event.kind === 'move' ||
+            (event.kind === 'touch' &&
+              event.touches.every(
+                (touch) => touch.phase === 'moved' || touch.phase === 'stationary',
+              )),
+        )
+      )
+        throw new Error('INVALID_REQUEST');
+      if (sequence <= active.moveSequence) return;
+      active.moveSequence = sequence;
+    } else {
+      if (sequence <= active.sequence) return;
+      active.sequence = sequence;
+    }
     const generation = this.controlGeneration;
     const delivered = this.deps.input(request.events);
     const last = request.events.at(-1);
@@ -1044,6 +1061,7 @@ export class RemoteDesktopController {
           heartbeats: new DesktopHeartbeatHistory(),
         },
         sequence: -1,
+        moveSequence: -1,
         authenticationSession,
         lockOnExit: handoff ? undefined : request.lockOnExit,
         ...(handoff ? { handoff } : {}),
@@ -1134,6 +1152,7 @@ export class RemoteDesktopController {
           heartbeats: new DesktopHeartbeatHistory(),
         },
         sequence: -1,
+        moveSequence: -1,
         authenticationSession,
         lastInputAt: this.idleNow(),
       };

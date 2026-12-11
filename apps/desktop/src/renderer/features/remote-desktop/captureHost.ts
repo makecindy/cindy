@@ -118,7 +118,26 @@ import { PortalCaptureStream } from './portalCaptureStream';
 import { nativeAudioStream } from './nativeAudioStream';
 import { liveScreenStream } from './liveScreenStream';
 
-async function preferHardwareH264(
+const DESKTOP_INTERACTIVE_BOOST_MS = 2_000;
+
+function isUnorderedMoveInput(event: DesktopInput): boolean {
+  return (
+    event.kind === 'move' ||
+    (event.kind === 'touch' &&
+      event.touches.every((touch) => touch.phase === 'moved' || touch.phase === 'stationary'))
+  );
+}
+
+function hardwareCodecRank(codec: RTCRtpCodec): number {
+  const mime = codec.mimeType.toLowerCase();
+  if (mime === 'video/h265') return 0;
+  if (mime === 'video/h264') {
+    return codec.sdpFmtpLine?.split(';').includes('packetization-mode=1') ? 1 : 2;
+  }
+  return 3;
+}
+
+async function preferHardwareVideoCodecs(
   rtc: RTCPeerConnection,
   track: MediaStreamTrack,
   framerate: number,
@@ -132,7 +151,10 @@ async function preferHardwareH264(
     const codecs = RTCRtpSender.getCapabilities('video')?.codecs ?? [];
     const { width = 1920, height = 1080 } = track.getSettings();
     const probes = codecs
-      .filter((codec) => codec.mimeType.toLowerCase() === 'video/h264')
+      .filter((codec) => {
+        const mime = codec.mimeType.toLowerCase();
+        return mime === 'video/h265' || mime === 'video/h264';
+      })
       .map(async (codec) => {
         const contentType = [codec.mimeType, codec.sdpFmtpLine].filter(Boolean).join(';');
         const info = await navigator.mediaCapabilities
@@ -151,11 +173,7 @@ async function preferHardwareH264(
     ]);
     const preferred = results
       ?.filter((codec): codec is RTCRtpCodec => codec !== null)
-      .sort((a, b) => {
-        const aPkt1 = a.sdpFmtpLine?.split(';').includes('packetization-mode=1') ? 0 : 1;
-        const bPkt1 = b.sdpFmtpLine?.split(';').includes('packetization-mode=1') ? 0 : 1;
-        return aPkt1 - bPkt1;
-      });
+      .sort((a, b) => hardwareCodecRank(a) - hardwareCodecRank(b));
     if (preferred?.length && rtc.signalingState === 'have-remote-offer') {
       transceiver.setCodecPreferences([
         ...preferred,
@@ -200,7 +218,14 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let audioRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let viewerHidden = false;
   let background = false;
+  let interactiveBoost = false;
+  let interactiveBoostTimer: ReturnType<typeof setTimeout> | undefined;
   let applyEncoder: (() => Promise<boolean>) | null = null;
+  const clearInteractiveBoost = () => {
+    clearTimeout(interactiveBoostTimer);
+    interactiveBoostTimer = undefined;
+    interactiveBoost = false;
+  };
   let senderUpdates = Promise.resolve();
   const updateVideoSenders = (
     update: (parameters: RTCRtpSendParameters, track: MediaStreamTrack) => boolean,
@@ -231,6 +256,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     generation++;
     viewerHidden = false;
     background = false;
+    clearInteractiveBoost();
     applyEncoder = null;
     exchanging = false;
     clearTimeout(disconnectedTimer);
@@ -370,6 +396,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         return;
       }
       viewerHidden = command.hidden;
+      if (viewerHidden) clearInteractiveBoost();
       native?.setPaused(viewerHidden);
       void applyViewerHidden().then((applied) => api.reply(command.id, applied).catch(() => {}));
       return;
@@ -377,6 +404,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     if (command.op === 'background-viewing') {
       if (command.lease !== activeLease) return;
       background = command.background === true;
+      if (background) clearInteractiveBoost();
       void applyEncoder?.();
       return;
     }
@@ -417,12 +445,16 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               trackSettings?.height ?? 0,
               activeProfile.captureMaxEdge,
             );
+            const targetFramerate =
+              interactiveBoost && !native && !background && !viewerHidden
+                ? Math.max(limits.maxFramerate, 60)
+                : limits.maxFramerate;
             for (const encoding of parameters.encodings) {
               changed ||=
                 encoding.maxBitrate !== limits.maxBitrate ||
-                encoding.maxFramerate !== limits.maxFramerate;
+                encoding.maxFramerate !== targetFramerate;
               encoding.maxBitrate = limits.maxBitrate;
-              encoding.maxFramerate = limits.maxFramerate;
+              encoding.maxFramerate = targetFramerate;
               if (targetScale !== undefined) {
                 if (encoding.scaleResolutionDownBy !== targetScale) {
                   encoding.scaleResolutionDownBy = targetScale;
@@ -916,7 +948,77 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             readingFeedback = false;
           }
         };
+        const noteInteractiveInput = () => {
+          if (
+            current !== generation ||
+            !command.settings ||
+            native ||
+            background ||
+            viewerHidden ||
+            desktopVideoFramerate(command.settings) >= 60
+          )
+            return;
+          clearTimeout(interactiveBoostTimer);
+          interactiveBoostTimer = setTimeout(() => {
+            interactiveBoostTimer = undefined;
+            if (current !== generation || !interactiveBoost) return;
+            interactiveBoost = false;
+            void tune();
+          }, DESKTOP_INTERACTIVE_BOOST_MS);
+          if (!interactiveBoost) {
+            interactiveBoost = true;
+            void tune();
+          }
+        };
+        let lastReliableSequence = -1;
+        let lastMoveSequence = -1;
+        let pendingMove = 0;
         rtc.ondatachannel = ({ channel }) => {
+          if (channel.label === 'input-move-v1') {
+            channel.onmessage = ({ data }) => {
+              if (current !== generation || channel.readyState !== 'open') return;
+              if (typeof data !== 'string' || data.length > 32_768) {
+                channel.close();
+                return;
+              }
+              try {
+                const message = JSON.parse(data) as {
+                  sequence: number;
+                  after?: number;
+                  events: DesktopInput[];
+                };
+                if (
+                  !Number.isSafeInteger(message.sequence) ||
+                  message.sequence < 0 ||
+                  (message.after !== undefined &&
+                    (!Number.isSafeInteger(message.after) || message.after < 0)) ||
+                  !Array.isArray(message.events) ||
+                  !message.events.length ||
+                  message.events.length > 64 ||
+                  !message.events.every(isDesktopInput) ||
+                  !message.events.every(isUnorderedMoveInput)
+                ) {
+                  channel.close();
+                  return;
+                }
+                if (message.after !== undefined && message.after < lastReliableSequence) return;
+                if (message.sequence <= lastMoveSequence) return;
+                lastMoveSequence = message.sequence;
+                noteInteractiveInput();
+                if (pendingMove >= 8) return;
+                pendingMove++;
+                void api
+                  .input(lease, message.sequence, message.events, true)
+                  .catch(() => {})
+                  .finally(() => {
+                    pendingMove--;
+                  });
+              } catch {
+                channel.close();
+              }
+            };
+            return;
+          }
           if (channel.label !== 'input-v1') {
             channel.close();
             return;
@@ -1038,6 +1140,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   });
                 return;
               }
+              if (message.sequence > lastReliableSequence) lastReliableSequence = message.sequence;
+              if (message.events.some((event) => event.kind !== 'release')) noteInteractiveInput();
               pending++;
               void api
                 .input(lease, message.sequence, message.events)
@@ -1066,7 +1170,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (line.startsWith('a=candidate:')) recordRemoteCandidate(counts, counted, line.slice(2));
         }
         const preferred = command.settings
-          ? await preferHardwareH264(
+          ? await preferHardwareVideoCodecs(
               rtc,
               captured.getVideoTracks()[0],
               fps,
@@ -1115,14 +1219,17 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         if (preferred) {
           await updateVideoSenders((parameters) => {
-            const codec = parameters.codecs.find((candidate) => {
-              const fmtp = candidate.sdpFmtpLine?.split(';') ?? [];
-              return preferred.some(
-                (p) =>
+            let codec: RTCRtpCodec | undefined;
+            for (const p of preferred) {
+              codec = parameters.codecs.find((candidate) => {
+                const fmtp = candidate.sdpFmtpLine?.split(';') ?? [];
+                return (
                   candidate.mimeType === p.mimeType &&
-                  (p.sdpFmtpLine?.split(';') ?? []).every((part) => fmtp.includes(part)),
-              );
-            });
+                  (p.sdpFmtpLine?.split(';') ?? []).every((part) => fmtp.includes(part))
+                );
+              });
+              if (codec) break;
+            }
             if (!codec) return false;
             for (const encoding of parameters.encodings) Object.assign(encoding, { codec });
             return true;
