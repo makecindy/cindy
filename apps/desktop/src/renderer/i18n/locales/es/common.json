@@ -6570,6 +6570,8 @@
         "hint": "La animación junto al estado, sobre el cuadro de entrada, mientras Cindy responde. Cambia en cada paso. Se muestra una imagen fija cuando el sistema tiene activada la reducción de movimiento.",
         "aria": "Elegir la animación de estado",
         "options": {
+          "theme": "Predeterminado del tema",
+          "ink": "Trazos de tinta",
           "sparkle": "Destello",
           "orb": "Orbe",
           "cat": "Gato pixelado",

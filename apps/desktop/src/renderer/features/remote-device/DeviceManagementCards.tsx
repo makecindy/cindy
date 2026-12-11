@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import {
   Fragment,
   useCallback,
@@ -773,6 +774,7 @@ export function DeviceManagementCards({
       <div
         key={d.deviceId}
         ref={bindCard(d.deviceId)}
+        {...themeDecorRowProps(isSelected)}
         data-device-id={d.deviceId}
         role="button"
         tabIndex={0}
@@ -1032,6 +1034,7 @@ export function DeviceManagementCards({
       <div
         key={card.deviceId}
         ref={bindCard(card.deviceId)}
+        {...themeDecorRowProps(isSelected)}
         data-device-id={card.deviceId}
         role="button"
         tabIndex={0}
@@ -1725,7 +1728,7 @@ export function DeviceManagementCards({
                   aria-hidden
                 />
                 <span>{t('settings.devices.status.online')}</span>
-                <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 tabular-nums text-[var(--text-secondary)]">
+                <span data-device-count="" className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 tabular-nums text-[var(--text-secondary)]">
                   {onlineItems.length}
                 </span>
               </div>
@@ -1749,7 +1752,7 @@ export function DeviceManagementCards({
                   aria-hidden
                 />
                 <span>{t('remoteDevice.statusModal.offlineGroup')}</span>
-                <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 tabular-nums text-[var(--text-secondary)]">
+                <span data-device-count="" className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 tabular-nums text-[var(--text-secondary)]">
                   {offlineItems.length}
                 </span>
               </div>

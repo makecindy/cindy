@@ -1,0 +1,1 @@
+The three pigment masks are crops and tonal adaptations of Deborah Griscom Passmore’s watercolor of the Berry peach, USDA Pomological Watercolor Collection, National Agricultural Library, POM00005183. The original is in the public domain in the United States. [Collection record and scan](https://commons.wikimedia.org/wiki/File:Pomological_Watercolor_POM00005183.jpg).

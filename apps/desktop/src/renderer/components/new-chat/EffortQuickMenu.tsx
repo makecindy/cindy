@@ -34,6 +34,7 @@ export function EffortQuickMenu({
   canCommitCurrent,
   labelOf,
   onEffortChange,
+  onConfirmCurrent,
   speed,
   hint = null,
   resetAction = null,
@@ -50,6 +51,7 @@ export function EffortQuickMenu({
   canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => WriteResult;
+  onConfirmCurrent?: (effort: Effort) => void;
   speed: EffortQuickMenuSpeed | null;
   hint?: string | null;
   resetAction?: { label: string; onClick: () => void } | null;
@@ -108,7 +110,7 @@ export function EffortQuickMenu({
                 <span
                   aria-hidden
                   className="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]"
-                  style={{ backgroundColor: effortTierColor(labelEffort) }}
+                  style={{ backgroundColor: `var(--effort-pencil-color, ${effortTierColor(labelEffort)})` }}
                 />
                 <span className="truncate">{labelOf(labelEffort)}</span>
                 {recommended === labelEffort && (
@@ -140,6 +142,7 @@ export function EffortQuickMenu({
             labelOf={labelOf}
             showBubble={false}
             endLabels="always"
+            onConfirmCurrent={onConfirmCurrent}
             externalDragPos={externalDragPos}
             onPreviewChange={setPreview}
             onChange={(next) => {
@@ -232,7 +235,7 @@ export function EffortQuickMenu({
 }
 
 export const EFFORT_QUICK_MENU_SURFACE_CLASS = cn(
-  'w-auto rounded-xl border p-3 shadow-[shadow:var(--shadow-menu)]',
+  'effort-quick-surface w-auto rounded-xl border p-3 shadow-[shadow:var(--shadow-menu)]',
   'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
 );
 
@@ -253,6 +256,7 @@ export function EffortQuickMenuPopover({
     <Popover open onOpenChange={(next) => { if (!next) onClose(); }}>
       <PopoverAnchor virtualRef={{ current: anchor }} />
       <PopoverContent
+        data-theme-effort-popover=""
         side="bottom"
         align="end"
         sideOffset={6}

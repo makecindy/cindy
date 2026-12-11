@@ -4,6 +4,7 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/StreamFadeSection.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
@@ -73,3 +74,7 @@ verifiedRevision: 1a59a8ce8f0d95fa4def5835768ebbe9828db2c6
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
 - 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 选择任务运行时的状态动画
+
+在桌面端打开 **设置 → 外观**，找到 **状态动画**。选 **手绘笔触** 可以看到逐笔绘制的状态图标和文字；选 **跟随主题** 会采用当前主题推荐的样式。手动选定样式后，切换主题也会保留你的选择。

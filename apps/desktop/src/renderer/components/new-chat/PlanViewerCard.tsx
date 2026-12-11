@@ -75,7 +75,7 @@ export function PlanViewerCard({
 
   if (viewerState === 'minimized') {
     return (
-      <div
+      <div data-theme-decor="planCard"
         className={cn(
           'w-full max-w-[914px] rounded-xl border',
           'border-[var(--plan-card-border)] bg-[var(--plan-card-bg)]',
@@ -128,7 +128,7 @@ export function PlanViewerCard({
   };
 
   return (
-    <div
+    <div data-theme-decor="planCard"
       className={cn(
         'flex w-full max-w-[914px] flex-col overflow-hidden rounded-xl border',
         'border-[var(--plan-card-border)] bg-[var(--plan-card-bg)]',

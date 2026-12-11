@@ -6570,6 +6570,8 @@
         "hint": "A animação junto ao estado, acima da caixa de entrada, enquanto a Cindy responde. Muda a cada passo. É apresentada uma imagem estática se o sistema reduzir o movimento.",
         "aria": "Escolher a animação de estado",
         "options": {
+          "theme": "Predefinição do tema",
+          "ink": "Traços de tinta",
           "sparkle": "Brilho",
           "orb": "Orbe",
           "cat": "Gato pixelizado",

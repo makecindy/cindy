@@ -330,6 +330,7 @@ export function UserMessageEditBox({
 
   return (
     <div
+      data-theme-decor="messageEdit"
       className={cn(
         'w-full rounded-xl',
         'border border-[var(--msg-user-border)]',

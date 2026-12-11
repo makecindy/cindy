@@ -6476,6 +6476,8 @@
         "hint": "Animasi di samping status di atas kotak input saat Cindy membalas. Animasi berubah di setiap langkah. Gambar diam ditampilkan jika sistem mengurangi animasi.",
         "aria": "Pilih animasi status",
         "options": {
+          "theme": "Bawaan tema",
+          "ink": "Goresan tinta",
           "sparkle": "Kilau",
           "orb": "Bola cahaya",
           "cat": "Kucing piksel",

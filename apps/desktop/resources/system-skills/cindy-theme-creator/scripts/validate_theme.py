@@ -116,7 +116,7 @@ def number(value: object, low: float, high: float, name: str) -> None:
 
 
 def validate_appearance(value: object, resources: dict[str, dict]) -> None:
-    if not isinstance(value, dict) or set(value) - {"uiFont", "codeFont", "bodyFont", "terminalFont", "wallpaper", "reading", "contentStyle", "density", "motion"}:
+    if not isinstance(value, dict) or set(value) - {"uiFont", "codeFont", "bodyFont", "terminalFont", "wallpaper", "reading", "contentStyle", "density", "motion", "runningIndicatorStyle"}:
         raise ValueError("appearance contains unsupported fields; arbitrary CSS and plugin declarations are not supported.")
 
     def reference(raw: object, kinds: set[str], name: str) -> None:
@@ -166,6 +166,8 @@ def validate_appearance(value: object, resources: dict[str, dict]) -> None:
             fields = closed_object(value[section], set(limits), section)
             for field, n in fields.items():
                 number(n, *limits[field], f"{section}.{field}")
+    if "runningIndicatorStyle" in value and value["runningIndicatorStyle"] not in ("sparkle", "orb", "matrix", "cat", "ink"):
+        raise ValueError("Unsupported appearance.runningIndicatorStyle.")
     for field, bounds in {"density": (0.75, 1.25), "motion": (0, 2)}.items():
         if field in value:
             number(value[field], *bounds, field)
@@ -244,7 +246,11 @@ def validate_decorations(value: object) -> None:
         if max(size) > SLICE_ART_SIZE:
             raise ValueError(f"{name}.viewBox: 9-slice art renders 1 unit = 1px; keep width and height at most {SLICE_ART_SIZE}.")
 
-    root = obj(value, {"row", "composer", "selection", "signature"}, "decorations")
+    root = obj(value, {"devicePanel", "statusFont", "row", "composer", "selection", "signature", "controls", "chat", "usage", "marks", "progress"}, "decorations")
+    if "devicePanel" in root and root["devicePanel"] != "flat":
+        raise ValueError("decorations.devicePanel: expected flat.")
+    if "statusFont" in root and root["statusFont"] not in ("handwriting", "ui", "body"):
+        raise ValueError("decorations.statusFont: unknown font role.")
     if "row" in root:
         row = obj(root["row"], {"hover", "selected"}, "decorations.row")
         for state, raw in row.items():
@@ -253,6 +259,10 @@ def validate_decorations(value: object) -> None:
             if placement not in ("frame", "underline"):
                 raise ValueError(f"{name}.placement: expected frame or underline.")
             extra = {"tile", "height", "offset"} if placement == "underline" else {"slice"}
+            if state == "hover" and placement == "underline":
+                extra.add("extent")
+                if raw.get("extent", "label") != "label":
+                    raise ValueError(f"{name}.extent: expected label.")
             if "glideMs" in raw and state != "selected":
                 raise ValueError(f"{name}.glideMs: only row.selected glides between rows.")
             obj(raw, DECORATION_ART | {"placement", "inset", "revealMs", "fadeMs", "fadeFrom", "glideMs"} | extra, name)
@@ -275,6 +285,48 @@ def validate_decorations(value: object) -> None:
             obj(raw, DECORATION_ART | {"slice", "outset"}, name)
             corner(raw, art(raw, name), name, True)
             optional(raw, "outset", 0, 8, name)
+    drawing_groups = {
+        "progress": {"plan", "capacity"},
+        "controls": {
+            "checkboxCheck", "checkboxMixed", "checkboxCircle", "circleCheck", "switchThumb", "switchFill",
+            "sliderThumb", "sliderTrack", "sliderFill", "sliderTick", "tabUnderline", "segmentedSelection",
+            "sendButton", "sendRing", "sendStop", "sendPlane", "railSelection", "primaryButton",
+            "toolbarCircle", "toolbarFrame", "toolbarHover", "effortDot", "workingDirectoryIcon",
+            "toolbarPlus", "toolbarMic", "voiceOutline", "toolbarChevron", "permissionAsk", "permissionBypass",
+            "permissionPlan", "permissionEdit", "permissionAuto", "permissionFollow",
+        },
+        "marks": {
+            "navTick", "planDivider", "planProgress", "quotaSeparator", "planActive", "planDone",
+            "planPending", "planList", "planExpand", "planCollapse", "workGroup",
+        },
+        "usage": {"statWash", "heatmapDay", "tokenBar"},
+    }
+    for group, keys in drawing_groups.items():
+        for key, drawing in obj(root.get(group, {}), keys | ({"style"} if group == "usage" else set()), f"decorations.{group}").items():
+            name = f"decorations.{group}.{key}"
+            if key == "style":
+                if drawing != "watercolor":
+                    raise ValueError(f"{name}: expected watercolor.")
+                continue
+            if group == "progress":
+                art(obj(drawing, DECORATION_ART - {"fills"}, name), name)
+                continue
+            art(obj(drawing, DECORATION_ART | {"redraw", "texture"}, name), name)
+            if "texture" in drawing and drawing["texture"] != "watercolor":
+                raise ValueError(f"{name}.texture: expected watercolor.")
+            if "redraw" in drawing:
+                frames = drawing["redraw"]
+                limit = 5 if key == "sendRing" else 2
+                if not isinstance(frames, list) or len(frames) > limit:
+                    raise ValueError(f"{name}.redraw expects at most {limit} drawings.")
+                for frame in frames:
+                    art(obj(frame, DECORATION_ART, name), name)
+    if "chat" in root:
+        for key, drawing in obj(root["chat"], {"userBubble", "planCard", "planStep", "attachmentChip", "messageEdit", "planPill", "effortPopover"}, "decorations.chat").items():
+            name = f"decorations.chat.{key}"
+            obj(drawing, DECORATION_ART | {"slice", "outset"}, name)
+            corner(drawing, art(drawing, name), name, True)
+            optional(drawing, "outset", 0, 8, name)
     if "selection" in root:
         name = "decorations.selection"
         selection = obj(root["selection"], {"style", "color", "background", "thickness"}, name)

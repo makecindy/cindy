@@ -1,4 +1,10 @@
+import pigment from '../components/settings/usage/watercolor/wash.png';
 import {
+  CHAT_DECORATION_SLOTS,
+  CONTROL_DECORATION_SLOTS,
+  MARK_DECORATION_SLOTS,
+  USAGE_DECORATION_SLOTS,
+  type ThemeMarkDecoration,
   isThemeDecorationHexColor,
   THEME_DECORATION_DEFAULTS as DEFAULTS,
   type ThemeDecorationColor,
@@ -136,11 +142,163 @@ function selectionRule(resolve: ThemeTokenResolver, selection: ThemeSelectionDec
     + `text-decoration-thickness:${thickness}px;text-decoration-skip-ink:none;text-underline-offset:${Math.max(2, thickness + 1)}px}`;
 }
 
+const surfaceSelectors = {
+  userBubble: '[data-theme-decor="userBubble"]',
+  planStep: '[data-theme-plan-state="in_progress"]',
+  planCard: '[data-theme-decor="planCard"]',
+  attachmentChip: '[data-theme-decor="attachmentChip"]',
+  messageEdit: '[data-theme-decor="messageEdit"]',
+  planPill: '[data-plan-pill-trigger]:is(:hover,:focus-visible,[aria-expanded="true"])',
+  effortPopover: '[data-theme-effort-popover]',
+} as const;
+
+const markTargets = {
+  checkboxCheck: ['[data-theme-decor="checkboxCheck"]:checked:not(:indeterminate)::after', 'checkbox'],
+  checkboxMixed: ['[data-theme-decor="checkboxCheck"]:indeterminate::after', 'checkbox'],
+  checkboxCircle: ['[data-check-circle-mark]::before', 'overlay'],
+  circleCheck: ['[data-check-circle-mark][data-checked="true"]::after', 'overlay'],
+  switchThumb: ['.cindy-switch-thumb::after', 'overlay'],
+  switchFill: ['.cindy-switch::before', 'overlay'],
+  sliderThumb: ['[data-theme-decor="sliderThumb"]::before', 'overlay'],
+  sliderTrack: [':is(.cindy-slider-track,[data-effort-track])::before', 'overlay'],
+  sliderFill: [':is(.cindy-slider-fill,[data-effort-fill])::before', 'overlay'],
+  sliderTick: ['[data-effort-stop]', 'mask'],
+  tabUnderline: ['[data-underline-tabs-ink]', 'paint'],
+  sendButton: ['[data-send-action="send"] :is(.composer-send-face,[data-theme-send-face])', 'paint'],
+  sendRing: ['.composer-send-ring', 'paint'],
+  sendStop: ['[data-send-icon="stop"]::before', 'icon'],
+  sendPlane: ['[data-theme-send-kind]:not([data-theme-send-kind="save"]) [data-send-icon="plane"]::before', 'icon'],
+  railSelection: [':is([data-theme-rail-mark][data-theme-decor-state="selected"],[data-theme-rail-glider])::after', 'overlay'],
+  toolbarCircle: ['[data-composer-mark="circle"][data-composer-choice]::before', 'overlay'],
+  toolbarFrame: ['[data-composer-mark="frame"][data-composer-choice]::before', 'overlay'],
+  toolbarHover: ['[data-composer-mark]:is(:hover,:focus-visible):not([data-composer-choice],:disabled,[aria-disabled="true"])::after', 'underline'],
+  primaryButton: ['[data-button-variant]:is(:hover,:focus-visible):not(:disabled)::after', 'overlay'],
+  segmentedSelection: ['.cindy-segmented-plate::before', 'overlay'],
+  navTick: ['[data-theme-nav-tick]', 'mask'],
+  planDivider: ['[data-inline-plan-divider]::before', 'divider'],
+  planProgress: ['[data-inline-plan-progress-fill]', 'mask'],
+  quotaSeparator: ['[data-quota-separator]', 'mask'],
+  effortDot: ['[data-composer-effort-dot]', 'paint'],
+  statWash: ['.usage-paper-stat > :first-child::before', 'wash'],
+  heatmapDay: ['[data-usage-mark="usage-heatmap-day"]', 'mask'],
+  tokenBar: ['[data-usage-mark="usage-token-bar"]:not(:empty)', 'mask'],
+  planActive: ['[data-theme-icon="plan-active"]::before', 'icon'],
+  planDone: ['[data-theme-icon="plan-check"]::before', 'icon'],
+  planPending: ['[data-theme-icon="plan-pending"]::before', 'icon'],
+  planList: ['[data-theme-icon="plan-list-todo"]::before', 'icon'],
+  planExpand: ['[data-theme-icon="plan-chevron-right"]::before', 'icon'],
+  planCollapse: ['[data-theme-icon="plan-chevron-down"]::before', 'icon'],
+  workGroup: ['[data-theme-icon="work-layers"]::before', 'icon'],
+  workingDirectoryIcon: ['[data-theme-icon="working-directory"]::before', 'icon'],
+  toolbarPlus: ['[data-theme-icon="composer-plus"]::before', 'icon'],
+  voiceOutline: ['[data-voice-input-button]::before', 'overlay'],
+  toolbarMic: ['[data-theme-icon="composer-mic"]::before', 'icon'],
+  toolbarChevron: ['[data-theme-icon="composer-chevron-down"]::before', 'icon'],
+  permissionAsk: [':is([data-theme-icon="perm-default"],[data-theme-icon="perm-ask"])::before', 'icon'],
+  permissionBypass: ['[data-theme-icon="perm-bypassPermissions"]::before', 'icon'],
+  permissionPlan: ['[data-theme-icon="perm-plan"]::before', 'icon'],
+  permissionEdit: ['[data-theme-icon="perm-acceptEdits"]::before', 'icon'],
+  permissionAuto: ['[data-theme-icon="perm-auto"]::before', 'icon'],
+  permissionFollow: ['[data-theme-icon="perm-followLast"]::before', 'icon'],
+} as const;
+
+const markBox = {
+  divider: 'content:"";position:absolute;inset:0 0 auto;height:3px;pointer-events:none',
+  checkbox: 'content:"";position:absolute;inset:0;pointer-events:none',
+  overlay: 'content:"";position:absolute;inset:0;pointer-events:none',
+  icon: 'content:"";position:absolute;inset:0;pointer-events:none',
+  wash: 'content:"";position:absolute;inset:auto -4px 0;height:.55em;z-index:-1;opacity:.45;pointer-events:none',
+  underline: 'content:"";position:absolute;inset:auto 2px 0;height:4px;pointer-events:none',
+  paint: '',
+  mask: '',
+};
+
+const markBase: Partial<Record<keyof typeof markTargets, string>> = {
+  checkboxCheck: '[data-theme-decor="checkboxCheck"]:checked:not(:indeterminate){position:relative;appearance:none;border:1px solid currentColor;border-radius:3px}',
+  checkboxMixed: '[data-theme-decor="checkboxCheck"]:indeterminate{position:relative;appearance:none;border:1px solid currentColor;border-radius:3px}',
+  checkboxCircle: '[data-check-circle-mark]{position:relative;border-color:transparent}',
+  circleCheck: '[data-check-circle-mark]{position:relative}[data-check-circle-mark][data-checked="true"]>svg{visibility:hidden}',
+  switchFill: '.cindy-switch{--switch-fill:0%}.cindy-switch[data-state="checked"]{--switch-fill:100%;background:var(--switch-track-off)}.cindy-switch::before{clip-path:inset(0 calc(100% - var(--switch-drag-fill,var(--switch-fill))) 0 0)}.cindy-switch[data-pencil-hover][data-state="unchecked"]::before{clip-path:inset(0 0 0 50%);opacity:.25}',
+  switchThumb: '.cindy-switch-thumb{position:relative}',
+  sliderTrack: '.cindy-slider-track{position:relative}.cindy-slider-track,[data-effort-track]{background:transparent}',
+  sliderFill: '.cindy-slider-fill,[data-effort-fill]{background:transparent!important}',
+  sliderThumb: '.cindy-slider-thumb{position:relative}.cindy-slider-thumb,[data-effort-thumb]{box-shadow:none}',
+  tabUnderline: '[data-underline-tabs-ink]{display:block;height:4px;transition:transform var(--motion-base),width var(--motion-base)}[data-underline-tabs] [aria-selected="true"]{border-bottom-color:transparent}',
+  railSelection: ':is([data-theme-rail-mark][data-theme-decor-state="selected"],[data-theme-rail-glider])::after{-webkit-mask-box-image:none;inset:-2px}',
+  primaryButton: '[data-button-variant]{position:relative}',
+  toolbarCircle: '[data-composer-mark]{position:relative}',
+  toolbarFrame: '[data-composer-mark]{position:relative}',
+  toolbarHover: '[data-composer-mark]{position:relative}',
+  planActive: '[data-theme-icon="plan-active"] [data-plan-step-light-dot]{visibility:hidden}',
+  planDivider: '[data-inline-plan-divider]{position:relative;border-top-color:transparent}',
+  sendRing: '.composer-send-ring{border:0}.composer-send:is([data-settling="true"],[data-send-action="stop"]) .composer-send-ring{opacity:1;transform:none}.composer-send[data-send-action="stop"] .composer-send-beam{visibility:hidden}',
+  segmentedSelection: '.cindy-segmented-plate{background:transparent;box-shadow:none}',
+  voiceOutline: '[data-voice-input-button]{position:relative}[data-voice-input-button]::before{opacity:.35}[data-voice-input-button]:is(:hover,:focus-visible,[aria-pressed="true"])::before{opacity:1}',
+  sendStop: '[data-send-icon="stop"]{background:transparent}',
+  navTick: '[data-message-nav-index]:nth-child(even) [data-theme-nav-tick]{rotate:-3deg}[data-message-nav-index]:focus-visible [data-theme-nav-tick]{background:var(--text-primary);opacity:1!important}',
+  sliderTick: '[data-effort-stop]:nth-child(even){rotate:-9deg}',
+  workGroup: '[data-theme-icon="work-layers"]{display:inline-flex;width:14px;height:14px}',
+  statWash: '.usage-paper-stat{isolation:isolate}.usage-paper-stat>:first-child{position:relative;align-self:flex-start}',
+};
+
+function appendMarkRules(rules: string[], resolve: ThemeTokenResolver, key: keyof typeof markTargets, art?: ThemeMarkDecoration) {
+  if (!art) return;
+  const [target, kind] = markTargets[key];
+  const mask = (frame: Art) => decorationSvgUrl(frame, 'stretch', MASK_INK);
+  const texture = art.texture === 'watercolor' ? `,url("${pigment}") center/100% 100% no-repeat;mask-composite:intersect` : '';
+
+  const fallback = key === 'sliderTrack' ? 'var(--slider-track)' :
+    key === 'sliderFill' ? 'var(--theme-effort-color,var(--slider-fill))' :
+    key === 'switchFill' ? 'var(--switch-track-on)' :
+    key === 'sendButton' ? 'var(--send-btn-bg)' : 'currentColor';
+  const paint = kind === 'mask' && !art.color ? '' : `background-color:${decorationColorValue(resolve, art.color, fallback)};`;
+  const host = target.replace(/::(?:before|after)$/, '');
+  const replaceIcon = kind === 'icon' ? `${host}{position:relative}${host}>svg{visibility:hidden}` : '';
+  let css = (markBase[key] ?? '') + replaceIcon;
+  css += `${target}{${markBox[kind]};${paint}mask:${mask(art)} center/100% 100% no-repeat${texture}}`;
+  if (art.redraw?.length) {
+    const frames = [art, ...art.redraw];
+    const animation = 'theme-redraw-' + key;
+    const steps = frames.map((frame, i) => `${Math.round(100 * i / frames.length)}%{mask-image:${mask(frame)}${art.texture ? `,url("${pigment}")` : ''}}`).join('');
+    const active = ':is([data-pressed="true"],[data-dragging="true"],[data-settling="true"],[data-send-action="stop"],:active)';
+    css += `@keyframes ${animation}{${steps}}@media (prefers-reduced-motion:no-preference){:root:not([data-app-hidden]):not([data-cindy-reduced-motion="true"]) ${active} ${target}{animation:${animation} ${key === 'sendRing' ? 960 : 540}ms steps(1,end) infinite}}`;
+  }
+  if (key === 'switchFill' && art.redraw?.length) {
+    css += `@media (prefers-reduced-motion:no-preference){:root:not([data-app-hidden]):not([data-cindy-reduced-motion="true"]) .cindy-switch:has([data-dragging])::before{animation:theme-redraw-switchFill 720ms steps(1,end) infinite}}`;
+  }
+  if (key === 'circleCheck' || key === 'checkboxCheck' || key === 'planDone') {
+    const visibleCheck = key === 'planDone' ? `[data-theme-plan-live] ${target}` : target;
+    css += `@keyframes theme-check-write{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}@media (prefers-reduced-motion:no-preference){:root:not([data-app-hidden]):not([data-cindy-reduced-motion="true"]) ${visibleCheck}{animation:theme-check-write 190ms ease-out both}}`;
+  }
+  if (key === 'tabUnderline') css += '@media (prefers-reduced-motion:reduce){[data-underline-tabs-ink]{transition:none}}[data-cindy-reduced-motion="true"] [data-underline-tabs-ink]{transition:none}';
+  rules.push(`@media (forced-colors:none){${css}}`);
+}
+
 export function serializeThemeDecorationCss(theme: Theme, resolve: ThemeTokenResolver): string {
   const decorations = theme.decorations;
   if (!decorations) return '';
   const rules: string[] = [];
-  if (decorations.row?.hover) rules.push(...rowRules(resolve, ROW_HOVER, 'row-hover', decorations.row.hover));
+  for (const key of CONTROL_DECORATION_SLOTS) {
+    // The compact rail overrides the shared selected-row frame below.
+    if (key !== 'railSelection') appendMarkRules(rules, resolve, key, decorations.controls?.[key]);
+  }
+  for (const key of MARK_DECORATION_SLOTS) appendMarkRules(rules, resolve, key, decorations.marks?.[key]);
+  for (const key of USAGE_DECORATION_SLOTS) appendMarkRules(rules, resolve, key, decorations.usage?.[key]);
+  for (const key of CHAT_DECORATION_SLOTS) {
+    const frame = decorations.chat?.[key];
+    if (frame) rules.push(`@media (forced-colors:none){${surfaceSelectors[key]}{${frameImage(resolve, frame)}}}`);
+  }
+  if (decorations.row) rules.push('@layer base{:where([data-theme-decor="row"]){position:relative}}');
+  if (decorations.row?.hover) rules.push(...rowRules(resolve, '[data-menu-row=""]:not([data-disabled],[data-state="checked"]):is([data-highlighted],[data-menu-active],:hover,:focus-visible)', 'menu-hover', decorations.row.hover));
+  if (decorations.row?.selected) rules.push(...rowRules(resolve, '[data-menu-row=""]:not([data-disabled]):is([data-state="checked"],[aria-selected="true"])', 'menu-selected', decorations.row.selected));
+  if (decorations.row?.hover) {
+    const hover = decorations.row.hover;
+    const selector = hover.extent === 'label'
+      ? `:is(${ROW_HOVER}:not(:has([data-theme-row-label])),${ROW_HOVER} [data-theme-row-label])`
+      : ROW_HOVER;
+    if (hover.extent) rules.push('[data-theme-row-label]{position:relative}');
+    rules.push(...rowRules(resolve, selector, 'row-hover', hover));
+  }
   const selected = decorations.row?.selected;
   if (selected) rules.push(...rowRules(resolve, ROW_SELECTED, 'row-selected', selected));
   if (selected?.glideMs) {
@@ -152,5 +310,6 @@ export function serializeThemeDecorationCss(theme: Theme, resolve: ThemeTokenRes
   if (composer?.rest) rules.push(`${COMPOSER}{${frameImage(resolve, composer.rest)}}`);
   if (composer?.focus ?? composer?.rest) rules.push(`${COMPOSER}:focus-within{${frameImage(resolve, (composer.focus ?? composer.rest)!)}}`);
   if (decorations.selection) rules.push(selectionRule(resolve, decorations.selection));
+  if (decorations.controls?.railSelection) appendMarkRules(rules, resolve, 'railSelection', decorations.controls.railSelection);
   return rules.join('\n');
 }

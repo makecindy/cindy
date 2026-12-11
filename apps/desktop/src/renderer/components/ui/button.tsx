@@ -81,6 +81,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       type={type}
       disabled={disabled || (loading && !allowWhileLoading)}
       aria-busy={loading || undefined}
+      data-button-variant={variant}
       data-press-feedback={pressFeedback && !loading ? undefined : 'none'}
       className={cn(
         'cindy-button cindy-button-frame inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-6 text-13 font-medium transition-colors [&_svg]:shrink-0',

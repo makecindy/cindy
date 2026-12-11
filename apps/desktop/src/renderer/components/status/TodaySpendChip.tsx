@@ -789,14 +789,22 @@ function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.
     <span key={i} className="inline-flex min-h-5 items-center whitespace-nowrap tabular-nums">
       {seg}
       {i < segments.length - 1 && (
-        <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
+        <span
+          aria-hidden="true"
+          data-quota-separator=""
+          className="mx-2 inline-block h-3 w-px bg-current opacity-30"
+        />
       )}
     </span>
   ));
   return segments.map((seg, i) => (
     <React.Fragment key={i}>
       {i > 0 && (
-        <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
+        <span
+          aria-hidden="true"
+          data-quota-separator=""
+          className="mx-2 inline-block h-3 w-px bg-current opacity-30"
+        />
       )}
       <span className="tabular-nums">{seg}</span>
     </React.Fragment>

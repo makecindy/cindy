@@ -117,6 +117,7 @@ export function UserAttachmentChip({
           }
           ctxMenu.onContextMenu(e);
         }}
+        data-theme-decor="attachmentChip"
         className={cn(
           'inline-flex items-center gap-1.5',
           'h-7 px-2.5 py-1.5',

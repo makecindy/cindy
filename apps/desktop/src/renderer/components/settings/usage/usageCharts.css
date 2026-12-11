@@ -96,3 +96,73 @@
     transition: none;
   }
 }
+
+@media (forced-colors: none) {
+  @scope (html[data-theme-usage="watercolor"]) {
+    .usage-history-paper {
+      container: usage-journal / inline-size;
+      --usage-heatmap-accent: var(--usage-model-2);
+      --engine-badge-cc: var(--usage-model-2);
+      --engine-badge-codex: var(--usage-model-5);
+    }
+
+    .usage-paper-card {
+      position: relative;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      padding-block: 9px 15px;
+    }
+
+    @container usage-journal (min-width: 730px) {
+      .usage-paper-card:has(.usage-paper-stat) > :has(> .usage-paper-stat) {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1.5fr 1.08fr .85fr;
+      }
+    }
+
+    .usage-paper-stat {
+      --wash: var(--usage-model-2);
+      position: relative;
+      isolation: isolate;
+      padding: 5px 4px;
+      background: transparent;
+    }
+    .usage-paper-stat:nth-child(3n + 2) { --wash: var(--usage-model-3); }
+    .usage-paper-stat:nth-child(3n) { --wash: var(--usage-model-1); }
+    .usage-paper-stat > :first-child {
+      align-self: flex-start;
+      position: relative;
+    }
+    .usage-paper-stat > :first-child::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: auto -5px 0;
+      height: .52em;
+      min-width: 1.5em;
+      background: var(--wash);
+      opacity: .48;
+      mask: url("./watercolor/wash.png") center / 100% 100% no-repeat;
+      pointer-events: none;
+    }
+
+
+    .usage-history-paper [data-usage-mark="usage-heatmap-day"],
+    .usage-history-paper [data-usage-mark="usage-token-bar"]:not(:empty) {
+      mask: var(--pigment) var(--sample, 0%) center / 400% 100% no-repeat;
+    }
+    [data-usage-mark="usage-heatmap-day"] { --pigment: url("./watercolor/day.png"); }
+    .usage-token-plot { --pigment: url("./watercolor/pigment.png"); }
+    .usage-heatmap-target:nth-child(even), .usage-token-plot button:nth-child(even) { --sample: 33.3333%; }
+    :nth-child(3n) > .usage-heatmap-target, .usage-token-plot button:nth-child(3n) { --sample: 66.6667%; }
+    :nth-child(5n) > .usage-heatmap-target:nth-child(odd), .usage-token-plot button:nth-child(5n) { --sample: 100%; }
+
+    @container usage-journal (max-width: 550px) {
+      .usage-paper-card:has(.usage-paper-stat) > :has(> .usage-paper-stat) {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
+      }
+    }
+  }
+}

@@ -53,7 +53,7 @@ function Card({
 }): React.JSX.Element {
   const { t } = useTranslation();
   return (
-    <div className="mb-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4">
+    <div className="usage-paper-card mb-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4">
       <div className="mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="text-14 font-medium text-[var(--text-primary)]">{title}</span>
         {subtitle ? <span className="text-12 text-[var(--text-tertiary)]">{subtitle}</span> : null}
@@ -157,7 +157,7 @@ export function UsageHistorySection(): React.JSX.Element {
   };
 
   return (
-    <div className="usage-history-charts pb-2">
+    <div className="usage-history-charts usage-history-paper pb-2">
       <div className="mb-6 max-w-[640px]">
         <SettingsPageHeader
           title={t(usageHistorySettings.usage.titleKey)}
@@ -224,7 +224,7 @@ export function UsageHistorySection(): React.JSX.Element {
 
       {loading ? (
         <div
-          className="flex min-h-[176px] items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-tertiary)]"
+          className="usage-paper-card flex min-h-[176px] items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-tertiary)]"
           role="status"
           aria-label={t('usageDashboard.updating')}
         >
@@ -233,7 +233,7 @@ export function UsageHistorySection(): React.JSX.Element {
       ) : loadFailed ? (
         <ErrorNotice role="alert" message={t('usageHistory.loadFailed')} />
       ) : empty ? (
-        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-8 text-center text-13 text-[var(--text-tertiary)]">
+        <div className="usage-paper-card rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-8 text-center text-13 text-[var(--text-tertiary)]">
           {t('usageHistory.empty')}
         </div>
       ) : (

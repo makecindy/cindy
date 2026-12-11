@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import {
   askAnswerError,
   askQuestionOptions,
@@ -1783,6 +1784,7 @@ function AskUserQuestionForm({
                   {idx > 0 && <div className="h-px bg-[var(--ask-option-divider)]" />}
                   {isMultiSelect ? (
                     <label
+                      {...themeDecorRowProps(selectedLabels.has(opt.label))}
                       className={cn(
                         rowClassName,
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
@@ -1803,6 +1805,7 @@ function AskUserQuestionForm({
                     <button
                       type="button"
                       disabled={voiceLocked}
+                      {...themeDecorRowProps(singleSelectDraftMode && selectedLabels.has(opt.label))}
                       aria-pressed={singleSelectDraftMode ? selectedLabels.has(opt.label) : undefined}
                       className={cn(
                         rowClassName,

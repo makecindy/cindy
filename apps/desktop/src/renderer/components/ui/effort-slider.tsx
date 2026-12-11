@@ -24,6 +24,7 @@ export function EffortSlider({
   canCommitCurrent = false,
   labelOf,
   onChange,
+  onConfirmCurrent,
   disabled = false,
   showBubble = true,
   endLabels = 'dragging',
@@ -38,6 +39,7 @@ export function EffortSlider({
   canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onChange: (effort: Effort) => void;
+  onConfirmCurrent?: (effort: Effort) => void;
   disabled?: boolean;
   showBubble?: boolean;
   endLabels?: 'dragging' | 'always';
@@ -101,8 +103,9 @@ export function EffortSlider({
     (index: number, explicitlyConfirmed = false) => {
       const next = stops[Math.min(lastIndex, Math.max(0, index))];
       if (next && (next !== value || (explicitlyConfirmed && canCommitCurrent))) onChange(next);
+      else if (next) onConfirmCurrent?.(next);
     },
-    [canCommitCurrent, lastIndex, onChange, stops, value],
+    [canCommitCurrent, lastIndex, onChange, onConfirmCurrent, stops, value],
   );
 
   useEffect(() => {
@@ -198,6 +201,7 @@ export function EffortSlider({
     >
       <div
         ref={trackRef}
+        style={{ '--theme-effort-color': color } as React.CSSProperties}
         role="slider"
         data-dragging={effectiveDragging || undefined}
         tabIndex={disabled ? -1 : 0}
@@ -214,7 +218,7 @@ export function EffortSlider({
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         )}
       >
-        <div className="absolute inset-x-0 h-3 rounded-full bg-[var(--slider-track)]" />
+        <div data-effort-track className="absolute inset-x-0 h-3 rounded-full bg-[var(--slider-track)]" />
         <div
           data-effort-fill
           className="absolute left-0 z-[1] h-3 rounded-full"
@@ -224,6 +228,7 @@ export function EffortSlider({
           index === 0 || index === lastIndex ? null : (
             <div
               key={stop}
+              data-effort-stop
               aria-hidden
               className="absolute z-[2] h-[5px] w-[5px] -translate-x-1/2 rounded-full"
               style={{
@@ -234,6 +239,7 @@ export function EffortSlider({
           ),
         )}
         <div
+          data-theme-decor="sliderThumb"
           data-effort-thumb
           data-unselected={isUnselected ? 'true' : undefined}
           className={cn(

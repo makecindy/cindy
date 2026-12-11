@@ -304,12 +304,16 @@ describe('one Cindy entry across devices', () => {
     expect(screen.getByText('Cloud preview')).toBeTruthy();
     expect(screen.queryByText('Local preview')).toBeNull();
     expect(screen.getByRole('button', { name: 'Cindy · Cloud' }).getAttribute('aria-current')).toBe('page');
+    const cloudRow = screen.getByRole('button', { name: 'Cindy · Cloud' }).closest('[data-theme-decor="row"]');
+    expect(cloudRow?.getAttribute('data-theme-decor-state')).toBe('selected');
     mocks.params = { botId: 'writer' };
     view.rerender(<TeammatesSection />);
     expect(screen.getByText('Local preview')).toBeTruthy();
     expect(screen.queryByText('Cloud preview')).toBeNull();
     const localEntry = screen.getByRole('button', { name: 'Renamed Cindy · bots.devicePicker.local' });
     expect(localEntry.hasAttribute('aria-current')).toBe(false);
+    expect(localEntry.closest('[data-theme-decor="row"]')?.hasAttribute('data-theme-decor-state')).toBe(false);
+    expect(screen.getByText('Writer').closest('[data-theme-decor="row"]')?.getAttribute('data-theme-decor-state')).toBe('selected');
     fireEvent.click(localEntry);
     expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/cindy-default');
   });

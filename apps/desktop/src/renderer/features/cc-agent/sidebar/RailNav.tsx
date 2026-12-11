@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Folder, MessageCircle } from 'lucide-react';
@@ -289,7 +290,7 @@ export function RailNav({
             onMouseLeave={() => setPreview(null)}
             className="group/pin flex w-full shrink-0 flex-col items-center gap-0.5 py-0.5"
           >
-            <span
+            <span {...themeDecorRowProps(isActive)} data-theme-rail-mark=""
               className={cn(
                 'relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
                 'transition-colors duration-150',

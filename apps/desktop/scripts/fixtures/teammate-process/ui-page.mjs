@@ -430,7 +430,7 @@ export default {
       return { end: Math.abs(rail.bottom - body.bottom), start: Math.abs(rail.top - body.top), indent: Math.abs(title.x - body.x) };
     });
     assert.ok(geometry.end <= 0.5 && geometry.start <= 0.5, `Guide follows content bounds: ${JSON.stringify(geometry)}`);
-    assert.ok(geometry.indent <= 0.5, 'Title and progress share a text origin');
+    assert.ok(geometry.indent <= 0.5, `Title and progress share a text origin: ${JSON.stringify(geometry)}`);
     assert.equal(await journal.getByText('Inspecting task records', { exact: true }).count(), 0, 'Raw reasoning is represented by a phase label');
     const segments = journal.locator('[data-teammate-segment]');
     assert.ok(await segments.count() >= 3, 'Initial thought and both tool segments stay between notes');

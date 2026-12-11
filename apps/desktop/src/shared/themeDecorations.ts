@@ -12,6 +12,7 @@ interface ThemeDecorationArt {
 
 export interface ThemeRowStateDecoration extends ThemeDecorationArt {
   placement: 'frame' | 'underline';
+  extent?: 'label';
   slice?: number;
   tile?: boolean;
   inset?: number;
@@ -52,7 +53,42 @@ export interface ThemeSignatureDecoration {
   writeMs?: number;
 }
 
+export interface ThemeMarkDecoration extends ThemeDecorationArt {
+  redraw?: ThemeDecorationArt[];
+  texture?: 'watercolor';
+}
+
+export const CONTROL_DECORATION_SLOTS = [
+  'checkboxCheck', 'checkboxMixed', 'checkboxCircle', 'circleCheck', 'switchThumb',
+  'switchFill', 'sliderThumb', 'sliderTrack', 'sliderFill', 'sliderTick',
+  'tabUnderline', 'sendButton', 'sendRing', 'sendStop', 'sendPlane',
+  'railSelection', 'toolbarCircle', 'toolbarFrame', 'toolbarHover', 'primaryButton', 'segmentedSelection',
+  'effortDot', 'workingDirectoryIcon', 'toolbarPlus', 'toolbarMic', 'voiceOutline', 'toolbarChevron', 'permissionAsk',
+  'permissionBypass', 'permissionPlan', 'permissionEdit', 'permissionAuto', 'permissionFollow',
+] as const;
+export const MARK_DECORATION_SLOTS = [
+  'navTick', 'planDivider', 'planProgress', 'quotaSeparator', 'planActive',
+  'planDone', 'planPending', 'planList', 'planExpand', 'planCollapse',
+  'workGroup',
+] as const;
+export const USAGE_DECORATION_SLOTS = [
+  'statWash', 'heatmapDay', 'tokenBar',
+] as const;
+export const CHAT_DECORATION_SLOTS = [
+  'userBubble', 'planCard', 'planStep', 'attachmentChip', 'messageEdit', 'planPill',
+  'effortPopover',
+] as const;
+
+export const PROGRESS_DECORATION_SLOTS = ['plan', 'capacity'] as const;
+
 export interface ThemeDecorations {
+  devicePanel?: 'flat';
+  statusFont?: 'handwriting' | 'ui' | 'body';
+  progress?: Partial<Record<typeof PROGRESS_DECORATION_SLOTS[number], ThemeMarkDecoration>>;
+  controls?: Partial<Record<typeof CONTROL_DECORATION_SLOTS[number], ThemeMarkDecoration>>;
+  marks?: Partial<Record<typeof MARK_DECORATION_SLOTS[number], ThemeMarkDecoration>>;
+  usage?: Partial<Record<typeof USAGE_DECORATION_SLOTS[number], ThemeMarkDecoration>> & { style?: 'watercolor' };
+  chat?: Partial<Record<typeof CHAT_DECORATION_SLOTS[number], ThemeSurfaceFrameDecoration>>;
   row?: { hover?: ThemeRowStateDecoration; selected?: ThemeRowStateDecoration };
   composer?: { rest?: ThemeSurfaceFrameDecoration; focus?: ThemeSurfaceFrameDecoration };
   selection?: ThemeSelectionDecoration;
@@ -165,6 +201,7 @@ function parseRowState(value: unknown, field: string): ThemeRowStateDecoration {
   const raw = record(value, field);
   if (raw.placement !== 'frame' && raw.placement !== 'underline') fail(`${field}.placement`);
   const underline = raw.placement === 'underline';
+  if (raw.extent !== undefined && !(raw.extent === 'label' && underline && field === 'row.hover')) fail(field);
   if (underline ? raw.slice !== undefined : (raw.tile !== undefined || raw.height !== undefined || raw.offset !== undefined)) fail(field);
   if (raw.tile !== undefined && typeof raw.tile !== 'boolean') fail(`${field}.tile`);
   const base = art(raw, field);
@@ -180,6 +217,7 @@ function parseRowState(value: unknown, field: string): ThemeRowStateDecoration {
   const glideMs = optionalNumber(raw.glideMs, `${field}.glideMs`, L.glideMs);
   return {
     placement: raw.placement,
+    ...(raw.extent === 'label' ? { extent: 'label' as const } : {}),
     ...base,
     ...(corner !== undefined ? { slice: corner } : {}),
     ...(raw.tile === true ? { tile: true } : {}),
@@ -276,6 +314,26 @@ function group(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+function parseMarks<K extends string>(raw: unknown, field: string, keys: readonly K[]) {
+  const input = group(raw);
+  const result: Partial<Record<K, ThemeMarkDecoration>> = {};
+  for (const key of keys) {
+    const name = field + '.' + key;
+    const mark = slot(input[key], value => {
+      const drawing = record(value, name);
+      const base: ThemeMarkDecoration = art(drawing, name);
+      if (field === 'progress' && (!base.paths?.length || drawing.fills || drawing.redraw || drawing.texture)) fail(name);
+      if (drawing.texture !== undefined && drawing.texture !== 'watercolor') fail(name);
+      if (drawing.texture === 'watercolor') base.texture = 'watercolor';
+      if (drawing.redraw === undefined) return base;
+      if (!Array.isArray(drawing.redraw) || drawing.redraw.length > (key === 'sendRing' ? 5 : 2)) fail(name);
+      return { ...base, redraw: drawing.redraw.map(frame => art(record(frame, name), name)) };
+    });
+    if (mark) result[key] = mark;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 export function parseThemeDecorations(raw: unknown): ThemeDecorations | undefined {
   const value = group(raw);
   const row = group(value.row);
@@ -286,7 +344,26 @@ export function parseThemeDecorations(raw: unknown): ThemeDecorations | undefine
   const focus = slot(composer.focus, v => parseSurfaceFrame(v, 'composer.focus'));
   const selection = slot(value.selection, parseSelection);
   const signature = slot(value.signature, parseSignature);
+  const controls = parseMarks(value.controls, 'controls', CONTROL_DECORATION_SLOTS);
+  const marks = parseMarks(value.marks, 'marks', MARK_DECORATION_SLOTS);
+  const usageMarks = parseMarks(value.usage, 'usage', USAGE_DECORATION_SLOTS);
+  const usage = group(value.usage).style === 'watercolor' ? { ...usageMarks, style: 'watercolor' as const } : usageMarks;
+  const chat: NonNullable<ThemeDecorations['chat']> = {};
+  const chatGroup = group(value.chat);
+  for (const key of CHAT_DECORATION_SLOTS) {
+    const parsed = slot(chatGroup[key], v => parseSurfaceFrame(v, `chat.${key}`));
+    if (parsed) chat[key] = parsed;
+  }
+  const progress = parseMarks(value.progress, 'progress', PROGRESS_DECORATION_SLOTS);
   const result: ThemeDecorations = {
+    ...(value.devicePanel === 'flat' ? { devicePanel: value.devicePanel } : {}),
+    ...(value.statusFont === 'handwriting' || value.statusFont === 'ui' || value.statusFont === 'body'
+      ? { statusFont: value.statusFont } : {}),
+    ...(progress ? { progress } : {}),
+    ...(controls ? { controls } : {}),
+    ...(marks ? { marks } : {}),
+    ...(usage ? { usage } : {}),
+    ...(Object.keys(chat).length ? { chat } : {}),
     ...(hover || selected ? { row: { ...(hover ? { hover } : {}), ...(selected ? { selected } : {}) } } : {}),
     ...(rest || focus ? { composer: { ...(rest ? { rest } : {}), ...(focus ? { focus } : {}) } } : {}),
     ...(selection ? { selection } : {}),

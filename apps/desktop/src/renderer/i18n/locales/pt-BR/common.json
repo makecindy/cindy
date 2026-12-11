@@ -6570,6 +6570,8 @@
         "hint": "A animação ao lado do status, acima da caixa de entrada, enquanto a Cindy responde. Ela muda a cada etapa. Uma imagem estática aparece quando o sistema reduz animações.",
         "aria": "Escolher a animação de status",
         "options": {
+          "theme": "Padrão do tema",
+          "ink": "Traços de tinta",
           "sparkle": "Brilho",
           "orb": "Orbe",
           "cat": "Gato pixelado",

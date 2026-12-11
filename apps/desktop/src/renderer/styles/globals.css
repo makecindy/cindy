@@ -3766,3 +3766,24 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
   aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
   background: var(--sidebar-bg, var(--surface));
 }
+
+@media (forced-colors: none) {
+  svg:has(> [data-theme-progress]) > circle { visibility: hidden; }
+}
+@media (forced-colors: active) {
+  [data-theme-progress] { display: none; }
+}
+
+@media (forced-colors: none) {
+  [data-theme-device-panel="flat"] :is([data-device-panel] header, [data-device-count],
+    [data-device-id][data-theme-decor="row"]) {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  [data-theme-device-panel="flat"] [data-device-id][data-theme-decor="row"] {
+    border-color: transparent;
+    border-bottom-color: var(--border-default);
+    border-radius: 0;
+  }
+}

@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { MountedMenuContent } from './MountedMenuContent';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, EllipsisVertical, Play } from 'lucide-react';
@@ -444,6 +445,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 preventMiddleClickAutoscroll(event);
               }
             }}
+            {...themeDecorRowProps(Boolean(hasActiveHidden))}
             onClick={openLatestSession}
             onAuxClick={(event) => {
               if (event.button !== 1 || isAutomationGroupInlineAction(event.target)) return;

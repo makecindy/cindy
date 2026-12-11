@@ -234,6 +234,7 @@ import { compactEnglishEffortLabel } from '@cindy/maker-shared/agent-capabilitie
 import type { ModelAccessAccountTier } from '../../../shared/modelAccess';
 import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { ModelPricingCatalog } from '../../../shared/regionalMoney';
+import { afterComposerChoice, modelChoiceKey, useComposerChoice } from './composerChoice';
 import { buildProviderSections, isSelectedSourceDisconnected, withFollowedAccountSource } from './sourceSwitch';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { mergeSshCodexCatalog, sshCodexReadinessErrorKeys, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
@@ -711,6 +712,7 @@ export type ModelSelectorSource =
 export type ModelSelectorProps = ModelSelectorBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorBaseProps {
+  choiceScope?: string | null;
   purpose: ModelSelectorPurpose;
   openRequest?: number;
   switchWaitingForCompaction?: boolean;
@@ -818,6 +820,7 @@ export interface ModelSelectorBaseProps {
 export type ModelSelectorContentProps = ModelSelectorContentBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorContentBaseProps {
+  onConfirmedModel?: (key: string) => void;
   purpose: ModelSelectorPurpose;
   pluginModels?: PluginModelsPickerProps;
   pluginEngines?: PluginEnginesPickerProps;
@@ -980,6 +983,7 @@ export function ModelSelectorContent(props: ModelSelectorContentProps) {
 const NO_MODEL_SELECTION = { providerId: null, modelId: '' } as const;
 
 function ModelSelectorContentView({
+  onConfirmedModel,
   pluginModels,
   modelGroups: modelGroupsProp,
   readModelGroupDevices,
@@ -1185,7 +1189,7 @@ function ModelSelectorContentView({
     targetProviderId: string | null,
   ) => {
     if (!agentSwitch) return;
-    void agentSwitch.onSwitch(targetAgentKind, targetModelId, targetProviderId);
+    return agentSwitch.onSwitch(targetAgentKind, targetModelId, targetProviderId);
   };
   const cc = useAgentCapabilities('claude-code', catalogDeviceId);
   const codex = useAgentCapabilities('codex', catalogDeviceId);
@@ -2255,13 +2259,13 @@ function ModelSelectorContentView({
       onDismiss?.();
     };
     if (browsing && agentSwitch) {
-      enqueueAgentSwitch(
+      const applied = enqueueAgentSwitch(
         browseVendor === 'codex' ? 'codex' : browseVendor === 'pi' ? 'pi' : 'claude-code',
         id,
         providerId,
       );
       dismissAfterSelection();
-      return;
+      return applied;
     }
     const selectedModel = sections
       ? sections
@@ -2868,7 +2872,7 @@ function ModelSelectorContentView({
                 showLockedModel(model);
                 return;
               }
-              handleRowSelect(providerId, model.id);
+              afterComposerChoice(handleRowSelect(providerId, model.id), () => onConfirmedModel?.(modelChoiceKey(providerId, model.id)));
             }}
             onKeyDown={(ev) => {
               if (ev.target !== ev.currentTarget || disabled) return;
@@ -2889,7 +2893,7 @@ function ModelSelectorContentView({
               }
               if (ev.key !== 'Enter' && ev.key !== ' ') return;
               ev.preventDefault();
-              handleRowSelect(providerId, model.id);
+              afterComposerChoice(handleRowSelect(providerId, model.id), () => onConfirmedModel?.(modelChoiceKey(providerId, model.id)));
             }}
             {...menuRowAttrs()}
             data-state={isEditingThis ? 'open' : isSelected ? 'checked' : undefined}
@@ -3229,6 +3233,7 @@ function ModelSelectorContentView({
       };
       const dismissIfApplied = (applied: boolean) => {
         if (applied) {
+          onConfirmedModel?.(modelChoiceKey(providerId, id));
           closeOptionsPanel();
           onDismiss?.();
         }
@@ -3297,6 +3302,9 @@ function ModelSelectorContentView({
               ),
           }
         : sessionEngineFilter;
+    const recordPick = (select: UnifiedModelPanelProps['onSelect']): UnifiedModelPanelProps['onSelect'] =>
+      (provider, id, effort, config) => afterComposerChoice(select(provider, id, effort, config),
+        () => onConfirmedModel?.(modelChoiceKey(provider, id)));
     const dismissMergedPick = () => {
       closeOptionsPanel();
       onDismiss?.();
@@ -3615,7 +3623,7 @@ function ModelSelectorContentView({
                 return true;
               },
             } } : {})}
-            onSelect={(providerId, id, rowEffort, rowConfig) => {
+            onSelect={recordPick((providerId, id, rowEffort, rowConfig) => {
               const rowEffortValue = rowEffort === '' ? undefined : rowEffort;
               if (onUnifiedSelect) {
                 return runLiveWrite(() =>
@@ -3666,7 +3674,7 @@ function ModelSelectorContentView({
                 effort: rowEffortValue,
                 config: rowConfig,
               });
-            }}
+            })}
             onConfigure={(providerId, id, rowEffort, rowConfig) => {
               const nextEffort = rowEffort === '' ? undefined : rowEffort;
               if (onUnifiedSelect) {
@@ -4011,6 +4019,7 @@ function useTailCollapse(
 }
 
 export function ModelSelector({
+  choiceScope,
   switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
@@ -4102,6 +4111,8 @@ export function ModelSelector({
 }: ModelSelectorProps) {
   const dense = denseProp && triggerVariant !== 'field';
   const modelId = draftModelPending ? '' : selectedModelId;
+  const [confirmedModel, confirmModel] = useComposerChoice(choiceScope, 'model');
+  const [confirmedEffort, confirmEffort] = useComposerChoice(choiceScope, 'effort');
   const { t, i18n } = useTranslation();
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
@@ -4240,6 +4251,7 @@ export function ModelSelector({
       setKeepOpenForAgentSwitch(true);
       try {
         const applied = await onCrossEngineSelect(args);
+        if (!configuring && applied !== false) confirmModel(modelChoiceKey(args.providerId, args.modelId));
         if (dismissGenerationRef.current === dismissGeneration) {
           setOpenWithoutAutoRefresh(configuring || applied === false);
         }
@@ -4258,7 +4270,7 @@ export function ModelSelector({
       onCrossEngineConfigure: (args: Parameters<typeof onCrossEngineSelect>[0]) =>
         switchEngine(args, true),
     };
-  }, [sessionEngineFilter, setOpenWithoutAutoRefresh]);
+  }, [sessionEngineFilter, setOpenWithoutAutoRefresh, confirmModel]);
 
   const agentKind = vendorKeyToAgentKind(agentIdentity?.vendorKey ?? vendorKey);
   const cc = useAgentCapabilities('claude-code', deviceId);
@@ -5267,6 +5279,11 @@ export function ModelSelector({
         : null,
     };
   })();
+  const displayedModelKey = activePluginModel
+    ? modelChoiceKey(activePluginModel.pluginId, activePluginModel.id)
+    : shownModelGroupRow
+      ? modelChoiceKey('route:' + (shownModelGroupRow.selection.deviceId ?? ''), shownModelGroupRow.selection.id)
+      : modelChoiceKey(triggerEngine?.engine?.providerId ?? currentProviderId, triggerEngine?.modelId ?? modelId);
   const splitEffortTrigger = effortShortcut !== null;
   const splitPillChromeActive = morphEnabled && splitEffortTrigger;
   const seenChangeCueRef = useRef(changeCue);
@@ -5390,6 +5407,8 @@ export function ModelSelector({
     <button
       id={id}
       data-setting-id={settingId}
+      data-composer-mark={isFieldTrigger ? undefined : 'frame'}
+      data-composer-choice={!draftModelPending && !followLabelShown && confirmedModel === displayedModelKey ? '' : undefined}
       data-model-field={isFieldTrigger ? '' : undefined}
       type="button"
       disabled={switching || disabled}
@@ -5851,16 +5870,21 @@ export function ModelSelector({
           )}
         </>
       )}
-      <ChevronDown
-        size={isCreateAgentVariant ? 8 : dense ? 13 : 14}
+      <span
+        data-theme-icon={isFieldTrigger ? undefined : 'composer-chevron-down'}
         className={cn(
-          'shrink-0',
+          'inline-flex shrink-0 items-center justify-center',
           isCreateAgentVariant
             ? 'text-[var(--create-agent-control-icon)]'
             : 'text-[var(--composer-pill-icon)]' ,
           isFieldTrigger && 'ml-auto',
         )}
-      />
+      >
+        <ChevronDown
+          size={isCreateAgentVariant ? 8 : dense ? 13 : 14}
+          className="shrink-0 text-current"
+        />
+      </span>
       {!splitPillChromeActive && changeCueOverlay}
     </button>
   );
@@ -5895,7 +5919,10 @@ export function ModelSelector({
 
   const content = pluginEngineSession && pluginEngineSessionActive ? (
     <PluginEngineSessionPanel
-      picker={pluginEngineSession}
+      picker={{ ...pluginEngineSession,
+        onSelectModel: (id, level) => afterComposerChoice(pluginEngineSession.onSelectModel(id, level),
+          () => confirmModel(modelChoiceKey(pluginEngineSession.engine?.providerId ?? currentProviderId, id))),
+      }}
       disabled={switching || disabled}
       deviceId={deviceId}
       usageScope={!deviceId && providersOverride ? null : { deviceId: deviceId ?? null }}
@@ -5933,6 +5960,7 @@ export function ModelSelector({
       )}
     <ModelSelectorContentView
       purpose={purpose}
+      onConfirmedModel={confirmModel}
       pickerOpen={open || keepOpenForAgentSwitch}
       modelId={modelId}
       effort={effort}
@@ -5972,12 +6000,24 @@ export function ModelSelector({
       selectedFavoriteUid={selectedFavoriteUid}
       onSessionFavoriteAnchorChange={onSessionFavoriteAnchorChange}
       onUnifiedSelect={onUnifiedSelect}
-      {...(pluginModels ? { pluginModels } : {})}
-      {...(modelGroups ? { modelGroups } : {})}
+      pluginModels={pluginModels && {
+        ...pluginModels,
+        onSelect: model => afterComposerChoice(pluginModels.onSelect(model),
+          () => confirmModel(modelChoiceKey(model.pluginId, model.id))),
+      }}
+      modelGroups={modelGroups && {
+        ...modelGroups,
+        onSelect: route => afterComposerChoice(modelGroups.onSelect(route),
+          () => confirmModel(modelChoiceKey('route:' + (route.deviceId ?? ''), route.id))),
+      }}
       pendingSelection={!!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending}
       activeRouteEffort={activeRouteEffort}
       readModelGroupDevices={readModelGroupDevices}
-      {...(pluginEngines ? { pluginEngines } : {})}
+      pluginEngines={pluginEngines && {
+        ...pluginEngines,
+        onSelect: engine => afterComposerChoice(pluginEngines.onSelect(engine),
+          () => confirmModel(modelChoiceKey(engine.providerId, engine.modelId))),
+      }}
       reselectEmitsChange={reselectEmitsChange}
       pointerRevealRequiresIntent={morphEnabled}
       optionsPanelUsesLayoutPositioning={isCreateAgentVariant}
@@ -6015,7 +6055,7 @@ export function ModelSelector({
         panelAriaLabel={ariaLabel}
         {...(restoreFocusTarget ? { restoreFocusTarget } : {})}
         trigger={effortShortcut ? (
-          <span className={cn('relative inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
+          <span data-composer-model-pair className={cn('relative inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
             {trigger}
             <ComposerEffortTrigger
               shortcut={effortShortcut}
@@ -6026,6 +6066,9 @@ export function ModelSelector({
               disabled={switching || disabled}
               engineMarkNode={engineMarkNode}
               triggerFastOn={triggerFastOn}
+              confirmedChoice={effortShortcut.effort !== null && confirmedEffort === modelChoiceKey(displayedModelKey, effortShortcut.effort)}
+              onConfirmCurrent={(value) => confirmEffort(modelChoiceKey(displayedModelKey, value))}
+              onEffortConfirmed={(value) => confirmEffort(modelChoiceKey(displayedModelKey, value))}
               onOpenPopover={() => {
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
               }}

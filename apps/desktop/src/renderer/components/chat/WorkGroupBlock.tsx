@@ -1,3 +1,6 @@
+import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPreference';
+import { InkStatusText } from '@/features/cc-agent/InkStatusText';
+import { ActivityInk } from '@/features/cc-agent/InkIndicator';
 import {
   MAX_LIVE_WORK_ACTIVITIES,
   buildWorkRhythm,
@@ -31,7 +34,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { ChevronRight, Layers, Sparkles, Terminal } from 'lucide-react';
+import { ChevronRight, Sparkles, Terminal } from 'lucide-react';
 import { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY, UPDATED_VERB_I18N_KEY, FILE_CHANGE_FILES_I18N_KEY } from '../../../shared/agentActionVerbKeys';
 import { formatCollabRowLabel } from '@/lib/agent-actions/verbAggregator';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -130,12 +133,14 @@ export interface WorkGroupBlockProps {
 
 const LOCATED_STEP_CLASS = 'bg-[var(--msg-code-inline-bg)]';
 
-function WorkStepFrame({ node, children }: { node?: WorkTimelineNode; children: ReactNode }) {
+function WorkStepFrame({ node, phase, children }: { node?: WorkTimelineNode; phase: 'thinking' | 'tool'; children: ReactNode }) {
   if (!node) return <>{children}</>;
   return (
     <div className="work-step" data-step-state={node.state} data-step-live={node.live || undefined}
       data-step-last={node.last || undefined} aria-current={node.live ? 'step' : undefined}>
-      <span className="work-step-dot" aria-hidden="true" />
+      <span className="work-step-dot" aria-hidden="true">
+        <ActivityInk phase={phase} still={!node.live}>{null}</ActivityInk>
+      </span>
       {children}
     </div>
   );
@@ -146,7 +151,7 @@ function ToolActivityRow({ activity, node, pluginUi, located = false }: {
   located?: boolean;
 }) {
   return (
-    <WorkStepFrame node={node}>
+    <WorkStepFrame node={node} phase="tool">
       <div
         data-live-work-activity="tool"
         data-located={located || undefined}
@@ -195,7 +200,7 @@ function ThinkingActivityRow({ activity, node, located = false }: {
   }, [activity.content, expanded, hasExplicitLineBreak]);
 
   return (
-    <WorkStepFrame node={node}>
+    <WorkStepFrame node={node} phase="thinking">
       <button
         type="button"
         data-live-work-activity="thinking"
@@ -280,7 +285,7 @@ function ToolLineRow({
     [line.key, line.toolName, line.ghost],
   );
   return (
-    <WorkStepFrame node={node}>
+    <WorkStepFrame node={node} phase="tool">
       <div data-live-work-activity="tool" className="w-full min-w-0">
         <AgentActionRow
           pluginUi={pluginUi}
@@ -308,7 +313,7 @@ function ThinkingLineRow({
   onActivate: () => void;
 }) {
   return (
-    <WorkStepFrame node={node}>
+    <WorkStepFrame node={node} phase="thinking">
       <button
         type="button"
         data-live-work-activity="thinking"
@@ -458,7 +463,7 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
   if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
     <div className="inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 py-1 text-left text-12 text-[var(--text-tertiary)]">
-      {isStreaming ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
+      {isStreaming ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : <span data-theme-icon="work-layers" className="hidden shrink-0" aria-hidden />}
       <span className="min-w-0 break-words">{title}</span>
     </div>
   </div>;
@@ -466,12 +471,12 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
       className="-ml-2 inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
-      {isStreaming || loadingDetails ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
+      {isStreaming || loadingDetails ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : <span data-theme-icon="work-layers" className="hidden shrink-0" aria-hidden />}
       <span className="min-w-0 break-words">{title}</span>
       <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
     <Collapse open={expanded}>
-      <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">
+      <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-3 py-0.5">
         <span aria-hidden data-process-guide="" className="pointer-events-none absolute -left-[0.5px] top-0.5 bottom-0.5 w-px bg-[var(--agent-actions-rail)]" />
         <InspectTeammateProcess.Provider value={inspect}><div className="flex min-w-0 flex-col gap-3 text-[var(--text-primary)]">
           {segments.map((segment, index) => segment.kind === 'content'
@@ -825,6 +830,7 @@ function ActivityWorkGroupBlock({
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const { expanded: rememberedExpanded, setExpanded } = useExpandedBlockMemory(blockId);
+  const { style: indicatorStyle } = useRunningIndicatorPreference();
   const [phaseReveal, setPhaseReveal] = useState<{ key: string; requestKey: string }>();
   const [appliedReveal, setAppliedReveal] = useState<{ requestKey?: string; phaseKey?: string; collapseKey?: string }>({});
   const pendingRevealKey =
@@ -1035,7 +1041,9 @@ function ActivityWorkGroupBlock({
         <span className="work-group-orbit"><span className="work-group-ring" /></span>
       </span>
       <span className="work-group-title min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]">
-        {summaryText}
+        {indicatorStyle === 'ink'
+          ? <InkStatusText text={summaryText} still={!isStreaming} done={!isStreaming} />
+          : summaryText}
       </span>
       {!compact && isStreaming && startedAtMs !== undefined && (
         <WorkGroupElapsed startedAtMs={startedAtMs} />

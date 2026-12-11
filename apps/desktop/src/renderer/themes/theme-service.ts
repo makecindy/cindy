@@ -63,6 +63,12 @@ export class ThemeService {
 
     const root = document.documentElement;
     root.dataset.theme = theme.id;
+    if (theme.decorations?.devicePanel) root.dataset.themeDevicePanel = theme.decorations.devicePanel;
+    else delete root.dataset.themeDevicePanel;
+    if (theme.decorations?.statusFont) root.dataset.themeStatusFont = theme.decorations.statusFont;
+    else delete root.dataset.themeStatusFont;
+    if (theme.decorations?.usage?.style) root.dataset.themeUsage = theme.decorations.usage.style;
+    else delete root.dataset.themeUsage;
     root.classList.toggle('dark', theme.type === 'dark');
     root.style.colorScheme = theme.type;
 

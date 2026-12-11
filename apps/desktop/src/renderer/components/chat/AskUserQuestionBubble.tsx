@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react';
@@ -428,7 +429,7 @@ export function AskUserQuestionBubble({
                         </div>
                       );
                       return item.question.multiSelect ? (
-                        <label key={`${opt.label}:${optIdx}`} className={optionFrameClass}>
+                        <label {...themeDecorRowProps(selected)} key={`${opt.label}:${optIdx}`} className={optionFrameClass}>
                           <Checkbox
                             checked={selected}
                             disabled={submitting}
@@ -449,6 +450,7 @@ export function AskUserQuestionBubble({
                           key={`${opt.label}:${optIdx}`}
                           type="button"
                           disabled={submitting}
+                          {...themeDecorRowProps(selected)}
                           aria-pressed={selected}
                           onClick={() => {
                             setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
