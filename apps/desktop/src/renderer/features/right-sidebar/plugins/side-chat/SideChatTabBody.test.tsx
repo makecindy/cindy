@@ -292,4 +292,39 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.discardDraft).not.toHaveBeenCalled();
     expect(getPendingSideChat('tab')).toBeUndefined();
   });
+
+  it('enables focusComposerOnOpen only after a pending side-chat becomes visible, and never for restored tabs', () => {
+    const draftKey = 'side-chat-pending:3';
+    registerPendingSideChat({
+      tabId: 'tab',
+      draftKey,
+      parentSessionId: 'parent',
+      deviceId: null,
+      previewSession: buildPreviewSideChatSession('parent', null, draftKey, null),
+      status: 'creating',
+      childSession: null,
+      hasTransferredAttachments: false,
+    });
+    const { rerender } = render(
+      <SideChatTabBody state={{ sessionId: null, deviceId: null }} ctx={ctx} active shellVisible={false} />,
+    );
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({
+      disableAutofocus: true,
+      focusComposerOnOpen: false,
+    });
+
+    rerender(<SideChatTabBody state={{ sessionId: null, deviceId: null }} ctx={ctx} active shellVisible />);
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({
+      disableAutofocus: false,
+      focusComposerOnOpen: true,
+    });
+
+    cleanup();
+    const restoredCtx = { ...ctx, tabId: 'restored-tab' };
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={restoredCtx} active shellVisible />);
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({
+      disableAutofocus: false,
+      focusComposerOnOpen: false,
+    });
+  });
 });

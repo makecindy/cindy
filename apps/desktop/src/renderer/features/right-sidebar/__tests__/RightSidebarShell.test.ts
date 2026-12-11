@@ -97,7 +97,7 @@ import {
   getActiveGlobalTabId,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -1835,6 +1835,11 @@ describe('RightSidebarShell empty state', () => {
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => requestRevealSessionTab('s1', 'tab-web'));
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    act(() => {
+      setTabGroup('tab-left-optimistic', 'left');
+      requestRevealSessionTab('s1', 'tab-left-optimistic');
+    });
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => __setSidebarTabWindowsStateForTest({}));
     await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());

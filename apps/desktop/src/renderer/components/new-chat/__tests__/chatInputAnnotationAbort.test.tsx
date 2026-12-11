@@ -638,6 +638,49 @@ it('focuses the editor for each new focus request, not on mount or a repeated va
   outside.remove();
 });
 
+it('focuses at the end once when focusOnOpen becomes active without stealing focus later', async () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  const view = renderComposer({ disableAutofocus: true, focusOnOpen: false });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  await waitFor(() => expect(h.editor!.isFocused).toBe(true));
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+  expect(h.editor!.isFocused).toBe(false);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen={false} />);
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+});
+
+it('moves focus synchronously on initial mount when focusOnOpen is enabled', () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  renderComposer({ disableAutofocus: false, focusOnOpen: true });
+  expect(h.editor).not.toBeNull();
+  expect(h.editor!.isFocused).toBe(true);
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+  outside.remove();
+});
+
 it('does not rehydrate an empty stored document when voice busy state changes', async () => {
   saveDraft('composer-regression', { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
   const view = renderComposer();
