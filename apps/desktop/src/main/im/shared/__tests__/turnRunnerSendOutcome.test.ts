@@ -8806,10 +8806,12 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi'] as const)(
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
         const continued = mode.startsWith('continued');
+        const earlyTerminal = mode === 'continued-done' || mode === 'continued-error';
+        const completed = vi.fn();
         const desktopDecision = deferred<InteractionDecision>();
         if (continued) installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
         if (mode === 'remote') {
@@ -8842,9 +8844,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
         }, fakeRepo, fakeCards);
         try {
-          await localRunner.runAgentTurn({
+          const dispatched = await localRunner.dispatchAgentTurn({
             botContextId: 'tg-bot', userId: '111', userMessageId: '111:12', text: 'preview', attachments: [],
+            queueMode: 'external', onTurnComplete: completed, beforeProviderStart: async () => undefined,
           });
+          if (dispatched.kind !== 'accepted') throw new Error('expected accepted dispatch');
           h.emit({ type: 'text', data: { text: source, isFinal: true } });
           await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
           const permission = h.dispatchInteraction({
@@ -8859,6 +8863,18 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             h.emit({ type: 'text', ...(mode === 'continued-claude' ? { source: 'claude-code' as const }
               : mode === 'continued-pi' ? { source: 'pi' as const } : {}),
               data: { text: 'After approval', isFinal: mode !== 'continued' } });
+            if (earlyTerminal) {
+              await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
+              h.emit(mode === 'continued-error'
+                ? { type: 'error', data: { message: 'provider failed', isTerminal: true } }
+                : { type: 'done', data: {} });
+              await localRunner.runAgentTurn({
+                botContextId: 'tg-bot', userId: '111', userMessageId: '111:13', text: 'next input', attachments: [],
+              });
+              expect(nextStream.finalize).not.toHaveBeenCalled();
+              expect(completed).not.toHaveBeenCalled();
+              expect(h.send).toHaveBeenCalledOnce();
+            }
             conversion.resolve(managed);
           }
           if (mode === 'overlap') {
@@ -8883,12 +8899,22 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             expect(stream.finalize).toHaveBeenCalledOnce();
             h.emit({ type: 'text', data: { text: 'After approval', isFinal: false } });
           }
-          h.emit({ type: 'done', data: {} });
+          if (!earlyTerminal) h.emit({ type: 'done', data: {} });
           await permission;
           await overlapping;
           if (mode === 'overlap' || continued) {
-            await waitForAssertion(() => expect(nextStream.finalize).toHaveBeenLastCalledWith('After approval'));
+            await waitForAssertion(() => expect(nextStream.finalize).toHaveBeenLastCalledWith(
+              mode === 'continued-error' ? expect.stringContaining('After approval') : 'After approval',
+            ));
             expect(stream.finalize).toHaveBeenCalledOnce();
+            expect(stream.finalize).toHaveBeenCalledBefore(nextStream.finalize);
+          }
+          if (earlyTerminal) {
+            await expect(dispatched.terminal).resolves.toMatchObject({ kind: mode === 'continued-error' ? 'error' : 'done' });
+            await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(2));
+            expect(stream.finalize).toHaveBeenCalledBefore(completed);
+            expect(dmIm.sendInteractiveCard).toHaveBeenCalledBefore(nextStream.finalize);
+            h.emit({ type: 'done', data: {} });
           }
         } finally {
           await localRunner.disposeAllSessions();

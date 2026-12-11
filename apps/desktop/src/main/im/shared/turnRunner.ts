@@ -262,6 +262,7 @@ interface TurnState {
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle | null> | null;
   interactionFinalizationPromise?: Promise<void>;
+  terminalFinalizationStarted?: boolean;
   streamingStartFailed: boolean;
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
@@ -3578,7 +3579,7 @@ export function createTurnRunner(
         }
         return;
       }
-      if (turn.overloadRetryPending || turn.overloadRetryTimer !== null) {
+      if (turn.terminalFinalizationStarted || turn.overloadRetryPending || turn.overloadRetryTimer !== null) {
         return;
       }
       switch (event.type) {
@@ -5377,8 +5378,12 @@ export function createTurnRunner(
     userId: string,
     completion?: AgentEvent,
   ): Promise<void> {
-    const turn = state.queue.shift();
-    if (!turn) return;
+    const turn = state.queue[0];
+    if (!turn || turn.terminalFinalizationStarted) return;
+    turn.terminalFinalizationStarted = true;
+    if (turn.interactionFinalizationPromise) await turn.interactionFinalizationPromise;
+    if (state.queue[0] !== turn) return;
+    state.queue.shift();
     if (completion) turn.presenter.applyDone(completion);
     const completionData = completion?.data as { cancelled?: unknown; stopReason?: unknown } | null | undefined;
     const aborted =
@@ -5504,8 +5509,12 @@ export function createTurnRunner(
     userId: string,
     errData: unknown,
   ): Promise<void> {
-    const turn = state.queue.shift();
-    if (!turn) return;
+    const turn = state.queue[0];
+    if (!turn || turn.terminalFinalizationStarted) return;
+    turn.terminalFinalizationStarted = true;
+    if (turn.interactionFinalizationPromise) await turn.interactionFinalizationPromise;
+    if (state.queue[0] !== turn) return;
+    state.queue.shift();
     userId = turn.userId;
     const failedSession = state.makerSession;
     const reconnect = !failedSession.remoteHostId && !failedSession.agentDeviceId
@@ -5867,7 +5876,7 @@ export function createTurnRunner(
     if (!state || !turn) return;
     if (turn.interactionFinalizationPromise) {
       await turn.interactionFinalizationPromise;
-      if (state.queue[0] === turn && !turn.done) await finalizeActiveStream(localSessionId);
+      if (state.queue[0] === turn && !turn.done && !turn.terminalFinalizationStarted) await finalizeActiveStream(localSessionId);
       return;
     }
     const pending = finalizeTurnActiveStream(state, turn);
