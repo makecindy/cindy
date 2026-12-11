@@ -1,4 +1,6 @@
 import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
+import { contributionTransferStatus } from '../plugin-contributions/host.js';
+import { readOwnedPublisherTransfer } from '../plugin-publisher/host.js';
 import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
@@ -108,15 +110,12 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         case 'plugin.contributionStatus': {
           if (typeof op.transferId !== 'string' || !op.transferId.trim() || op.transferId.length > 256 ||
             op.ownerId !== ownerId) throw Error('PLATFORM_OPERATION_INVALID');
+          check(); signal.throwIfAborted();
           if (op.method === 'plugin.publisherStatus') {
-            const { readOwnedPublisherTransfer } = await import('../plugin-publisher/host.js');
-            check(); signal.throwIfAborted();
             const progress = readOwnedPublisherTransfer(op.transferId, getActiveAppSession());
             if (!progress) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
             return checkedTransferStatus(op.method, op.transferId, { progress });
           }
-          const { contributionTransferStatus } = await import('../plugin-contributions/host.js');
-          check(); signal.throwIfAborted();
           return checkedTransferStatus(op.method, op.transferId, contributionTransferStatus(op.transferId));
         }
         case 'im.readTaskDefaults': return imTaskDefaults?.read() ?? null;

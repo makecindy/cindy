@@ -52,17 +52,19 @@ export function createPlatformClientBridge(options: {
       return gate.call(request, { signal });
     },
     async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
-      signal: AbortSignal, register: (check: () => boolean) => void) {
+      signal: AbortSignal) {
       options.assertCurrent();
       const selected = current;
-      const available = () => !!selected && current === selected && selected.pluginTransferStatus === true &&
-        selected.socket.readyState === WebSocket.OPEN && gate.status().attached && !gate.status().paused;
-      if (!available()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
-      register(available);
+      const isAvailable = () => {
+        const { attached, paused } = gate.status();
+        return !!selected && current === selected && selected.pluginTransferStatus === true &&
+          selected.socket.readyState === WebSocket.OPEN && attached && !paused;
+      };
+      if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
       const result = await gate.call({ method, transferId, ownerId: options.ownerId }, { signal });
       options.assertCurrent(); signal.throwIfAborted();
-      if (!available()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
-      return result;
+      if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+      return { result, isAvailable };
     },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();

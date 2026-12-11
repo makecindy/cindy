@@ -246,6 +246,7 @@ function createFixture(t, options = {}) {
     instanceId: 'host-4b',
     entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable,
     log: (event) => routeLogs.push(event),

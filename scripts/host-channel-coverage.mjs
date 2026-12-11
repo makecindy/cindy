@@ -1520,8 +1520,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
-  // The attached client forwards icon requests, but an embedded Desktop can still own the
-  // offline cache. Keep this write in A until profile admission enforces their handover.
   if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
     return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
   }

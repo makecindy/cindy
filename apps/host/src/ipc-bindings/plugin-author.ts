@@ -24,7 +24,7 @@ export interface PluginAuthorIpcDeps {
     authBaseUrl(): string;
     clientVersion(): string;
     readTransfer?(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
-      signal: AbortSignal, register: (check: () => boolean) => void): Promise<unknown> | undefined;
+      request: HostIpcHandlerContext): Promise<{ result: unknown; isAvailable: () => boolean }> | undefined;
     ownerKey(): string | null;
     isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
     isOwnerBoundaryPending(): boolean;
@@ -166,13 +166,18 @@ export function pluginAuthorIpcBindings(
   const transfer = (method: 'plugin.publisherStatus' | 'plugin.contributionStatus'): HostIpcBinding => async ([id], ctx) => {
     assertCurrent(ctx);
     ctx.signal.throwIfAborted();
-    const result = await deps.readTransfer?.(method, id as string, ctx.signal, check => ctx.registerReplyCheck?.(check))
-      ?.catch(() => undefined);
+    const reply = await deps.readTransfer?.(method, id as string, ctx)?.catch(() => undefined);
     ctx.signal.throwIfAborted();
     assertCurrent(ctx);
-    if (!result) throwIpcError('PRECONDITION_FAILED', 'The plugin transfer executor is unavailable');
-    try { return checkedTransferStatus(method, id as string, result); }
+    const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'The plugin transfer executor is unavailable');
+    if (!reply?.result) return unavailable();
+    const checkExecutor = () => { if (!reply.isAvailable()) unavailable(); };
+    checkExecutor();
+    let result;
+    try { result = checkedTransferStatus(method, id as string, reply.result); }
     catch { throwIpcError('PRECONDITION_FAILED', 'Invalid status from the plugin transfer executor'); }
+    ctx.checkBeforeReply?.(async () => checkExecutor);
+    return result;
   };
   const handlersFor = (ctx: HostIpcHandlerContext): Handlers => {
     const holdGeneration = profileHoldGeneration();

@@ -500,7 +500,6 @@ export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbCl
 }
 
 export function readTaskPrRefSnapshot(sessionId: string, dbClient: DbClient): SessionPrRef[] {
-  // The standalone Host owns a synchronous SQLite handle at the HTTP reply boundary.
   return taskPrRefsQuery(sessionId, dbClient).all().map(rowToSessionPrRef);
 }
 

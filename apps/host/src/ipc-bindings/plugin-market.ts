@@ -33,7 +33,6 @@ export function pluginMarketIpcBindings({ pluginMarket }: PluginMarketIpcDeps): 
   };
   return {
     'plugin-market:cached-server-icon': read(() => {
-      // Opening even an existing slot needs physical directory and owner verification.
       throw createIpcError('PRECONDITION_FAILED', 'Icon cache unavailable');
     }),
     'plugin-market:official-model-plugins': read(([cursor], ctx) => {

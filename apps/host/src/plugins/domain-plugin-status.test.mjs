@@ -1,7 +1,10 @@
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { findHostIpcEntry, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createPlatformClientBridge } from '../platform/client-bridge.ts';
+import { pluginAuthorFamily } from '../assembly/plugin-author.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -77,9 +80,9 @@ test('transfer queries require a live owner and matching executor result, and re
     const read = () => handlers[channel](['transfer'],ctx);
     reply = undefined;
     await assert.rejects(read, /unavailable/);
-    reply = Promise.resolve(sample);
+    reply = Promise.resolve({ result: sample, isAvailable: () => true });
     assert.deepEqual(await read(),sample);
-    reply = Promise.resolve({...sample,uploadTicket:'private'});
+    reply = Promise.resolve({ result: { ...sample, uploadTicket: 'private' }, isAvailable: () => true });
     await assert.rejects(read, /Invalid status/);
     const delayed = hold(); reply = delayed.promise;
     const waiting = read(); current = false; delayed.release(sample);
@@ -87,6 +90,36 @@ test('transfer queries require a live owner and matching executor result, and re
   }
   assert.throws(() => checkedTransferStatus('plugin.publisherStatus','other',progress), /identity/);
   assert.throws(() => checkedTransferStatus('plugin.contributionStatus','other',contribution), /identity/);
+});
+
+test('transfer IPC distinguishes executor loss at read or delivery from an account switch', async () => {
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  let stamp = owner;
+  const entry = findHostIpcEntry('plugin-publisher:status');
+  const progress = { transferId: 'transfer', uploadId: null, stage: 'hashing' };
+  const bindings = pluginAuthorFamily.bind({ pluginAuthor: {}, ownerIngress: {
+    isOwnerBoundaryPending: () => false, isOwnerCurrent: expected =>
+      expected.dataOwnerId === stamp.dataOwnerId && expected.ownerGeneration === stamp.ownerGeneration,
+  } });
+  const route = createHostIpcRoute({ entries: [entry], instanceId: 'fixture', readOwnerStamp: () => stamp,
+    bindings: { [entry.channel]: bindings[entry.channel] } });
+  const read = (readPluginTransfer, trustedNativeClient = true) => route.handle({
+    caller: 'local-api:window', trustedNativeClient, channel: entry.channel, platformClient: { readPluginTransfer },
+    headers: { 'x-cindy-host-instance': 'fixture', 'x-cindy-ipc-contract': hostIpcFingerprint(entry) },
+    body: { args: ['transfer'], owner },
+  });
+  let available = true;
+  const readProgress = async () => ({ result: { progress }, isAvailable: () => available });
+  assert.deepEqual((await read(readProgress)).body, { ok: true, result: { progress } });
+  assert.equal((await read(assert.fail, false)).status, 403);
+  const failed = await read(async () => { throw Error('Executor disconnected'); });
+  assert.equal(failed.body.error.code, 'PRECONDITION_FAILED');
+  const routed = await read(readProgress);
+  const finish = await routed.prepareReply();
+  available = false;
+  assert.equal(finish().body.error.code, 'PRECONDITION_FAILED');
+  stamp = { ...owner, ownerGeneration: 2 };
+  assert.equal(finish().body.error.code, 'owner_scope_changed');
 });
 
 test('a platform executor must advertise transfer status and remain attached through delivery', async t => {
@@ -105,13 +138,13 @@ test('a platform executor must advertise transfer status and remain attached thr
     }});
     try {
       await bridge.accept(other);
-      let valid;
-      const reading = bridge.readPluginTransfer('plugin.publisherStatus','requested',new AbortController().signal, check => { valid = check; });
-      if (supports) { assert.deepEqual(await reading,{progress:true}); assert.equal(valid(),true); }
+      const reading = bridge.readPluginTransfer('plugin.publisherStatus','requested',new AbortController().signal);
+      const reply = supports ? await reading : undefined;
+      if (reply) { assert.deepEqual(reply.result,{progress:true}); assert.equal(reply.isAvailable(),true); }
       else await assert.rejects(reading,/UNAVAILABLE/);
       assert.equal(reads,Number(supports));
       const closed = once(other,'close'); socket.close(); await closed;
-      if (supports) assert.equal(valid(),false);
+      if (reply) assert.equal(reply.isAvailable(),false);
     } finally { rpc.close(); socket.terminate(); other.terminate(); }
   }
 });

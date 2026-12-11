@@ -3412,7 +3412,6 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   subscriptionPoolQuota: { readUsage: readDefaultSubscriptionPoolUsage },
   pluginAuthor: {
-    readTransfer: (...args) => platformClient?.readPluginTransfer(...args),
     fetch: serverApi,
     pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
     authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
