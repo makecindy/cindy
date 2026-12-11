@@ -10,6 +10,7 @@ import {
   beginMigrationStartupSnapshotScope,
   checkMigrationCompatibility,
   clearWorkerMigrationSnapshot,
+  createMigrationRuntimeManifest,
   hashMigrationFile,
   listMigrations,
   listPendingMigrations,
@@ -187,6 +188,110 @@ describe('cold-start migration scan and hash deduplication', () => {
       vi.restoreAllMocks();
       fs.rmSync(path.join(drizzleDir, '0001_second.sql'));
       expect(readWorkerMigrationSnapshot(drizzleDir, dbPath, ['0000_init.sql'])).toBeNull();
+    } finally {
+      scope.restore();
+    }
+  });
+
+  it('invalidates snapshots when an existing SQL file is rewritten in place without changing filenames or directory mtime', () => {
+    const { drizzleDir, dbPath } = createFixtureDir(tempDirs);
+    const targetSqlPath = path.join(drizzleDir, '0001_second.sql');
+    const initialDirMtimeMs = fs.statSync(drizzleDir).mtimeMs;
+    const initialFileStat = fs.statSync(targetSqlPath);
+    const db = new Database(dbPath);
+    const scope = beginMigrationStartupSnapshotScope();
+    try {
+      prepareMigrationRuntimeManifest(dbPath, drizzleDir, 1);
+      const captured = scope.scope.get(path.resolve(drizzleDir))!;
+      publishWorkerMigrationSnapshot(captured, dbPath, false);
+
+      fs.writeFileSync(
+        targetSqlPath,
+        'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL);\n',
+        'utf-8',
+      );
+      const bumpedTime = new Date(initialFileStat.mtimeMs + 2_000);
+      fs.utimesSync(targetSqlPath, bumpedTime, bumpedTime);
+      expect(fs.statSync(drizzleDir).mtimeMs).toBe(initialDirMtimeMs);
+
+      expect(
+        readWorkerMigrationSnapshot(drizzleDir, dbPath, ['0000_init.sql', '0001_second.sql']),
+      ).toBeNull();
+
+      publishWorkerMigrationSnapshot(captured, dbPath, true);
+      expect(
+        readWorkerMigrationSnapshot(drizzleDir, dbPath, ['0000_init.sql', '0001_second.sql']),
+      ).toBeNull();
+
+      const drift = detectSchemaDriftInDir(db, drizzleDir);
+      expect(drift.status).toBe('drifted');
+      expect(drift.entries).toEqual([
+        expect.objectContaining({
+          seq: 1,
+          fileName: '0001_second.sql',
+          kind: 'drifted',
+          currentHash: hashMigrationFile(targetSqlPath),
+        }),
+      ]);
+
+      const workerLogs: LogEvent[] = [];
+      const workerDb = createWorkerDatabase(
+        Database,
+        { userId: 'test-user', dbPath, drizzleDir },
+        { postLog: (event) => workerLogs.push(event), postVecStatus: () => {} },
+      );
+      try {
+        expect(
+          workerLogs.find((event) => (event.payload as { event?: string }).event === 'dbWorker.schemaDrift')
+            ?.payload,
+        ).toMatchObject({ status: 'drifted', entryCount: 1 });
+      } finally {
+        workerDb.close();
+      }
+    } finally {
+      scope.restore();
+      db.close();
+    }
+  });
+
+  it('invalidates snapshots when SQL file size changes with preserved mtime or companion script changes in place', () => {
+    const { drizzleDir, dbPath } = createFixtureDir(tempDirs);
+    const targetSqlPath = path.join(drizzleDir, '0001_second.sql');
+    const targetScriptPath = path.join(drizzleDir, 'scripts', '0001_second.ts');
+    const scope = beginMigrationStartupSnapshotScope();
+    try {
+      prepareMigrationRuntimeManifest(dbPath, drizzleDir, 1);
+      const initialSqlStat = fs.statSync(targetSqlPath);
+      const initialDirMtimeMs = fs.statSync(drizzleDir).mtimeMs;
+      const captured = scope.scope.get(path.resolve(drizzleDir))!;
+      publishWorkerMigrationSnapshot(captured, dbPath, false);
+
+      fs.writeFileSync(
+        targetSqlPath,
+        'CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT);\n',
+        'utf-8',
+      );
+      fs.utimesSync(targetSqlPath, initialSqlStat.atime, initialSqlStat.mtime);
+      expect(fs.statSync(drizzleDir).mtimeMs).toBe(initialDirMtimeMs);
+      expect(
+        readWorkerMigrationSnapshot(drizzleDir, dbPath, ['0000_init.sql', '0001_second.sql']),
+      ).toBeNull();
+
+      const beforeScriptEdit = createMigrationRuntimeManifest(drizzleDir);
+      const initialScriptStat = fs.statSync(targetScriptPath);
+      fs.writeFileSync(
+        targetScriptPath,
+        'module.exports = { run() { return 1; } };\n',
+        'utf-8',
+      );
+      const bumpedScriptTime = new Date(initialScriptStat.mtimeMs + 2_000);
+      fs.utimesSync(targetScriptPath, bumpedScriptTime, bumpedScriptTime);
+
+      const afterScriptEdit = createMigrationRuntimeManifest(drizzleDir);
+      expect(afterScriptEdit.migrations[1]?.scriptHash).toBe(hashMigrationFile(targetScriptPath));
+      expect(afterScriptEdit.migrations[1]?.scriptHash).not.toBe(
+        beforeScriptEdit.migrations[1]?.scriptHash,
+      );
     } finally {
       scope.restore();
     }

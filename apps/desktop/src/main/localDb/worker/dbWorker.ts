@@ -89,9 +89,12 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
         db,
         { postLog: (payload) => postEvent('log', payload) },
         {
+          initialDelayMs: opts.optimizeInitialDelayMs,
           isCorrupt: () => corruptionError !== null,
           onCorruption: (err) => {
-            if (!corruptionError) corruptionError = err;
+            if (corruptionError) return;
+            corruptionError = err;
+            postEvent('corruption', serializeWorkerError(err));
           },
         },
       );
@@ -133,18 +136,25 @@ async function dispatchRequest(req: RpcRequest): Promise<unknown> {
   if (req.op === 'closeDb') {
     const controller = optimizeController;
     optimizeController = null;
-    if (corruptionError) {
+    const hadCorruptionBeforeClose = corruptionError !== null;
+    if (hadCorruptionBeforeClose) {
       controller?.stop();
     } else {
       controller?.runBeforeClose();
     }
     clearStatementCache(readyDb);
+    let result: unknown;
+    try {
+      result = await dispatch(req.op, req.args, readyDb);
+    } finally {
+      db = null;
+    }
+    if (!hadCorruptionBeforeClose && corruptionError) {
+      throw corruptionError;
+    }
+    return result;
   }
-  const result = await dispatch(req.op, req.args, readyDb);
-  if (req.op === 'closeDb') {
-    db = null;
-  }
-  return result;
+  return dispatch(req.op, req.args, readyDb);
 }
 
 function requireReadyDb(): Database.Database {

@@ -98,14 +98,24 @@ export interface RunMigrationReplayOptions {
   onMigrationHistoryWriteFailed?: (failure: MigrationHistoryWriteFailure) => void;
 }
 
+export interface MigrationFileStatSignature {
+  size: number;
+  mtimeNs: string;
+  ctimeNs: string;
+}
+
 export interface MigrationDirectorySnapshot {
   drizzleDir: string;
   dirMtimeMs: number;
+  dirMtimeNs: string;
+  scriptsDirMtimeNs: string | null;
   sqlFileCount: number;
   sqlFileNames: string[];
   migrations: MigrationFile[];
   sqlHashesByFileName: Record<string, string>;
+  sqlFileStatsByFileName: Record<string, MigrationFileStatSignature>;
   scriptHashesByFileName: Record<string, string | null>;
+  scriptFileStatsByFileName: Record<string, MigrationFileStatSignature | null>;
   includeScriptHashes: boolean;
 }
 
@@ -189,23 +199,106 @@ function toMigrationFile(
   };
 }
 
+function readFileStatSignature(filePath: string): MigrationFileStatSignature {
+  const stat = fs.statSync(filePath, { bigint: true });
+  return {
+    size: Number(stat.size),
+    mtimeNs: stat.mtimeNs.toString(),
+    ctimeNs: stat.ctimeNs.toString(),
+  };
+}
+
+function readDirectoryMtimeNs(dirPath: string): string | null {
+  try {
+    return fs.statSync(dirPath, { bigint: true }).mtimeNs.toString();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function isFileStatSignature(value: unknown): value is MigrationFileStatSignature {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<MigrationFileStatSignature>;
+  return (
+    typeof candidate.size === 'number' &&
+    typeof candidate.mtimeNs === 'string' &&
+    typeof candidate.ctimeNs === 'string'
+  );
+}
+
+function fileStatSignatureMatches(
+  filePath: string,
+  expected: MigrationFileStatSignature | undefined,
+): boolean {
+  if (!isFileStatSignature(expected)) return false;
+  let actual: MigrationFileStatSignature;
+  try {
+    actual = readFileStatSignature(filePath);
+  } catch {
+    return false;
+  }
+  return (
+    actual.size === expected.size &&
+    actual.mtimeNs === expected.mtimeNs &&
+    actual.ctimeNs === expected.ctimeNs
+  );
+}
+
 function isSnapshotDirectoryCurrent(
   snapshot: MigrationDirectorySnapshot,
   resolvedDir: string,
   liveSqlFileNames?: readonly string[],
 ): boolean {
   if (snapshot.drizzleDir !== resolvedDir) return false;
-  let currentMtimeMs: number;
+  let currentDirMtimeNs: string;
   try {
-    currentMtimeMs = fs.statSync(resolvedDir).mtimeMs;
+    currentDirMtimeNs = fs.statSync(resolvedDir, { bigint: true }).mtimeNs.toString();
   } catch {
     return false;
   }
-  if (currentMtimeMs !== snapshot.dirMtimeMs) return false;
+  if (currentDirMtimeNs !== snapshot.dirMtimeNs) return false;
   if (liveSqlFileNames) {
     if (liveSqlFileNames.length !== snapshot.sqlFileCount) return false;
     for (let i = 0; i < liveSqlFileNames.length; i += 1) {
       if (liveSqlFileNames[i] !== snapshot.sqlFileNames[i]) return false;
+    }
+  }
+  if (snapshot.sqlFileCount > 0) {
+    let currentScriptsDirMtimeNs: string | null;
+    try {
+      currentScriptsDirMtimeNs = readDirectoryMtimeNs(path.join(resolvedDir, 'scripts'));
+    } catch {
+      return false;
+    }
+    if (currentScriptsDirMtimeNs !== snapshot.scriptsDirMtimeNs) return false;
+  }
+  for (const fileName of snapshot.sqlFileNames) {
+    if (
+      !fileStatSignatureMatches(
+        path.join(resolvedDir, fileName),
+        snapshot.sqlFileStatsByFileName[fileName],
+      )
+    ) {
+      return false;
+    }
+  }
+  if (snapshot.includeScriptHashes) {
+    for (const migration of snapshot.migrations) {
+      const expectedScriptStat = snapshot.scriptFileStatsByFileName[migration.fileName];
+      if (migration.tsScriptPath) {
+        if (
+          !fileStatSignatureMatches(
+            path.join(resolvedDir, 'scripts', path.basename(migration.tsScriptPath)),
+            expectedScriptStat ?? undefined,
+          )
+        ) {
+          return false;
+        }
+      } else if (expectedScriptStat !== null) {
+        return false;
+      }
     }
   }
   return true;
@@ -217,30 +310,47 @@ export function createMigrationDirectorySnapshot(
 ): MigrationDirectorySnapshot {
   const includeScriptHashes = options.includeScriptHashes ?? false;
   const resolvedDir = path.resolve(drizzleDir);
-  const dirMtimeMs = fs.statSync(resolvedDir).mtimeMs;
+  const dirStat = fs.statSync(resolvedDir, { bigint: true });
+  const dirMtimeMs = Number(dirStat.mtimeMs);
+  const dirMtimeNs = dirStat.mtimeNs.toString();
   const sqlFileNames = listMigrationSqlFileNames(resolvedDir);
-  const scriptNames = sqlFileNames.length > 0 ? readMigrationScriptNames(resolvedDir) : null;
+  const scriptsDir = path.join(resolvedDir, 'scripts');
+  const scriptsDirMtimeNs = sqlFileNames.length > 0 ? readDirectoryMtimeNs(scriptsDir) : null;
+  const scriptNames = scriptsDirMtimeNs !== null ? readMigrationScriptNames(resolvedDir) : null;
   const migrations = sqlFileNames.map<MigrationFile>((fileName) =>
     toMigrationFile(drizzleDir, fileName, scriptNames),
   );
   const sqlHashesByFileName: Record<string, string> = {};
+  const sqlFileStatsByFileName: Record<string, MigrationFileStatSignature> = {};
   const scriptHashesByFileName: Record<string, string | null> = {};
+  const scriptFileStatsByFileName: Record<string, MigrationFileStatSignature | null> = {};
   for (const migration of migrations) {
+    sqlFileStatsByFileName[migration.fileName] = readFileStatSignature(migration.sqlPath);
     sqlHashesByFileName[migration.fileName] = hashMigrationFile(migration.sqlPath);
     if (includeScriptHashes) {
-      scriptHashesByFileName[migration.fileName] = migration.tsScriptPath
-        ? hashMigrationFile(migration.tsScriptPath)
-        : null;
+      if (migration.tsScriptPath) {
+        scriptFileStatsByFileName[migration.fileName] = readFileStatSignature(
+          migration.tsScriptPath,
+        );
+        scriptHashesByFileName[migration.fileName] = hashMigrationFile(migration.tsScriptPath);
+      } else {
+        scriptFileStatsByFileName[migration.fileName] = null;
+        scriptHashesByFileName[migration.fileName] = null;
+      }
     }
   }
   return {
     drizzleDir: resolvedDir,
     dirMtimeMs,
+    dirMtimeNs,
+    scriptsDirMtimeNs,
     sqlFileCount: sqlFileNames.length,
     sqlFileNames,
     migrations,
     sqlHashesByFileName,
+    sqlFileStatsByFileName,
     scriptHashesByFileName,
+    scriptFileStatsByFileName,
     includeScriptHashes,
   };
 }
@@ -255,13 +365,24 @@ function getOrCreateStartupSnapshot(
     if (cached && isSnapshotDirectoryCurrent(cached, resolvedDir)) {
       if (includeScriptHashes && !cached.includeScriptHashes) {
         for (const migration of cached.migrations) {
-          cached.scriptHashesByFileName[migration.fileName] = migration.tsScriptPath
-            ? hashMigrationFile(migration.tsScriptPath)
-            : null;
+          if (migration.tsScriptPath) {
+            cached.scriptFileStatsByFileName[migration.fileName] = readFileStatSignature(
+              migration.tsScriptPath,
+            );
+            cached.scriptHashesByFileName[migration.fileName] = hashMigrationFile(
+              migration.tsScriptPath,
+            );
+          } else {
+            cached.scriptFileStatsByFileName[migration.fileName] = null;
+            cached.scriptHashesByFileName[migration.fileName] = null;
+          }
         }
         cached.includeScriptHashes = true;
       }
       return cached;
+    }
+    if (cached) {
+      activeStartupSnapshotScope.delete(resolvedDir);
     }
   }
   const snapshot = createMigrationDirectorySnapshot(drizzleDir, { includeScriptHashes });
@@ -327,10 +448,20 @@ export function readWorkerMigrationSnapshot(
     typeof candidate.drizzleDir !== 'string' ||
     typeof candidate.dbFilePath !== 'string' ||
     typeof candidate.dirMtimeMs !== 'number' ||
+    typeof candidate.dirMtimeNs !== 'string' ||
+    (candidate.scriptsDirMtimeNs !== null && typeof candidate.scriptsDirMtimeNs !== 'string') ||
     typeof candidate.sqlFileCount !== 'number' ||
     !Array.isArray(candidate.sqlFileNames) ||
+    !Array.isArray(candidate.migrations) ||
     !candidate.sqlHashesByFileName ||
     typeof candidate.sqlHashesByFileName !== 'object' ||
+    !candidate.sqlFileStatsByFileName ||
+    typeof candidate.sqlFileStatsByFileName !== 'object' ||
+    !candidate.scriptHashesByFileName ||
+    typeof candidate.scriptHashesByFileName !== 'object' ||
+    !candidate.scriptFileStatsByFileName ||
+    typeof candidate.scriptFileStatsByFileName !== 'object' ||
+    typeof candidate.includeScriptHashes !== 'boolean' ||
     typeof candidate.publishedAtMs !== 'number' ||
     typeof candidate.isPackaged !== 'boolean'
   ) {

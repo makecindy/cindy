@@ -31,6 +31,7 @@ export interface DbWorkerRuntimeOptions {
   drizzleDir?: string;
   sqliteVecExtPath?: string;
   nativeBinding?: string;
+  optimizeInitialDelayMs?: number;
 }
 
 export type DatabaseConstructor = new (
