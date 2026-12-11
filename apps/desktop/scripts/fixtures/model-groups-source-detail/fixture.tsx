@@ -5,7 +5,7 @@ import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confi
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
-import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
+import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupAlignmentPlanView, type ModelGroupAlignmentTaskView, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
 import { evaluateModelGroupBeforeSend } from '../../../src/main/model-groups/turnRouting';
 import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccounts';
@@ -195,8 +195,8 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
-  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean;
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean;
 }) {
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo));
   const { options, localProvidersLoaded } = useSourceOptions();
@@ -206,7 +206,13 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
     if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
   }, [creditsDemo]);
   const persistedSources = persisted?.autoSources?.[route.id];
-  const visibleRoute = persistedSources ? { ...route, sources: persistedSources } : route;
+  const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
+    ...route, sources: [
+      { providerId: 'openai', accountId: 'default', weight: 1 },
+      { providerId: 'openai', accountId: 'second', weight: 3 },
+    ],
+  }))[0];
+  const visibleRoute = alignment ? alignmentRoute : persistedSources ? { ...route, sources: persistedSources } : route;
   if (creditsDemo) {
     creditsRoute = {
       ...config.routes[0],
@@ -250,7 +256,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
 void mountPage({
   route: '/settings?tab=model-groups',
   host: (ctx) => {
-    const weighted = ctx.data.mode === 'weighted';
+    const weighted = ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment';
     const now = Date.parse('2026-11-28T10:00:00Z');
     const creditsDemo = ctx.data.mode === 'credits';
     firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;
@@ -307,6 +313,43 @@ void mountPage({
         },
       ],
     });
+    let applied = false;
+    const alignmentPlan = async (): Promise<ModelGroupAlignmentPlanView> => {
+      const blocked = ctx.data.alignmentState === 'blocked';
+      const first = modelGroupSourceKey({ providerId: 'openai', accountId: 'default' });
+      const second = modelGroupSourceKey({ providerId: 'openai', accountId: 'second' });
+      const model = 'gpt-6.2-sol';
+      const targetKey = modelGroupCandidateKey({ providerId: 'openai', accountId: 'second', agentKind: 'codex', model });
+      const view = (title: string, i: number): ModelGroupAlignmentTaskView => ({
+        sessionId: `fixture-align-${i}`, title, model, providerId: 'openai', agentKind: 'codex',
+        activeAt: Date.now() - (i + 1) * 10 * 60_000, running: false,
+      });
+      const proposed: ModelGroupAlignmentTaskView[] = blocked ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明'].map((title, i) => ({
+        ...view(title, i), destination: { source: second, providerId: 'openai', model },
+        reasons: i === 0 ? ['cache-expired', 'shorter'] : i === 1 ? ['cache-expired'] : ['shorter'],
+      }));
+      const unchanged: ModelGroupAlignmentTaskView[] = [
+        { ...view('检查跨端消息', 3), running: true, stayReason: 'running' },
+        { ...view('同步迭代计划', 4), running: true, stayReason: 'running' },
+        ...['检查安装包', '更新需求清单', '检查入口文案'].map((title, i) => ({ ...view(title, i + 5), stayReason: 'at-target' as const })),
+      ];
+      if (blocked) unchanged.push(...['整理发布记录', '核对订单摘要', '补全测试说明'].map((title, i) => ({
+        ...view(title, i), stayReason: 'context' as const,
+      })));
+      const planId = 'fixture-plan';
+      const sources = [
+        { key: first, actual: applied ? 3 : 6, projected: blocked ? 6 : 3, target: 2 },
+        { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5, target: 6 },
+      ];
+      const moves = proposed.map(task => ({ sessionId: task.sessionId, title: task.title, from: first, to: second, targetKey }));
+      return { planId, total: 8, unassigned: 0, sources, aligned: applied, moves: applied ? [] : moves,
+        blocked: blocked ? ['running', 'context'] : [], details: {
+          older: 4, actualRatio: applied ? [3, 5] : [3, 1], targetRatio: [1, 3],
+          sources: sources.map((source, i) => ({ ...source, actual: i ? 2 : 6 })),
+          pending: applied ? proposed.map(task => ({ ...task, planId })) : [], proposed: applied ? [] : proposed,
+          unchanged, unchangedCounts: [{ reason: 'running', count: 2 }, { reason: 'at-target', count: 3 }, ...(blocked ? [{ reason: 'context' as const, count: 3 }] : [])],
+        } };
+    };
     return {
       ...(ctx.data.mode === 'source-tasks' ? { localDb: { sessions: { list: async () => fixtureSessions } } } : {}),
       subscriptionAccounts: {
@@ -314,6 +357,11 @@ void mountPage({
         onChanged: () => () => undefined,
       },
       modelGroups: {
+        ...(ctx.data.mode === 'alignment' ? {
+          alignmentPlan,
+          alignmentApply: async () => { applied = true; return { planId: 'fixture-plan', pending: 3 }; },
+          alignmentUndo: async () => { applied = false; return { undone: 3 }; },
+        } : {}),
         resolve: async () => {
           if (!creditsDemo || !creditsRoute) return resolveResult();
           const facts = creditsRoute.candidates.map(demoCandidateFacts);
@@ -328,6 +376,6 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
+  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} mixedTier={ctx.data.mode === 'mixed-tier'}
     showTasks={ctx.data.mode === 'source-tasks'} creditsDemo={ctx.data.mode === 'credits'} />,
 });

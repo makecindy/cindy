@@ -27201,6 +27201,65 @@
     "packageReadyHint": "Cindy 플러그인 또는 테마 패키지입니다. 바로 설치할 수 있습니다"
   },
   "modelGroups": {
+    "alignment": {
+      "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
+      "actual": "실제 {{ratio}}",
+      "action": "맞추기",
+      "title": "{{ratio}}로 맞추기",
+      "pendingTitle": "소스 전환 대기",
+      "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
+      "description_other": "최근 24시간 동안 사용한 작업 {{count}}개 기준 · {{moves}}개 이동 · 다음 메시지에서 전환",
+      "error": "분배를 업데이트하지 못했습니다. 최신 계획을 확인하고 다시 시도하세요.",
+      "apply": "분배 적용",
+      "cancel": "취소",
+      "undo": "분배 취소",
+      "close": "닫기",
+      "moveList": "이동할 작업",
+      "pendingList": "전환 대기 중인 작업",
+      "waiting": "다음 메시지를 기다리는 중",
+      "taskCount_other": "{{count}}개",
+      "unchanged": "유지 {{count}}개({{reasons}})",
+      "older_other": "더 오래된 작업 {{count}}개는 유지합니다. 캐시가 만료된 작업과 짧은 대화가 우선이며 실행 중인 작업은 이동하지 않습니다.",
+      "sourceTarget": "· 목표 {{count}}개",
+      "sourceUnknown": "사용할 수 없는 소스",
+      "blockedTitle": "아직 이동할 수 없는 작업이 있습니다",
+      "reason": {
+        "cache-expired": "캐시 만료",
+        "shorter": "짧은 대화",
+        "account-only": "계정만 변경",
+        "balance": "현재 분배 조정"
+      },
+      "stay": {
+        "context": "대상 컨텍스트 창이 작음",
+        "unavailable": "대상을 사용할 수 없음",
+        "engine": "엔진이 다름",
+        "running": "실행 중",
+        "at-target": "이미 목표 소스 사용 중",
+        "recently-aligned": "최근 이동함",
+        "pending": "이미 전환 예정",
+        "unassigned": "미할당",
+        "not-needed": "이동 불필요"
+      },
+      "unchangedCount": {
+        "context": "{count}개: 대상 컨텍스트 창이 작음",
+        "unavailable": "{count}개: 대상을 사용할 수 없음",
+        "engine": "{count}개: 엔진이 다름",
+        "running": "{count}개: 실행 중",
+        "at-target": "{count}개: 이미 목표 소스 사용 중",
+        "recently-aligned": "{count}개: 최근 이동함",
+        "pending": "{count}개: 이미 전환 예정",
+        "unassigned": "{count}개: 미할당",
+        "not-needed": "{count}개: 이동 불필요"
+      },
+      "blocked": {
+        "context": "대상 컨텍스트 창에 들어가지 않는 대화가 있습니다.",
+        "unavailable": "대상 소스를 사용할 수 없습니다.",
+        "engine": "같은 엔진 안에서만 이동할 수 있습니다.",
+        "running": "실행 중인 작업이 있습니다.",
+        "recently-aligned": "최근 24시간 안에 이동한 작업이 있습니다.",
+        "pending": "다른 전환이 예정된 작업이 있습니다."
+      }
+    },
     "title": "스마트 라우팅",
     "description": "모델 제공자에 이미 있는 소스 몇 개를 하나의 선택지로 묶습니다. 모델 선택의 '스마트 라우팅'에서 고르면 어떤 소스를 쓸지는 Cindy가 정합니다.",
     "routes": "라우트",

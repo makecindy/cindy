@@ -95,7 +95,7 @@ function hostRoutedTaskModelName(catalog: readonly ProviderView[], provider: Pro
     ?? findCatalogModel(targetProvider, model, 'claude-code')?.name;
 }
 
-function describeProviderTaskTarget(
+export function describeProviderTaskTarget(
   index: ProviderTaskRouteIndex,
   catalog: readonly ProviderView[],
   deviceId: string | null,

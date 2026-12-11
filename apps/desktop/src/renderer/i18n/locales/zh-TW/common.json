@@ -27201,6 +27201,65 @@
     "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
+    "alignment": {
+      "pendingEntry_other": "{{count}} 個任務待換 · 查看",
+      "actual": "實際 {{ratio}}",
+      "action": "對齊",
+      "title": "對齊到 {{ratio}}",
+      "pendingTitle": "待換任務",
+      "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
+      "description_other": "按最近 24 小時用過的 {{count}} 個任務計算 · 移動 {{moves}} 個 · 每個任務下一則訊息時才換",
+      "error": "無法更新對齊。請核對最新方案後再試。",
+      "apply": "套用",
+      "cancel": "取消",
+      "undo": "復原",
+      "close": "關閉",
+      "moveList": "要移動的任務",
+      "pendingList": "待換的任務",
+      "waiting": "等待下一則訊息",
+      "taskCount_other": "{{count}} 個",
+      "unchanged": "不移動的 {{count}} 個（{{reasons}}）",
+      "older_other": "更早的 {{count}} 個任務這次不調整。優先移動快取已過期、對話較短的；執行中的不移動。",
+      "sourceTarget": "· 目標 {{count}}",
+      "sourceUnknown": "來源已無法使用",
+      "blockedTitle": "有些任務現在無法移動",
+      "reason": {
+        "cache-expired": "快取已過期",
+        "shorter": "對話較短",
+        "account-only": "只換帳號",
+        "balance": "依目前比例調整"
+      },
+      "stay": {
+        "context": "目標來源放不下",
+        "unavailable": "目標來源無法使用",
+        "engine": "不能跨引擎移動",
+        "running": "執行中",
+        "at-target": "已在目標來源",
+        "recently-aligned": "最近已調整",
+        "pending": "已有換源安排",
+        "unassigned": "待分配",
+        "not-needed": "這次不需要移動"
+      },
+      "unchangedCount": {
+        "context": "{count} 個：目標來源放不下",
+        "unavailable": "{count} 個：目標來源無法使用",
+        "engine": "{count} 個：不能跨引擎移動",
+        "running": "{count} 個：執行中",
+        "at-target": "{count} 個：已在目標來源",
+        "recently-aligned": "{count} 個：最近已調整",
+        "pending": "{count} 個：已有換源安排",
+        "unassigned": "{count} 個：待分配",
+        "not-needed": "{count} 個：這次不需要移動"
+      },
+      "blocked": {
+        "context": "目標來源放不下這些對話。",
+        "unavailable": "目標來源目前無法使用。",
+        "engine": "這次只能在同一引擎內換來源。",
+        "running": "有些任務正在執行。",
+        "recently-aligned": "有些任務在最近 24 小時內已調整過。",
+        "pending": "有些任務已有其他換源安排。"
+      }
+    },
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",

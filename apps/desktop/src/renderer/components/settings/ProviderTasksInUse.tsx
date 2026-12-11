@@ -133,12 +133,101 @@ function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: 
   return <div className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">{children}</div>;
 }
 
+export function ProviderTaskListRow({ row, fallback, statusText, onClose, renderRoutingLabel }: {
+  row: Omit<ProviderTaskRow, 'session'> & { session?: ProviderTaskRow['session'] };
+  fallback?: { sessionId: string; title: string; model: string };
+  statusText?: string;
+  onClose: () => void;
+  renderRoutingLabel?: (routeId?: string) => ReactNode;
+}) {
+    const { t } = useTranslation();
+    const navigate = useNavigate();
+    const shown = useWindowShown();
+    const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
+    const id = session?.id ?? fallback!.sessionId;
+    const binding = session?.modelGroupBinding;
+    const selection = binding?.pendingSwitch ? undefined : binding?.selection;
+    const route = session?.runtimeEffective ?? session ?? { model: fallback!.model };
+    const modelName = row.modelName ?? displayNameOfStoredModelId(route.model);
+    const project = (session ? sessionTaskProjectIconDirectory(session) : undefined)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    const open = () => void resolveSessionRoute(id, session).then(route => { onClose(); navigate(route); });
+    const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
+    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
+    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
+    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
+      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
+    }) : undefined;
+    return <ProviderTaskRowFrame sessionId={id} readIntent={shown && !!session && !session.remoteHostId}>
+      <div className="flex min-h-14 items-center gap-2">
+        <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{session ? getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t) : fallback?.title || t('ccAgent.common.unnamedSession')}</span>
+            <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{statusText ?? t(`${key}.status.${status}`)}{!statusText && project ? ` · ${project}` : ''}</span>
+          </span>
+        </button>
+        <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
+          <div className="flex max-w-full items-center gap-1.5">
+            <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
+            {selection && renderRoutingLabel?.(selection.deviceId ? undefined : selection.id)}
+          </div>
+          <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
+            <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
+              <VendorIcon vendor={agentKind} iconDataUrl={pluginEngine?.iconDataUrl} colorClassName="text-[var(--text-tertiary)]" />
+              <span className="truncate">{engineName}</span>
+            </span>
+            <span className="shrink-0">{formatSidebarTime(activityAt, t)}</span>
+          </div>
+        </div>
+      </div>
+      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
+        <span className="min-w-0 break-words">{nextTurnText}</span>
+        {nextTurn && nextTurn.kind !== 'pendingSwitch' && renderRoutingLabel?.(nextTurn.routeId)}
+      </div>}
+    </ProviderTaskRowFrame>;
+  }
+
+export function ProviderTaskListPanel({ title, description, children, footer, onClose, returnFocus, attachScrollNode, scrollFocusRef }: {
+  title: ReactNode; description: ReactNode; children: ReactNode; footer: ReactNode;
+  onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
+  attachScrollNode?: (node: HTMLDivElement | null) => void;
+  scrollFocusRef?: RefObject<HTMLDivElement | null>;
+}) {
+  const { t } = useTranslation();
+  const localScroll = useRef<HTMLDivElement>(null);
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+      <Dialog.Content onPointerDownOutside={event => event.preventDefault()} onOpenAutoFocus={event => {
+        event.preventDefault();
+        (scrollFocusRef?.current ?? localScroll.current)?.focus({ preventScroll: true });
+      }} onCloseAutoFocus={event => {
+        event.preventDefault();
+        returnFocus.current?.focus();
+      }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-start gap-3 px-5 py-4">
+          <div className="min-w-0 flex-1">
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{title}</Dialog.Title>
+            <Dialog.Description className="mt-1 text-12 leading-[1.333] text-[var(--text-secondary)]">{description}</Dialog.Description>
+          </div>
+          <Dialog.Close asChild><Button data-settings-search-action="Closes the task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
+        </div>
+        <div ref={attachScrollNode ?? localScroll} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
+          {children}
+        </div>
+        {footer}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
 export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false }: {
   providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
   routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const shown = useWindowShown();
   const [searchParams, setSearchParams] = useSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
@@ -190,88 +279,30 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
       : <span className={className}>{label}</span>;
   }
 
-  function renderRow(row: ProviderTaskRow) {
-    const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
-    const binding = session.modelGroupBinding;
-    const selection = binding?.pendingSwitch ? undefined : binding?.selection;
-    const route = session.runtimeEffective ?? session;
-    const modelName = row.modelName ?? displayNameOfStoredModelId(route.model);
-    const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-    const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
-    const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
-    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
-    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
-    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
-      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
-    }) : undefined;
-    return <ProviderTaskRowFrame key={session.id} sessionId={session.id} readIntent={shown && !session.remoteHostId}>
-      <div className="flex min-h-14 items-center gap-2">
-        <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
-          <span className="flex size-4 shrink-0 items-center justify-center">
-            {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
-            <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
-          </span>
-        </button>
-        <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
-          <div className="flex max-w-full items-center gap-1.5">
-            <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
-            {selection && renderRoutingLabel(selection.deviceId ? undefined : selection.id)}
-          </div>
-          <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
-            <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
-              <VendorIcon vendor={agentKind} iconDataUrl={pluginEngine?.iconDataUrl} colorClassName="text-[var(--text-tertiary)]" />
-              <span className="truncate">{engineName}</span>
-            </span>
-            <span className="shrink-0">{formatSidebarTime(activityAt, t)}</span>
-          </div>
-        </div>
-      </div>
-      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
-        <span className="min-w-0 break-words">{nextTurnText}</span>
-        {nextTurn && nextTurn.kind !== 'pendingSwitch' && renderRoutingLabel(nextTurn.routeId)}
-      </div>}
-    </ProviderTaskRowFrame>;
-  }
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {
     if (!items.length) return null;
     return <section className="mt-2 first:mt-0">
       <h3 className="sticky top-0 z-10 bg-[var(--confirm-bg)] px-3 py-2 text-12 font-medium text-[var(--text-secondary)]">
         <Trans i18nKey={summary.truncated ? `${title}AtLeast` : title} count={summary.truncated ? undefined : count} values={{ amount: count }} components={{ qty: <span className="font-normal text-[var(--text-tertiary)]" /> }} />
       </h3>
-      {items.map(renderRow)}
+      {items.map(row => <ProviderTaskListRow key={row.session.id} row={row} onClose={onClose} renderRoutingLabel={renderRoutingLabel} />)}
     </section>;
   }
 
-  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-      <Dialog.Content onPointerDownOutside={event => event.preventDefault()} onOpenAutoFocus={event => {
-        event.preventDefault();
-        scrollFocusRef.current?.focus({ preventScroll: true });
-      }} onCloseAutoFocus={event => {
-        event.preventDefault();
-        returnFocus.current?.focus();
-      }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
-        <div className="flex shrink-0 items-start gap-3 px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}</Dialog.Title>
-            <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
-              {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
-              <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
-            </Dialog.Description>
-          </div>
-          <Dialog.Close asChild><Button data-settings-search-action="Closes the provider task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
-        </div>
-        <div ref={attachScrollNode} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
+  return <ProviderTaskListPanel
+    title={t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}
+    description={<span className="flex items-center gap-1 text-[var(--text-tertiary)]">
+      {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
+      <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
+    </span>}
+    footer={<p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>}
+    onClose={onClose}
+    returnFocus={returnFocus}
+    attachScrollNode={attachScrollNode}
+    scrollFocusRef={scrollFocusRef}
+  >
           {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
           {group(`${key}.idleGroup`, summary.counts.idle, visible.filter(row => row.status === 'idle'))}
           {limit < rows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || rows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: rows.length })}</p> : null}
-        </div>
-        <p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
+  </ProviderTaskListPanel>;
 }

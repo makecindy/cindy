@@ -46,6 +46,7 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
+  modelGroupCandidateRowKey,
   modelGroupRouteEffort,
   modelGroupUniformEffort,
   modelGroupWeight,
@@ -60,6 +61,7 @@ import {
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
+import { ModelGroupAlignment } from './ModelGroupAlignment';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
@@ -762,6 +764,8 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
 
             <SettingsSection
               title={t('modelGroups.settings.sources')}
+              action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
+                sourceLabels={new Map(expandMergedSources(route, config).candidates.map(candidate => [modelGroupCandidateRowKey(candidate), candidateLabel(candidate)]))} />}
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'

@@ -27318,6 +27318,65 @@
     "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
+    "alignment": {
+      "pendingEntry_other": "Menunggu perpindahan: {{count}} · Lihat",
+      "actual": "Aktual {{ratio}}",
+      "action": "Selaraskan",
+      "title": "Selaraskan ke {{ratio}}",
+      "pendingTitle": "Perpindahan sumber tertunda",
+      "pendingDescription_other": "Menunggu perpindahan: {{count}} · Beralih saat pesan berikutnya",
+      "description_other": "Tugas aktif dalam 24 jam terakhir: {{count}} · Pindahkan: {{moves}} · Saat pesan berikutnya pada tiap tugas",
+      "error": "Penyelarasan tidak dapat diperbarui. Tinjau rencana terbaru lalu coba lagi.",
+      "apply": "Terapkan penyelarasan",
+      "cancel": "Batal",
+      "undo": "Urungkan penyelarasan",
+      "close": "Tutup",
+      "moveList": "Tugas yang akan dipindahkan",
+      "pendingList": "Tugas yang menunggu perpindahan",
+      "waiting": "Menunggu pesan berikutnya",
+      "taskCount_other": "{{count}} tugas",
+      "unchanged": "Tetap di sumber awal: {{count}} ({{reasons}})",
+      "older_other": "Tugas yang lebih lama tidak dipindahkan: {{count}}. Cache kedaluwarsa dan percakapan pendek didahulukan. Tugas yang berjalan tetap di tempat.",
+      "sourceTarget": "· Target: {{count}}",
+      "sourceUnknown": "Sumber tidak tersedia",
+      "blockedTitle": "Beberapa tugas belum bisa dipindahkan",
+      "reason": {
+        "cache-expired": "Cache kedaluwarsa",
+        "shorter": "Percakapan lebih pendek",
+        "account-only": "Hanya ganti akun",
+        "balance": "Seimbangkan pembagian saat ini"
+      },
+      "stay": {
+        "context": "Jendela tujuan terlalu kecil",
+        "unavailable": "Tujuan tidak tersedia",
+        "engine": "Mesin berbeda",
+        "running": "Sedang berjalan",
+        "at-target": "Sudah di sumber tujuan",
+        "recently-aligned": "Baru dipindahkan",
+        "pending": "Perpindahan sudah direncanakan",
+        "unassigned": "Belum ditetapkan",
+        "not-needed": "Tidak perlu dipindahkan"
+      },
+      "unchangedCount": {
+        "context": "{count}: Jendela tujuan terlalu kecil",
+        "unavailable": "{count}: Tujuan tidak tersedia",
+        "engine": "{count}: Mesin berbeda",
+        "running": "{count}: Sedang berjalan",
+        "at-target": "{count}: Sudah di sumber tujuan",
+        "recently-aligned": "{count}: Baru dipindahkan",
+        "pending": "{count}: Perpindahan sudah direncanakan",
+        "unassigned": "{count}: Belum ditetapkan",
+        "not-needed": "{count}: Tidak perlu dipindahkan"
+      },
+      "blocked": {
+        "context": "Jendela tujuan tidak cukup untuk percakapan ini.",
+        "unavailable": "Sumber tujuan tidak tersedia.",
+        "engine": "Tugas hanya bisa dipindahkan dalam mesin yang sama.",
+        "running": "Beberapa tugas sedang berjalan.",
+        "recently-aligned": "Beberapa tugas sudah dipindahkan dalam 24 jam terakhir.",
+        "pending": "Beberapa tugas sedang menunggu perpindahan lain."
+      }
+    },
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",

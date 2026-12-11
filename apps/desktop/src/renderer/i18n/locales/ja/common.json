@@ -27201,6 +27201,65 @@
     "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
+    "alignment": {
+      "pendingEntry_other": "切り替え待ち {{count}} 件 · 表示",
+      "actual": "実績 {{ratio}}",
+      "action": "調整",
+      "title": "{{ratio}} に調整",
+      "pendingTitle": "切り替え待ち",
+      "pendingDescription_other": "切り替え待ち {{count}} 件 · 各タスクの次のメッセージで切り替わります",
+      "description_other": "過去 24 時間に利用した {{count}} 件が対象 · {{moves}} 件を移動 · 各タスクの次のメッセージで切り替わります",
+      "error": "配分を更新できませんでした。最新のプランを確認して、もう一度お試しください。",
+      "apply": "調整を適用",
+      "cancel": "キャンセル",
+      "undo": "調整を取り消す",
+      "close": "閉じる",
+      "moveList": "移動するタスク",
+      "pendingList": "切り替え待ちのタスク",
+      "waiting": "次のメッセージを待機中",
+      "taskCount_other": "{{count}} 件",
+      "unchanged": "移動しない {{count}} 件（{{reasons}}）",
+      "older_other": "それ以前の {{count}} 件は変更しません。キャッシュが期限切れのタスクや短い会話が優先されます。実行中のタスクは移動しません。",
+      "sourceTarget": "· 目標 {{count}} 件",
+      "sourceUnknown": "ソースを利用できません",
+      "blockedTitle": "今は移動できないタスクがあります",
+      "reason": {
+        "cache-expired": "キャッシュの期限切れ",
+        "shorter": "短い会話",
+        "account-only": "アカウントのみ変更",
+        "balance": "現在の配分を調整"
+      },
+      "stay": {
+        "context": "移動先のウィンドウが小さい",
+        "unavailable": "移動先を利用できない",
+        "engine": "エンジンが異なる",
+        "running": "実行中",
+        "at-target": "すでに目標のソースを使用中",
+        "recently-aligned": "最近移動済み",
+        "pending": "別の切り替えを予定済み",
+        "unassigned": "未割り当て",
+        "not-needed": "移動不要"
+      },
+      "unchangedCount": {
+        "context": "{count} 件：移動先のウィンドウが小さい",
+        "unavailable": "{count} 件：移動先を利用できない",
+        "engine": "{count} 件：エンジンが異なる",
+        "running": "{count} 件：実行中",
+        "at-target": "{count} 件：すでに目標のソースを使用中",
+        "recently-aligned": "{count} 件：最近移動済み",
+        "pending": "{count} 件：別の切り替えを予定済み",
+        "unassigned": "{count} 件：未割り当て",
+        "not-needed": "{count} 件：移動不要"
+      },
+      "blocked": {
+        "context": "移動先のウィンドウに収まらない会話があります。",
+        "unavailable": "移動先のソースを利用できません。",
+        "engine": "同じエンジン内でのみ移動できます。",
+        "running": "実行中のタスクがあります。",
+        "recently-aligned": "過去 24 時間に移動したタスクがあります。",
+        "pending": "別の切り替えを予定しているタスクがあります。"
+      }
+    },
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",

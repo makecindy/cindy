@@ -85,6 +85,7 @@ import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
 import { useProvidersPageApi } from './providersPageApi';
+import { ModelGroupAlignment } from './ModelGroupAlignment';
 import { useProviderTaskHeader } from './ProviderTasksInUse';
 import { providerTaskKey, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 import { useRouteProviderTasks } from './useProviderTasksInUse';
@@ -945,6 +946,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
+            action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
+              sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
               : route.strategy === 'expiring'

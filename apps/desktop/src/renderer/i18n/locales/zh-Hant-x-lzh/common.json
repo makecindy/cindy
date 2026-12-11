@@ -27201,6 +27201,65 @@
     "packageReadyHint": "Cindy 法器或主題卷，可徑直納之"
   },
   "modelGroups": {
+    "alignment": {
+      "pendingEntry_other": "{{count}} 事待換 · 閱",
+      "actual": "實用 {{ratio}}",
+      "action": "調齊",
+      "title": "調為 {{ratio}}",
+      "pendingTitle": "待換諸事",
+      "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
+      "description_other": "據一日內所用 {{count}} 事 · 移 {{moves}} 事 · 各於次訊乃換",
+      "error": "未能調齊，請核新案而再試。",
+      "apply": "施行",
+      "cancel": "取消",
+      "undo": "撤回",
+      "close": "關閉",
+      "moveList": "擬移之事",
+      "pendingList": "待換之事",
+      "waiting": "候次訊",
+      "taskCount_other": "{{count}} 事",
+      "unchanged": "不移 {{count}} 事（{{reasons}}）",
+      "older_other": "較早 {{count}} 事暫不調。快取逾期、對話短者先，行中者不移。",
+      "sourceTarget": "· 目標 {{count}}",
+      "sourceUnknown": "此源不可用",
+      "blockedTitle": "有事暫不可移",
+      "reason": {
+        "cache-expired": "快取已逾期",
+        "shorter": "對話較短",
+        "account-only": "僅換帳號",
+        "balance": "依今比例調整"
+      },
+      "stay": {
+        "context": "目標不容",
+        "unavailable": "目標不可用",
+        "engine": "引擎不同",
+        "running": "行中",
+        "at-target": "已在目標之源",
+        "recently-aligned": "近已移",
+        "pending": "已有換源之約",
+        "unassigned": "待分",
+        "not-needed": "無需移"
+      },
+      "unchangedCount": {
+        "context": "{count} 事：目標不容",
+        "unavailable": "{count} 事：目標不可用",
+        "engine": "{count} 事：引擎不同",
+        "running": "{count} 事：行中",
+        "at-target": "{count} 事：已在目標之源",
+        "recently-aligned": "{count} 事：近已移",
+        "pending": "{count} 事：已有換源之約",
+        "unassigned": "{count} 事：待分",
+        "not-needed": "{count} 事：無需移"
+      },
+      "blocked": {
+        "context": "目標之源不容此對話。",
+        "unavailable": "目標之源今不可用。",
+        "engine": "惟同引擎可換源。",
+        "running": "有事尚行。",
+        "recently-aligned": "有事一日之內已移。",
+        "pending": "有事另有換源之約。"
+      }
+    },
     "title": "智慧路由",
     "description": "合模型供方已有之數源為一項。擇模型時於「智慧路由」取之，此番用何源，由 Cindy 定奪。",
     "routes": "路",

@@ -504,11 +504,19 @@ test('Host model-group alignment plans and persists local changes via the four l
   assert.equal(plan.total, 4);
   assert.deepEqual(plan.sources.map(item => [item.actual, item.projected]), [[4, 3], [0, 1]]);
   assert.equal(plan.moves.length, 1);
+  assert.equal(plan.details?.older, 1);
+  assert.deepEqual(plan.details?.actualRatio, [1, 0]);
+  assert.deepEqual(plan.details?.targetRatio, [1, 1]);
+  assert.deepEqual(plan.details?.proposed.map(task => task.sessionId), [plan.moves[0].sessionId]);
+  assert.equal(plan.details?.unchanged.length, 3);
   const change = { ...request, planId: plan.planId };
   assert.deepEqual((await service('/api/model-groups/alignment-apply', change)).body, { planId: plan.planId, pending: 1 });
   assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, [{
     sessionId: plan.moves[0].sessionId, planId: plan.planId, targetKey: modelGroupCandidateKey(candidates[1]),
   }]);
+  const pendingPlan = (await service('/api/model-groups/alignment-plan', request)).body as typeof plan;
+  assert.deepEqual(pendingPlan.details?.pending.map(task => [task.sessionId, task.planId]), [[plan.moves[0].sessionId, plan.planId]]);
+  assert.deepEqual(pendingPlan.details?.sources.map(source => [source.actual, source.projected]), [[4, 3], [0, 1]]);
   assert.deepEqual(h.groups.projectBinding(plan.moves[0].sessionId, candidates[0])?.alignmentTarget, candidates[1]);
   assert.deepEqual((await service('/api/model-groups/alignment-undo', change)).body, { undone: 1 });
   assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, []);
