@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { existsSync } from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildCodexGatewayArgs, gatewayConfigCandidates, loadGatewayConfig } from './gateway-config.js';
+import { applyGatewayConfig, buildCodexGatewayArgs, gatewayConfigCandidates, loadGatewayConfig } from './gateway-config.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+});
 
 describe('gateway config', () => {
   it('searches the documented repository-local config path', () => {
@@ -44,6 +50,23 @@ describe('gateway config', () => {
       restore('CINDY_CODEX_API_KEY', previous.codexKey);
       restore('CINDY_HEADLESS_BASE_URL', previous.baseUrl);
       restore('ANTHROPIC_BASE_URL', previous.anthropicBaseUrl);
+    }
+  });
+
+  it('trims the IPv6 loopback gateway URL before appending the default Codex path', async () => {
+    const configFileExists = vi.mocked(existsSync).mockReturnValue(false);
+    vi.stubEnv('CINDY_HEADLESS_BASE_URL', 'http://[::1]:8080 ');
+    vi.stubEnv('CINDY_HEADLESS_API_KEY', 'test-key');
+    vi.stubEnv('ANTHROPIC_BASE_URL', undefined);
+    vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+    vi.stubEnv('CINDY_CODEX_BASE_URL', undefined);
+    vi.stubEnv('CINDY_CODEX_API_KEY', undefined);
+    try {
+      applyGatewayConfig(await loadGatewayConfig());
+      expect(process.env.CINDY_CODEX_BASE_URL).toBe('http://[::1]:8080/v1');
+    } finally {
+      configFileExists.mockReset();
+      vi.unstubAllEnvs();
     }
   });
 
