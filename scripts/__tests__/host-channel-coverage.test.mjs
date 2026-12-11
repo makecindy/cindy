@@ -1319,7 +1319,7 @@ function readConnectedDeviceInvokes(editSource = (_file, text) => text) {
   const read = host.readFile;
   host.readFile = file => {
     const text = read(file);
-    return text === undefined ? undefined : editSource(path.relative(root, file).split(path.sep).join('/'), text, ts);
+    return text === undefined ? undefined : editSource(path.relative(root, file).split(path.sep).join('/'), text.replace(/\r\n/g, '\n'), ts);
   };
   const program = ts.createProgram(deviceRouteFiles.map(file => path.join(root, file)), options, host);
   return connectedDeviceInvokes(ts, file => program.getSourceFile(path.join(root, file)),

@@ -91,6 +91,8 @@ import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { readMessagesAround } from '../../desktop/src/main/localDb/messagesAroundRead.js';
+import { readBotDirectMessageThread, requireBotDirectMessageThreadArgs } from '../../desktop/src/main/maker-ipc/botDirectMessageThreadRead.js';
 import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -593,6 +595,28 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!botBoundary.hasRemoteBotSessionLookup()) {
       throwIpcError('PRECONDITION_FAILED', 'Task visibility is not ready');
     }
+    return context;
+  };
+  const withSameAccountHistoryRead = async <Result>(
+    assertVisible: () => Promise<void>, read: (client: ReturnType<typeof getDbClient>) => Promise<Result>,
+  ) => {
+    const { controllerDeviceId } = assertSameAccountHistoryAccess();
+    const assertAccess = captureResourceAccess(controllerDeviceId, false);
+    const snapshot = getCurrentDbClientSnapshot();
+    const assertReadCurrent = () => {
+      assertAccess();
+      if (!snapshot || snapshot !== getCurrentDbClientSnapshot() || snapshot.userId !== getActiveDataOwnerPushStamp().dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
+      }
+      return snapshot.client;
+    };
+    assertReadCurrent();
+    await assertVisible();
+    const result = await read(assertReadCurrent());
+    assertReadCurrent();
+    await assertVisible();
+    assertReadCurrent();
+    return result;
   };
   const readRemoteHistory = createRemoteHistoryHandler();
   registry.register(DL_HISTORY_MESSAGES_CHANNEL, ([request]) => {
@@ -602,6 +626,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('local-db:messages:around-client-id', ([sessionId, clientId, opts]) => {
     assertSameAccountHistoryAccess();
     return call('/api/messages/around-client-id', { sessionId, clientId, opts });
+  });
+  registry.register('local-db:messages:around', ([sessionId, messageId, opts]) => {
+    const sid = requireString(sessionId, 'sessionId');
+    const mid = requireString(messageId, 'messageId');
+    return withSameAccountHistoryRead(async () => {
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility === 'missing' || visibility === 'hidden') throwIpcError('NOT_FOUND', 'Session does not exist');
+    }, client => readMessagesAround(client, sid, mid, opts));
+  });
+  registry.register('maker:bot-direct-message-thread:get', ([threadId, viewerBotId]) => {
+    const [thread, viewer] = requireBotDirectMessageThreadArgs(threadId, viewerBotId);
+    return withSameAccountHistoryRead(async () => {
+      if (await readRemoteBotSessionAccess(viewer, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Resource does not exist');
+    }, client => readBotDirectMessageThread(client.drizzle, thread, viewer, Date.now()));
   });
   registry.register(SESSION_BATCH_CHANNEL, async ([request]) => {
     assertSameAccountHistoryAccess();

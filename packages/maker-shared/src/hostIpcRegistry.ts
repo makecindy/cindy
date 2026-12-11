@@ -1,6 +1,6 @@
 import { BILLING_IPC } from './hostIpcEntries/billing.js';
-import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_DIRECT_MESSAGES_IPC } from './hostIpcEntries/botDirectMessages.js';
+import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';

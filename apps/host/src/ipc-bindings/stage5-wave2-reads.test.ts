@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import {
-  HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint,
+  HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -121,6 +121,7 @@ test('messages:around reads the visible window from the owner database and stops
   const read = ok(await h.invoke(around, 's1', 'b', { radius: 1 })) as Array<{ id: string; rowid: number }>;
   assert.deepEqual(read.map(item => item.id), ['a', 'b', 'c']);
   assert.ok(read.every(item => typeof item.rowid === 'number'));
+  assert.match(checkHostIpcValue(findHostIpcEntry(around)!.result, [{ ...read[0], rowid: undefined }]) ?? '', /rowid/);
   assert.deepEqual((ok(await h.invoke(around, 's1', 'a')) as Array<{ id: string }>).map(item => item.id), ['a', 'b', 'c', 'd']);
   assert.deepEqual(code(await h.invoke(around, 's1', 'cleared')), [404, 'NOT_FOUND']);
   assert.deepEqual(code(await h.invoke(around, 'missing', 'a')), [404, 'NOT_FOUND']);
@@ -156,6 +157,7 @@ test('a buddy thread is served only to one of its two buddies and only from the 
   assert.deepEqual([seen.thread.botAName, seen.thread.botBName, seen.thread.status, seen.thread.messageCount],
     ['Ada', 'Bo', 'active', 1]);
   assert.deepEqual((seen.thread.messages as Array<{ content: string }>).map(item => item.content), ['hi']);
+  assert.notEqual(checkHostIpcValue(findHostIpcEntry(thread)!.result, { ok: true, thread: { id: seen.thread.id } }), null);
   assert.deepEqual(ok(await h.invoke(thread, 't1', 'bot-c')), { ok: false, errorCode: 'NOT_FOUND', message: '找不到这条伙伴对话' });
   assert.equal((ok(await h.invoke(thread, 'missing', 'bot-a')) as { errorCode: string }).errorCode, 'NOT_FOUND');
   assert.deepEqual(code(await h.invoke(thread, '', 'bot-a')), [400, 'INVALID_PARAMS']);
@@ -206,7 +208,8 @@ test('a Worker project label follows the captured root and refuses a symlinked o
   h.db.insert(orcaWorkers).values(['worker', 'linked', 'gone'].map(id =>
     ({ id: `w-${id}`, teamId: 'team', sessionId: id, label: id, createdAt: 1, updatedAt: 1 }))).run();
 
-  assert.deepEqual(ok(await h.invoke(label, 'worker')), { name: 'project', path: repo });
+  const project = ok(await h.invoke(label, 'worker')) as { name: string; path: string };
+  assert.deepEqual({ ...project, path: path.normalize(project.path) }, { name: 'project', path: repo });
   assert.deepEqual(ok(await h.invoke(label, 'gone')), { name: 'gone', path: path.join(h.profileDir, 'gone') });
   assert.equal(ok(await h.invoke(label, 'loner')), null);
   assert.equal(ok(await h.invoke(label, 'plain')), null);

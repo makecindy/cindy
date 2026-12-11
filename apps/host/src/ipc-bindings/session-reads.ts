@@ -54,6 +54,10 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
 }
 
 export const SESSION_READS_RESULT_FIELDS = {
+  'local-db:messages:around': { 'result[]': {
+    id: 'required', clientId: 'required', sessionId: 'required', role: 'required', content: 'required', toolUseId: 'required',
+    agentMeta: 'required', agentKind: 'required', createdAt: 'required', rowid: 'required',
+  } },
   'maker:get-context-breakdown': {
     result: { sessionId: 'required', reportedContextTokens: 'required', reportedContextWindow: 'required',
       estimatedVisibleTokens: 'required', totalBasisTokens: 'required', messageCount: 'required', categories: 'required',
