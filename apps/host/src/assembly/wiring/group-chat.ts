@@ -22,6 +22,7 @@ export interface GroupChatServices extends Pick<SharedWiringServices,
   readonly groupEntry: ReturnType<typeof createHostGroupEntry> | null;
   readonly hostModelGroups: ReturnType<typeof createHostModelGroups>;
   readonly isHostCompanionModelVisible: (provider: ProviderView, agent: AgentKind, modelId: string) => boolean;
+  readonly memberCatalogAccess: NonNullable<HostAssemblySources['memberCatalogAccess']>;
   readonly orca: HostOrca | null;
   readonly publishCompanionProfileChanged: (botId: string, change?: 'created' | 'updated') => void;
 }
@@ -29,6 +30,7 @@ export interface GroupChatServices extends Pick<SharedWiringServices,
 export function wireGroupChat(ports: GroupChatServices) {
   return {
     memberOrca: () => ports.orca,
+    memberCatalogAccess: () => ports.memberCatalogAccess(),
     groupMessageEditor: () => ports.groupEntry,
     companionCloudReads: () => ports.companionCloudReads,
     companionProfile: {

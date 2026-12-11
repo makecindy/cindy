@@ -117,6 +117,7 @@ test('domain wiring preserves captured services and reads replaceable runtimes a
   const services = {
     ...capturedServices(),
     getWorktreeLifecycle: () => { calls.push('worktree'); return live.worktree; },
+    memberCatalogAccess: () => { calls.push('memberCatalogAccess'); return live.catalogAuthority; },
     refreshByokOwner: () => { calls.push('refresh'); },
   };
   for (const key of ['orca', 'hostSsh', 'telegram', 'byokProjection', 'currentSessionToken', 'accountUser', 'platformClient']) {
@@ -133,12 +134,14 @@ test('domain wiring preserves captured services and reads replaceable runtimes a
   for (const owner of ['first', 'second']) {
     services.runtime.owner = owner;
     live = {
-      orca: {}, hostSsh: { pool: {} }, telegram: { bindingWrites: {} }, byokProjection: {},
+      orca: {}, catalogAuthority: () => owner, hostSsh: { pool: {} }, telegram: { bindingWrites: {} }, byokProjection: {},
       currentSessionToken: owner, accountUser: { membershipKind: owner }, worktree: {},
       platformClient: { callReviewWindow: (...args) => ({ owner, args }) },
     };
     assert.equal(ctx.ownerId(), owner);
     assert.equal(sources.memberOrca(), live.orca);
+    assert.equal(ctx.memberCatalogAccess(), live.catalogAuthority);
+    assert.equal(calls.at(-1), 'memberCatalogAccess');
     assert.equal(ctx.remoteSsh.getSshRuntime(), live.hostSsh);
     assert.equal(sources.gitReview.getSshPool(), live.hostSsh.pool);
     assert.equal(sources.imBindings.getImBindingWrites(), live.telegram.bindingWrites);
