@@ -76,8 +76,9 @@ export class PluginUsageService {
     return this.deps.client.tx('pluginUsage.execute', body);
   }
 
-  bind(identity: PluginUsageIdentity, previousRevision?: string): Promise<void> {
+  bind(identity: PluginUsageIdentity, previousRevision?: string, check?: () => void): Promise<void> {
     return this.enqueue(async () => {
+      check?.();
       const handle = await this.tx({
         action: 'bind',
         identity,
@@ -86,13 +87,15 @@ export class PluginUsageService {
         now: this.now(),
       });
       this.assertCurrent();
+      check?.();
       if (handle) this.handles.set(identity.ghostId, handle);
     });
   }
 
-  ensure(identity: PluginUsageIdentity): Promise<PluginUsageHandle | null> {
+  ensure(identity: PluginUsageIdentity, check?: () => void): Promise<PluginUsageHandle | null> {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(identity.ghostId))
       return Promise.resolve(null);
+    check?.();
     const existing = this.handles.get(identity.ghostId);
     if (
       existing &&
@@ -102,9 +105,10 @@ export class PluginUsageService {
       return Promise.resolve(this.freeze(existing, identity));
     const key = JSON.stringify([identity.ghostId, identity.revision, identity.stableKey]);
     const pending = this.bindingFlights.get(key);
-    if (pending) return pending;
-    const flight = this.bind(identity)
+    if (!check && pending) return pending;
+    const flight = this.bind(identity, undefined, check)
       .then(() => {
+        check?.();
         const handle = this.handles.get(identity.ghostId);
         return handle &&
           handle.identity.revision === identity.revision &&
@@ -116,7 +120,7 @@ export class PluginUsageService {
       .finally(() => {
         if (this.bindingFlights.get(key) === flight) this.bindingFlights.delete(key);
       });
-    this.bindingFlights.set(key, flight);
+    if (!check) this.bindingFlights.set(key, flight);
     return flight;
   }
 
@@ -166,9 +170,11 @@ export class PluginUsageService {
     admission = this.captureReporting(),
     source: PluginUsageSource = 'unspecified',
     observeOutcome = false,
+    check?: () => void,
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
     void this.enqueue(async () => {
+      check?.();
       const refreshed = await this.tx({
         action: 'accept',
         handle: {
@@ -182,6 +188,7 @@ export class PluginUsageService {
         entryKind,
       });
       this.assertCurrent();
+      check?.();
       if (
         refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
         !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId) && admission === this.captureReporting()
