@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
 import { readInstalledGhostManual } from '../ghostManual';
+import { lookupManual } from '../ghostManualLookup';
 
 let workDir: string;
 const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
@@ -80,6 +81,27 @@ async function write(relativePath: string, content: string | Buffer): Promise<vo
 function fsError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`private ${code} detail`), { code });
 }
+
+describe('lookupManual', () => {
+  it('显式行号优先于同名标题，仍可按实际行号选中该标题', async () => {
+    await write('docs/physical-dir/MANUAL.md', '# :3\nwrong\n# Target\nright\n');
+    const target = await lookupManual(ghost(), { path: 'logical-name', section: ':3' });
+    expect(target.content).toBe('# Target\nright\n');
+    const literal = await lookupManual(ghost(), { path: 'logical-name', section: ':1' });
+    expect(literal.content).toBe('# :3\nwrong\n');
+  });
+
+  it('行号不对应标题时返回目录，不回退到同名标题', async () => {
+    await write('docs/physical-dir/MANUAL.md', '# :2\nbody\n');
+    const result = await lookupManual(ghost(), { path: 'logical-name', section: ':2' });
+    expect(result).toMatchObject({
+      ok: true,
+      content: '',
+      toc: [{ section: ':2', line: 1, depth: 1 }],
+      message: expect.stringContaining('章节未命中或不唯一'),
+    });
+  });
+});
 
 describe('readInstalledGhostManual', () => {
   it('根索引只投影逻辑 name，逻辑路径映射到不同的物理 dir', async () => {

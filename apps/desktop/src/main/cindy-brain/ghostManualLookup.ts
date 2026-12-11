@@ -58,11 +58,16 @@ export async function lookupManual(ghost: InstalledGhost, request: CindyGhostMan
   let content = result.content;
   if (request.section !== undefined) {
     const title = request.section.trim();
-    const key = normalized(title);
-    let candidates = headings.filter(entry => entry.section === title);
-    if (!candidates.length && key) candidates = headings.filter(entry => normalized(entry.section) === key);
-    if (!candidates.length && key) candidates = headings.filter(entry => normalized(entry.section).includes(key));
-    if (!candidates.length && /^:\d+$/.test(title)) candidates = headings.filter(entry => entry.line === Number(title.slice(1)));
+    let candidates: typeof headings;
+    if (/^:\d+$/.test(title)) {
+      const line = Number(title.slice(1));
+      candidates = headings.filter(entry => entry.line === line);
+    } else {
+      const key = normalized(title);
+      candidates = headings.filter(entry => entry.section === title);
+      if (!candidates.length && key) candidates = headings.filter(entry => normalized(entry.section) === key);
+      if (!candidates.length && key) candidates = headings.filter(entry => normalized(entry.section).includes(key));
+    }
     if (candidates.length !== 1) return { ...result, content: '', toc, message: '章节未命中或不唯一；复制目录标题，或用 section=":行号" 精确选择。' };
     const current = candidates[0]!;
     const next = headings.find(entry => entry.start > current.start && entry.depth <= current.depth);
