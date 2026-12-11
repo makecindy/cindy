@@ -31,6 +31,7 @@ export function createCloudInstanceOperations(deps: {
       target: z.infer<typeof listSchema>['instances'][number],
       owned: z.infer<typeof listSchema>['instances'],
       ownerKey: string,
+      inScope: () => boolean,
     ) => Promise<T>,
   ) {
     caller.assertCurrent();
@@ -70,7 +71,15 @@ export function createCloudInstanceOperations(deps: {
         matches[0]!.status.desiredState === 'deleted'
       )
         throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
-      const result = await run(call, matches[0]!, list.instances, identity.key);
+      const inScope = () => {
+        try {
+          check();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const result = await run(call, matches[0]!, list.instances, identity.key, inScope);
       check();
       return result;
     } finally {
@@ -82,14 +91,22 @@ export function createCloudInstanceOperations(deps: {
   return {
     perform,
     upgrade(caller: CloudClientCaller, deviceId: string, requestId: string) {
-      return perform(caller, deviceId, true, async (call, target, owned, ownerKey) => {
+      return perform(caller, deviceId, true, async (call, target, owned, ownerKey, inScope) => {
         const path = `${maintenancePath(target.instanceId)}/upgrade`;
         const current = parse(cloudUpgradeStatusSchema, await call(path));
         if (current.instanceId !== target.instanceId)
           throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
         const attempt = JSON.stringify([ownerKey, target.instanceId, requestId]);
         const release = JSON.stringify([ownerKey, target.instanceId, current.latestReleaseTag]);
-        if (unconfirmed.has(attempt) || [...unconfirmed.values()].includes(release))
+        const pending = [...unconfirmed.values()].filter((value) => {
+          const [owner, instance] = JSON.parse(value) as [string, string];
+          return owner === ownerKey && instance === target.instanceId;
+        });
+        if (
+          unconfirmed.has(attempt) ||
+          pending.includes(release) ||
+          (pending.length > 0 && current.operation?.active)
+        )
           throw new CloudClientError('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
         if (current.operation?.active) return current.operation;
         if (!current.manualUpgrade) throw new CloudClientError('CLOUD_SETTINGS_UNSUPPORTED');
@@ -115,9 +132,11 @@ export function createCloudInstanceOperations(deps: {
               'CLOUD_SETTINGS_SCOPE_CHANGED',
               'CLOUD_SETTINGS_CONFLICT',
               'CLOUD_SETTINGS_UNSUPPORTED',
+              'CLOUD_SETTINGS_BUSY',
+              'CLOUD_SETTINGS_NOT_READY',
             ].includes(error.code) || isCloudRefusal(error.code))
           ) {
-            if (error.code !== 'CLOUD_SETTINGS_SCOPE_CHANGED') unconfirmed.delete(attempt);
+            if (error.code !== 'CLOUD_SETTINGS_SCOPE_CHANGED' || inScope()) unconfirmed.delete(attempt);
             throw error;
           }
           throw new CloudClientError('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
