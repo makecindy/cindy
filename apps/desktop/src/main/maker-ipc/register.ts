@@ -60,6 +60,7 @@ import {
   listPluginEngineSeparateProviders,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
+  checkBoundPluginAccountForNetworkRecovery,
   readSessionBoundPluginEngineAccount,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
@@ -231,7 +232,7 @@ import { BackgroundWakeDeferral, canStartBackgroundWake } from '../remote-agent/
 import { cancelPendingRemoteStart, hasPendingRemoteStart, probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
 import { createNativeHistoryRelocator } from '../remote-agent/controller/relocateNativeHistory.js';
 import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHistoryBackup.js';
-import { remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
+import { RemoteAgentRemoteError, remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { providerGroupBindingMatchesLocation } from '../../shared/providerGroup.js';
 import { withSharedSessionResumeRecovery } from './sharedSessionResumeRecovery.js';
@@ -3429,7 +3430,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     coordinator?.cancelNetworkRecoveryWait(sessionId, token);
     if (held) autoResumeBookkeeping.surfaceSuppressedError(sessionId, { force: true });
   },
-  continueSession: async (sessionId, token, info) => {
+  continueSession: async (sessionId, token, info, connectivityCheckedAt) => {
     const scope = activeOwnerScopeKey();
     const coordinator = agentInputCoordinatorHolder;
     const saved = savedNetworkRecoveryWaits.get(sessionId);
@@ -3449,6 +3450,16 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     }
     const holdForSleep = () => isSleepWorkHeld() && isLocalSleepWait(saved.record);
     if (holdForSleep()) return 'capacity-wait';
+    if (!startupInterrupted && !saved.record.sleepHeld && saved.record.reason === 'network'
+      && saved.record.item.createOpts.agentKind === 'acp' && isLocalSleepWait(saved.record)) {
+      const row = await readSubscriptionRuntimeSession(sessionId);
+      if (!isCurrent()) return 'superseded';
+      if (row?.agentKind === 'acp' && isLocalSleepExecution({ createOpts: row }, getSelfDeviceId())) {
+        const verified = await checkBoundPluginAccountForNetworkRecovery(sessionId, row, connectivityCheckedAt);
+        if (!isCurrent() || !(await isSavedNetworkRecoveryWaitValid(saved.record)) || !isCurrent()) return 'superseded';
+        if (!verified || holdForSleep()) return 'capacity-wait';
+      }
+    }
     const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
     if (pending?.networkRecoveryToken === token) {
       const listeners = schedulerAutoResumeFailureListeners.get(
@@ -10554,10 +10565,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) {
             if (reconnect.liveQuotaNativeId) {
               const unavailableRejection = isSubscriptionAccountUnavailableError(reconnect.error);
+              const loginRejection = o.agentKind === 'claude-code' && reconnect.error instanceof RemoteAgentRemoteError
+                && reconnect.error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED';
               if (o.resumeSessionId === reconnect.liveQuotaNativeId && o.id) {
-                if (unavailableRejection && getProviderGroupGuestSwitch().hasOffer(o.id)) {
+                if ((unavailableRejection || loginRejection) && getProviderGroupGuestSwitch().hasOffer(o.id)) {
                   quotaProbe = { offer: () => {} };
-                } else if (unavailableRejection || o.agentKind === 'claude-code') {
+                } else if (!loginRejection && (unavailableRejection || o.agentKind === 'claude-code')) {
                   quotaProbe = await probeSharedReconnectQuota(o.id, start, assertResumeRecoveryCurrent);
                   assertResumeRecoveryCurrent();
                   quotaProbe?.offer?.();
