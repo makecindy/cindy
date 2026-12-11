@@ -16,7 +16,7 @@ import path from 'node:path';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
 import { ownChildProcess, type ObservedProcess } from '../utils/process-observation.js';
-import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { renameWithYieldingRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import {
   isShellDesktopInputCommand,
   SHELL_DESKTOP_INPUT_DENIAL_CODE,
@@ -877,7 +877,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             state: 'settled',
             report: preset,
           }), 0o600, '.bg-settle.tmp');
-          renameSyncWithRetry(staging, metaPath, true);
+          if (!await renameWithYieldingRetry(staging, metaPath, () => !entry.terminationDelivered)) {
+            await unlink(staging).catch(() => {});
+            return;
+          }
         } catch (error) {
           if (staging) void unlink(staging).catch(() => {});
           deps.logger.warn?.('[background-command] settled meta write failed', {

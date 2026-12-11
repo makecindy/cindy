@@ -1,11 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EACCES', 'ENOTEMPTY']);
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isTransientRenameError(error: unknown, retryWindowsPermission: boolean): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return !!code && (TRANSIENT_RENAME_CODES.has(code)
+    || (retryWindowsPermission && process.platform === 'win32' && code === 'EPERM'));
 }
 
 export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
@@ -14,10 +21,25 @@ export function renameSyncWithRetry(from: string, to: string, retryWindowsPermis
       fs.renameSync(from, to);
       return;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      const windowsPermission = retryWindowsPermission && process.platform === 'win32' && code === 'EPERM';
-      if (attempt >= 3 || !code || (!windowsPermission && !TRANSIENT_RENAME_CODES.has(code))) throw error;
+      if (attempt >= 3 || !isTransientRenameError(error, retryWindowsPermission)) throw error;
       sleepSync(20 * (attempt + 1));
+    }
+  }
+}
+
+export async function renameWithYieldingRetry(
+  from: string,
+  to: string,
+  shouldCommit: () => boolean,
+): Promise<boolean> {
+  for (let attempt = 0; ; attempt += 1) {
+    if (!shouldCommit()) return false;
+    try {
+      fs.renameSync(from, to);
+      return true;
+    } catch (error) {
+      if (attempt >= 3 || !isTransientRenameError(error, true)) throw error;
+      await delay(20 * (attempt + 1));
     }
   }
 }

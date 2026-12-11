@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
+import fs from 'node:fs';
 import { access, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -221,23 +222,37 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
       return { clientId: 'observed' };
     });
   const service = buildService(capture, logDir);
+  const realRename = fs.renameSync;
+  const rename = vi.spyOn(fs, 'renameSync');
+  let releaseReader = false;
+  let blockedWrites = 0;
   try {
     const started = await service.start({
       sessionId: 'handoff-race',
-      command: `${JSON.stringify(process.execPath)} -e "const t = setInterval(() => { if (require('fs').existsSync('finish')) { clearInterval(t); console.log('observed-tail'); process.exit(7) } }, 20)"`,
+      command: `${JSON.stringify(process.execPath)} -e "console.log('child-ready'); const t = setInterval(() => { if (require('fs').existsSync('finish')) { clearInterval(t); console.log('observed-tail'); process.exit(7) } }, 20)"`,
       cwd: logDir,
     });
     if (!started.ok) throw new Error('start should succeed');
+    await waitForChildReady(started);
+    const metaPath = `${started.logPath}.meta.json`;
+    rename.mockImplementation((from, to) => {
+      if (to === metaPath && !releaseReader) {
+        blockedWrites += 1;
+        queueMicrotask(() => { releaseReader = true; });
+        throw Object.assign(new Error('metadata reader still open'), { code: 'EBUSY' });
+      }
+      return realRename(from, to);
+    });
     const flushing = service.flushTerminationReports();
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     await writeFile(path.join(logDir, 'finish'), '');
-    const metaPath = `${started.logPath}.meta.json`;
     await vi.waitFor(async () => {
       const meta = JSON.parse(await readFile(metaPath, 'utf8'));
       expect(meta.state).toBe('settled');
       expect(meta.report.text).toContain('exit 7');
       expect(meta.report.text).toContain('observed-tail');
     }, { timeout: 5_000 });
+    expect(blockedWrites).toBe(1);
     expect(capture).toHaveBeenCalledTimes(1);
     rejectHandoff(new Error('queue unavailable'));
     await flushing;
@@ -245,6 +260,7 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
     expect(capture.mock.calls[1][0].text).toContain('exit 7');
     await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow());
   } finally {
+    rename.mockRestore();
     await service.dispose();
   }
 }, 15_000);
