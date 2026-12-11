@@ -16,6 +16,7 @@ import { listBranches } from '../../main/worktree/WorktreeManager';
 import { createFavoriteProjectCheck, restoreWorkerTeamFavoriteMember } from '../features/cc-agent/workerTeamFavoriteDraft';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../../main/maker-ipc/botGroupToolAuthorizationCore';
 import { installDesktopInteractionHandler } from '../../main/maker-ipc/interactionRouter';
+import { createSavedTeamWorkerWithPermissionGate } from '../../main/maker-ipc/orcaStartTeamPermissionGate';
 import { createTaskActionConfirmation } from '../../main/maker-ipc/taskActionConfirmation';
 import type { SessionRowSnapshot } from '../../main/localDb/sessionDispatchSnapshot';
 import type { OrcaWorkerRecord } from '../../main/localDb/orcaTeamStore';
@@ -107,12 +108,17 @@ async function setup(profileDir: string, supported: boolean) {
     status: 'active', orcaRole: caller.role, title: null, userSendAt: null,
     workingDir: null, workspaceKind: null, providerId: null,
   }));
-  const lifecycle = { startTeam: vi.fn(), createWorker: vi.fn(), endTeam: vi.fn(), sendToWorker: vi.fn(), archiveWorker: vi.fn() };
+  const team = { active: undefined as string | undefined };
+  const lifecycle = {
+    startTeam: vi.fn<OrcaMcpDeps['startTeam']>(),
+    createWorker: vi.fn<OrcaMcpDeps['createWorker']>(), endTeam: vi.fn(), sendToWorker: vi.fn(), archiveWorker: vi.fn(),
+  };
   const server = createOrcaMcpServer({
     ...lifecycle,
     isSavedTeamsSupported: () => supported,
     savedTeams: createOrcaSavedTeamsToolPort({
       service, readWorkers, readWorkerPlacement, confirmDelete,
+      readActiveTeam: async () => team.active ? { id: team.active } : null,
       admit: () => admitOrcaSavedTeamsTask({
         isAccountInputCurrent: () => caller.accountInput,
         readTask,
@@ -140,7 +146,7 @@ async function setup(profileDir: string, supported: boolean) {
   };
   return {
     client, server, call, profileFile: ownerScopedPath(profileDir, owner, 'orca-saved-teams.json'),
-    caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir,
+    caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
   };
 }
 
@@ -607,4 +613,115 @@ it('restores an independently allocated dialogue in the UI without saving its ru
     } finally {
       unsubscribe();
     }
+  }));
+
+it('starts a team from one saved member and adds twenty in order without dispatching', () =>
+  withFixture(async ({ call, lifecycle, team, worker }) => {
+    lifecycle.startTeam.mockImplementation(async ({ savedTeam }) => {
+      savedTeam?.assertCurrent();
+      team.active = worker.teamId;
+      return { ok: true, teamId: team.active, workerPermissionMode: 'auto' };
+    });
+    let inFlight = 0;
+    lifecycle.createWorker.mockImplementation(async ({ label, initialTask, savedTeam }) => {
+      savedTeam?.assertCurrent();
+      expect(team.active).toBe(worker.teamId);
+      expect(savedTeam?.teamId).toBe(worker.teamId);
+      expect(initialTask).toBeUndefined();
+      expect(++inFlight).toBe(1);
+      await Promise.resolve();
+      inFlight -= 1;
+      return { ok: true, workerId: label, workerSessionId: label };
+    });
+    const saved = await call('save_team', { name: 'One', members: [toolMember] });
+    const id = saved.saved_team.saved_team_id;
+    expect(await call('create_workers', { saved_team_id: id })).toMatchObject({
+      ok: false, errorCode: 'NOT_FOUND',
+    });
+    expect(await call('start_team', { saved_team_id: id, expected_revision: saved.saved_team.revision + 1 }))
+      .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+    expect(await call('start_team', { saved_team_id: 'does-not-exist' }))
+      .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(lifecycle.startTeam).not.toHaveBeenCalled();
+    expect(await call('start_team', { saved_team_id: id, expected_revision: saved.saved_team.revision })).toMatchObject({
+      ok: true, team_id: worker.teamId, success_count: 1,
+      results: [{ initial_task_state: 'none', status: 'created', role: 'reviewer' }],
+    });
+    expect(await call('start_team', { saved_team_id: id, worker_permission_mode: 'auto' })).toMatchObject({
+      ok: false, errorCode: 'ALREADY_ENABLED', data: { hint: expect.stringContaining('create_workers') },
+    });
+    expect(lifecycle.startTeam).toHaveBeenCalledOnce();
+
+    const members = Array.from({ length: 20 }, (_, i) => ({ ...toolMember, role: `role-${i + 1}` }));
+    const twenty = await call('save_team', { name: 'Twenty', members });
+    const args = { saved_team_id: twenty.saved_team.saved_team_id, expected_revision: twenty.saved_team.revision };
+    expect(await call('create_workers', { ...args, workers: [{ role: 'one', label: 'one' }, { role: 'two', label: 'two' }] }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(await call('create_workers', args)).toMatchObject({
+      ok: true, request_count: 20, success_count: 20, failure_count: 0,
+      results: members.map(({ role }) => ({ role, status: 'created', initial_task_state: 'none' })),
+    });
+    expect(lifecycle.createWorker.mock.calls.slice(1).map(([params]) => params.role)).toEqual(members.map(({ role }) => role));
+    expect(lifecycle.sendToWorker).not.toHaveBeenCalled();
+  }));
+
+it('keeps created members and reports model, directory, device and permission failures separately', () =>
+  withFixture(async ({ call, lifecycle, team, worker }) => {
+    team.active = worker.teamId;
+    const confirmed = vi.fn(async () => ({ confirmed: false, reason: 'cancelled' }) as const);
+    const create = vi.fn<OrcaMcpDeps['createWorker']>(async params => {
+      const failure = params.model === 'unavailable-model' ? 'PROVIDER_ROUTE_UNAVAILABLE'
+        : params.workingDir === '/missing' ? 'INVALID_PARAMS'
+        : params.executionDeviceId === 'revoked-device' ? 'DEVICE_LINK_ACCESS_REVOKED' : undefined;
+      expect(params.initialTask).toBeUndefined();
+      return failure ? { ok: false as const, errorCode: failure, message: `host rejected ${params.role}` }
+        : { ok: true as const, workerId: params.label, workerSessionId: params.label };
+    });
+    lifecycle.createWorker.mockImplementation(params => {
+      const saved = params.savedTeam!;
+      return createSavedTeamWorkerWithPermissionGate(params.leadSessionId, saved.permissionMode, saved.assertCurrent, {
+        getLeadPermissionMode: () => 'auto',
+        requestFullAccessConfirmation: confirmed,
+        createWorker: () => create(params),
+      });
+    });
+    const members = [
+      { ...toolMember, role: 'first' },
+      { ...toolMember, role: 'model', model: 'unavailable-model' },
+      { ...toolMember, role: 'directory', working_dir: '/missing' },
+      { ...toolMember, role: 'device', execution_device_id: 'revoked-device' },
+      { ...toolMember, role: 'upgrade', worker_permission_mode: 'bypassPermissions' },
+      { ...toolMember, role: 'last', worker_dialogue: true },
+    ];
+    const saved = await call('save_team', { name: 'Mixed', members });
+    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+      ok: true, success_count: 2, failure_count: 4,
+      results: [
+        { role: 'first', status: 'created' },
+        { role: 'model', error_code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+        { role: 'directory', error_code: 'INVALID_PARAMS' },
+        { role: 'device', error_code: 'DEVICE_LINK_ACCESS_REVOKED' },
+        { role: 'upgrade', error_code: 'USER_CANCELLED' },
+        { role: 'last', status: 'created', initial_task_state: 'none' },
+      ],
+    });
+    expect(confirmed).toHaveBeenCalledOnce();
+    expect(create.mock.calls.map(([params]) => params.role)).toEqual(['first', 'model', 'directory', 'device', 'last']);
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ savedTeam: expect.objectContaining({ workerDialogue: true }) }));
+    expect(lifecycle.archiveWorker).not.toHaveBeenCalled();
+  }));
+
+it('preserves explicit batch and start responses when no template is requested', () =>
+  withFixture(async ({ call, lifecycle }) => {
+    lifecycle.startTeam.mockResolvedValue({ ok: true, teamId: 'old-team', workerPermissionMode: 'auto' });
+    lifecycle.createWorker.mockImplementation(async ({ label }) => ({ ok: true, workerId: label, workerSessionId: label }));
+    expect(await call('start_team', { worker_permission_mode: 'auto' })).toEqual({
+      ok: true, team_id: 'old-team', worker_permission_mode: 'auto', reused: false,
+    });
+    expect(lifecycle.startTeam).toHaveBeenCalledWith({ leadSessionId: 'lead', workerPermissionMode: 'auto' });
+    const workers = [{ role: 'one', label: 'one' }, { role: 'two', label: 'two' }];
+    const explicit = await call('create_workers', { workers });
+    expect(explicit).toMatchObject({ ok: true, request_count: 2, success_count: 2 });
+    expect(explicit).not.toHaveProperty('team_id');
+    expect(lifecycle.createWorker.mock.calls.every(([params]) => !Object.hasOwn(params, 'savedTeam'))).toBe(true);
   }));

@@ -41,6 +41,7 @@ import { resolveLiziMcpSessionContext } from '../session-context.js';
 import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
 import type { OrcaRosterReceipt } from './rosterReceipt.js';
+import type { SavedTeamLookup, SavedTeamWorkerCreation } from './savedTeamCreation.js';
 import { registerSavedTeamsTools, type SavedTeamsToolPort } from './savedTeams.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
@@ -53,12 +54,13 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   startTeam: (params: {
     leadSessionId: string;
     workerPermissionMode?: 'auto' | 'bypassPermissions';
+    savedTeam?: { assertCurrent(): void };
   }) => Promise<
     ControlResult<{
       teamId: string;
       workerPermissionMode: 'auto' | 'bypassPermissions';
       reused?: boolean;
-    }, 'USER_CANCELLED' | 'CONFIRM_TIMEOUT'>
+    }, 'USER_CANCELLED' | 'CONFIRM_TIMEOUT' | 'ALREADY_ENABLED'>
   >;
   createWorker: (params: {
     leadSessionId: string;
@@ -78,6 +80,7 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
     initialTask?: string;
     initialTaskImages?: string[];
     retryRejectedInitialTask?: boolean;
+    savedTeam?: SavedTeamWorkerCreation;
   }) => Promise<import('../xdt-helper/create_worker.js').CreateWorkerControlResult>;
   listWorkers: (params: { leadSessionId: string }) => Promise<
     ControlResult<{ workers: WorkerSummary[] }>
@@ -446,11 +449,31 @@ export function createOrcaMcpServer(
 
   const sink = new DirectToolSink(server, deps.authorizeCall, () => resolveLiziMcpSessionContext(ctx).sessionId, deps.withInputAttempt);
   const getSessionContext = () => resolveLiziMcpSessionContext(ctx);
+  const savedTeams = deps.savedTeams && deps.isSavedTeamsSupported?.() !== false ? deps.savedTeams : undefined;
+  const lookupSavedTeam: SavedTeamLookup | undefined = savedTeams && (async (id, expectedRevision, signal) => {
+    const context = getSessionContext();
+    if (!context.sessionId) return { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: '当前 MCP 调用没有绑定任务。' };
+    const result = await savedTeams({ ...context, sessionId: context.sessionId }, { kind: 'use', id, expectedRevision }, signal);
+    if (!result.ok) return result;
+    const team = result.teams[0];
+    return team && result.assertCurrent
+      ? { ok: true, team, activeTeamId: result.activeTeamId, labels: result.labels ?? [], assertCurrent: result.assertCurrent }
+      : { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '当前宿主不支持用常用团队创建成员。' };
+  });
+  const batch = {
+    captureRosterReceipt: deps.captureRosterReceipt,
+    getWorkerBatchStore: deps.getWorkerBatchStore,
+    requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
+    sessionId: ctx.sessionId,
+    getSessionContext,
+    createWorker: deps.createWorker,
+  };
   registerStartTeamTool(sink, {
     sessionId: ctx.sessionId,
     vendorOptions: ctx.vendorOptions,
     getSessionContext,
     startTeam: deps.startTeam,
+    ...(lookupSavedTeam ? { savedTeam: { lookup: lookupSavedTeam, batch } } : {}),
   });
   registerCreateWorkerTool(sink, {
     captureRosterReceipt: deps.captureRosterReceipt,
@@ -458,14 +481,7 @@ export function createOrcaMcpServer(
     getSessionContext,
     createWorker: deps.createWorker,
   });
-  registerCreateWorkersTool(sink, {
-    captureRosterReceipt: deps.captureRosterReceipt,
-    getWorkerBatchStore: deps.getWorkerBatchStore,
-    requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
-    sessionId: ctx.sessionId,
-    getSessionContext,
-    createWorker: deps.createWorker,
-  });
+  registerCreateWorkersTool(sink, { ...batch, lookupSavedTeam });
   registerListWorkersTool(sink, {
     captureRosterReceipt: deps.captureRosterReceipt,
     sessionId: ctx.sessionId,
@@ -542,9 +558,7 @@ export function createOrcaMcpServer(
     listAvailableModels: deps.listAvailableModels,
   });
   registerOrcaDiagnosticTools(sink, deps, getSessionContext);
-  if (deps.savedTeams && deps.isSavedTeamsSupported?.() !== false) {
-    registerSavedTeamsTools(sink, deps.savedTeams, getSessionContext);
-  }
+  if (savedTeams) registerSavedTeamsTools(sink, savedTeams, getSessionContext);
 
   return server;
 }

@@ -58,6 +58,7 @@ export interface OrcaStartTeamParams {
   admittedLeadAgentKind?: EngineKind;
   workerPermissionMode?: OrcaWorkerPermissionMode;
   persistWorkerPermissionMode?: boolean;
+  requireNewTeam?: true;
 }
 
 type OrcaInternalFailure = {
@@ -73,7 +74,8 @@ export type OrcaStartTeamResult =
       workerPermissionMode: OrcaWorkerPermissionMode;
       reused?: boolean;
     }
-  | OrcaInternalFailure;
+  | OrcaInternalFailure
+  | { ok: false; errorCode: 'ALREADY_ENABLED'; message: string };
 
 export type OrcaEnableTeamResult =
   | {
@@ -150,7 +152,7 @@ export interface OrcaLifecycleDeps {
 export interface OrcaLifecycleService {
   getLeadPermissionMode?(leadSessionId: string): Promise<string | null | undefined> | string | null | undefined;
   startTeam(params: OrcaStartTeamParams, assertCurrent?: () => Promise<void>): Promise<OrcaStartTeamResult>;
-  createWorker(params: OrcaWorkerCreateRequest, check?: () => void): Promise<OrcaWorkerCreationResult>;
+  createWorker(params: OrcaWorkerCreateRequest & { savedTeamId?: string }, check?: () => void): Promise<OrcaWorkerCreationResult>;
   enableTeam(params: OrcaEnableTeamParams, check?: () => void): Promise<OrcaEnableTeamResult>;
 }
 
@@ -331,11 +333,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     return check ? { ...original, assertCurrent: async () => { await original?.assertCurrent(); check(); } } : original;
   }
 
-  async function createWorker(params: OrcaWorkerCreateRequest, check?: () => void): Promise<OrcaWorkerCreationResult> {
+  async function createWorker(params: OrcaWorkerCreateRequest & { savedTeamId?: string }, check?: () => void): Promise<OrcaWorkerCreationResult> {
     const override = await creationAuthority(params.leadSessionId, check);
     const team = await deps.getActiveTeamByLead(params.leadSessionId);
     await override?.assertCurrent();
-    if (!team) {
+    if (!team || (params.savedTeamId && params.savedTeamId !== team.id)) {
       return { ok: false, errorCode: 'NOT_FOUND', message: 'no active team for this lead' };
     }
     const { workerPermissionMode, assertCurrent } = await workerPermissionModeForCreate(
@@ -347,7 +349,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         teamWorkerPermissionMode: params.followsWorkerPermissionDefault
           ? null
           : (team.workerPermissionMode ?? null),
-        persistPreference: params.followsWorkerPermissionDefault !== true,
+        persistPreference: params.followsWorkerPermissionDefault !== true && !params.savedTeamId,
       },
     );
     const initialTask = hasNonEmptyInitialTask(params.initialTask) ? params.initialTask : undefined;
@@ -488,6 +490,8 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     const existing = await deps.getActiveTeamByLead(params.leadSessionId);
     await assertCurrent?.();
     await override?.assertCurrent();
+    if (existing && params.requireNewTeam)
+      return { ok: false, errorCode: 'ALREADY_ENABLED', message: '当前协同已开启，请使用 create_workers。' };
     const admission = await workerPermissionModeForCreate(
       params.leadSessionId,
       params.workerPermissionMode,

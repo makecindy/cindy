@@ -131,6 +131,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
   const deps: OrcaMcpDeps = {
     ...(savedTeams ? { savedTeams: createOrcaSavedTeamsToolPort({
       service: savedTeams.service,
+      readActiveTeam: store.getActiveTeamByLead,
       readWorkers: store.listWorkersByLead,
       readWorkerPlacement: createSavedTeamWorkerPlacementReader({
         readSession: getSessionRowSnapshotStrict, readWorktree: readManagedWorktree,
@@ -154,10 +155,21 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     captureRosterReceipt: id => store.orcaTeamRosterNotes.captureReceipt(id),
     withInputAttempt: orca.withInputAttempt,
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
-    startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
-    createWorker: params => fromLead(params.leadSessionId, async () => {
-      orca.assertWorkerOptions(params);
-      return orca.createWorker({ ...params, useCreationPrefs: true });
+    startTeam: ({ leadSessionId, workerPermissionMode, savedTeam }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode, savedTeam)),
+    createWorker: ({ savedTeam, ...params }) => fromLead(params.leadSessionId, async () => {
+      if (!savedTeam) {
+        orca.assertWorkerOptions(params);
+        return orca.createWorker({ ...params, useCreationPrefs: true });
+      }
+      try {
+        orca.assertWorkerOptions(params);
+        return await orca.createWorkerFromSavedTeam(params, savedTeam);
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+        const errorCode = code === 'UNSUPPORTED_CAPABILITY' || code === 'PERMISSION_DENIED' || code === 'DEVICE_LINK_ACCESS_REVOKED'
+          ? code : 'INTERNAL' as const;
+        return { ok: false as const, errorCode, message: error instanceof Error ? error.message : 'Collaboration request failed' };
+      }
     }),
     listWorkers: ({ leadSessionId }) => fromLead(leadSessionId, async () => ({
       ok: true as const,

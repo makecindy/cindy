@@ -53,3 +53,28 @@ export async function startOrcaTeamWithPermissionGate<TResult>(
     leadIsFullAccess ? { ...params, persistWorkerPermissionMode: false } : params,
   );
 }
+
+export async function createSavedTeamWorkerWithPermissionGate<TResult>(
+  leadSessionId: string,
+  workerPermissionMode: OrcaWorkerPermissionMode | undefined,
+  assertCurrent: () => void,
+  deps: Omit<OrcaStartTeamPermissionGateDeps<TResult>, 'startTeam' | 'getCurrentWorkerPermissionMode'> & {
+    createWorker(mode: OrcaWorkerPermissionMode | undefined): Promise<TResult>;
+  },
+): Promise<OrcaStartTeamPermissionGateResult<TResult>> {
+  assertCurrent();
+  const result = await startOrcaTeamWithPermissionGate({ leadSessionId, workerPermissionMode }, {
+    ...deps,
+    getCurrentWorkerPermissionMode: () => 'auto',
+    startTeam: params => {
+      assertCurrent();
+      return deps.createWorker(params.workerPermissionMode);
+    },
+  });
+  assertCurrent();
+  if (result && typeof result === 'object' && 'ok' in result && result.ok === false && 'errorCode' in result) {
+    if (result.errorCode === 'USER_CANCELLED') return { ok: false, errorCode: 'USER_CANCELLED', message: '用户未确认这个 Worker 的 Full access，本项未创建。' };
+    if (result.errorCode === 'CONFIRM_TIMEOUT') return { ok: false, errorCode: 'CONFIRM_TIMEOUT', message: '这个 Worker 的 Full access 确认超时，本项未创建。' };
+  }
+  return result;
+}

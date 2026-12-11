@@ -176,6 +176,7 @@ export async function admitOrcaSavedTeamsTask(options: {
 export function createOrcaSavedTeamsToolPort(options: {
   admit(context: Parameters<SavedTeamsToolPort>[0]): Promise<SavedTeamsAdmission | undefined>;
   service(): OrcaSavedTeamsService | undefined;
+  readActiveTeam?(id: string): Promise<{ id: string } | null>;
   readWorkers(id: string): Promise<readonly OrcaWorkerRecord[]>;
   readWorkerPlacement(worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined>;
   confirmDelete(id: string, target: OrcaSavedTeam, signal?: AbortSignal): Promise<boolean>;
@@ -201,7 +202,7 @@ export function createOrcaSavedTeamsToolPort(options: {
         return service.apply(operation, assertCurrent);
       };
 
-      if (request.kind === 'list' || request.kind === 'delete') {
+      if (request.kind === 'list' || request.kind === 'delete' || request.kind === 'use') {
         const read = await service.get();
         check();
         if (!read.ok) return storageFailure(read.reason);
@@ -212,6 +213,19 @@ export function createOrcaSavedTeamsToolPort(options: {
           return request.id === undefined ? result(read.snapshot.favorites) : selected ? result([selected]) : failure('NOT_FOUND');
         }
         if (!selected) return failure('NOT_FOUND');
+        if (request.kind === 'use') {
+          if (request.expectedRevision !== undefined && selected.revision !== request.expectedRevision) return failure('CONFLICT');
+          if (!options.readActiveTeam) return failure('UNSUPPORTED_CAPABILITY');
+          const active = await options.readActiveTeam(id);
+          const workers = active ? await options.readWorkers(id) : [];
+          if (admission.groupAccess) await admission.groupAccess.refresh();
+          assertCurrent();
+          return {
+            ...result([selected]), activeTeamId: active?.id,
+            labels: workers.flatMap(worker => worker.teamId === active?.id && worker.label ? [worker.label] : []),
+            assertCurrent,
+          };
+        }
         if (selected.revision !== request.expectedRevision) return failure('CONFLICT');
         const approved = await options.confirmDelete(id, selected, signal).catch(() => false);
         check();

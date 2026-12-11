@@ -1,7 +1,7 @@
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
 import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
-import { listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { getActiveTeamByLead, listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -2675,6 +2675,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       isSavedTeamsSupported: supportsDesktopOrcaSavedTeamsTools,
       savedTeams: createOrcaSavedTeamsToolPort({
         service: getDesktopOrcaSavedTeamsService,
+        readActiveTeam: getActiveTeamByLead,
         readWorkers: listWorkersByLead,
         readWorkerPlacement: createSavedTeamWorkerPlacementReader({
           readSession: getSessionRowSnapshotStrict, readWorktree: WorktreeManager.getForSession,
