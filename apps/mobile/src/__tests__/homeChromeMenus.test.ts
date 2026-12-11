@@ -377,6 +377,8 @@ describe("home chrome menus", () => {
     expect(state.teammateFilter).toBe("all");
     state = { ...state, ...homeDisplayActionPatch("hide.teammates", state) };
     expect(state.teammateFilter).toBe("none");
+    expect(find(build(state, { teammates: options }), "filter.teammates")?.subtitle)
+      .toBe("devices.list.menu.summaryNone");
     expect(homeDisplayActionPatch("hide.teammates", state)).toEqual({ teammateFilter: "all" });
   });
 

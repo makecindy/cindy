@@ -326,7 +326,7 @@ export function buildHomeDisplayPullDownActions(input: {
   ];
 
   const teammateValue = state.teammateFilter === "none"
-    ? t(`${MENU}.filterTeammatesNone`)
+    ? t(`${MENU}.summaryNone`)
     : Array.isArray(state.teammateFilter) && state.teammateFilter.length > 0
       ? t(`${MENU}.filterSelectedTeammates`, { count: state.teammateFilter.length })
       : t(`${MENU}.filterAnySource`);
