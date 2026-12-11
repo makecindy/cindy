@@ -5,7 +5,7 @@
   "changedDimensions": ["modelRoute", "nativeProviders"],
   "agentBackend": "pi",
   "agentBinaryPath": "/opt/cindy-headless/bin/pi/pi",
-  "agentBinaryVersion": "1.9.0",
+  "agentBinaryVersion": "1.9.1",
   "supportedModelIds": ["deepseek/deepseek-v4-flash"],
   "model": {
     "provider": "example-gateway",
@@ -34,7 +34,7 @@
   ],
   "permissionMode": "bypassPermissions",
   "systemPromptFile": "prompt.md",
-  "expectedSystemPromptDigest": "ddfbbfe6c9065cc837a09d605069ba39db28f40f1eb639385bb5ca9c41cda44e",
+  "expectedSystemPromptDigest": "38690078768efca83b18587291904acc8dadb0a614ed04b6ec38bd0c688d4afa",
   "makerMemory": true,
   "nativeMemory": false,
   "projectContext": true,

@@ -4324,6 +4324,29 @@ test('context usage: a Done status arriving after the turn ended still writes th
   assert.deepEqual(row(), { context_tokens: 42_000, context_window: 128_000 });
 });
 
+test('context usage: the ACP terminal persists a known zero and ignores a late prompt end', async t => {
+  const db = await recoveryDatabase(t);
+  const { h } = assembledRuntime(t, db);
+  const id = 'acp-usage';
+  await db.createTask(id);
+  db.db.prepare('UPDATE sessions SET context_tokens = 150, context_window = 200 WHERE id = ?').run(id);
+  const session = await h.maker.createSession({ id, agentKind: 'acp', workingDir: db.root });
+  session.generation = 1;
+  h.queue.wireHostSession(session);
+  await h.queue.beginHostTurn(id);
+  const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+  const data = { type: 'acp/prompt_end', stopReason: 'end_turn', status: 'completed',
+    contextSnapshot: { contextTokens: 0, contextWindow: 500 } };
+  const row = () => db.db.prepare('SELECT context_tokens, context_window, context_window_runtime FROM sessions WHERE id = ?').get(id);
+  session.emit({ type: 'status', data: { isRunning: true, ...data.contextSnapshot }, ...stamp });
+  assert.equal(row().context_tokens, 150);
+  session.emit({ type: 'done', data, ...stamp });
+  await waitFor(() => row().context_window_runtime === 500);
+  session.emit({ type: 'done', data: { ...data, contextSnapshot: { contextTokens: 4, contextWindow: 100 } }, ...stamp });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(row(), { context_tokens: 0, context_window: 500, context_window_runtime: 500 });
+});
+
 const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000, 'xai/big': 200_000 };
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',

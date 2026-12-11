@@ -61,11 +61,11 @@ function ensureStarted(): Promise<void> {
     });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
       host.assertSender(event);
-      bridge.receive(payload);
+      finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
     });
     ipcMain.handle(AGENT_NET_RTC_LOCAL.EVENT, (event, payload: unknown) => {
       host.assertSender(event);
-      agentNetRtcBridge.receive(payload);
+      finishDataTraffic!.receive(event.sender, () => agentNetRtcBridge.receive(payload));
     });
   }
   const generation = epoch;

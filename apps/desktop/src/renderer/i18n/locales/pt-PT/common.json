@@ -10497,6 +10497,8 @@
         "libraryPersist": "Pode usar uma biblioteca persistente (ficheiros grandes e bases de dados)",
         "libraryPersistDetail": "Recebe uma área de armazenamento gerida por Cindy para o seu trabalho (telas, imagens, bases de dados), sem a quota normal de dados dos plugins. Todas as operações de ficheiros e bases de dados são executadas pelo anfitrião; o plugin só usa caminhos relativos dentro da sua própria biblioteca e não pode tocar nos seus outros ficheiros. Pode também pedir a Cindy para mostrar um ficheiro da biblioteca no Finder ou no Explorer, ou abrir a caixa de diálogo Guardar como do sistema para que escolha o destino de uma cópia; cancelar Guardar como não copia nada. Pode também escrever uma imagem bitmap PNG na área de transferência do sistema sem caixa de diálogo de confirmação; isto substitui o conteúdo atual da área de transferência. Desinstalar o plugin não elimina estes dados; a eliminação exige uma confirmação separada nas definições de Cindy.",
         "networkHost": "Acede ao destino de rede {{host}}",
+        "downloadHost": "Transferir de {{host}}",
+        "downloadHostApproval": "A Cindy pedirá autorização antes de transferir.",
         "networkHosts": "Destinos de rede",
         "networkSecret": "Precisa de uma credencial sua: «{{name}}»",
         "networkSecretGhostInputDetail": "Recolhida pela interface de definições do próprio plugin — a página do plugin vê o valor no momento da introdução. Em seguida, é entregue ao anfitrião num único passo para armazenamento encriptado; depois de guardada, o plugin nunca a pode voltar a ler, e o anfitrião injeta-a apenas nos domínios que declara.",
@@ -10966,6 +10968,16 @@
         "incomplete": "Há campos obrigatórios por preencher",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "O plugin “{{name}}” pede-lhe que preencha este formulário"
+      },
+      "downloadConsent": {
+        "unavailable": "Não foi possível abrir a confirmação da transferência. Abra uma janela do Cindy e tente novamente.",
+        "title": "Permitir esta transferência?",
+        "host": "Origem: {{host}}",
+        "filename": "Ficheiro: {{filename}}",
+        "size": "Tamanho: {{size}}",
+        "unknown": "Desconhecido",
+        "pluginNote": "Nota do plugin: {{note}}",
+        "download": "Transferir"
       },
       "confirm": {
         "dialogTitle": "O plugin “{{name}}” precisa da sua confirmação"
@@ -13382,6 +13394,7 @@
       "hintWork": "Quando terminar, o {{appName}} continua a tarefa automaticamente",
       "hintService": "Os serviços continuam em execução e não terminam sozinhos",
       "hintEnded": "O {{appName}} recebeu este resultado",
+      "outputMissingRecord": "Não há um registo de tarefa disponível para ler a saída deste comando.",
       "outputUnavailableTitle": "Saída indisponível"
     },
     "resourceUsage": {
@@ -18190,6 +18203,18 @@
       "switchToQueue": "Colocar em fila por predefinição"
     },
     "pluginEngines": {
+      "byokManaged": "Gerido pelo fornecedor BYOK {{name}}",
+      "byokManagedInstallation": "Instalado pela sua organização",
+      "byokPermissionsBlocked": "Indisponível: este plugin pede permissões adicionais.",
+      "byokEnterpriseManaged": "Gerido pela empresa",
+      "byokBindingRequired": "Esta conta não tem uma associação BYOK disponível. Peça ao administrador da empresa para verificar a associação ao fornecedor e o seu acesso aos modelos.",
+      "byokInstalling": "A instalar",
+      "byokInstallFailed": "Falha na instalação",
+      "byokUnsupported": "Não suportado neste dispositivo",
+      "byokBindingUnconfirmed": "Não foi possível confirmar a associação ao fornecedor. Tente novamente mais tarde.",
+      "byokConfirmationRequired": "A instalação requer aprovação",
+      "byokReviewInstall": "Rever e instalar",
+      "byokRetryInstall": "Tentar instalar novamente",
       "group": "Motores de plugins",
       "genericName": "Motor de plugin",
       "defaultModel": "Modelo predefinido",
@@ -18797,6 +18822,8 @@
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent interrompeu-a antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
+      "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
+      "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
       "retryTitle": "Reenviar a última mensagem",
@@ -19794,6 +19821,7 @@
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent não está disponível no outro computador. Instale-o ou inicie sessão nele nesse computador, ou escolha outro Agent.",
       "REMOTE_AGENT_INVALID": "Ocorreu um erro na comunicação com o computador que executa o Agent. Tente novamente; se o problema persistir, atualize o Cindy em ambos os computadores.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "O motor do plug-in não conseguiu restaurar a conversa anterior. As suas mensagens foram mantidas. Escolha outro motor ou inicie uma nova tarefa.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "O motor do plugin não respondeu a tempo. Verifique as definições de rede ou de proxy e tente novamente nesta tarefa.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de plug-in não consegue usar as ferramentas do computador onde a tarefa está, pelo que ainda não pode executá-la a partir de outro computador. Escolha outro motor ou modelo.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Este motor de plug-in só pode executar tarefas deste computador. Outros computadores ainda não podem utilizá-lo.",
       "REMOTE_AGENT_RESUME_REJECTED": "O computador que executa o modelo não consegue retomar esta tarefa. Cria uma nova tarefa a partir da lista de tarefas e copia o conteúdo necessário para continuar. A tarefa original e as mensagens em fila são mantidas.",

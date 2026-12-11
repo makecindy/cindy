@@ -7,6 +7,7 @@ export default {
   real: 'Live ErrorBanner, failed automation banner, historical error card, subagent error notice, ErrorNotice, localized details and redaction',
   notCovered: 'Live scheduler execution, host transport and new-task navigation; covered separately by targeted tests',
   cases: {
+    'plugin-resume-timeout': { about: 'A cold ACP resume timeout lets the user retry the retained message' },
     'moved-source-unavailable': { about: '#17191: the moved Pi task needs a connected model source', viewport: { width: 360, height: 240 } },
     'unsent-recovery': { about: '#14826: a retained queue head is unsent, at phone width', viewport: { width: 320, height: 300 } },
     'started-recovery': { about: '#14826: the same error after acceptance remains an interrupted reply', viewport: { width: 320, height: 300 } },
@@ -30,6 +31,12 @@ export default {
     'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
+    if (ui.case === 'plugin-resume-timeout') {
+      assert.ok(await page.getByText(await ui.t('chat.remoteError.PLUGIN_ENGINE_RESUME_TIMEOUT'), { exact: true }).isVisible());
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
+      return;
+    }
     if (ui.case === 'moved-source-unavailable') {
       assert.ok(await page.getByText(await ui.t('newChat.sourceDisconnected.description'), { exact: true }).isVisible());
       assert.ok(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).isVisible());
