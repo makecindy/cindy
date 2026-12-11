@@ -61,7 +61,7 @@ it('registers window services without preparing or updating engines in a package
   ]) expect(enginePort).not.toHaveBeenCalled();
 });
 
-it('cleans obsolete version directories for ready claude-code and codex on embedded startup', async () => {
+it('cleans obsolete version directories once on cold startup and skips cleanup on subsequent window reloads', async () => {
   const { ports } = startup(false);
   ports.prepare.mockImplementation(async (kind) => {
     if (kind === 'claude-code') return { ready: true, path: '/userData/claude-code/2.0.0/claude' };
@@ -69,6 +69,7 @@ it('cleans obsolete version directories for ready claude-code and codex on embed
     return { ready: false, error: 'runtime_not_installed' };
   });
   const engineStartup = createDesktopEngineStartup(ports);
+  await engineStartup.checkEnvironment();
   await engineStartup.checkEnvironment();
   expect(ports.cleanupObsoleteVersions).toHaveBeenCalledTimes(2);
   expect(ports.cleanupObsoleteVersions).toHaveBeenNthCalledWith(1, 'claude-code', '/userData/claude-code/2.0.0/claude');

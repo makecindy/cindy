@@ -114,4 +114,29 @@ describe('createAgentBinaryHotReloadHandler', () => {
     expect(deps.ensureCodexCliLauncher).toHaveBeenNthCalledWith(1, '/codex/1');
     expect(deps.ensureCodexCliLauncher).toHaveBeenNthCalledWith(2, '/codex/3');
   });
+
+  it('catches synchronous errors without rejecting and still drains queued newer updates', async () => {
+    const deps = createDeps();
+    const firstCatalog = Promise.withResolvers<void>();
+    vi.mocked(deps.refreshActiveCatalog).mockReturnValueOnce(firstCatalog.promise);
+    vi.mocked(deps.ensureCodexCliLauncher).mockImplementationOnce(() => {
+      throw new Error('launcher EACCES');
+    });
+    vi.mocked(deps.broadcastProviderChanged).mockImplementationOnce(() => {
+      throw new Error('broadcast failed');
+    });
+    const handle = createAgentBinaryHotReloadHandler(deps);
+
+    const first = handle({ kind: 'codex', previousPath: '/codex/0', binaryPath: '/codex/1', version: '0.177.0' });
+    const second = handle({ kind: 'codex', previousPath: '/codex/1', binaryPath: '/codex/2', version: '0.177.1' });
+
+    firstCatalog.resolve();
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+
+    expect(deps.ensureCodexCliLauncher).toHaveBeenCalledTimes(2);
+    expect(deps.ensureCodexCliLauncher).toHaveBeenNthCalledWith(2, '/codex/2');
+    expect(deps.broadcastProviderChanged).toHaveBeenCalledTimes(2);
+    expect(deps.scheduleDeferredCodexRestart).toHaveBeenCalledExactlyOnceWith('codex-binary-updated');
+    expect(deps.log.warn).toHaveBeenCalledTimes(2);
+  });
 });

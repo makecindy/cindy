@@ -342,7 +342,11 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         }
 
         const versionDir = getVersionDir(config.installSubdir, asset.version);
-        if (!fs.existsSync(getVerifiedMarker(config.installSubdir, asset.version))) failedInstallDirectory = versionDir;
+        const alreadyVerified = fs.existsSync(getVerifiedMarker(config.installSubdir, asset.version));
+        if (opts?.preserveExistingVersions && alreadyVerified) {
+          throw new Error('existing_version_dir_protected');
+        }
+        if (!alreadyVerified) failedInstallDirectory = versionDir;
         fs.mkdirSync(versionDir, { recursive: true });
 
         const url = resolveVendorAssetUrl(getBaseUrl(), asset);
@@ -351,7 +355,13 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           ? path.join(versionDir, `${binaryName}.dist.tar.gz`)
           : path.join(versionDir, useGzMid ? `${binaryName}.gz` : binaryName);
 
-        const prepared = await copyPreparedBinaryDownload(config.vendorKey, asset, downloadDest, opts?.signal);
+        const prepared = await copyPreparedBinaryDownload(
+          config.vendorKey,
+          asset,
+          downloadDest,
+          opts?.signal,
+          { keepSource: Boolean(opts?.preserveExistingVersions) },
+        );
         if (!prepared && usableLocal) {
           emit({ status: 'ready', installedVersion: usableLocal.version, binaryPath: usableLocal.binaryPath }, onProgress);
           if (failedInstallDirectory) fs.rmSync(failedInstallDirectory, { recursive: true, force: true });
@@ -418,7 +428,11 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         fs.writeFileSync(getVerifiedMarker(config.installSubdir, asset.version), '', 'utf-8');
         failedInstallDirectory = undefined;
 
-        if (!opts?.preserveExistingVersions) {
+        if (opts?.preserveExistingVersions) {
+          if (prepared) {
+            await clearPreparedBinaryDownloads(config.vendorKey).catch(() => undefined);
+          }
+        } else {
           cleanupOldVersions(config.installSubdir, asset.version);
         }
 
@@ -479,7 +493,15 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     },
 
     async cleanup(keepVersion: string): Promise<void> {
-      cleanupOldVersions(config.installSubdir, keepVersion);
+      if (preparing) return;
+      await withCrossProcessLock(
+        path.join(getInstallRoot(config.installSubdir), 'install.lock'),
+        { label: 'agent-binary-install', waitMs: 0 },
+        async (status) => {
+          if (!status.held || preparing) return;
+          cleanupOldVersions(config.installSubdir, keepVersion);
+        },
+      );
     },
   };
 }

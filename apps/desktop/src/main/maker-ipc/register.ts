@@ -8387,7 +8387,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
   unsubscribeReadyBinaryHotReload = onReadyBinaryChanged((event) => {
-    void handleAgentBinaryHotReload(event);
+    void handleAgentBinaryHotReload(event).catch((error) => {
+      log.warn('agent binary hot-reload listener rejected', {
+        kind: event.kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   });
   const builtinLiveSession = (sessionId: string) => {
     const live = maker.getSession(sessionId);

@@ -166,6 +166,36 @@ describe('background downloads handed to the existing installer', () => {
     expect(fs.existsSync(result.binaryPath)).toBe(true);
   });
 
+  it('refuses to overwrite an already-verified target directory during live hot-update and keeps cleanup locked against active installs', async () => {
+    const existingTarget = installLocal(asset.version, true);
+    const oldPath = installLocal('1.0.0', true);
+    const provisioner = createBinaryProvisioner({
+      ...config,
+      localVersionResolver: async () => null,
+    });
+    await expect(provisioner.prefetch({ manifest: { app: {} } as never })).resolves.toBe(true);
+    const result = await provisioner.prepare({
+      manifest: { app: {} } as never,
+      checkForUpdates: true,
+      allowDownload: false,
+      preserveExistingVersions: true,
+      verifyBinary: async () => false,
+    });
+    expect(result.binaryPath).toBe(existingTarget);
+    expect(fs.readFileSync(existingTarget, 'utf8')).toBe('local');
+    expect(fs.existsSync(path.join(mocks.userDataDir, config.installSubdir, asset.version, '.verified'))).toBe(true);
+    expect(fs.existsSync(path.join(mocks.userDataDir, 'agent-binary-downloads', 'claude', asset.sha256, 'ready.json'))).toBe(true);
+
+    const installRoot = path.join(mocks.userDataDir, config.installSubdir);
+    await withCrossProcessLock(path.join(installRoot, 'install.lock'), { label: 'active-install', waitMs: 0 }, async (status) => {
+      expect(status.held).toBe(true);
+      await provisioner.cleanup(asset.version);
+      expect(fs.existsSync(oldPath)).toBe(true);
+    });
+    await provisioner.cleanup(asset.version);
+    expect(fs.existsSync(oldPath)).toBe(false);
+  });
+
   it('shares a simultaneous background and manual prefetch of the same target', async () => {
     let finish!: () => void;
     const started = Promise.withResolvers<void>();

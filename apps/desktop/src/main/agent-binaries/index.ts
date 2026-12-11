@@ -170,6 +170,7 @@ function getBase(kind: AgentBinaryKind): BinaryProvisioner {
 }
 
 const lastReadyPath = new Map<AgentBinaryKind, string>();
+const hotUpdatedKinds = new Set<'claude-code' | 'codex'>();
 const readyBinaryChangeListeners = new Set<(event: ReadyBinaryChangeEvent) => void>();
 
 export function onReadyBinaryChanged(
@@ -241,6 +242,13 @@ export async function hotUpdate(
   const previousVersion = previousPath
     ? await probeBinaryVersion(previousPath, opts.signal).catch(() => null)
     : null;
+  if (previousPath && !previousVersion) {
+    return {
+      ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+      applied: false,
+      changed: false,
+    };
+  }
   if (previousPath && previousVersion && isBinaryVersionNotOlder(previousVersion, targetVersion)) {
     await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
     return { ready: true, applied: true, changed: false, path: previousPath, version: previousVersion };
@@ -284,7 +292,14 @@ export async function hotUpdate(
   const currentReadyPath = lastReadyPath.get(kind);
   if (currentReadyPath && currentReadyPath !== previousPath) {
     const currentVersion = await probeBinaryVersion(currentReadyPath, opts.signal).catch(() => null);
-    if (currentVersion && isBinaryVersionNotOlder(currentVersion, installedVersion)) {
+    if (!currentVersion) {
+      return {
+        ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+        applied: false,
+        changed: false,
+      };
+    }
+    if (isBinaryVersionNotOlder(currentVersion, installedVersion)) {
       return {
         ready: true,
         applied: true,
@@ -298,6 +313,7 @@ export async function hotUpdate(
   const changed = candidatePath !== currentReadyPath;
   lastReadyPath.set(kind, candidatePath);
   if (changed) {
+    hotUpdatedKinds.add(kind);
     notifyReadyBinaryChanged({
       kind,
       previousPath: currentReadyPath,
@@ -333,7 +349,7 @@ export async function cleanupObsoleteVersions(
   kind: 'claude-code' | 'codex',
   activeBinaryPath: string,
 ): Promise<void> {
-  if (!app.isPackaged || !activeBinaryPath) return;
+  if (!app.isPackaged || !activeBinaryPath || hotUpdatedKinds.has(kind)) return;
   const managed = resolveManagedVersionDir(kind, activeBinaryPath);
   if (!managed) return;
   await getBase(kind).cleanup(managed.versionDir);

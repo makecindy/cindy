@@ -44,7 +44,13 @@ export function createAgentBinaryHotReloadHandler(
       return;
     }
 
-    deps.ensureCodexCliLauncher(event.binaryPath);
+    try {
+      deps.ensureCodexCliLauncher(event.binaryPath);
+    } catch (error) {
+      deps.log.warn('codex cli launcher update after hot-update failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     deps.resetProviderAutoRefreshCooldown('openai');
     await deps.refreshActiveCatalog().catch((error) => {
       deps.log.warn('catalog refresh after codex hot-update failed', {
@@ -85,7 +91,15 @@ export function createAgentBinaryHotReloadHandler(
         while (pendingByKind.has(event.kind)) {
           const next = pendingByKind.get(event.kind)!;
           pendingByKind.delete(event.kind);
-          await applyOnce(next);
+          try {
+            await applyOnce(next);
+          } catch (error) {
+            deps.log.warn('agent binary hot-reload failed', {
+              kind: next.kind,
+              version: next.version,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
       } finally {
         if (runningByKind.get(event.kind) === flight) {

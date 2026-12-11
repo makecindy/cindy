@@ -24,6 +24,7 @@ export function createDesktopEngineStartup(ports: {
 }) {
   const recovery = ports.hostClientMode ? null : ports.createPiRecovery();
   const skipped = { status: 'skipped' } as const;
+  let obsoleteCleanupPending = true;
   return {
     retryPi: () => { void recovery?.retryNow('window-focus'); },
     dispose: () => recovery?.dispose(),
@@ -36,12 +37,16 @@ export function createDesktopEngineStartup(ports: {
         return { claudeCode: skipped, codex: skipped, pi: skipped, ripgrep: skipped, allPassed: true, platform };
       }
 
+      const runObsoleteCleanup = obsoleteCleanupPending;
+      obsoleteCleanupPending = false;
       if (ports.isPackaged && !ports.hasCachedManifest()) await ports.fetchManifest(2_500);
       const localOptions = { localOnly: true, broadcastProgress: false, broadcastFailure: false };
       const claude = await ports.prepare('claude-code', localOptions);
       const codex = await ports.prepare('codex', localOptions);
-      if (claude.ready && claude.path) await ports.cleanupObsoleteVersions?.('claude-code', claude.path);
-      if (codex.ready && codex.path) await ports.cleanupObsoleteVersions?.('codex', codex.path);
+      if (runObsoleteCleanup) {
+        if (claude.ready && claude.path) await ports.cleanupObsoleteVersions?.('claude-code', claude.path);
+        if (codex.ready && codex.path) await ports.cleanupObsoleteVersions?.('codex', codex.path);
+      }
       if (claude.ready && !ports.isClaudeAuthRevoked()) void ports.refreshClaudeLoginStatus();
       const engines = {
         claudeCode: { status: claude.ready ? 'passed' as const : 'failed' as const, path: claude.path },

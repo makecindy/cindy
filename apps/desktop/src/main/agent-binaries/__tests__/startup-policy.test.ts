@@ -447,6 +447,10 @@ describe('live hot-update and obsolete version cleanup', () => {
       const repeat = await binaries.hotUpdate('codex', { manifest });
       expect(repeat).toEqual({ ready: true, applied: true, changed: false, path: nextPath, version });
       expect(events).toHaveLength(1);
+      expect(fs.existsSync(path.join(mocks.userDataDir, 'agent-binary-downloads', 'codex', sha256))).toBe(false);
+
+      await binaries.cleanupObsoleteVersions('codex', nextPath);
+      expect(fs.existsSync(oldPath)).toBe(true);
 
       await reloadBinaries(platform);
       await expect(binaries.prepare('codex', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: nextPath });
@@ -545,11 +549,113 @@ describe('live hot-update and obsolete version cleanup', () => {
           },
         },
       });
-      expect(result).toEqual({ ready: false, applied: false, changed: false });
+      expect(result).toEqual({ ready: true, applied: false, changed: false });
       expect(binaries.getReadyBinaryPath('claude-code')).toBe(oldPath);
       expect(listener).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(mocks.userDataDir, 'claude-code', nextVersion))).toBe(false);
+      expect(fs.existsSync(path.join(mocks.userDataDir, 'agent-binary-downloads', 'claude', sha256, 'ready.json'))).toBe(true);
       expect(binaries.getCachedBinaryStatus('claude-code')).toMatchObject({ binaryReady: true, binaryPath: oldPath });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('fails closed without downgrading when probing the running binary fails', async () => {
+    await reloadBinaries('darwin');
+    const currentVersion = newerStableVersion(PINNED_CLAUDE_VERSION);
+    const oldPath = installManaged('claude-code', currentVersion);
+    await expect(binaries.prepare('claude-code', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: oldPath });
+
+    const manifestArchive = gzipSync(Buffer.from(`${PINNED_CLAUDE_VERSION} (Claude Code)`));
+    const sha256 = createHash('sha256').update(manifestArchive).digest('hex');
+    const manifest: Manifest = {
+      app: { version: '2.0.0' },
+      claudeCode: {
+        version: PINNED_CLAUDE_VERSION,
+        file: `claude-code/${PINNED_CLAUDE_VERSION}/darwin-arm64/claude.gz`,
+        sha256,
+        size: manifestArchive.length,
+      },
+    };
+    const originalImpl = mocks.execFile.getMockImplementation()!;
+    mocks.execFile.mockImplementation((command: string, args: string[], options: { signal?: AbortSignal }, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      if (command === oldPath) {
+        callback(new Error('probe timeout'), '', '');
+        return;
+      }
+      originalImpl(command, args, options, callback);
+    });
+
+    const listener = vi.fn();
+    const unsubscribe = binaries.onReadyBinaryChanged(listener);
+    try {
+      const result = await binaries.hotUpdate('claude-code', { manifest });
+      expect(result).toEqual({ ready: false, applied: false, changed: false });
+      expect(binaries.getReadyBinaryPath('claude-code')).toBe(oldPath);
+      expect(mocks.backgroundDownload).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('fails closed without overwriting when a concurrently switched running binary fails version probe', async () => {
+    await reloadBinaries('darwin');
+    const oldPath = installManaged('claude-code', PINNED_CLAUDE_VERSION);
+    await expect(binaries.prepare('claude-code', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: oldPath });
+
+    const targetVersion = newerStableVersion(PINNED_CLAUDE_VERSION);
+    const newerVersion = newerStableVersion(targetVersion);
+    const candidatePath = path.join(mocks.userDataDir, 'claude-code', targetVersion, 'claude');
+    let newerPath = '';
+    const archive = gzipSync(Buffer.from(`${targetVersion} (Claude Code)`));
+    const sha256 = createHash('sha256').update(archive).digest('hex');
+    const manifest: Manifest = {
+      app: { version: '2.0.0' },
+      claudeCode: {
+        version: targetVersion,
+        file: `claude-code/${targetVersion}/darwin-arm64/claude.gz`,
+        sha256,
+        size: archive.length,
+      },
+    };
+    mocks.backgroundDownload.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, archive);
+      return { path: targetPath, sha256, size: archive.length };
+    });
+
+    const originalImpl = mocks.execFile.getMockImplementation()!;
+    let candidateProbeCalls = 0;
+    let newerProbeCalls = 0;
+    mocks.execFile.mockImplementation((command: string, args: string[], options: { signal?: AbortSignal }, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      if (command === candidatePath) {
+        candidateProbeCalls += 1;
+        if (candidateProbeCalls === 2) {
+          newerPath = installManaged('claude-code', newerVersion);
+          void binaries.prepare('claude-code', { ...quiet, localOnly: true }).then(() => {
+            originalImpl(command, args, options, callback);
+          });
+          return;
+        }
+      }
+      if (newerPath && command === newerPath) {
+        newerProbeCalls += 1;
+        if (newerProbeCalls > 1) {
+          callback(new Error('probe timeout'), '', '');
+          return;
+        }
+      }
+      originalImpl(command, args, options, callback);
+    });
+
+    const listener = vi.fn();
+    const unsubscribe = binaries.onReadyBinaryChanged(listener);
+    try {
+      const result = await binaries.hotUpdate('claude-code', { manifest });
+      expect(result).toEqual({ ready: false, applied: false, changed: false });
+      expect(newerPath).not.toBe('');
+      expect(binaries.getReadyBinaryPath('claude-code')).toBe(newerPath);
+      expect(listener).not.toHaveBeenCalled();
     } finally {
       unsubscribe();
     }
