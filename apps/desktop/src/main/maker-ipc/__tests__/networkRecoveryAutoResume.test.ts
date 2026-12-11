@@ -142,6 +142,13 @@ describe('classifyNetworkRecoveryReason', () => {
     );
     expect(
       classifyNetworkRecoveryReason({
+        reason: 'upstream-server-error',
+        message: 'The upstream model service returned a server error.',
+        isOffline: true,
+      }),
+    ).toBe('network');
+    expect(
+      classifyNetworkRecoveryReason({
         code: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
         message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] The computer that would run the agent is not reachable.',
       }),
@@ -186,6 +193,13 @@ describe('classifyNetworkRecoveryReason', () => {
     ).toBeNull();
     expect(
       classifyNetworkRecoveryReason({
+        reason: 'upstream-server-error',
+        message: 'The upstream model service returned a server error.',
+        isOffline: false,
+      }),
+    ).toBeNull();
+    expect(
+      classifyNetworkRecoveryReason({
         toolLoop: { reason: 'loop' } as never,
         message: 'ECONNREFUSED',
       }),
@@ -205,6 +219,12 @@ describe('classifyNetworkRecoveryReason', () => {
       }),
     ).toBe(true);
     expect(isHardOfflineFailure({ errorStatus: 503, message: 'Service Unavailable' })).toBe(false);
+    expect(
+      isHardOfflineFailure({
+        reason: 'upstream-server-error',
+        message: 'The upstream model service returned a server error.',
+      }),
+    ).toBe(false);
   });
 });
 

@@ -597,6 +597,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
+      captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
     },
   ) => boolean | void | Promise<boolean | void>;
@@ -749,6 +750,7 @@ interface ChatInputProps {
     effort?: Effort;
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
+    fromRecent?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void;
@@ -4943,8 +4945,17 @@ export function ChatInput({
   const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
     () => {},
   );
+  const bindReviewAction = useCallback(() => {
+    if (!sessionId || deviceLinkDeviceId || !window.electronAPI.hostClientMode) return null;
+    const owner = getDataOwnerGeneration();
+    const { dataOwnerId, generation } = owner;
+    if (!dataOwnerId) return null;
+    return (sourceSessionId: string) => sourceSessionId === sessionId && isDataOwnerGenerationCurrent(owner)
+      ? window.electronAPI.maker.captureReviewAction(sessionId, dataOwnerId, generation)
+      : null;
+  }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue') => {
+    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -5676,6 +5687,7 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
+              ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
@@ -5725,6 +5737,7 @@ export function ChatInput({
       disabled,
       sendBlocked,
       sessionModelLoading,
+      bindReviewAction,
       waitForFolders,
       folderTransfers.hasPending,
       sessionId,
@@ -5858,13 +5871,14 @@ export function ChatInput({
             await voiceInputStopAndSendPromiseRef.current;
             return;
           }
+          const captureReviewAction = bindReviewAction();
           const stopAndSend = (async () => {
             try {
               await handleVoiceInputStop({ waitForRefinement: true });
             } catch {
               return;
             }
-            await dispatchSend(deliveryMode);
+            await dispatchSend(deliveryMode, captureReviewAction);
           })().finally(() => {
             if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
               voiceInputStopAndSendPromiseRef.current = null;
@@ -5882,6 +5896,7 @@ export function ChatInput({
     },
     [
       acceptPromptRecommendation,
+      bindReviewAction,
       dispatchSend,
       editor,
       handleVoiceInputStop,
@@ -6948,6 +6963,7 @@ export function ChatInput({
       fast: boolean | 'ultrafast';
       favoriteUid: string | null;
       rowModelId?: string;
+      fromRecent?: true;
       resetToRecommended?: true;
       agentDevice?: UnifiedSelectionAgentDevice;
     }) => {
@@ -6961,7 +6977,8 @@ export function ChatInput({
         : selection.agentDevice
           ? agentDeviceModelMemoryAccessors(selection.agentDevice.deviceId)
           : taskComputerModelMemory;
-      if (targetKind && selection.providerId && !selection.resetToRecommended) {
+      const localRecent = selection.fromRecent && !crossDevice && !agentDeviceId && !deviceLinkDeviceId && !remoteHostId;
+      if (targetKind && selection.providerId && !selection.resetToRecommended && !localRecent) {
         if (selection.effort) {
           targetMemory?.setEffort(
             targetKind,
@@ -6980,11 +6997,12 @@ export function ChatInput({
         ...(selection.effort ? { effort: selection.effort } : {}),
         fast: selection.fast,
         favoriteUid: selection.favoriteUid,
+        ...(localRecent ? { fromRecent: true as const } : {}),
         ...(selection.resetToRecommended ? { resetToRecommended: true as const } : {}),
         ...(selection.agentDevice !== undefined ? { agentDevice: selection.agentDevice } : {}),
       });
     },
-    [sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId],
+    [sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId, deviceLinkDeviceId, remoteHostId],
   );
 
   const showModelSwitchFailure = useCallback(

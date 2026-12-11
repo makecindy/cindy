@@ -25167,6 +25167,39 @@ describe('tail recovery', () => {
     expect(h.coordinator.getProjection('worker').tailRecovery).toEqual({ id, action: 'continue' });
   });
 
+  it('skips projection building in refreshTailRecovery when there is no error or prior emission', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('idle', makeItem('first', 'hello'));
+    await flush();
+    const beforeSequence = h.coordinator.getProjection('idle').queueSnapshot!.sequence;
+    const emitted = h.projections.length;
+    h.coordinator.refreshTailRecovery('idle');
+    expect(h.projections).toHaveLength(emitted);
+    expect(h.coordinator.getProjection('idle').queueSnapshot!.sequence).toBe(beforeSequence + 1);
+  });
+
+  it('builds only one projection when refreshTailRecovery republishes a changed action', async () => {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    h.setPendingInteraction(true);
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+    const lastSequence = latestProjection(h.projections).queueSnapshot!.sequence;
+    h.setPendingInteraction(false);
+    h.coordinator.refreshTailRecovery('worker');
+    expect(latestProjection(h.projections)).toMatchObject({
+      tailRecovery: { action: 'continue' },
+      queueSnapshot: { sequence: lastSequence + 1 },
+    });
+  });
+
   it.each([false, true])('captures live and reconnect recovery on manual Retry (hasAssistantProgress=%s)', async (hasProgress) => {
     const liveRecovery = {
       session: { id: 'shared-retry' } as never,
