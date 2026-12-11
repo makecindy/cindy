@@ -700,6 +700,12 @@ export function createTurnRunner(
     });
   }
 
+  function expectAgentSwitchClose(sessionId: string, cachedSession: MakerSession): void {
+    expectedSessionCloses.set(sessionId, {
+      expectedSession: getMaker().getSession(sessionId) ?? cachedSession,
+    });
+  }
+
   async function resolveNotificationTarget(sessionId: string, scopeKey?: string): Promise<RouteTarget> {
     const [row] = await getDbClient().drizzle.select().from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId)).limit(1);
@@ -1910,7 +1916,7 @@ export function createTurnRunner(
       if (state.botLane && deps.companion?.prepareSend) {
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
-          expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
+          expectAgentSwitchClose(rowId, state.makerSession);
           try {
             blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
           } finally {
@@ -1958,10 +1964,7 @@ export function createTurnRunner(
         }
       }
       if (deps.acquirePendingAgentSwitch) {
-        const suppression = {
-          expectedSession: state.makerSession,
-        };
-        expectedSessionCloses.set(rowId, suppression);
+        expectAgentSwitchClose(rowId, state.makerSession);
         try {
           releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
             channelOwned: !state.attached && !item.turn.notificationReply && !state.botLane,
@@ -5085,8 +5088,7 @@ export function createTurnRunner(
         sourceSwitch = fallbackResult.sourceSwitch;
         showRecoveryNotice(turn, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause));
         if (deps.acquirePendingAgentSwitch) {
-          const suppression = { expectedSession: state.makerSession };
-          expectedSessionCloses.set(rowId, suppression);
+          expectAgentSwitchClose(rowId, state.makerSession);
           try {
             releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
               channelOwned: false,
