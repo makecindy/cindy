@@ -38,9 +38,8 @@ import {
 import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import {
   answeredAsyncQuestionRequestId,
-  asyncQuestionReplyDisplayText,
   isAnsweredAsyncQuestionClientId,
-  isAsyncQuestionReplyClientId,
+  userMessageQuestionReplyDisplayText,
   placeAnsweredAsyncQuestionsAtReplies,
 } from '@cindy/maker-shared/interaction';
 import {
@@ -666,7 +665,7 @@ export function normalizeRemoteMessages(
       continue;
     }
     const rawBody = userContent
-      ? (isAsyncQuestionReplyClientId(message.clientId) ? asyncQuestionReplyDisplayText(userContent.text) : userContent.text)
+      ? userMessageQuestionReplyDisplayText(userContent.text, message.clientId)
       : contentToPreview(message.content);
     const imHookSource = message.role === 'user' ? readHookSource(message, rawBody) : undefined;
     const pluginRelay = message.role === 'user' && !imHookSource

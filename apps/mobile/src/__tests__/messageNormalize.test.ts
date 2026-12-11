@@ -1918,6 +1918,18 @@ it('keeps an answer shown on its question card out of the conversation', () => {
   expect(normalized[1].isSyntheticTrigger).toBeUndefined();
 });
 
+it('displays native Codex answers from imported history while preserving ordinary user text', () => {
+  const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+  const ordinary = `格式示例：\n${reply}`;
+  const rows = normalizeRemoteMessages([
+    message({ id: 'answer', clientId: 'import:s1:2', role: 'user', content: reply }),
+    message({ id: 'ordinary-import', clientId: 'import:s1:3', role: 'user', content: ordinary }),
+    message({ id: 'ordinary-live', clientId: 'ordinary-message', role: 'user', content: reply }),
+  ]);
+  expect(rows.map((row) => row.body)).toEqual(['> 继续吗？\n\n继续', ordinary, reply]);
+  expect(rows[0].source.content).toBe(reply);
+});
+
 it('keeps durable coordination hidden on phone history without hiding user-facing inputs or results', () => {
   const rows = [
     message({ id: 'coordination', role: 'user', content: '[UI_ACTION_TRIGGER]File ownership agreement', agentMeta: { origin: { kind: 'session', senderSessionId: 'child' } } }),
