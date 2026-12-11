@@ -819,9 +819,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     markWorkersStatusByTeam: store.markWorkersStatusByTeam,
     archiveWorkersByTeam: store.archiveWorkersByTeam,
     releaseEnded: ids => remoteWorkers.releaseEnded(ids),
-    async clearLeadOrcaRoleState(id, assertCurrent) {
+    async clearLeadOrcaRoleState(id, assertCurrent, persistRole = true) {
       await assertCurrent?.();
-      await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: captureAuthority() });
+      if (persistRole) {
+        await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: captureAuthority() });
+      }
       knownNonOrcaSessionIds.delete(id);
       await clearLeadVendorOptions(id);
     },
@@ -832,8 +834,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
     confirm.cleanupForSession(id, 'session_closed');
   }
 
-  async function endTeam(id: string) {
+  async function endTeam(id: string, options?: { persistRole?: boolean }) {
     const assertCurrent = captureAuthority();
+    const persistRole = options?.persistRole ?? true;
     const inProgress = closingTeams.get(id);
     if (inProgress) {
       const result = await inProgress;
@@ -842,7 +845,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     }
     cancelTeamStarts(id);
     const finish = withSessionRouteLock(id, async () => { assertCurrent(); })
-      .then(() => end(id, async () => { assertCurrent(); }, true));
+      .then(() => end(id, async () => { assertCurrent(); }, true, persistRole));
     closingTeams.set(id, finish);
     try {
       return await finish;

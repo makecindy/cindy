@@ -40,6 +40,11 @@ import { createLogger } from '../logger';
 
 const log = createLogger('maker-orchestration/fork');
 
+export interface CreateSideChatOptions {
+  assertCurrent?: () => Promise<void>;
+  beforeNativeWrite?: (scope: 'local' | 'remote') => Promise<void>;
+}
+
 export interface ForkOrchestrationPorts {
   getMaker(): Pick<Maker, 'forkSdkSession'>;
   resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
@@ -68,18 +73,29 @@ export { listSideChats } from './side-chat-list.js';
 
 const sideChatsInFlight = new Set<string>();
 
-async function createSideChat(ports: ForkOrchestrationPorts, sourceSessionId: string, childId?: string): Promise<Session> {
-  if (!childId) return forkSideChat(ports, sourceSessionId);
+async function createSideChat(
+  ports: ForkOrchestrationPorts,
+  sourceSessionId: string,
+  childId?: string,
+  options?: CreateSideChatOptions,
+): Promise<Session> {
+  if (!childId) return forkSideChat(ports, sourceSessionId, undefined, options);
   if (sideChatsInFlight.has(childId)) throw forkError('UNSUPPORTED_HISTORY', 'Side chat creation is in progress');
   sideChatsInFlight.add(childId);
   try {
-    return await forkSideChat(ports, sourceSessionId, childId);
+    return await forkSideChat(ports, sourceSessionId, childId, options);
   } finally {
     sideChatsInFlight.delete(childId);
   }
 }
 
-async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: string, childId?: string): Promise<Session> {
+async function forkSideChat(
+  ports: ForkOrchestrationPorts,
+  sourceSessionId: string,
+  childId?: string,
+  options?: CreateSideChatOptions,
+): Promise<Session> {
+  await options?.assertCurrent?.();
   const db = getDbClient().drizzle;
   const [source] = await db.select().from(sessions).where(eq(sessions.id, sourceSessionId)).limit(1);
   if (!source || source.status !== 'active') {
@@ -96,6 +112,7 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
       }
       const [history] = await db.select({ total: count() }).from(messages).where(eq(messages.sessionId, childId));
       await assertTaskActionCurrent();
+      await options?.assertCurrent?.();
       return sessionToCamel({ ...existing, messageCount: history.total });
     }
   }
@@ -111,7 +128,12 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
     completedBefore ? lt(messages.createdAt, completedBefore) : undefined,
   )).orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1);
   if (!anchor?.clientId) throw forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
-  return forkSessionAtMessage(ports, sourceSessionId, anchor.clientId, { sideChat: true, childId });
+  return forkSessionAtMessage(ports, sourceSessionId, anchor.clientId, {
+    sideChat: true,
+    childId,
+    assertCurrent: options?.assertCurrent,
+    beforeNativeWrite: options?.beforeNativeWrite,
+  });
 }
 
 function isRemoteNativeForkFailure(error: unknown): boolean {
