@@ -7242,7 +7242,7 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   }
 });
 
-test('auto-resume Antigravity stale model catalog: Host fails fast on fresh first beat and rebuilds the runtime once after progress', async t => {
+test('auto-resume Antigravity stale model catalog: Host fails fast on fresh first beat, rebuilds once with a continuation after progress or native resume', async t => {
   const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const AGY_STALE_CATALOG = {
     reason: 'acp-request-failed',
@@ -7260,6 +7260,11 @@ test('auto-resume Antigravity stale model catalog: Host fails fast on fresh firs
       permissionMode: 'ask',
       planModeEnabled: false,
     }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
   };
   const waitForRebuild = async (r, previous) => {
     for (let i = 0; i < 100; i += 1) {
@@ -7298,6 +7303,7 @@ test('auto-resume Antigravity stale model catalog: Host fails fast on fresh firs
     const rebuiltSession = await waitForRebuild(recovered, firstSession);
     assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be closed and rebuilt before continuing');
     assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(rebuiltSession);
     rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
     rebuiltSession.emit({ type: 'done', data: {} });
     await settle();
@@ -7306,6 +7312,24 @@ test('auto-resume Antigravity stale model catalog: Host fails fast on fresh firs
   } finally {
     t.mock.timers.reset();
     await recovered.h.queue.dispose();
+  }
+
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = resumed.session;
+    firstSession.resumedFromNativeSession = true;
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session must auto-resume without prior output');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    const rebuiltSession = await waitForRebuild(resumed, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be rebuilt for a resumed native session');
+    assertContinuationOnly(rebuiltSession);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
   }
 
   const repeated = await resumeHarness(t, agyOverrides);

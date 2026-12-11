@@ -12,6 +12,7 @@ import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isAcpTransientInvalidArgumentError,
+  isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -244,6 +245,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
   }
+  if (isAcpTransientModelCatalogError(signals)) return 'transient';
   if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
