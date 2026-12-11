@@ -16342,6 +16342,7 @@
           "awaitingPlan": "Menunggu peninjauan · butuh konfirmasimu atas rencana",
           "awaitingFallback": "Menunggu konfirmasimu",
           "cancelledBeforeRun": "Tugas dihentikan oleh pengguna, jadi pesan ini tidak dijalankan.",
+          "sessionBusyUndelivered": "Tugas ini masih sibuk mengerjakan hal lain, jadi pesan ini tidak terkirim. Kirim lagi sebentar lagi.",
           "liveSessionDirUnmapped": "Direktori tempat tugas ini berjalan tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktori itu sebagai proyek di sidebar, atau tutup tugas ini di aplikasi desktop lalu kirim ulang.",
           "interactionExpired": "Tugas sudah berakhir, jadi interaksi ini tidak berlaku lagi",
           "telegramOfficialBot": "bot resmi Telegram"

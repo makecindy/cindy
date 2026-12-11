@@ -16274,6 +16274,7 @@
           "awaitingPlan": "等待审阅 · 需要你确认计划",
           "awaitingFallback": "等待你的确认",
           "cancelledBeforeRun": "任务已被用户喊停，本条消息没有执行。",
+          "sessionBusyUndelivered": "这个任务一直在处理其他内容，这条消息没能发出，请稍后重新发送。",
           "liveSessionDirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把该目录添加为项目，或在桌面端关掉这个任务后重发。",
           "interactionExpired": "任务已结束，此交互已失效",
           "telegramOfficialBot": "Telegram 官方 bot"

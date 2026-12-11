@@ -16274,6 +16274,7 @@
           "awaitingPlan": "候審 · 待君確認其謀",
           "awaitingFallback": "候君確認",
           "cancelledBeforeRun": "差事已為用者喝止，此訊未行。",
+          "sessionBusyUndelivered": "此差事久忙他務，此訊未得達，請少頃再發。",
           "liveSessionDirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將該目錄增為一案，或於桌面端闔此差事後重發。",
           "interactionExpired": "差事已畢，此番交互已失效",
           "telegramOfficialBot": "Telegram 官方 bot"

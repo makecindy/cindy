@@ -132,11 +132,13 @@ import { groupLaneOf } from './groupWindow';
 
 import {
   HOOK_ROUTE_UNAVAILABLE_PREFIX,
+  sessionBusyBeforeDispatchOutcome,
   type HookContinuationWatchRequest,
   type HookRunOutcome,
   type HookRunRequest,
   type HookSessionRunner,
 } from './dispatcher.js';
+import { isSessionRunningError } from '../maker-ipc/compactDispatchReceiptCore.js';
 import { resolveHookSessionConfig, type ResolvedHookSessionConfig } from './defaults.js';
 import { resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
 import { decodeAttachments, sanitizeAttachmentName } from './attachments.js';
@@ -2093,6 +2095,9 @@ export function createMakerHookSessionRunner(
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
+          if (!userMessagePersisted && isSessionRunningError(err)) {
+            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+          }
           const errMsg = err instanceof Error ? err.message : String(err);
           if (
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
@@ -2563,6 +2568,7 @@ export function createMakerHookSessionRunner(
         status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.cancelledBeforeRun'), durationMs: 0,
       });
       const reportPreDispatchFailure = async (err: unknown): Promise<HookRunOutcome> => {
+        if (isSessionRunningError(err)) return sessionBusyBeforeDispatchOutcome(0);
         const subscriptionNotice = subscriptionAccountErrorNotice(err);
         if (subscriptionNotice) return { status: 'error', finalText: '', errorMessage: subscriptionNotice, durationMs: 0 };
         if (isRemoteAgentFailure(err)) {

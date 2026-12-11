@@ -14,7 +14,8 @@ import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
-import type { HookRunOutcome } from '../dispatcher';
+import { HOOK_SESSION_BUSY_BEFORE_DISPATCH, type HookRunOutcome } from '../dispatcher';
+import { imText } from '../../im/shared/imText';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 
 const h = vi.hoisted(() => {
@@ -1031,6 +1032,33 @@ describe('hook task model selection on next send', () => {
     expect(result.status).toBe('error');
     expect(release).toHaveBeenCalledOnce();
   });
+
+  it.each(['send', 'prepare'] as const)(
+    'reports a %s-stage SESSION_RUNNING rejection as a busy-session outcome without persisting the user turn',
+    async (stage) => {
+      const busyErr = Object.assign(new Error('SESSION_RUNNING: Session sess-new is already running a turn'), {
+        code: 'SESSION_RUNNING',
+      });
+      if (stage === 'send') {
+        const session = makeFakeSession('sess-new');
+        session.send.mockRejectedValueOnce(busyErr);
+        fakeMaker.createSession.mockResolvedValueOnce(session);
+      } else {
+        h.prepareBot.mockRejectedValueOnce(busyErr);
+      }
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+        isNew: false,
+        source: { im: 'telegram' },
+        ...(stage === 'prepare' ? { companionBotId: 'bot-one' } : {}),
+      }));
+      expect(result).toMatchObject({
+        status: 'error',
+        errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH,
+        errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+      });
+      expect(h.createMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it('surfaces the real rebuild failure after a drift recycle instead of sending on the closed instance', async () => {
     const oldSession = makeFakeSession('sess-old');
