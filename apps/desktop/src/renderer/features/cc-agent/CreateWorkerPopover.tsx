@@ -267,7 +267,7 @@ interface TeamEditorContext {
   permission: OrcaWorkerPermissionPreference | null;
   updatePermission: (value: OrcaWorkerPermissionPreference) => void;
   firstMemberId?: string;
-  localWorkerDialogueSupported?: boolean;
+  newTaskLocalDialogueSupported?: boolean;
   recheckMembers?: ReadonlySet<string>;
   readBaseContext: () => Promise<WorkerProjectContext>;
   report: (id: string, prepared: PreparedTeamMember | null) => void;
@@ -1674,12 +1674,16 @@ function CreateWorkerPopoverForm({
   );
   const companionHasContext = Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0);
   const usingCompanionDefaults = workerUsesCompanionDefaults(draft, selectedCompanion);
+  const newTaskLocalDialogueSupported = teamMember?.context.newTaskLocalDialogueSupported;
+  const newTaskLocalDialogueSelected = newTaskLocalDialogueSupported !== undefined && !executionDeviceId
+    && draft.project.target && 'dialogue' in draft.project.target;
+  const newTaskLocalDialogueBlocked = newTaskLocalDialogueSelected && !newTaskLocalDialogueSupported;
   const canCreate = !resettingPermission && !isSubmitting && canCreateWorker(draft, {
     role: activeRole,
     companion: selectedCompanion,
     companionLaunch: !!companionLaunchContext,
     companionHasContext,
-    projectReady: (!projectEnabled || project.ready) && !projectCapabilityBlocked,
+    projectReady: (!projectEnabled || project.ready) && !projectCapabilityBlocked && !newTaskLocalDialogueBlocked,
     executionDevice,
     executionDeviceUnavailable,
     remoteDirMode,
@@ -1913,8 +1917,6 @@ function CreateWorkerPopoverForm({
       : submitEfforts.includes(effort)
         ? effort
         : (submitEffortMeta?.defaultEffort ?? undefined);
-    const newTaskWorkerDialogue = teamMember?.context.localWorkerDialogueSupported && !executionDeviceId
-      && draft.project.target && 'dialogue' in draft.project.target;
     return buildWorkerRequest(draft, {
       role: activeRole,
       botId: selectedCompanion?.id,
@@ -1922,7 +1924,8 @@ function CreateWorkerPopoverForm({
       submittedTask: effectiveInitialTask,
       workerPermissionMode: rememberedPermission,
       followingPermission,
-      project: projectEnabled ? project.fields : newTaskWorkerDialogue ? { workerDialogue: true } : undefined,
+      project: projectEnabled ? project.fields
+        : newTaskLocalDialogueSelected && !newTaskLocalDialogueBlocked ? { workerDialogue: true } : undefined,
       executionDevice,
       remoteDirMode,
       agentLocationSelectable,
@@ -2318,7 +2321,7 @@ function CreateWorkerPopoverForm({
       }
     },
     firstMemberId: teamDraft.members[0]?.id,
-    localWorkerDialogueSupported: newTaskTeam && newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true,
+    newTaskLocalDialogueSupported: newTaskTeam ? newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true : undefined,
     recheckMembers: teamEnable?.newTask?.recheckMembers,
     readBaseContext: readTeamBaseContext,
     report: reportPrepared,

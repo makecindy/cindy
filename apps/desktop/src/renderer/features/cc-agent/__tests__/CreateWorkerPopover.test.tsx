@@ -635,6 +635,32 @@ describe('CreateWorkerPopover', () => {
     ], expect.anything());
   });
 
+  it.each([true, false])('honors the task host capability when reopening an independent dialogue draft (%s)', async (supported) => {
+    setUpNewTaskFavorites('new-task-dialogue-draft', supported);
+    const submit = vi.fn(() => true);
+    const values = createWorkerDraft(false);
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'reviewer', values: {
+        ...values, selectedRole: 'reviewer', project: { ...values.project, target: { dialogue: true } },
+      } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
+    await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    await act(async () => {});
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    expect(send.disabled).toBe(!supported);
+    fireEvent.click(send);
+    if (supported) {
+      expect(submit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerDialogue: true }) }),
+      ], expect.anything());
+    } else {
+      expect(submit).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['sent', 'discarded', 'replaced after an owner change'] as const)('restores an edited favorite from the same new-task composer until it is %s', async (end) => {
     const owner = 'new-task-parked-favorites';
     const composerKey = NEW_MAKER_DRAFT_KEY;
