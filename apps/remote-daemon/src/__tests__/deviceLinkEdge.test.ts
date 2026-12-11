@@ -11,6 +11,7 @@ import {
   DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
   MACHINE_STATUS_CHANNEL,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   MAX_FRAME_BYTES,
   MAX_TRANSPORT_PENDING_MESSAGES,
   DeviceLinkError,
@@ -214,11 +215,14 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     await daemon.start();
 
+    const local = { agentDeviceId: 'workstation', name: 'Workstation' };
+    const readCatalog = vi.fn(() => ({ locations: [local, { agentDeviceId: 'share:fixture', name: 'Revocable' }] }));
     desktop = new RemoteDaemonBridgeClient({
       rootDir: daemonRoot,
       kind: 'desktop',
       appVersion: '1.0.0',
-      onInvoke: async (_src, channel) => ({ ok: true, from: 'desktop-upstream', channel }),
+      onInvoke: async (_src, channel) => channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL
+        ? readCatalog() : { ok: true, from: 'desktop-upstream', channel },
     });
     await desktop.connect();
 
@@ -266,6 +270,21 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     const accept = await acceptPromise;
     expect(accept.dst).toBe('viewer-iphone');
+
+    for (const agentDeviceId of ['share:fixture', null]) {
+      const id = agentDeviceId ?? 'ordinary-catalog';
+      const frame = relay.nextFrame(e => e.kind === 'invoke-result' && e.id === id);
+      relay.sendToDaemon({ v: PROTOCOL_VERSION, kind: 'invoke', id, src: 'viewer-iphone', dst: 'daemon-dev-1',
+        payload: { channel: ORCA_REMOTE_WORKER_MODELS_CHANNEL, args: [{ agentDeviceId }] } });
+      const { payload } = await frame;
+      if (agentDeviceId) {
+        expect(payload).toMatchObject({ ok: false, error: { message: expect.stringContaining('[UNSUPPORTED_CAPABILITY]') } });
+        expect(readCatalog).not.toHaveBeenCalled();
+      } else {
+        expect(payload).toEqual({ ok: true, result: { locations: [local] } });
+        expect(readCatalog).toHaveBeenCalledOnce();
+      }
+    }
 
     const blockedPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-bad');
     relay.sendToDaemon({

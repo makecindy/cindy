@@ -1249,7 +1249,7 @@
     "switchFailed": "Der Hauptcomputer kann gerade nicht geändert werden. Versuche es später erneut.",
     "skillTargetOutdated": "„{{device}}“ kann keine Skills übernehmen, deren Inhalt größer als 64 KB ist. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
     "skillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
-    "unknownDevice": "ein anderer Computer",
+    "unknownDevice": "Unbenannter Computer",
     "runsOn": "Läuft auf „{{device}}“",
     "homeTitle": "Hauptcomputer",
     "moveTo": "Auf „{{device}}“ verschieben",

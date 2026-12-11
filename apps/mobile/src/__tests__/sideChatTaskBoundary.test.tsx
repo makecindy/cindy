@@ -279,7 +279,7 @@ describe('side chat task lifecycle', () => {
     if (taskListEntry) state.route.taskListEntry = taskListEntry;
     act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="Legacy history" />}</SessionTaskLayout>));
     expect(host.querySelector('textarea')).toBeNull();
-    expect(state.replaceParams).toHaveBeenCalledWith({ deviceId: 'host', deviceName: 'another computer', sessionId: 'old', focusClientId: 'message', ...(taskListEntry ? { taskListEntry } : {}) });
+    expect(state.replaceParams).toHaveBeenCalledWith({ deviceId: 'host', deviceName: '', sessionId: 'old', focusClientId: 'message', ...(taskListEntry ? { taskListEntry } : {}) });
   });
 
   it.each([false, true])('handles the current task selected from search=%s', (search) => {
@@ -291,7 +291,7 @@ describe('side chat task lifecycle', () => {
     } as unknown as RemoteSessionListItem;
     act(() => state.sidebar!.onSelectSession!(target));
     if (search) expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
-      deviceId: 'host', deviceName: 'another computer', sessionId: 'child', sessionEntry: 'taskList',
+      deviceId: 'host', deviceName: 'Unnamed computer', sessionId: 'child', sessionEntry: 'taskList',
     });
     else expect(state.replaceParams).not.toHaveBeenCalled();
   });

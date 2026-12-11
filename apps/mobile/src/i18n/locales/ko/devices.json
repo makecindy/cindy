@@ -1249,7 +1249,7 @@
     "switchFailed": "지금은 주 컴퓨터를 바꿀 수 없습니다. 잠시 후 다시 시도하세요.",
     "skillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
     "skillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
-    "unknownDevice": "다른 컴퓨터",
+    "unknownDevice": "이름 없는 컴퓨터",
     "runsOn": "“{{device}}”에서 실행 중",
     "homeTitle": "주 컴퓨터",
     "moveTo": "“{{device}}”(으)로 옮기기",

@@ -1249,7 +1249,7 @@
     "switchFailed": "主力之機暫不能更換，請稍後再試。",
     "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請另擇一機。",
     "skillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請另擇一機。",
-    "unknownDevice": "另一機",
+    "unknownDevice": "未名之機",
     "runsOn": "行於「{{device}}」",
     "homeTitle": "主力之機",
     "moveTo": "移至「{{device}}」",

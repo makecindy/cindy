@@ -21,7 +21,7 @@ import {
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
-  ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
+  ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   WOL_WAKE_CHANNEL,
   readWolPeerLinkIdentity,
   readInputDeliveryClientIds,
@@ -1109,7 +1109,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   deps.getOrca?.()?.register({
     handle(channel, handler) {
       const project = channel === 'maker:worker:project-context';
-      const readOnly = project || channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
+      const readOnly = project || channel === ORCA_EXECUTION_DEVICES_CHANNEL || channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
       registry.register(channel, async args => {
         const caller = getDeviceLinkInvokeContext();
         if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');

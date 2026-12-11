@@ -16,18 +16,6 @@
       "conditions": "只读当前账号的任务绑定与 PR 状态；读远端结果后、返回前重查绑定与 owner；不改绑定、不写观察记录，归档仍走原来的通道。"
     },
     {
-      "channel": "maker:orca:execution-devices",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "只投影控制端可见的直连与在线设备及其能力；不建成员、不改权限和设备目录；按控制端身份复核，设备失联时如实返回。"
-    },
-    {
-      "channel": "maker:orca:remote-worker:models",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts",
-      "conditions": "只向持有模型配置的设备查询可用列表，回包前复核分享权限；不改模型配置、不启动引擎；对端缺少对应合同时拒绝请求。"
-    },
-    {
       "channel": "plugin-contributions:status",
       "access": "read",
       "entry": "apps/desktop/src/main/plugin-contributions/registerIpc.ts",

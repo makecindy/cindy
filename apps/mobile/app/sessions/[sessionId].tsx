@@ -29,6 +29,7 @@ import { ComposerAttachmentPreview } from "@/session/ComposerAttachmentPreview";
 import { snapshotRichAnswerValues } from '@/session/RichAnswer';
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { useResolvedDeviceName } from '@/device-link/useResolvedDeviceName';
 import { SessionQuickSendProvider } from '@/session/SessionQuickSendContext';
 import { SessionPluginCallProvider } from '@/session/SessionPluginCallContext';
 import { SessionGestureLockProvider } from '@/session/SessionGestureLockContext';
@@ -1267,10 +1268,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   }) ?? '';
   const rewindRequestSeqRef = useRef(0);
-  const deviceName = deviceDisplayName(deviceId, readRouteParam(params.deviceName));
-  useFocusEffect(useCallback(() => {
-    rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId, deviceName, sessionId } });
-  }, [deviceId, deviceName, sessionId]));
+  const routeDeviceName = readRouteParam(params.deviceName);
   const routeDraft = readRouteParam(params.draft);
   const routeFocusClientId = readRouteParam(params.focusClientId);
   const routeFocusComposerRequestKey = readRouteParam(params.focusComposerRequestKey);
@@ -1366,6 +1364,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const unresponsiveDevices = useUnresponsiveDevices();
   const maker = useMobileMakerTransport(deviceId);
   const currentSession = useRemoteSessionDetail(deviceId, sessionId);
+  const { deviceName, knownDeviceName, knownDevices } = useResolvedDeviceName({
+    deviceId,
+    routeDeviceName,
+    sessionDeviceName: currentSession?.deviceLinkDeviceName ?? listedSession?.deviceLinkDeviceName,
+    readDeviceList,
+    status,
+    connectionEpoch,
+  });
+  useFocusEffect(useCallback(() => {
+    rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId, deviceName: knownDeviceName ?? '', sessionId } });
+  }, [deviceId, knownDeviceName, sessionId]));
   const creationTask = useNewSessionCreationTask(sessionId);
   const creationBlocksReads = currentSession?.pendingLocalCreation === true
     || creationTask?.status === 'running' || creationTask?.status === 'create-failed';
@@ -3091,7 +3100,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .filter(Boolean).join(' · ');
     const engineName = engine?.name ?? t('models.pluginEngines.genericName');
     const executionDeviceName = pluginEngineTargetIsRemote
-      ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name)
+      ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name, knownDevices)
       : null;
     const sourceName = executionDeviceName ? `${engineName} · ${executionDeviceName}` : engineName;
     return {
@@ -11814,6 +11823,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ) : (
         <SessionHeaderBar
               deviceId={deviceId}
+              deviceName={deviceName}
               horizontalSystemHeader={horizontalSystemHeader}
               statusRowReserve={sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight)}
               currentSession={currentSession}
@@ -11886,7 +11896,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 :
                   projectDraftSessionTitle(currentSession?.title, t('session.menu.unnamedTitle'))
                   || currentSession?.workingDir
-                  || (visibleConnectionError ? t('session.screen.sessionNotSynced') : deviceName || t('session.screen.conversationFallback'))
+                  || (visibleConnectionError ? t('session.screen.sessionNotSynced') : knownDeviceName || t('session.screen.conversationFallback'))
           }
         />
       )}
@@ -13343,41 +13353,39 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ) : null}
                 </>} />
               )}
-              {!companionChat ? (
+              {!companionChat
+                && (showComposerActivity
+                  || (pendingRecoveryStatus && (pendingRecoveryStatus.recoveryAction || !remoteSessionRunStatus.reconnectAttempt)))
+                && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                 <View
                   pointerEvents="box-none"
                   style={[
                     styles.composerActivityFrame,
-                    {
-                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
-                      minHeight: 44,
-                    },
+                    { paddingHorizontal: composerTouchLayout.composerPaddingHorizontal },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
-                    <ComposerActivityStatus
-                      availableRegion={composerRegion}
-                      key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                      sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                      reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
-                      pendingRecovery={pendingRecoveryStatus}
-                      preparationLabel={preparationLabel}
-                      sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
-                      startedAt={composerActivityStartedAtMs}
-                      rateStartedAt={remoteSessionRunStatus.startedAt}
-                      streaming={isSessionStreaming}
-                      tokenUsage={composerActivityTokenUsage}
-                      outputTokens={remoteSessionRunStatus.outputTokens}
-                      generationDurationMs={remoteSessionRunStatus.generationDurationMs}
-                      generationReliable={remoteSessionRunStatus.generationReliable}
-                      tokenSpeed={remoteSessionRunStatus.tokenSpeed}
-                      generationActive={remoteSessionRunStatus.generationActive}
-                      replyStreaming={makerTurnRunning && currentTurnStreaming
-                        && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
-                      visible={showComposerActivity}
-                      slowSendPhase={creationSlowPhase}
-                    />
-                  ) : null}
+                  <ComposerActivityStatus
+                    availableRegion={composerRegion}
+                    key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+                    sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+                    reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
+                    pendingRecovery={pendingRecoveryStatus}
+                    preparationLabel={preparationLabel}
+                    sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
+                    startedAt={composerActivityStartedAtMs}
+                    rateStartedAt={remoteSessionRunStatus.startedAt}
+                    streaming={isSessionStreaming}
+                    tokenUsage={composerActivityTokenUsage}
+                    outputTokens={remoteSessionRunStatus.outputTokens}
+                    generationDurationMs={remoteSessionRunStatus.generationDurationMs}
+                    generationReliable={remoteSessionRunStatus.generationReliable}
+                    tokenSpeed={remoteSessionRunStatus.tokenSpeed}
+                    generationActive={remoteSessionRunStatus.generationActive}
+                    replyStreaming={makerTurnRunning && currentTurnStreaming
+                      && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
+                    visible={showComposerActivity}
+                    slowSendPhase={creationSlowPhase}
+                  />
                 </View>
               ) : null}
               {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
@@ -13699,7 +13707,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </DockKeyboardLift>
             )}
         </SessionChromeLayer>
-        <DockKeyboardViewportSpacer active={dockKeyboardFollow} />
+        <DockKeyboardViewportSpacer
+          active={dockKeyboardFollow}
+          restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
+          keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
+        />
       </ComposerKeyboardAvoidingView>
       </PaneViewportProvider>
 
@@ -13787,6 +13799,7 @@ type SessionHeaderIcon = typeof Folder;
 
 function SessionHeaderBar({
   deviceId,
+  deviceName,
   horizontalSystemHeader,
   statusRowReserve,
   noticeOverride,
@@ -13819,6 +13832,7 @@ function SessionHeaderBar({
   title,
 }: {
   deviceId: string;
+  deviceName?: string;
   horizontalSystemHeader: boolean;
   statusRowReserve: number;
   noticeOverride?: string;
@@ -13870,7 +13884,7 @@ function SessionHeaderBar({
     && !isSharedTaskPeer(deviceId) && currentSession?.workspaceKind !== 'dialogue' && !!projectDirectory;
   const projectSettings = projectSettingsOpen && canShowProject && hostProjectKey && projectDirectory ? (
     <ProjectSettingsSheet key={`${deviceId}:${hostProjectKey}`} deviceId={deviceId}
-      projectKey={hostProjectKey} directory={projectDirectory} title={projectName} deviceName={deviceDisplayName(deviceId)}
+      projectKey={hostProjectKey} directory={projectDirectory} title={projectName} deviceName={deviceName ?? deviceDisplayName(deviceId, currentSession?.deviceLinkDeviceName)}
       visible onClose={() => setProjectSettingsOpen(false)} />
   ) : null;
   const projectIcon = useMemo(() => !messageOnly && !isDeviceAccessRevoked && !sharedTaskEnded

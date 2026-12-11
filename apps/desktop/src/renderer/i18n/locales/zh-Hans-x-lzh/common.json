@@ -23994,6 +23994,17 @@
       "team": "团队",
       "newHint": "新用：一举布众员于数机"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "致 Lead",
+      "createTogether": "首言既发，差事与团队同建",
+      "recheckTeam": "差事之机已更，先核团队成员之设。",
+      "recheckMember": "请核此成员在差事之机上的设置。",
+      "teamCount_other": "团队 · {{count}} 人",
+      "members": "已备成员：{{names}}",
+      "sendAndEnable": "发言并启协同",
+      "firstMessageSent": "首言已达 Lead"
+    },
     "teamProgress": {
       "title": "组队之进",
       "summary": "共 {{total}} 员，已置 {{created}} 员",
@@ -27219,6 +27230,8 @@
       "only": "今唯彼可用",
       "soonest": "诸源限额皆尽，彼最先复",
       "soonestUntil": "诸源限额皆尽，彼最先复（{{reset}}）",
+      "creditsFallback": "订阅之额皆尽，改以 credits 续之",
+      "creditsFallbackSource": "订阅之额皆尽，以 {{source}} 之 credits 续之",
       "standby": "此番未及",
       "standbyQuota": "限额尚余 {{left}}%，{{reset}} 方重设，姑留之",
       "off": "已于此路停用",
@@ -27444,6 +27457,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
       "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
+      "sourceDisabledCredits": "君于智能路由闭 {{source}}，已自易他源，今用 credits",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
     },

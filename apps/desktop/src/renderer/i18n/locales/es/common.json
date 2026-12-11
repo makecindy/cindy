@@ -24407,6 +24407,19 @@
       "team": "Equipo",
       "newHint": "Nuevo: organiza varios miembros en distintos equipos"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Escribir al Lead",
+      "createTogether": "Al enviar el primer mensaje, se crean la tarea y el equipo",
+      "members": "Miembros del equipo: {{names}}",
+      "sendAndEnable": "Enviar e iniciar la colaboración",
+      "firstMessageSent": "Primer mensaje enviado al Lead",
+      "recheckTeam": "Revisa la configuración del equipo antes de enviar desde el nuevo ordenador.",
+      "recheckMember": "Comprueba la configuración de este miembro para el nuevo ordenador.",
+      "teamCount_one": "Equipo · {{count}} miembro",
+      "teamCount_many": "Equipo · {{count}} miembros",
+      "teamCount_other": "Equipo · {{count}} miembros"
+    },
     "teamProgress": {
       "title": "Progreso de creación del equipo",
       "summary": "{{created}} de {{total}} miembros creados",
@@ -27697,6 +27710,8 @@
       "only": "La única disponible ahora",
       "soonest": "Todas las fuentes agotaron su cuota; esta se recupera antes",
       "soonestUntil": "Todas las fuentes agotaron su cuota; esta se recupera antes ({{reset}})",
+      "creditsFallback": "Se agotó la cuota de todas las suscripciones; se continúa con créditos",
+      "creditsFallbackSource": "Se agotó la cuota de todas las suscripciones; se continúa con los créditos de {{source}}",
       "standby": "Esta vez no le toca",
       "standbyQuota": "Le queda un {{left}}% de cuota y no se restablece hasta el {{reset}}, así que se reserva",
       "off": "Desactivada en esta ruta",
@@ -27930,6 +27945,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
       "sourceDisabled": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente",
+      "sourceDisabledCredits": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente. Esta vez se usan créditos",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     },

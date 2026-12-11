@@ -417,6 +417,48 @@ describe('daemon business dispatch', () => {
     }
   });
 
+  it('rechecks a shared location in an ordinary Worker catalog on first delivery, outbox retry and replay', async () => {
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'catalog-owner');
+    const client = mkClient();
+    const payload = { channel: ORCA_REMOTE_WORKER_MODELS_CHANNEL, args: [{}] };
+    const location = { agentDeviceId: 'share:fixture', name: 'Shared provider' };
+    let epoch = 1;
+    const read = vi.fn(() => {
+      const original = epoch;
+      getDeviceLinkInvokeContext()?.prepareMemberReply?.(async () => () => {
+        if (original !== epoch) throw Error('Share changed');
+      });
+      return { locations: [location], codex: [] };
+    });
+    invokeRegistry.register(payload.channel, read);
+    try {
+      __testing.setActiveClient(client as never);
+      __testing.handleLinkOpen(client as never, 'phone', 'open', {
+        controllerName: 'legacy', appVersion: '1', protocolVersion: PROTOCOL_VERSION, capabilities: [],
+      });
+      let authorized: (() => boolean) | undefined;
+      client.sendInvokeResult.mockImplementationOnce((_peer, _id, result, guard) => {
+        expect(result.result.locations).toEqual([location]);
+        authorized = guard?.isAuthorized;
+        throw backpressure();
+      });
+      await __testing.handleInvoke(client as never, 'phone', 'catalog', payload);
+      expect(authorized?.()).toBe(true);
+      epoch++;
+      expect(authorized?.()).toBe(false);
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await __testing.handleInvoke(client as never, 'phone', 'catalog', payload);
+      expect(read).toHaveBeenCalledOnce();
+      const retries = client.sendInvokeResult.mock.calls.slice(1);
+      expect(retries.length).toBeGreaterThanOrEqual(2);
+      for (const [, , reply] of retries) expect(reply).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    } finally {
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  });
+
   it('transmits ACCESS_REVOKED and retries via outbox when member reply guard fails under backpressure', async () => {
     vi.useRealTimers();
     const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
