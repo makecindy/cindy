@@ -15,6 +15,7 @@ import { readRewindHistoryState, tx } from '../../../desktop/src/main/localDb/wo
 import Database from 'better-sqlite3';
 import { openForkDatabase } from '../test-support/fork-receipt-fixture.js';
 
+const gitApply = ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'apply'];
 const testDirectories: string[] = [];
 
 after(() => {
@@ -47,7 +48,7 @@ function patch() {
       async apply(beforeSend) {
         beforeSend();
         commands++;
-        execFileSync('git', ['apply', '-'], { cwd: work, input: diff });
+        execFileSync('git', [...gitApply, '-'], { cwd: work, input: diff });
       },
       async publish(check) {
         if (crash) throw new Error('lost state publication');
@@ -493,7 +494,7 @@ test('publishes a Git deletion that prunes the last file and its empty parent', 
   const value = await applyHistoryPatch({ workspace, records: bindHistoryRoot(root), record: 'intent',
     direction: 'reapply', detailDigest: digestHistoryBytes(patch), assertCurrent() {},
     prepare() { return [{ path: 'nested/x', before: digestHistoryBytes(workspace.read('nested/x')!), after: null }]; },
-    async apply(check) { check(); execFileSync('git', ['apply', '-'], { cwd: work, input: patch }); },
+    async apply(check) { check(); execFileSync('git', [...gitApply, '-'], { cwd: work, input: patch }); },
     async publish(check) { check(); },
   });
   assert.equal(value, true);
