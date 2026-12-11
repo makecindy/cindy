@@ -95,6 +95,22 @@ function hostRoutedTaskModelName(catalog: readonly ProviderView[], provider: Pro
     ?? findCatalogModel(targetProvider, model, 'claude-code')?.name;
 }
 
+function describeProviderTaskTarget(
+  index: ProviderTaskRouteIndex,
+  catalog: readonly ProviderView[],
+  deviceId: string | null,
+  { providerId, model, agentKind }: { providerId: string | null; model: string; agentKind: string },
+) {
+  const engine = taskEngine(index, providerId, deviceId);
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  const provider = catalog.find(item => item.id === (hostProviderId ?? providerId));
+  const modelName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, model))
+    ?? engine?.models.find(item => item.id === model)?.displayName
+    ?? findCatalogModel(provider, model, dbToMakerAgentKind(agentKind))?.name
+    ?? displayNameOfStoredModelId(model);
+  return { modelName, provider, engine };
+}
+
 export function attributeProviderTask(session: Session, index: ProviderTaskRouteIndex): ProviderTaskAttribution | null {
   if (session.status !== 'active' || session.hiddenAt || session.deviceLinkDeviceId
     || (session.remoteHostId && session.agentKind === 'codex')) return null;
@@ -209,13 +225,7 @@ export function resolveProviderTaskNextTurn(
     const providerId = pending.providerId
       ?? share?.providerId
       ?? sessionProviderSource(pending, catalog);
-    const engine = taskEngine(index, providerId, pending.deviceId);
-    const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
-    const provider = catalog.find(item => item.id === (hostProviderId ?? providerId));
-    const modelName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, pending.model))
-      ?? engine?.models.find(model => model.id === pending.model)?.displayName
-      ?? findCatalogModel(provider, pending.model, dbToMakerAgentKind(pending.agentKind))?.name
-      ?? displayNameOfStoredModelId(pending.model);
+    const { modelName, provider, engine } = describeProviderTaskTarget(index, catalog, pending.deviceId, { ...pending, providerId });
     const currentCatalog = currentDeviceId ? index.remote.get(currentDeviceId)?.providers ?? [] : index.local;
     const currentProviderId = current.providerId ?? sessionProviderSource(current, currentCatalog);
     const sourceChanged = currentDeviceId !== pending.deviceId || currentProviderId !== providerId;
@@ -249,8 +259,7 @@ export function resolveProviderTaskNextTurn(
   if (alternatives.some(candidate => unifiedModelKeyId(candidate.model) !== modelId)) return undefined;
   const deviceId = providerTaskDeviceId(next.agentDeviceId, index);
   const catalog = deviceId ? index.remote.get(deviceId)?.providers ?? [] : index.local;
-  const modelName = findCatalogModel(catalog.find(provider => provider.id === next.providerId), next.model,
-    dbToMakerAgentKind(next.agentKind))?.name ?? displayNameOfStoredModelId(next.model);
+  const { modelName } = describeProviderTaskTarget(index, catalog, deviceId, next);
   return { kind: 'sourceDisabled', modelName, routeId };
 }
 

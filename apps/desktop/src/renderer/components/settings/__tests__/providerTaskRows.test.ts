@@ -51,7 +51,7 @@ describe('provider tasks in use', () => {
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, model: session.model })).toBeUndefined();
   });
 
-  it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name before and after switching via the %s catalogue', (agent) => {
+  it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name for manual intent, hours exception and settled rows via the %s catalogue', (agent) => {
     const model = 'custom-model-8c2a';
     const modelName = 'Custom model display name';
     const host = provider('host', { models: {
@@ -66,6 +66,20 @@ describe('provider tasks in use', () => {
     expect(attributeProviderTask(settled, index)).toMatchObject({ modelName });
     expect(resolveProviderTaskNextTurn(current, index, { routes: [] }, { target: 'acp', providerId, model }))
       .toEqual({ kind: 'pendingSwitch', modelName });
+
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const route = { id: 'src:daytime', name: 'GPT-5.5', parent, strategy: 'order' as const,
+      candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: current.model, off: true }],
+      exceptions: [{ when: { type: 'hours' as const, from: 9, to: 18 }, use: { type: 'route' as const, routeId: 'afternoon' } }],
+    };
+    const afternoon = { id: 'afternoon', name: 'Afternoon', strategy: 'order' as const,
+      candidates: [{ agentKind: 'acp' as const, providerId, model }],
+    };
+    const bound = task('bound', { modelGroupBinding: {
+      selection: { type: 'route', id: route.id }, parentId: parent.id, routeName: route.name, autoSwitch: true,
+    } });
+    expect(resolveProviderTaskNextTurn(bound, index, { routes: [route, afternoon] }, null, new Date(2026, 11, 7, 12).getTime()))
+      .toEqual({ kind: 'sourceDisabled', routeId: afternoon.id, modelName });
   });
 
   it('resolves the next turn against the destination catalogue in a projected cross-device switch', () => {

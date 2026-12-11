@@ -176,7 +176,7 @@ it.each(['idle', 'running'] as const)('separates effective and pending route lab
   }
 });
 
-it.each(['provider', 'route'] as const)('reads a cold switch intent when opening the %s dialog and ignores a response after cancellation', async (entry) => {
+it.each(['provider', 'route'] as const)('reads a cold switch intent when opening the %s dialog and ignores stale responses after authoritative pushes', async (entry) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
   const session = {
@@ -184,10 +184,10 @@ it.each(['provider', 'route'] as const)('reads a cold switch intent when opening
     providerId: 'anthropic', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z',
   } as Session;
   const authoritative = { targetAgentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic' };
-  let lateResponse: (value: typeof authoritative) => void = () => {};
+  let lateResponse: (value: typeof authoritative | null) => void = () => {};
   const getSessionAgentSwitchIntent = vi.fn()
     .mockResolvedValueOnce(authoritative)
-    .mockImplementationOnce(() => new Promise(resolve => { lateResponse = resolve; }));
+    .mockImplementation(() => new Promise(resolve => { lateResponse = resolve; }));
   let publishPatch: (event: { sessionId: string; patch: object }) => void = () => {};
   const unsubscribe = vi.fn();
   const onPatched = vi.fn((listener: typeof publishPatch) => {
@@ -223,10 +223,23 @@ it.each(['provider', 'route'] as const)('reads a cold switch intent when opening
     expect(makerChatStore.getAgentSwitchIntent(session.id)).toBeNull();
     expect(screen.queryByText(/^Next turn →/)).toBeNull();
 
-    act(() => publishPatch({ sessionId: session.id, patch: { agentSwitchIntent: { ...authoritative, model: 'claude-haiku-4-5' } } }));
+    const newIntent = { ...authoritative, model: 'claude-haiku-4-5' };
+    act(() => publishPatch({ sessionId: session.id, patch: { agentSwitchIntent: newIntent } }));
     expect(screen.getByText(/^Next turn → .*haiku/i)).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    expect(unsubscribe).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(pill);
+    const reopened = await screen.findByRole('dialog');
+    expect(getSessionAgentSwitchIntent).toHaveBeenCalledTimes(3);
+    const previousIntent = makerChatStore.getAgentSwitchIntent(session.id);
+    await act(async () => {
+      publishPatch({ sessionId: session.id, patch: { agentSwitchIntent: { ...newIntent } } });
+      lateResponse(null);
+    });
+    expect(makerChatStore.getAgentSwitchIntent(session.id)).toBe(previousIntent);
+    expect(within(reopened).getByText(/^Next turn → .*haiku/i)).toBeTruthy();
+    fireEvent.keyDown(reopened, { key: 'Escape' });
+    expect(unsubscribe).toHaveBeenCalledTimes(3);
   } finally {
     cleanup();
     makerChatStore.mirrorAgentSwitchIntent(session.id, null);
