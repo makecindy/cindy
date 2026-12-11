@@ -1500,6 +1500,10 @@ function translateInputCommand(
       commandName === 'undo' ||
       commandName === 'redo'
     ) {
+      requireTicket(target);
+      if (deepestActiveElement(target.ownerDocument) !== target) {
+        throw new Error('page changed the action target before input was dispatched');
+      }
       targetDoc.execCommand?.(commandName);
     }
   };
@@ -1572,7 +1576,9 @@ function translateInputCommand(
       state.keyObservers?.delete(observeKeyId);
       if (!pending) return { ok: true, observed: false, defaultPrevented: false };
       return pending.then((result) => {
-        if (!result.observed) state.keyObserverTargets?.delete(observeKeyId);
+        if (!result.observed || result.defaultPrevented) {
+          state.keyObserverTargets?.delete(observeKeyId);
+        }
         return { ok: true, ...result };
       });
     }
