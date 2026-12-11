@@ -1,3 +1,5 @@
+import { invokeWebviewAsync } from '@/lib/webviewCall';
+
 const GHOST_THEME_TOKENS = [
   '--panel-bg',
   '--surface',
@@ -125,15 +127,16 @@ export function createGhostThemeInjector(
     const css = buildCss();
     if (css === lastCss) return;
     lastCss = css;
-    void webview
-      .insertCSS(css)
+    void invokeWebviewAsync(() => webview.insertCSS(css))
       .then((key) => {
         if (disposed) return;
         const prev = cssKey;
         cssKey = key;
-        if (prev) void webview.removeInsertedCSS(prev).catch(() => {});
+        if (prev) void invokeWebviewAsync(() => webview.removeInsertedCSS(prev)).catch(() => {});
       })
-      .catch(() => {});
+      .catch(() => {
+        if (lastCss === css) lastCss = '';
+      });
   };
   return {
     inject,

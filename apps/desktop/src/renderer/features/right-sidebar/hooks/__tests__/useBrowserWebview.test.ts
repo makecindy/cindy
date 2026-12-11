@@ -19,6 +19,8 @@ import {
 } from '../useBrowserWebview';
 
 interface MockWebview {
+  isConnected?: boolean;
+  getWebContentsId?: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   addEventListener: ReturnType<typeof vi.fn>;
   removeEventListener: ReturnType<typeof vi.fn>;
@@ -668,5 +670,275 @@ describe('useBrowserWebview', () => {
 
     act(() => result!.dismissResourceAlert());
     expect(result!.resourceAlert).toBeNull();
+  });
+
+  it('consumes async ERR_CONNECTION_REFUSED loadURL rejections without duplicating src navigation', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mockWebview.isConnected = true;
+      mockWebview.loadURL = (() =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: ERR_CONNECTION_REFUSED (-102) loading 'http://localhost:3000/app/demo-ui-split'",
+          ),
+        )) as unknown as ReturnType<typeof vi.fn>;
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('http://localhost:3000/app/demo-ui-split'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+      expect(result!.isLoading).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('ignores stale async loadURL rejections after a newer navigation starts', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectFirst!: (reason: Error) => void;
+      const firstPromise = new Promise<void>((_resolve, reject) => {
+        rejectFirst = reject;
+      });
+      const secondPromise = new Promise<void>(() => undefined);
+      let callIndex = 0;
+      mockWebview.isConnected = true;
+      mockWebview.loadURL = (() =>
+        callIndex++ === 0 ? firstPromise : secondPromise) as unknown as ReturnType<typeof vi.fn>;
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('http://localhost:3000/first'));
+      act(() => result!.navigate('https://example.com/second'));
+      rejectFirst(
+        new Error(
+          "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: ERR_ABORTED (-3) loading 'http://localhost:3000/first'",
+        ),
+      );
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+      expect(result!.isLoading).toBe(true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('falls back once to src attribute when loadURL rejects with Invalid guestInstanceId on a connected unattached webview', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mockWebview.isConnected = true;
+      mockWebview.getWebContentsId = vi.fn(() => {
+        throw new Error(
+          'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+        );
+      });
+      mockWebview.loadURL = (() =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: Invalid guestInstanceId: 7",
+          ),
+        )) as unknown as ReturnType<typeof vi.fn>;
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('https://example.com/recover'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(mockWebview.setAttribute).toHaveBeenCalledTimes(1);
+      expect(mockWebview.setAttribute).toHaveBeenCalledWith('src', 'https://example.com/recover');
+      expect(result!.isLoading).toBe(true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('resets loading without retrying src when loadURL rejects with the same dead guestInstanceId', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mockWebview.isConnected = true;
+      mockWebview.getWebContentsId = vi.fn(() => 7);
+      mockWebview.loadURL = (() =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: Invalid guestInstanceId: 7",
+          ),
+        )) as unknown as ReturnType<typeof vi.fn>;
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('https://example.com/dead-guest'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+      expect(result!.isLoading).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('resets loading without touching a disconnected webview on Invalid guestInstanceId rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectLoad!: (reason: Error) => void;
+      mockWebview.isConnected = true;
+      mockWebview.loadURL = (() =>
+        new Promise<void>((_resolve, reject) => {
+          rejectLoad = reject;
+        })) as unknown as ReturnType<typeof vi.fn>;
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('https://example.com/detached'));
+      mockWebview.isConnected = false;
+      rejectLoad(
+        new Error(
+          "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: Invalid guestInstanceId: 7",
+        ),
+      );
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+      expect(result!.isLoading).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('ignores Invalid guestInstanceId rejection from an evicted webview without clobbering its replacement', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectOld!: (reason: Error) => void;
+      const oldWebview = mockWebview;
+      oldWebview.isConnected = true;
+      oldWebview.loadURL = (() =>
+        new Promise<void>((_resolve, reject) => {
+          rejectOld = reject;
+        })) as unknown as ReturnType<typeof vi.fn>;
+      let result: UseBrowserWebviewResult | null = null;
+      const view = render(
+        createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }),
+      );
+
+      act(() => result!.navigate('https://example.com/old'));
+      const replacementWebview = makeMockWebview('');
+      replacementWebview.isConnected = true;
+      replacementWebview.loadURL = (() =>
+        new Promise<void>(() => undefined)) as unknown as ReturnType<typeof vi.fn>;
+      mockWebview = replacementWebview;
+
+      act(() => poolMocks.fireRelease('tab-a'));
+      view.rerender(
+        createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }),
+      );
+      act(() => result!.navigate('https://example.com/replacement'));
+
+      rejectOld(
+        new Error(
+          "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: Invalid guestInstanceId: 7",
+        ),
+      );
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(oldWebview.setAttribute).not.toHaveBeenCalled();
+      expect(result!.isLoading).toBe(true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('falls back to src on synchronous loadURL throw when connected and skips disconnected webviews', () => {
+    mockWebview.isConnected = true;
+    mockWebview.loadURL.mockImplementationOnce(() => {
+      throw new Error(
+        'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+      );
+    });
+    let result: UseBrowserWebviewResult | null = null;
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+    act(() => result!.navigate('https://example.com/sync-fallback'));
+    expect(mockWebview.setAttribute).toHaveBeenCalledExactlyOnceWith(
+      'src',
+      'https://example.com/sync-fallback',
+    );
+    expect(result!.isLoading).toBe(true);
+
+    mockWebview.setAttribute.mockClear();
+    mockWebview.loadURL.mockClear();
+    mockWebview.isConnected = false;
+
+    act(() => result!.navigate('https://example.com/disconnected'));
+    expect(mockWebview.loadURL).not.toHaveBeenCalled();
+    expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+    expect(result!.isLoading).toBe(false);
+  });
+
+  it('guards goBack and goForward against throwing or disconnected webviews', () => {
+    mockWebview.isConnected = true;
+    mockWebview.goBack.mockImplementationOnce(() => {
+      throw new Error('Invalid guestInstanceId: 7');
+    });
+    mockWebview.goForward.mockImplementationOnce(() => {
+      throw new Error('Invalid guestInstanceId: 7');
+    });
+    let result: UseBrowserWebviewResult | null = null;
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+    expect(() => act(() => result!.goBack())).not.toThrow();
+    expect(() => act(() => result!.goForward())).not.toThrow();
+
+    mockWebview.goBack.mockClear();
+    mockWebview.goForward.mockClear();
+    mockWebview.isConnected = false;
+
+    expect(() => act(() => result!.goBack())).not.toThrow();
+    expect(() => act(() => result!.goForward())).not.toThrow();
+    expect(mockWebview.goBack).not.toHaveBeenCalled();
+    expect(mockWebview.goForward).not.toHaveBeenCalled();
   });
 });

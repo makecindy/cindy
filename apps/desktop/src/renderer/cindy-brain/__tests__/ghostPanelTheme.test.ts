@@ -120,6 +120,24 @@ describe('createGhostThemeInjector · webview 主题注入状态机', () => {
     await flush();
     expect(webview.insertCSS).not.toHaveBeenCalled();
   });
+
+  it('insertCSS 同步抛出未附着异常时不外泄，且附着后可重试注入', async () => {
+    const webview = mockWebview();
+    webview.insertCSS
+      .mockImplementationOnce(() => {
+        throw new Error(
+          'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+        );
+      })
+      .mockResolvedValueOnce('key-1');
+    const injector = createGhostThemeInjector(webview, () => 'body { color: red; }');
+
+    expect(() => injector.inject()).not.toThrow();
+    await flush();
+    expect(() => injector.inject()).not.toThrow();
+    await flush();
+    expect(webview.insertCSS).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('isSafeGhostThemeValue · 注入值合法性守卫(纵深防御)', () => {

@@ -11,6 +11,7 @@ import { useLocalHtmlAutoReload } from '../web-browser/useLocalHtmlAutoReload';
 import { useHiddenPageAudioMute } from '../web-browser/useHiddenPageAudioMute';
 import { closeTab } from '../../store';
 import { createLogger } from '@/lib/logger';
+import { callWebviewSafely } from '@/lib/webviewCall';
 
 const log = createLogger('rightSidebar.inlineHtmlPreview');
 
@@ -71,12 +72,14 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       } else if (command === 'reload') {
         reloadGuest.current?.();
       } else {
-        try {
-          if (command === 'go-back' && webview.canGoBack()) webview.goBack();
-          if (command === 'go-forward' && webview.canGoForward()) webview.goForward();
-        } catch (error) {
-          log.warn('Could not navigate file preview history', error);
-        }
+        callWebviewSafely(
+          () => {
+            if (command === 'go-back' && webview.canGoBack()) return webview.goBack();
+            if (command === 'go-forward' && webview.canGoForward()) return webview.goForward();
+            return undefined;
+          },
+          error => log.warn('Could not navigate file preview history', error),
+        );
       }
     });
   }, [active, sessionId, tabId, webview]);
@@ -114,16 +117,24 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     guest.setAttribute('title', relPath);
     let canReload = false;
     let pendingReload = false;
+    const triggerReload = () => {
+      if (disposed || guest.isConnected === false) return;
+      callWebviewSafely(
+        () => guest.reload(),
+        error => log.warn('Could not reload file preview', error),
+      );
+    };
     reloadGuest.current = () => {
-      if (canReload) guest.reload();
+      if (canReload) triggerReload();
       else pendingReload = true;
     };
     const finishLoad = (result: 'ready' | 'failed') => {
+      if (disposed) return;
       canReload = true;
       setStatus(result);
       if (pendingReload) {
         pendingReload = false;
-        guest.reload();
+        triggerReload();
       }
     };
     const ready = () => finishLoad('ready');
