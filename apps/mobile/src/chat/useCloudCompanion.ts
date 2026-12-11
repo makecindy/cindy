@@ -88,8 +88,9 @@ export function useCloudCompanionHome(enabled: boolean) {
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled) return;
     void refresh();
+    const unsubscribe = api.subscribeActorsChanged(() => { void refresh(); });
     const foreground = AppState.addEventListener('change', value => { if (value === 'active') void refresh(); });
-    return () => { generation.current += 1; foreground.remove(); };
+    return () => { generation.current += 1; unsubscribe(); foreground.remove(); };
   }, [api.enabled, enabled, refresh]));
   const setHome = useCallback(async (actorId: string, homeDeviceId: string, expected: string | null): Promise<ChatSetHomeResult> => {
     if (!(await api.client.hasProfileSnapshot(actorId))) throw new Error('PROFILE_SNAPSHOT_MISSING');

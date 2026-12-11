@@ -69,6 +69,8 @@ interface ChatAccountSession {
   rateLimitRemainingMs(): number;
   notifyPosted(roomId: string, message: ChatMessage): void;
   subscribePosted(listener: (roomId: string, message: ChatMessage) => void): () => void;
+  notifyActorsChanged(): void;
+  subscribeActorsChanged(listener: () => void): () => void;
   optimisticReads: ChatOptimisticReadStore;
   applyOptimisticReads<T extends ChatSnapshot>(roomId: string, snapshot: T): T;
   flushOptimisticReads(roomId?: string): Promise<void>;
@@ -134,6 +136,14 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     postedListeners.add(listener);
     return () => { postedListeners.delete(listener); };
   };
+  const actorListeners = new Set<() => void>();
+  const subscribeActorsChanged = (listener: () => void) => {
+    actorListeners.add(listener);
+    return () => { actorListeners.delete(listener); };
+  };
+  const notifyActorsChanged = () => {
+    if (current()) for (const listener of actorListeners) listener();
+  };
   const optimisticReads = createChatOptimisticReadStore({
     current: () => owner,
     isCurrent: candidate => candidate === owner && current(),
@@ -191,7 +201,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
-    notifyPosted, subscribePosted, optimisticReads, applyOptimisticReads, flushOptimisticReads,
+    notifyPosted, subscribePosted, notifyActorsChanged, subscribeActorsChanged, optimisticReads, applyOptimisticReads, flushOptimisticReads,
     history(human) {
       let opened = histories.get(human);
       if (!opened) {
@@ -292,6 +302,8 @@ export function useChatClient() {
       noteRateLimit: session.noteRateLimit,
       notifyPosted: (roomId: string, message: ChatMessage) => { if (current()) session.notifyPosted(roomId, message); },
       subscribePosted: session.subscribePosted,
+      notifyActorsChanged: session.notifyActorsChanged,
+      subscribeActorsChanged: session.subscribeActorsChanged,
       optimisticReads: session.optimisticReads,
       applyOptimisticReads: session.applyOptimisticReads,
       flushOptimisticReads: session.flushOptimisticReads,
@@ -448,6 +460,7 @@ export function useChatServerRoster(enabled: boolean) {
           await read({ reason: 'connected' });
           return { scope: `actor:${actorId}`, cursor };
         }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(); await read({ reason: 'connected' }); }, changed: changes => {
+          if (!changes || changes.some(change => change.type === 'actor.changed')) api.notifyActorsChanged();
           for (const change of changes ?? []) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
@@ -456,7 +469,7 @@ export function useChatServerRoster(enabled: boolean) {
             }
           }
           return read({ reason: 'changed' });
-        }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; } });
+        }, available: () => { subscribed = true; api.notifyActorsChanged(); }, unavailable: () => { subscribed = false; } });
       }).catch(() => {});
     };
     start();
