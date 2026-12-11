@@ -2588,5 +2588,89 @@ describe('voice input global shortcut registration', () => {
         vi.unstubAllEnvs();
       }
     });
+
+    it('ends an active Wayland hold cleanly (phase=end, never tap) when the portal disconnects mid-hold', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      setPlatform('linux');
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+      try {
+        const { registerGlobalVoiceInputIpc, registerActiveInlineVoiceInputWebContents } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        expect(mocks.waylandPortalHandlers.onInterrupted).toEqual(expect.any(Function));
+        mocks.waylandPortalHandlers.onActivated?.(100);
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        vi.advanceTimersByTime(150);
+        mocks.waylandPortalHandlers.onInterrupted?.('portal-restarted');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('recovers from lost Wayland Deactivated via duplicate Activated, watchdog timeout, and overlay close', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      setPlatform('linux');
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+      try {
+        const { registerGlobalVoiceInputIpc, registerActiveInlineVoiceInputWebContents } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        mocks.waylandPortalHandlers.onActivated?.(100);
+        mocks.focusedWindow.webContents.send.mockClear();
+        vi.advanceTimersByTime(2_000);
+        mocks.waylandPortalHandlers.onActivated?.(2_100);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalHandlers.onDeactivated?.(2_200);
+        expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
+
+        mocks.waylandPortalHandlers.onActivated?.(3_000);
+        mocks.focusedWindow.webContents.send.mockClear();
+        vi.advanceTimersByTime(121_000);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        mocks.waylandPortalHandlers.onActivated?.(200_000);
+        mocks.focusedWindow.webContents.send.mockClear();
+        const closeOverlay = mocks.handlers.get('voice-input:global-overlay-close');
+        await closeOverlay?.({}, {});
+        mocks.waylandPortalHandlers.onActivated?.(201_000);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

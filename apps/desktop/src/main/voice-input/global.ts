@@ -96,7 +96,6 @@ import {
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
 import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
-import { isWaylandDesktop } from '../remote-desktop/waylandCapture.js';
 import {
   isWaylandGlobalShortcutsEnvironment,
   waylandGlobalShortcutsService,
@@ -180,7 +179,9 @@ const windowsFunctionKeyShortcutListener = new WindowsFunctionKeyShortcutListene
   onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
 });
 
+const WAYLAND_PORTAL_MAX_HOLD_MS = 120_000;
 const waylandPortalHoldController = new ShortcutHoldPhaseController({
+  maxHoldMs: WAYLAND_PORTAL_MAX_HOLD_MS,
   onTrigger: (phase) => handleNativeGlobalShortcutPhase(phase, 'shortcut'),
 });
 let disposeWaylandPortalShortcut: (() => void) | null = null;
@@ -830,8 +831,19 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   } else if (isWaylandGlobalShortcutsEnvironment()) {
     disposeWaylandPortalShortcut?.();
     disposeWaylandPortalShortcut = waylandGlobalShortcutsService.registerShortcutHandler('voice-input', {
-      onActivated: () => waylandPortalHoldController.setPressed(true),
+      onActivated: () => {
+        if (waylandPortalHoldController.isPressed()) {
+          log.warn('Wayland GlobalShortcuts Activated arrived while already pressed; releasing stale hold');
+          waylandPortalHoldController.releaseIfPressed();
+          return;
+        }
+        waylandPortalHoldController.setPressed(true);
+      },
       onDeactivated: () => waylandPortalHoldController.setPressed(false),
+      onInterrupted: (reason) => {
+        log.info('releasing active Wayland voice hold after portal interruption', { reason });
+        waylandPortalHoldController.releaseIfPressed();
+      },
     });
     void waylandGlobalShortcutsService.start();
   }
@@ -1786,6 +1798,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
   pendingModifierOverlaySubmit = false;
   pendingModifierOverlaySuppressNextTap = false;
   pendingModifierOverlaySuppressNextRelease = false;
+  waylandPortalHoldController.reset();
   overlayDragSession = null;
   unregisterOverlayCancelShortcut();
   if (!window) return;
@@ -1806,6 +1819,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
 
 function destroyOverlayWindow(): void {
   const window = getOverlayWindow();
+  waylandPortalHoldController.reset();
   overlayWindow = null;
   overlayLoaded = false;
   overlayPresentationActive = false;
@@ -2387,7 +2401,7 @@ async function pasteTextToFocusedTarget(
       await pasteTextToLinuxX11Target(text, pasteTarget);
       return 'pasted';
     }
-    if (isWaylandDesktop(process.platform, process.env)) {
+    if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
       clipboard.writeText(text, 'clipboard');
       if (clipboard.readText('clipboard') !== text) {
         throw new PasteCommandError(

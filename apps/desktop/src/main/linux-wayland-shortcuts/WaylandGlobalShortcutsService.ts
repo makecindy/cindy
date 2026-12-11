@@ -3,7 +3,6 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
-import { isWaylandDesktop } from '../remote-desktop/waylandCapture.js';
 import type {
   WaylandGlobalShortcutsConfigureResult,
   WaylandGlobalShortcutsStatus,
@@ -15,6 +14,27 @@ const PYTHON_EXECUTABLE = '/usr/bin/python3';
 const MAX_STDOUT_LINE_BYTES = 65_536;
 const BIND_TIMEOUT_MS = 125_000;
 const READY_TIMEOUT_MS = 10_000;
+const STOP_GRACE_MS = 500;
+const FORCE_KILL_AFTER_SIGTERM_MS = 2_000;
+const MAX_RECONNECT_ATTEMPTS = 3;
+
+const WAYLAND_HELPER_ENV_ALLOWLIST = [
+  'DBUS_SESSION_BUS_ADDRESS',
+  'XDG_RUNTIME_DIR',
+  'XDG_CURRENT_DESKTOP',
+  'XDG_SESSION_DESKTOP',
+  'XDG_SESSION_TYPE',
+  'WAYLAND_DISPLAY',
+  'WAYLAND_SOCKET',
+  'DISPLAY',
+  'HOME',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'USER',
+  'LOGNAME',
+] as const;
 
 export interface WaylandPortalShortcutSpec {
   id: WaylandPortalShortcutId;
@@ -25,6 +45,7 @@ export interface WaylandPortalShortcutSpec {
 export interface WaylandShortcutEventHandlers {
   onActivated?: (timestamp: number) => void;
   onDeactivated?: (timestamp: number) => void;
+  onInterrupted?: (reason: string) => void;
 }
 
 type StatusListener = (status: WaylandGlobalShortcutsStatus) => void;
@@ -48,7 +69,30 @@ export function isWaylandGlobalShortcutsEnvironment(
   platform: string = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return platform === 'linux' && isWaylandDesktop(platform, env);
+  if (platform !== 'linux') return false;
+  const sessionType = typeof env.XDG_SESSION_TYPE === 'string'
+    ? env.XDG_SESSION_TYPE.trim().toLowerCase()
+    : '';
+  if (sessionType === 'wayland') return true;
+  const waylandDisplay = typeof env.WAYLAND_DISPLAY === 'string' ? env.WAYLAND_DISPLAY.trim() : '';
+  if (waylandDisplay) return true;
+  const waylandSocket = typeof env.WAYLAND_SOCKET === 'string' ? env.WAYLAND_SOCKET.trim() : '';
+  if (waylandSocket) return true;
+  const xwaylandDisplay = typeof env.XWAYLAND_DISPLAY === 'string' ? env.XWAYLAND_DISPLAY.trim() : '';
+  return Boolean(xwaylandDisplay);
+}
+
+export function buildWaylandHelperEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const filtered: NodeJS.ProcessEnv = {};
+  for (const key of WAYLAND_HELPER_ENV_ALLOWLIST) {
+    const value = env[key];
+    if (typeof value === 'string' && value.length > 0) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
 }
 
 function defaultHelperScriptPath(): string {
@@ -99,6 +143,66 @@ function statusesEqual(
   return aKeys.every((key) => a.triggers[key] === b.triggers[key]);
 }
 
+function scheduleChildReap(
+  child: ChildProcessWithoutNullStreams,
+  graceMs: number,
+): void {
+  if (child.exitCode !== null) return;
+  let termTimer: ReturnType<typeof setTimeout> | null = null;
+  let killTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = (): void => {
+    if (termTimer) {
+      clearTimeout(termTimer);
+      termTimer = null;
+    }
+    if (killTimer) {
+      clearTimeout(killTimer);
+      killTimer = null;
+    }
+  };
+
+  child.once('exit', clearTimers);
+
+  const escalateToKill = (): void => {
+    killTimer = setTimeout(() => {
+      killTimer = null;
+      if (child.exitCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+        }
+      }
+    }, FORCE_KILL_AFTER_SIGTERM_MS);
+    killTimer.unref?.();
+  };
+
+  const sendTerm = (): void => {
+    if (child.exitCode !== null) {
+      clearTimers();
+      return;
+    }
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      clearTimers();
+      return;
+    }
+    escalateToKill();
+  };
+
+  if (graceMs <= 0) {
+    sendTerm();
+    return;
+  }
+
+  termTimer = setTimeout(() => {
+    termTimer = null;
+    sendTerm();
+  }, graceMs);
+  termTimer.unref?.();
+}
+
 export class WaylandGlobalShortcutsService {
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
@@ -110,6 +214,9 @@ export class WaylandGlobalShortcutsService {
 
   private child: ChildProcessWithoutNullStreams | null = null;
   private started = false;
+  private stopped = false;
+  private wasPortalAvailable = false;
+  private reconnectAttempts = 0;
   private readyPromise: Promise<boolean> | null = null;
   private resolveReady: ((available: boolean) => void) | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -121,6 +228,7 @@ export class WaylandGlobalShortcutsService {
     WaylandPortalShortcutId,
     Set<WaylandShortcutEventHandlers>
   >();
+  private readonly activeShortcuts = new Set<WaylandPortalShortcutId>();
   private status: WaylandGlobalShortcutsStatus;
 
   constructor(deps: WaylandGlobalShortcutsServiceDeps = {}) {
@@ -132,7 +240,7 @@ export class WaylandGlobalShortcutsService {
       ((command, args) =>
         spawn(command, args, {
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: this.env,
+          env: buildWaylandHelperEnv(this.env),
         }));
     this.status = {
       isWayland: isWaylandGlobalShortcutsEnvironment(this.platform, this.env),
@@ -176,13 +284,11 @@ export class WaylandGlobalShortcutsService {
     if (this.readyPromise) return this.readyPromise;
     if (this.started) return Promise.resolve(this.status.portalAvailable);
 
+    this.stopped = false;
     this.started = true;
     this.readyPromise = new Promise<boolean>((resolve) => {
       this.resolveReady = resolve;
     });
-    this.readyTimer = setTimeout(() => {
-      this.finishReady(false);
-    }, READY_TIMEOUT_MS);
 
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -198,13 +304,28 @@ export class WaylandGlobalShortcutsService {
     this.child = child;
     this.lineBuffer = '';
 
-    const handleFailure = (reason: string, error?: unknown) => {
+    const handleFailure = (reason: string, error?: unknown, forceTerminate = false) => {
       if (this.child !== child) return;
       log.debug('Wayland GlobalShortcuts helper ended', { reason, error });
-      this.cleanupChild(child);
+      this.interruptActiveShortcuts(reason);
+      this.cleanupChild(child, forceTerminate ? 0 : null);
       this.updateStatus({ isWayland: true, portalAvailable: false, triggers: {} });
       this.finishReady(false);
+      if (
+        this.wasPortalAvailable &&
+        !this.stopped &&
+        this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
+      ) {
+        this.reconnectAttempts += 1;
+        this.started = false;
+        this.readyPromise = null;
+      }
     };
+
+    this.readyTimer = setTimeout(() => {
+      this.readyTimer = null;
+      handleFailure('ready-timeout', undefined, true);
+    }, READY_TIMEOUT_MS);
 
     child.on('error', (error) => handleFailure('error', error));
     child.stdin.on('error', (error) => handleFailure('stdin-error', error));
@@ -264,18 +385,24 @@ export class WaylandGlobalShortcutsService {
 
   stop(): void {
     const child = this.child;
+    this.stopped = true;
     this.started = false;
+    this.wasPortalAvailable = false;
+    this.reconnectAttempts = 0;
     this.readyPromise = null;
+    this.interruptActiveShortcuts('stopped');
     this.finishReady(false);
     if (child) {
+      let wroteClose = false;
       try {
         if (!child.stdin.destroyed && child.exitCode === null) {
           child.stdin.write(`${JSON.stringify({ id: this.nextRequestId++, op: 'close' })}\n`);
           child.stdin.end();
+          wroteClose = true;
         }
       } catch {
       }
-      this.cleanupChild(child, true);
+      this.cleanupChild(child, wroteClose ? STOP_GRACE_MS : 0);
     }
   }
 
@@ -289,7 +416,27 @@ export class WaylandGlobalShortcutsService {
     resolve?.(available);
   }
 
-  private cleanupChild(child: ChildProcessWithoutNullStreams, kill = false): void {
+  private interruptActiveShortcuts(reason: string): void {
+    if (this.activeShortcuts.size === 0) return;
+    const activeIds = Array.from(this.activeShortcuts);
+    this.activeShortcuts.clear();
+    for (const id of activeIds) {
+      const handlers = this.shortcutHandlers.get(id);
+      if (!handlers) continue;
+      for (const handler of handlers) {
+        try {
+          handler.onInterrupted?.(reason);
+        } catch (error) {
+          log.warn('WaylandGlobalShortcuts interrupt handler threw', { id, reason, error });
+        }
+      }
+    }
+  }
+
+  private cleanupChild(
+    child: ChildProcessWithoutNullStreams,
+    reapGraceMs: number | null = null,
+  ): void {
     if (this.child === child) {
       this.child = null;
       this.lineBuffer = '';
@@ -299,11 +446,8 @@ export class WaylandGlobalShortcutsService {
       pending.resolve(null);
     }
     this.pending.clear();
-    if (kill && child.exitCode === null) {
-      try {
-        child.kill();
-      } catch {
-      }
+    if (reapGraceMs !== null && child.exitCode === null) {
+      scheduleChildReap(child, reapGraceMs);
     }
   }
 
@@ -383,6 +527,10 @@ export class WaylandGlobalShortcutsService {
     const type = message.type;
     if (type === 'ready') {
       const available = message.available === true;
+      if (available) {
+        this.wasPortalAvailable = true;
+        this.reconnectAttempts = 0;
+      }
       this.updateStatus({
         isWayland: true,
         portalAvailable: available,
@@ -394,6 +542,10 @@ export class WaylandGlobalShortcutsService {
 
     if (type === 'status') {
       const available = message.available === true;
+      if (!available) {
+        const reason = typeof message.reason === 'string' ? message.reason : 'portal-unavailable';
+        this.interruptActiveShortcuts(reason);
+      }
       this.updateStatus({
         isWayland: true,
         portalAvailable: available,
@@ -414,6 +566,8 @@ export class WaylandGlobalShortcutsService {
 
     if (type === 'activated' || type === 'deactivated') {
       if (!isPortalShortcutId(message.id)) return;
+      if (type === 'activated') this.activeShortcuts.add(message.id);
+      else this.activeShortcuts.delete(message.id);
       const timestamp = typeof message.timestamp === 'number' ? message.timestamp : 0;
       const handlers = this.shortcutHandlers.get(message.id);
       if (!handlers) return;
