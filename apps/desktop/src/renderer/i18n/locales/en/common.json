@@ -7521,6 +7521,7 @@
         "description": "Connect Slack, Telegram, Feishu / Lark and other channels to the same Cindy. Messages are dispatched to this device and share its project list and session runner; every project’s model and permissions are shared by all channels, while each channel keeps its own account link.",
         "slackDescription": "Bind Slack workspaces and dispatch sessions to Cindy from Slack.",
         "slackDisabledHint": "Turn on the switch to start Slack authorization; once bound you can dispatch sessions from Slack.",
+        "slackPluginHint": "To search, read, or post Slack messages across computers without taking over the Bot, install the standalone Slack plugin under Plugins.",
         "slackBoundHint": "Binding complete. Turning the switch off unbinds this device; turning it back on requires authorizing again.",
         "lifecycleAnnouncement": {
           "label": "Online/Offline Notifications",
@@ -10396,6 +10397,8 @@
         "libraryPersist": "Can use a durable library (large files and databases)",
         "libraryPersistDetail": "It gets a Cindy-managed storage area for your work (canvases, images, databases) with no normal plugin data quota. All file and database operations are executed by the host; the plugin only uses relative paths inside its own library and cannot touch your other files. It can also ask Cindy to show a library file in Finder or Explorer, or open the system Save As dialog so you choose where a copy goes; cancelling Save As copies nothing. It can also write a PNG bitmap to the system clipboard with no confirmation dialog; this overwrites the current clipboard. Uninstalling the plugin does not delete this data; deletion requires separate confirmation in Cindy settings.",
         "networkHost": "Accesses the network target {{host}}",
+        "downloadHost": "Download from {{host}}",
+        "downloadHostApproval": "Cindy will ask before downloading.",
         "networkHosts": "Network targets",
         "networkSecret": "Needs a credential from you: “{{name}}”",
         "networkSecretGhostInputDetail": "Collected by this plugin's own settings UI — the plugin page sees the value at entry time. It is then handed to the host in one step for encrypted storage; once stored, the plugin can never read it back, and the host injects it only for the domains it declares.",
@@ -10864,6 +10867,16 @@
         "incomplete": "Some required fields are empty",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Plugin “{{name}}” asks you to fill in this form"
+      },
+      "downloadConsent": {
+        "unavailable": "Download confirmation is unavailable. Open a Cindy window and try again.",
+        "title": "Allow this download?",
+        "host": "Source: {{host}}",
+        "filename": "File: {{filename}}",
+        "size": "Size: {{size}}",
+        "unknown": "Unknown",
+        "pluginNote": "Plugin note: {{note}}",
+        "download": "Download"
       },
       "confirm": {
         "dialogTitle": "Plugin “{{name}}” needs your confirmation"
@@ -14831,7 +14844,14 @@
           "topicPostPermissionManagers": "Owner and admins only",
           "topicPostPermissionAllHint": "All group members can start new topics.",
           "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
-          "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
+          "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote.",
+          "leaveAndDissolveHint": "No other members remain; dissolves and removes from your list",
+          "transferLeaveTitle": "Transfer ownership and leave",
+          "transferLeaveDescription": "Choose a new group owner to take over before you leave. Your buddies will also leave this group.",
+          "transferLeaveLabel": "New group owner",
+          "transferLeaveConfirm": "Transfer and leave",
+          "transferLeaveRowHint": "Pick a new group owner and leave in one step",
+          "hideQuiet": "Hide from my list only"
         },
         "edit": {
           "bannerTitle": "Edit message",
@@ -14856,7 +14876,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissolve group",
-        "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, and invitations will expire. Members keep access to the history they can already read.",
+        "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, invitations will expire, and the group will be removed from your list. History remains available in Hidden group chats or search.",
         "hide": "Remove from my list",
         "hiddenGroups": "Hidden group chats",
         "hiddenGroupsEmpty": "No hidden group chats",
@@ -14869,7 +14889,9 @@
         "unavailable": "The current server or computer does not support this action yet.",
         "dissolved": "This group has been dissolved. You can still read the available history.",
         "failed": "Could not complete this action. Try again.",
-        "lastOwner": "Transfer ownership or dissolve this group before leaving."
+        "lastOwner": "Transfer ownership or dissolve this group before leaving.",
+        "leaveAndDissolve": "Leave and dissolve group",
+        "leaveAndDissolveNote": "No other members remain in this group. Leaving will dissolve it and remove it from your list. History remains available in Hidden group chats or search."
       },
       "externalBadge": "External",
       "links": {
@@ -18008,6 +18030,18 @@
       "switchToQueue": "Queue by default"
     },
     "pluginEngines": {
+      "byokManaged": "Managed by BYOK provider {{name}}",
+      "byokManagedInstallation": "Installed by your organization",
+      "byokPermissionsBlocked": "Unavailable: this plugin requests additional permissions.",
+      "byokEnterpriseManaged": "Enterprise managed",
+      "byokBindingRequired": "This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.",
+      "byokInstalling": "Installing",
+      "byokInstallFailed": "Installation failed",
+      "byokUnsupported": "Unsupported on this device",
+      "byokBindingUnconfirmed": "Could not confirm the provider binding. Try again later.",
+      "byokConfirmationRequired": "Installation needs approval",
+      "byokReviewInstall": "Review and install",
+      "byokRetryInstall": "Retry installation",
       "group": "Plugin engines",
       "genericName": "Plugin engine",
       "defaultModel": "Default model",
@@ -18636,6 +18670,8 @@
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
+      "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",

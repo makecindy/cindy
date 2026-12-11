@@ -214,6 +214,7 @@ export interface SlackHookMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
   getBridge(): SlackToolBridgeLike | null;
+  isSupersededByPlugin?: (workingDir?: string) => boolean;
   workingDir?: string;
   logger?: LiziMcpLogger;
 }

@@ -1,5 +1,5 @@
 import type { Logger } from '../../interfaces/logger.js';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { byokModelRelayErrorMessage, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { asRecord, JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, type AcpRecord } from './protocol.js';
 
@@ -28,7 +28,7 @@ export class AcpRpcError extends Error {
 export class AcpConnectionClosedError extends Error {
   constructor(readonly info: AcpTransportClosed) {
     super(info.hostStopReason === 'byok-model-relay-revoked'
-      ? ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE
+      ? byokModelRelayErrorMessage(info.byokBindingRemoved)
       : info.reason === 'closed-by-client'
       ? 'ACP connection closed'
       : info.reason === 'peer-exited' && info.hostStopReason === 'plugin-update'
