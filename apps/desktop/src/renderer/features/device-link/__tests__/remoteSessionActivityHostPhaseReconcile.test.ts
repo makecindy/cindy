@@ -296,6 +296,72 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(remoteRowRightStatus('remote-fresh')).toBe('error');
   });
 
+  it('补出来的错误遇到被控端报的新一轮报错时按新一轮重新计时', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    const now = Date.now();
+    let phaseReads = 0;
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [{
+            ...hostActiveRow('remote-task', 'error', true),
+            activityLastActivityAtMs: phaseReads === 1 ? now - SESSION_ERROR_ATTENTION_TTL_MS + 5_000 : now,
+            activityStartedAtMs: phaseReads === 1 ? now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000 : now,
+          }],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.errorAttention?.occurredAtMs)
+      .toBe(now - SESSION_ERROR_ATTENTION_TTL_MS + 5_000);
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('error');
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.errorAttention?.occurredAtMs).toBe(now);
+    expect(remoteRowRightStatus('remote-task')).toBe('error');
+  });
+
+  it('补出来的错误改成完成后不再带旧的报错过期', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    const now = Date.now();
+    let phaseReads = 0;
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [{
+            ...hostActiveRow('remote-task', phaseReads === 1 ? 'error' : 'completed', true),
+            activityLastActivityAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS + 5_000,
+          }],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.errorAttention).toBeDefined();
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    const activity = getRemoteSessionActivity('remote-task', DEVICE);
+    expect(activity?.phase).toBe('completed');
+    expect(activity?.attention).toBe(true);
+    expect(activity?.errorAttention).toBeUndefined();
+    expect(remoteRowRightStatus('remote-task')).toBe('done');
+  });
+
   it('未读终态不受对账影响', async () => {
     invoke.mockImplementation((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);

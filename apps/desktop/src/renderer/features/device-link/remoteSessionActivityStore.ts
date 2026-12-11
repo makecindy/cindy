@@ -494,15 +494,21 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       removeRemoteSessionActivityEntry(sessionId, deviceId);
       continue;
     }
-    if (activity.phase === host.phase) continue;
+    const { errorAttention: previousErrorAttention, ...rest } = activity;
     const errorAttention = host.phase === 'error'
       ? resolveSessionErrorAttentionDeadline(
         { occurredAtMs: host.lastActivityAtMs, turnStartedAtMs: host.startedAtMs },
-        activity.errorAttention,
+        previousErrorAttention,
       )
-      : activity.errorAttention;
+      : undefined;
+    if (activity.phase === host.phase) {
+      if (errorAttention !== previousErrorAttention) {
+        writeRemoteSessionActivityEntry(sessionId, deviceId, { ...rest, ...(errorAttention ? { errorAttention } : {}) });
+      }
+      continue;
+    }
     writeRemoteSessionActivityEntry(sessionId, deviceId, {
-      ...activity,
+      ...rest,
       phase: host.phase === 'error' ? 'error' : 'completed',
       attention: true,
       recovered: true,
