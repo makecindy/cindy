@@ -1894,6 +1894,36 @@ function cancelExternalDictionaryLearningWatch(): void {
 
 function registerOverlayCancelShortcut(): void {
   if (releaseOverlayCancel) return;
+  if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
+    const overlay = getOverlayWindow();
+    if (!overlay || overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+    const handleBeforeInputEvent = (event: Electron.Event, input: Electron.Input): void => {
+      if (
+        input.type !== 'keyDown' ||
+        input.key !== 'Escape' ||
+        input.isAutoRepeat ||
+        input.control ||
+        input.alt ||
+        input.meta ||
+        input.shift
+      ) {
+        return;
+      }
+      if (overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      event.preventDefault();
+      overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
+    };
+    overlay.webContents.on('before-input-event', handleBeforeInputEvent);
+    releaseOverlayCancel = () => {
+      if (overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      if (typeof overlay.webContents.off === 'function') {
+        overlay.webContents.off('before-input-event', handleBeforeInputEvent);
+      } else {
+        overlay.webContents.removeListener('before-input-event', handleBeforeInputEvent);
+      }
+    };
+    return;
+  }
   releaseOverlayCancel = acquireOverlayEscape(() => {
     const overlay = getOverlayWindow();
     if (!overlay) return;
@@ -2398,37 +2428,36 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
 
 async function copyTextToWaylandClipboard(
   text: string,
-): Promise<'copiedToClipboard' | 'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
+): Promise<'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
   const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
+  const failureMeta = writeResult.dataControlFailureReason
+    ? { dataControlFailureReason: writeResult.dataControlFailureReason }
+    : {};
   if (!writeResult.ok) {
-    throw new PasteCommandError(
-      'Could not copy voice input text to the clipboard.',
-      writeResult.reason,
-      'failed',
-    );
+    log.warn('could not confirm Wayland clipboard copy; keeping overlay for manual copy', {
+      chars: text.length,
+      reason: writeResult.reason,
+      ...failureMeta,
+    });
+    return 'clipboardUnconfirmed';
   }
   if (!writeResult.verified) {
     log.info('wrote global voice input text on Wayland without system clipboard confirmation', {
       chars: text.length,
       backend: writeResult.backend,
       reason: writeResult.reason,
+      ...failureMeta,
     });
     return 'clipboardUnconfirmed';
   }
-  if (writeResult.backend === 'electron') {
-    await hideOverlayWindow();
-    log.info('copied global voice input text to Wayland clipboard', {
-      chars: text.length,
-      backend: writeResult.backend,
-      releasedOverlayFocus: true,
-    });
-    return 'copiedToClipboardHidden';
-  }
+  await hideOverlayWindow();
   log.info('copied global voice input text to Wayland clipboard', {
     chars: text.length,
     backend: writeResult.backend,
+    releasedOverlayFocus: true,
+    ...failureMeta,
   });
-  return 'copiedToClipboard';
+  return 'copiedToClipboardHidden';
 }
 
 async function pasteTextToFocusedTarget(

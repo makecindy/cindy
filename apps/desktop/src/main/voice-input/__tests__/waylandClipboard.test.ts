@@ -57,6 +57,75 @@ describe('WaylandVoiceClipboard', () => {
       ok: false,
       verified: false,
       reason: 'system_readback_mismatch',
+      dataControlFailureReason: 'data_control_binary_unavailable',
+    });
+  });
+
+  it('preserves specific data-control failure reasons across protocol unavailable, build failed, and timeout', async () => {
+    const protocolError = Object.assign(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'), {
+      reason: 'protocol_unavailable',
+    });
+    const buildError = Object.assign(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'), {
+      reason: 'build_failed',
+    });
+    const timeoutError = Object.assign(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'), {
+      reason: 'timeout',
+    });
+
+    const gnomeClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw protocolError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from('hello gnome', 'utf8'),
+      electronWriteText: vi.fn(),
+    });
+    expect(await gnomeClipboard.writeAndVerifyText('hello gnome')).toEqual({
+      ok: true,
+      verified: true,
+      backend: 'electron',
+      dataControlFailureReason: 'data_control_protocol_unavailable',
+    });
+
+    const buildFailedClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => {
+        throw buildError;
+      },
+      spawnWriter: vi.fn(),
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from('hello', 'utf8'),
+      electronWriteText: vi.fn(),
+    });
+    expect(
+      await buildFailedClipboard.writeAndVerifyText('hello', { allowElectronFallback: false }),
+    ).toEqual({
+      ok: false,
+      verified: false,
+      reason: 'data_control_build_failed',
+    });
+
+    const timeoutClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw timeoutError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from('hello', 'utf8'),
+      electronWriteText: vi.fn(),
+    });
+    expect(
+      await timeoutClipboard.writeAndVerifyText('hello', { allowElectronFallback: false }),
+    ).toEqual({
+      ok: false,
+      verified: false,
+      reason: 'data_control_timeout',
     });
   });
 
@@ -145,6 +214,7 @@ describe('WaylandVoiceClipboard', () => {
       verified: false,
       backend: 'electron',
       reason: 'no_system_verifier',
+      dataControlFailureReason: 'data_control_binary_unavailable',
     });
   });
 

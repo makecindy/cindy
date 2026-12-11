@@ -3,6 +3,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { RemoteClipboardContent } from '@cindy/device-link';
 
 import {
+  getWaylandDataControlErrorReason,
   hasWlPasteBinary,
   readWaylandDataControlSnapshot,
   readWaylandDataControlTypes,
@@ -44,9 +45,20 @@ export type WaylandSystemClipboardSnapshot =
   | { kind: 'unsupported'; reason: string };
 
 export type WaylandClipboardWriteResult =
-  | { ok: true; verified: true; backend: 'data-control' | 'electron' }
-  | { ok: true; verified: false; backend: 'data-control' | 'electron'; reason: 'no_system_verifier' }
-  | { ok: false; verified: false; reason: string };
+  | {
+      ok: true;
+      verified: true;
+      backend: 'data-control' | 'electron';
+      dataControlFailureReason?: string;
+    }
+  | {
+      ok: true;
+      verified: false;
+      backend: 'data-control' | 'electron';
+      reason: 'no_system_verifier';
+      dataControlFailureReason?: string;
+    }
+  | { ok: false; verified: false; reason: string; dataControlFailureReason?: string };
 
 export type WaylandClipboardRestoreOutcome =
   | 'restored'
@@ -177,14 +189,22 @@ export class WaylandVoiceClipboard {
     let executable: string;
     try {
       executable = await this.resolveBinary();
-    } catch {
-      return { ok: false, reason: 'data_control_binary_unavailable' };
+    } catch (error) {
+      const reason = getWaylandDataControlErrorReason(error);
+      return {
+        ok: false,
+        reason: reason ? `data_control_${reason}` : 'data_control_binary_unavailable',
+      };
     }
     let child: ChildProcessWithoutNullStreams;
     try {
       child = await this.spawnWriter(executable, content);
-    } catch {
-      return { ok: false, reason: 'data_control_write_failed' };
+    } catch (error) {
+      const reason = getWaylandDataControlErrorReason(error);
+      return {
+        ok: false,
+        reason: reason ? `data_control_${reason}` : 'data_control_write_failed',
+      };
     }
     const previous = this.writer;
     this.writer = child;
@@ -229,7 +249,12 @@ export class WaylandVoiceClipboard {
     try {
       this.electronWriteText(text);
     } catch {
-      return { ok: false, verified: false, reason: 'electron_clipboard_write_failed' };
+      return {
+        ok: false,
+        verified: false,
+        reason: 'electron_clipboard_write_failed',
+        dataControlFailureReason: dataControl.reason,
+      };
     }
 
     const readback = await this.readSystemText();
@@ -239,12 +264,23 @@ export class WaylandVoiceClipboard {
         verified: false,
         backend: 'electron',
         reason: 'no_system_verifier',
+        dataControlFailureReason: dataControl.reason,
       };
     }
     if (readback.text === text) {
-      return { ok: true, verified: true, backend: 'electron' };
+      return {
+        ok: true,
+        verified: true,
+        backend: 'electron',
+        dataControlFailureReason: dataControl.reason,
+      };
     }
-    return { ok: false, verified: false, reason: 'system_readback_mismatch' };
+    return {
+      ok: false,
+      verified: false,
+      reason: 'system_readback_mismatch',
+      dataControlFailureReason: dataControl.reason,
+    };
   }
 
   async captureSystemSnapshot(): Promise<WaylandSystemClipboardSnapshot> {

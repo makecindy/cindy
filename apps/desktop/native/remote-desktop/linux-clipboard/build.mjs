@@ -12,16 +12,18 @@ function run(command, args) {
     throw new Error(`Clipboard build failed: ${result.stderr || result.error}`);
   return result.stdout.trim();
 }
-const protocol = 'wlr-data-control-unstable-v1';
-for (const [mode, extension] of [
-  ['client-header', 'h'],
-  ['private-code', 'c'],
-])
-  run('wayland-scanner', [
-    mode,
-    path.join(source, protocol + '.xml'),
-    path.join(output, protocol + '.' + extension),
-  ]);
+const protocols = ['ext-data-control-v1', 'wlr-data-control-unstable-v1'];
+for (const protocol of protocols) {
+  for (const [mode, extension] of [
+    ['client-header', 'h'],
+    ['private-code', 'c'],
+  ])
+    run('wayland-scanner', [
+      mode,
+      path.join(source, protocol + '.xml'),
+      path.join(output, protocol + '.' + extension),
+    ]);
+}
 const flags = run('pkg-config', ['--cflags', '--libs', 'wayland-client', 'json-c']).split(/\s+/);
 const binary = path.join(output, 'cindy-linux-desktop-clipboard');
 run('cc', [
@@ -31,7 +33,7 @@ run('cc', [
   '-Werror',
   '-O2',
   path.join(source, 'main.c'),
-  path.join(output, protocol + '.c'),
+  ...protocols.map((protocol) => path.join(output, protocol + '.c')),
   '-I',
   output,
   ...flags,
