@@ -8,6 +8,7 @@ overrides through that same owner. Plugins do not register or supply themes.
 | --- | --- | --- |
 | Global app colors | `colors` | Existing tokens, aliases and values; missing values use normal defaults. No arbitrary CSS or layout injection. |
 | Light/dark pairing | `family`, `type` | Separate IDs, same family, at most one variant per mode. Single-mode themes remain valid. |
+| Startup illustration | `brand.splash` | Package-relative PNG, JPEG or WebP, up to 20 MiB and 8 million pixels. The host crops a circle above the startup wordmark. Configured organization artwork takes priority. |
 | In-app brand artwork | `brand.icon`, `brand.logo` | Package-root-relative image paths. Icon display area 50×50, logo 110×37.5; rendering trims transparent margins. These are not native app icons. |
 | UI/code/body fonts | `appearance.uiFont`, `.codeFont`, `.bodyFont` | A system `family` or bundled font `resource`, optional size/weight/style. Preserve Chinese and missing-glyph fallbacks. |
 | Terminal font | `appearance.terminalFont` | Family or TTF/OTF resource and size. Weight/style are not supported here; the client rejects them. Does not change terminal color palettes or shell/session state. |
@@ -71,3 +72,5 @@ Native Dock/running-window icon presets remain a separate existing setting.
 V2 packages do not accept `appIcon`, region visibility, interactive plugin views,
 raw SVG/CSS, or decorations outside the slots above. Temporary visibility belongs to the existing window capability, not a
 theme. Do not manufacture a companion plugin to claim unsupported theme fields.
+
+Desktop maintainers can add an `appearance` definition and `resources` entries to a variant in `shared/builtinThemeFamilies.ts`. Put bundled files under `apps/desktop/resources/theme-assets/` and use paths relative to `resources/` (for example `theme-assets/paper.webp`). User overrides take precedence.

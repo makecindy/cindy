@@ -46,10 +46,12 @@ def build_package(root: Path) -> bytes:
             raise ValueError(f"Theme changed during validation: {name}")
         brand = document.get("brand")
         if isinstance(brand, dict):
-            for role in ("icon", "logo"):
+            for role in ("icon", "logo", "splash"):
                 asset = brand.get(role)
                 if isinstance(asset, str) and asset.strip():
-                    read(asset.strip(), 20 * 1024 * 1024)
+                    data = read(asset.strip(), 20 * 1024 * 1024)
+                    if role == "splash":
+                        validate_resource_bytes(data, "image")
     for resource in manifest.get("resources", []):
         validate_resource_bytes(read(resource["path"], RESOURCE_LIMITS[resource["kind"]]), resource["kind"])
     if len(files) > 2048 or "ghost.json" in files or len({name.lower() for name in files}) != len(files):

@@ -385,16 +385,21 @@ def validate_themes(paths: list[Path], package_root: Path | None = None) -> dict
                     warnings.append(f"{foreground}/{background}: contrast {ratio:.2f}:1 is below 4.5:1 for ordinary text.")
         brand = data.get("brand")
         if isinstance(brand, dict):
-            for role in ("icon", "logo"):
+            for role in ("icon", "logo", "splash"):
                 value = brand.get(role)
                 if value is None or value == "":
                     continue
                 if not isinstance(value, str) or not value.strip():
                     warnings.append(f"brand.{role}: ignored because it is not a nonempty path.")
+                elif role == "splash" and (not manifest or manifest["formatVersion"] != 2):
+                    errors.append("brand.splash requires a formatVersion: 2 theme package.")
                 elif package_root is not None:
                     try:
-                        if package_file(package_root, value.strip()).stat().st_size > 20 * 1024 * 1024:
+                        asset = package_file(package_root, value.strip())
+                        if asset.stat().st_size > 20 * 1024 * 1024:
                             raise ValueError("Brand image exceeds 20 MiB.")
+                        if role == "splash":
+                            validate_resource_bytes(asset.read_bytes(), "image")
                     except (OSError, ValueError) as error:
                         errors.append(f"brand.{role}: {error}")
                 elif not Path(value.strip()).is_absolute():
