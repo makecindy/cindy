@@ -1,5 +1,5 @@
 import { Pencil, Star, TriangleAlert } from 'lucide-react';
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -109,9 +109,23 @@ export function useWorkerTeamFavorites({
     }))) === signature);
   const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched && !matchesSelection
     && (scratch?.editing === true || signature !== baseline.signature);
+  const preserveRemovedFavorite = useCallback((members: Members, signature: string) => {
+    if (scratch && !scratch.editing) {
+      setSelection({ favoriteId: null, signature });
+    } else {
+      setSelection(undefined);
+      setScratch({ members, editing: true });
+    }
+  }, [scratch, setSelection, setScratch]);
+  const selectedFavoriteMissing = !!scope && list?.scope === scope && !pending
+    && matchesSelection && !!selection?.favoriteId && !matched;
 
   useEffect(() => {
     if (!scope || baseline?.scope !== scope) return;
+    if (selectedFavoriteMissing) {
+      preserveRemovedFavorite(members, signature);
+      return;
+    }
     if (changed) {
       setScratch((previous) => previous && (!previous.editing || previous.members === members)
         ? previous : { members, editing: true });
@@ -120,7 +134,8 @@ export function useWorkerTeamFavorites({
         ? matched || matchesSelection ? undefined : { ...previous, editing: false }
         : previous);
     }
-  }, [scope, baseline?.scope, changed, members, matched, matchesSelection, setScratch]);
+  }, [scope, baseline?.scope, changed, members, matched, matchesSelection, selectedFavoriteMissing,
+    preserveRemovedFavorite, signature, setScratch]);
 
   const isDraftCurrent = () => draftScope !== null && latest.current.open
     && latest.current.draftScope === draftScope && isDataOwnerGenerationCurrent(owner);
@@ -278,12 +293,7 @@ export function useWorkerTeamFavorites({
         return false;
       }
       if (name === undefined && matched?.id === id) {
-        if (scratch && !scratch.editing) {
-          setSelection({ favoriteId: null, signature });
-        } else {
-          setSelection(undefined);
-          setScratch({ members: latest.current.members, editing: true });
-        }
+        preserveRemovedFavorite(latest.current.members, signature);
       }
       return true;
     } finally {

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { listOrcaTeamFavorites, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
+import { listOrcaTeamFavorites, removeOrcaTeamFavorite, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
@@ -702,6 +702,32 @@ describe('team favorites', () => {
     expect(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
     expect(submit.mock.calls[0][0].map(({ values }) => values.selectedRole)).toEqual(['tester']);
+  });
+
+  it('keeps unsent tasks when the active favorite disappears from the storage subscription', async () => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review', undefined, { role: 'tester' });
+    await makeFavorite('Next setup', undefined, { role: 'reviewer' });
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
+    expect(nav.queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+      target: { value: 'Keep the unsent test task.' },
+    });
+
+    await act(async () => {
+      expect((await removeOrcaTeamFavorite(ownerId, favorite.id)).ok).toBe(true);
+    });
+    expect(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('true');
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Next setup' })));
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(submit.mock.calls[0][0][0].values).toMatchObject({
+      selectedRole: 'tester',
+      initialTask: 'Keep the unsent test task.',
+    });
   });
 
   it.each([
