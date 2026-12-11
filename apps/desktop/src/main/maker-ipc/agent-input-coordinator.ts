@@ -9759,6 +9759,14 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
+  restoreStoppedRemoteReadError(sessionId: string, generation: number, error: string): void {
+    const state = this.getState(sessionId);
+    if (state.generation !== generation || state.lastUserActionAt !== null || state.error || state.recovery
+      || state.pendingQueue.length || this.isDispatchBoundaryBusy(sessionId, state)) return;
+    state.error = error;
+    this.emit(sessionId);
+  }
+
   discardRemoteReadRecovery(sessionId: string, token: number, completedOrError: boolean | string): void {
     const state = this.getState(sessionId);
     if (!isNetworkRecoveryCandidateCurrent(state, token)) return;

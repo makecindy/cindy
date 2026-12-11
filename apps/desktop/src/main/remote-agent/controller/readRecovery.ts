@@ -67,7 +67,7 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
   if (!value || typeof value !== 'object') return false;
   const checkpoint = value as Partial<RemoteRunReadCheckpoint>;
   const assistant = checkpoint.assistant;
-  return (checkpoint.readOutcome === undefined || ['completed', 'ended', 'invalid', 'unresolved-request'].includes(checkpoint.readOutcome))
+  return (checkpoint.readOutcome === undefined || ['completed', 'ended', 'failed', 'cancelled', 'invalid', 'unresolved-request'].includes(checkpoint.readOutcome))
     && (checkpoint.readFailed === undefined || checkpoint.readFailed === true)
     && (assistant === undefined || (!!assistant && typeof assistant.clientId === 'string'
       && assistant.clientId.length > 0 && assistant.clientId.length <= 128
@@ -83,7 +83,7 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
       .every(id => typeof id === 'string' && id.length > 0 && id.length <= 512);
 }
 
-type TerminalReadOutcome = 'completed' | 'ended' | 'invalid' | 'unresolved-request';
+type TerminalReadOutcome = 'completed' | 'ended' | 'failed' | 'cancelled' | 'invalid' | 'unresolved-request';
 
 export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, projection?: RemoteEventProjection) {
   let position = checkpoint;
@@ -137,7 +137,8 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
         if (isTerminalAgentErrorEvent(event)) readFailed = true;
         if (isProductTurnDoneEvent(event)) {
           terminalOffset = offset;
-          readOutcome = readFailed || outcome?.cancelled === true || outcome?.status === 'cancelled' || outcome?.status === 'failed' ? 'invalid' : 'completed';
+          if (outcome?.cancelled === true || outcome?.status === 'cancelled') readOutcome = 'cancelled';
+          else readOutcome = readFailed || outcome?.status === 'failed' ? 'failed' : 'completed';
         } else {
           sourceEvents.push({ offset, event });
         }

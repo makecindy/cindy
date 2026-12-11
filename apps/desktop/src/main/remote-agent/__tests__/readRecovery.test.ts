@@ -86,13 +86,23 @@ describe('reading the original run after a controller restart', () => {
   });
 
   it.each([
-    { error: undefined, done: { cancelled: true }, expected: 'invalid' },
-    { error: { willRetry: false }, done: {}, expected: 'invalid' },
+    { error: undefined, done: { cancelled: true }, expected: 'cancelled' },
+    { error: { willRetry: false }, done: {}, expected: 'failed' },
     { error: { willRetry: true }, done: {}, expected: 'completed' },
   ])('classifies recovered terminal events ($error, $done)', async ({ error, done, expected }) => {
-    const rows = error ? [line({ t: 'event', event: { type: 'error', data: error } })] : [];
+    const rows = [line({ t: 'event', event })];
+    if (error) rows.push(line({ t: 'event', event: { type: 'error', data: error } }));
     rows.push(line({ t: 'event', event: { type: 'done', data: done } }));
-    await expect(createRemoteRunReader(checkpoint)(async () => page(Buffer.concat(rows)))).resolves.toBe(expected);
+    const read = createRemoteRunReader(checkpoint);
+    const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async next => next);
+    const bytes = Buffer.concat(rows);
+    await expect(read(async () => page(bytes), persist)).resolves.toBe(expected);
+    const [saved, events] = persist.mock.calls[0];
+    expect(saved).toMatchObject({ cursor: checkpoint.cursor + bytes.length, readOutcome: expected });
+    expect(events[0]).toEqual({ offset: checkpoint.cursor, event });
+    const poll = vi.fn();
+    await expect(createRemoteRunReader(saved)(poll)).resolves.toBe(expected);
+    expect(poll).not.toHaveBeenCalled();
   });
 
   it('keeps the original cursor through a failed read, then recognizes a finished turn', async () => {

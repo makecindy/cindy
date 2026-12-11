@@ -1033,6 +1033,26 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it.each(['ready', 'invalid'] as const)('restores only the stopped remote error on restart (route %s)', async route => {
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
+    const sessionId = 'stopped-remote-read';
+    const error = 'Check the other computer before continuing manually.';
+    const record = { id: 'wait', sessionId, error, autoResumeStoppedAt: 2, savedAt: 1,
+      route: 'original', remoteRead: { readOutcome: 'unresolved-request' } };
+    const restore = vi.fn();
+    const wiring = loadNetworkRecoverySettingsWiring({
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner',
+      savedNetworkRecoveryWaits: new Map(), app: { isPackaged: true }, networkRecoverySuspended: false,
+      networkRecoveryStore: { readAll: () => [record] }, isSavedNetworkRecoveryWaitValid: async () => false,
+      getSessionRowSnapshot: async () => ({ status: 'active' }), isSameStartupInterruptedTurn: () => true,
+      usageLimitSavedRoute: () => 'original', remoteRunRecoveryRoute: () => route, networkRecoveryAutoResume: { restore },
+    });
+    await wiring.restoreSavedNetworkRecoveryWait(sessionId);
+    expect(coordinator.getProjection(sessionId)).toMatchObject({
+      error: route === 'ready' ? error : null, pendingQueue: [], networkRecoveryWait: null,
+    });
+    expect(restore).not.toHaveBeenCalled();
+  });
 
   it.each([
     { outcome: 'completed', streamItem: { t: 'event', event: { type: 'done' } }, wakeResult: 'superseded' },
