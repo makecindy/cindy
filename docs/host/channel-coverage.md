@@ -67,6 +67,7 @@
 | C-设备互联（两半已接通） | Host 已注册此名称，未找到产品端按此名称发起请求；手机 listWorkers 使用另一条 local-db 路由。底层成员查询有实际调用。 见 apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:323、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:list$` | — |
 | C-设备互联（两半已接通） | 窗口核对空名单的活动团队时走 Host 合同，设备互联也使用同一个编排 store。 见 apps/host/src/assembly/orca-worker-index.ts、apps/host/src/agent/orca.ts:909。 | `invoke:^local-db:orca-workflows:get-by-lead$` | — |
 | C-设备互联（两半已接通） | 编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。 | `invoke:^maker:orca:remote-worker:bridge$` | — |
+| C-设备互联（两半已接通） | 成员设备接收同账号控制端的目录请求，查询本机模型；不支持的目标由执行端明确拒绝。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkers.ts、apps/host/src/device-link.ts、apps/host/src/agent/session-handoff.ts。 | `invoke:^maker:orca:remote-worker:models$` | — |
 | C-设备互联（两半已接通） | 设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:caps$` | — |
 | C-设备互联（两半已接通） | 结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:release$` | — |
 | C-设备互联（两半已接通） | Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。 见 apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:idle$` | — |
@@ -700,7 +701,7 @@
 | `local-db:bots:model-chain-settings-set` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:owns-project` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:project-repository` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
-| `local-db:bots:projects:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:projects:list` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:projects:set` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:read-state:get` | invoke | contract | — | 1 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
 | `local-db:bots:read-state:update` | invoke | contract | — | 6 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
@@ -850,7 +851,7 @@
 | `maker:auxiliary-model-settings:test` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` 等 2 个文件 |
 | `maker:background-task:output-tail` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:bot-delegation:cancel` | invoke | legacy（旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7。） | — | 0 | `maker-ipc/retiredBotDelegationIpc.ts` |
-| `maker:bot-delegations:list` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-delegations:list` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:bot-direct-message-thread:get` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:continue` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:create` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -1089,7 +1090,7 @@
 | `maker:machine:status` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:set-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:mark-orca-role` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
+| `maker:mark-orca-role` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:mcp-apps:v1` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:mcp:custom:create` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` 等 2 个文件 |
 | `maker:mcp:custom:delete` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` 等 2 个文件 |
@@ -1132,11 +1133,11 @@
 | `maker:navigate-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:open-session-in-new-window` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:open-session-in-new-window-if-dropped-outside` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `maker:orca:execution-devices` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
+| `maker:orca:execution-devices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:orca:remote-worker:archive` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:bridge` | invoke | C-设备互联（两半已接通）（编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。） | — | 0 | `maker-ipc/register.ts` |
 | `maker:orca:remote-worker:caps` | invoke | C-设备互联（两半已接通）（设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
-| `maker:orca:remote-worker:models` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
+| `maker:orca:remote-worker:models` | invoke | C-设备互联（两半已接通）（成员设备接收同账号控制端的目录请求，查询本机模型；不支持的目标由执行端明确拒绝。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkers.ts、apps/host/src/device-link.ts、apps/host/src/agent/session-handoff.ts。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:open` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:release` | invoke | C-设备互联（两半已接通）（结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:persist-turn-error-deferred` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
@@ -1232,7 +1233,7 @@
 | `maker:resolve-interaction` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:resolve-session-workspace-kind` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:retry-plugin-write-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:review:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/reviewStartHandler.ts` |
+| `maker:review:start` | invoke | contract | — | 0 | `maker-ipc/reviewStartHandler.ts` 等 2 个文件 |
 | `maker:rewind:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rewind:preview` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rsb-window:close` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
@@ -1372,10 +1373,10 @@
 | `maker:worker:dispatch-ui-assignment` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:worker:idle` | invoke | C-设备互联（两半已接通）（Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。 见 apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
 | `maker:worker:list` | invoke | C-设备互联（两半已接通）（Host 已注册此名称，未找到产品端按此名称发起请求；手机 listWorkers 使用另一条 local-db 路由。底层成员查询有实际调用。 见 apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:323、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
-| `maker:worker:project-context` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
+| `maker:worker:project-context` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:worker:project-label` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
-| `maker:worker:switch-focus` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
-| `maker:worker:update` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
+| `maker:worker:switch-focus` | invoke | contract | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` 等 2 个文件 |
+| `maker:worker:update` | invoke | contract | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` 等 2 个文件 |
 | `maker:working-status` | invoke | contract | — | 0 | `maker-ipc/workingStatus.ts` 等 2 个文件 |
 | `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` 等 2 个文件 |
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |

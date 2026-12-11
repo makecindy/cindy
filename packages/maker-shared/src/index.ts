@@ -71,6 +71,7 @@ export * from './urlTextBoundary.js';
 export * from './workActivityProjection.js';
 export * from './worktreePaths.js';
 export * from './sessionPrRefs.js';
+export * from './prReadSupport.js';
 export * from './githubRead.js';
 export * from './prDetails.js';
 export * from './externalLink.js';

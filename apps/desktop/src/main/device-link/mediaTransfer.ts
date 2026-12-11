@@ -670,14 +670,16 @@ async function downloadToFile(
   }
 }
 
-async function removeRemote(key: string): Promise<void> {
+async function removeRemote(key: string, assertCurrent?: () => void): Promise<void> {
   try {
     requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
+    assertCurrent?.();
     if (isAgentNetMediaReference(key)) { await removeThroughAgentNet(key); return; }
     await mediaApiFetchFor(key)<{ deleted: boolean }>(DELETE_PATH, {
       method: 'DELETE',
       body: { key },
       timeoutMs: REMOVE_REMOTE_TIMEOUT_MS,
+      ...(assertCurrent && { beforeHop: assertCurrent, beforeDispatch: assertCurrent }),
     });
     log.debug(`removed key=${key}`);
   } catch (err) {

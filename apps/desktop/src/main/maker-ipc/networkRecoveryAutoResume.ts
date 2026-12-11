@@ -1,5 +1,5 @@
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
   type AgentInputNetworkRecoveryReason,
@@ -131,6 +131,7 @@ export function classifyNetworkRecoveryReason(
     'acp-agent-exited',
     'pi-gateway-drop',
     'upstream-stream-interrupted',
+    UPSTREAM_SERVER_ERROR_REASON,
     'empty-response',
     'turn_no_event_timeout',
     'upstream_response_idle_timeout',
@@ -163,7 +164,8 @@ export function classifyNetworkRecoveryReason(
       reason === 'MODEL_SELECTION_UNAVAILABLE' ||
       reason === 'LAZY_CREATE_FAILED' ||
       reason === 'REHYDRATE_FAILED' ||
-      reason === 'acp-request-failed')
+      reason === 'acp-request-failed' ||
+      reason === UPSTREAM_SERVER_ERROR_REASON)
   ) {
     return 'network';
   }
@@ -233,6 +235,7 @@ export interface NetworkRecoveryAutoResumeDeps {
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
+    connectivityCheckedAt: number,
   ): Promise<NetworkRecoveryContinueOutcome>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -653,13 +656,14 @@ export class NetworkRecoveryAutoResume {
         }
       }
 
+      const connectivityCheckedAt = this.deps.now();
       readyToWake.forEach((entry, index) => {
         const { sessionId, wait } = entry;
         if (this.waits.get(sessionId) !== wait || wait.wakingTimer !== null || wait.firing || this.isWaitHeld(sessionId, wait)) return;
         const staggerMs = Math.min(index * NETWORK_RECOVERY_STAGGER_STEP_MS, NETWORK_RECOVERY_STAGGER_MAX_MS);
         wait.wakingTimer = this.deps.setTimer(() => {
           wait.wakingTimer = null;
-          void this.fire(sessionId, wait.token, entry.countAsOnlineAttempt);
+          void this.fire(sessionId, wait.token, entry.countAsOnlineAttempt, connectivityCheckedAt);
         }, staggerMs);
       });
     } finally {
@@ -675,7 +679,7 @@ export class NetworkRecoveryAutoResume {
     }
   }
 
-  private async fire(sessionId: string, token: number, countAsOnlineAttempt: boolean): Promise<void> {
+  private async fire(sessionId: string, token: number, countAsOnlineAttempt: boolean, connectivityCheckedAt: number): Promise<void> {
     const wait = this.waits.get(sessionId);
     if (!wait || wait.token !== token || wait.firing || this.isWaitHeld(sessionId, wait)) return;
     if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
@@ -724,7 +728,7 @@ export class NetworkRecoveryAutoResume {
           attempt: Math.max(1, nextAttempt),
           maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
           sessionTotal: 0,
-        });
+        }, connectivityCheckedAt);
       } catch (err) {
         this.deps.log('network-recovery auto-resume failed', {
           sessionId,

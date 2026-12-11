@@ -4086,6 +4086,7 @@
         "imported": "Já importadas",
         "sourceError": "Não foi possível ler o histórico de {{name}}"
       },
+      "directoryUnconfirmed": "Estado da pasta por confirmar",
       "missingDir": "Pasta em falta",
       "groupTasks_one": "{{count}} tarefa",
       "groupTasks_other": "{{count}} tarefas",
@@ -7574,6 +7575,7 @@
       },
       "toast": {
         "revoked": "Acesso revogado para este dispositivo",
+        "databasePending": "Definições guardadas, a aguardar confirmação da base de dados",
         "revokeFailed": "Falha ao revogar o acesso",
         "restored": "Acesso restaurado para este dispositivo",
         "restoreFailed": "Falha ao restaurar o acesso"
@@ -15085,6 +15087,7 @@
         "description": "Quando este amigo chegar a um início de sessão, palavra-passe ou código que não consiga introduzir, pode pedir-te que o introduzas num dos teus dispositivos. Os teus dados nunca são partilhados com ele."
       },
       "intro": "Escolhe que Skills, ferramentas e servidores MCP este amigo pode usar. As alterações aplicam-se a partir da próxima mensagem.",
+      "projectIntro": "Este amigo herda do projeto as Skills dos plugins locais.",
       "alwaysOn": "Sempre ativa",
       "core": {
         "group": "Skill principal",
@@ -15316,6 +15319,8 @@
       "desktopSkillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo é agora executado em “{{device}}”",
       "shadowHint": "Este computador mantém a sua conversa só de leitura. Abra a conversa no computador principal para ver as mensagens seguintes.",
+      "localRestorePendingTitle": "A restauração deste amigo neste computador ainda não terminou",
+      "localRestorePendingHint": "Este computador mantém a sua conversa só de leitura. Tente concluir a restauração aqui para continuar.",
       "openOnHome": "Abrir em “{{device}}”",
       "runsOn": "Em execução em «{{device}}»",
       "runsHere": "Executado neste computador",
@@ -18310,6 +18315,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
+      "branchOnlyTitle": "Muitas branches locais",
+      "branchOnlyEmpty": "O aviso deve-se ao número de branches locais. Não há Worktrees para limpar diretamente.",
       "entryUrgentTitle": "Limpar Worktrees inativos",
       "entrySub": "{{cindyBranches}} branches antigas e {{idleWorktrees}} cópias inativas",
       "entrySubWithFailed": "{{cindyBranches}} branches, {{idleWorktrees}} inativas e {{failed}} pendente(s)",
@@ -18790,6 +18797,7 @@
       "acpImagePromptTooLarge": "A mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho das imagens e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou uma trama que excedia o limite local de 16 MiB. Pode continuar numa nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para a enviar. Pode tentar novamente ou continuar numa nova tarefa.",
+      "requestBudgetExceeded": "Este pedido excede o orçamento disponível.",
       "upstreamServerError": "O serviço do fornecedor de modelos devolveu um erro (server_error). Esta resposta não foi concluída.",
       "upstreamStatusError": "O serviço do fornecedor de modelos devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
       "messageNotSent": "A mensagem não foi enviada.",
@@ -19519,6 +19527,9 @@
         "directory": "Diretório: ",
         "baseline": "Branch base: ",
         "additionalDirectories": "Também: ",
+        "deliverySent": "Resultados entregues à tarefa de origem.",
+        "deliveryNotSent": "Os resultados não foram enviados à tarefa de origem.",
+        "deliveryUnknown": "A entrega é incerta. Consulte a tarefa de origem antes de voltar a enviar.",
         "unverifiedResult": "O revisor apresentou estas conclusões, mas não foi possível verificar a sua validade."
       }
     },
@@ -19830,6 +19841,7 @@
     },
     "turnChanges": {
       "title": "{{count}} ficheiros alterados",
+      "recordedTitle": "Ficheiros registados: {{count}}",
       "partialTitle": "As alterações aos ficheiros não foram registadas na íntegra",
       "review": "Rever",
       "undo": "Desfazer",
@@ -24379,6 +24391,19 @@
       "team": "Equipa",
       "newHint": "Novo: organize vários membros em computadores diferentes"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Escrever ao Lead",
+      "createTogether": "O envio da primeira mensagem cria a tarefa e a equipa",
+      "members": "Membros da equipa: {{names}}",
+      "sendAndEnable": "Enviar e iniciar colaboração",
+      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "recheckTeam": "Reveja as definições da equipa antes de enviar pelo novo computador.",
+      "recheckMember": "Verifique as definições deste membro no novo computador.",
+      "teamCount_one": "Equipa · {{count}} membro",
+      "teamCount_many": "Equipa · {{count}} membros",
+      "teamCount_other": "Equipa · {{count}} membros"
+    },
     "teamProgress": {
       "title": "Progresso da criação da equipa",
       "summary": "{{created}} de {{total}} membros criados",
@@ -24412,6 +24437,24 @@
         "first-member-failed": "O primeiro membro não foi criado.",
         "first-member-uncertain": "O resultado do primeiro membro é incerto."
       }
+    },
+    "teamChatCard": {
+      "creating": "A criar a equipa",
+      "finished": "Equipa pronta",
+      "partial": "Parte da equipa está pronta",
+      "incomplete": "Criação da equipa incompleta",
+      "count": "{{ready}} / {{total}} prontos",
+      "readyWaiting": "Pronto · Em espera",
+      "readyWorking": "Pronto · Começou a trabalhar",
+      "readyQueued": "Pronto · Primeira tarefa em fila",
+      "failed": "Não foi criado: {{reason}}",
+      "unconfirmed": "Por confirmar: {{reason}}",
+      "notStarted": "Não iniciado: {{reason}}",
+      "branchUnavailable": "Ramo indisponível",
+      "companionModel": "Modelo próprio do amigo",
+      "leadMemberUpdates": "O líder receberá avisos sobre alterações na equipa e poderá consultar a lista completa de membros",
+      "viewProgress": "Ver progresso",
+      "retryFailed": "Tentar criar novamente os membros que falharam"
     },
     "teamView": {
       "templates": "Modelos de equipa",
@@ -24740,6 +24783,7 @@
     "toast": {
       "failed": "Não foi possível iniciar a revisão",
       "remoteUnsupported": "Esta versão só permite rever tarefas locais",
+      "acceptanceUnconfirmed": "Ainda não foi possível confirmar se a revisão começou. Tente novamente nesta página para consultar a mesma revisão.",
       "agentDeviceUnsupported": "A revisão ainda não está disponível para tarefas cujo Agent é executado noutro computador"
     },
     "externalArtifactConfirm": {
@@ -27650,6 +27694,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes estão sem quota; esta recupera primeiro",
       "soonestUntil": "Todas as fontes estão sem quota; esta recupera primeiro ({{reset}})",
+      "creditsFallback": "A quota de todas as subscrições esgotou-se; a continuar com créditos",
+      "creditsFallbackSource": "A quota de todas as subscrições esgotou-se; a continuar com os créditos de {{source}}",
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da quota, que só é reposta {{reset}}, por isso fica guardada para depois",
       "off": "Desativada nesta rota",
@@ -27883,6 +27929,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
+      "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     },

@@ -1535,6 +1535,62 @@ describe('Chat Server result delivery and refresh', () => {
       expect(body).not.toHaveProperty('replyToId');
     });
 
+    const betaId = '20000000-0000-4000-8000-000000000002';
+    const gammaId = '20000000-0000-4000-8000-000000000003';
+    it.each([
+      ['single mention', 'standard', true, '@Beta', [betaId], [betaId]],
+      ['multiple mentions', 'standard', true, '@Beta @Gamma', [betaId, gammaId], [betaId, gammaId]],
+      ['only a quote', 'standard', true, 'Please continue', [], [botId]],
+      ['plain topic reply', 'topic', false, 'Please continue', [], []],
+      ['directed topic reply', 'topic', false, '@Beta', [betaId], [betaId]],
+      ['plain standard-group thread reply', 'standard', false, 'Please continue', [], [botId]],
+    ] as const)('dispatches %s only to the intended local companions', async (_scenario, chatMode, quote, text, picked, recipients) => {
+      const bots = [{ id: botId, name: 'Bot', externalId: 'local-bot' },
+        { id: betaId, name: 'Beta', externalId: 'local-beta' }, { id: gammaId, name: 'Gamma', externalId: 'local-gamma' }];
+      const members = [...bots.map(bot => ({ ...botMember, ...bot, accessRevision: 1 })),
+        { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: selfId }];
+      const original = quoted({ content: [{ type: 'text', text: 'Original' }] });
+      const roomState = { ...room(roomId), chat_mode: chatMode, response_mode: 'all' };
+      const postedId = execution.source_message_id;
+      const executions = new Map<string, typeof execution>();
+      let posted: unknown;
+      let nextClaim = 0;
+      fixture.requests = [];
+      fixture.profiles = bots.map(bot => ({ id: bot.externalId, displayName: bot.name, status: 'active' }));
+      deps.ensureLane = vi.fn(async ({ botId: localId }) => ({ ok: true as const, sessionId: localId }));
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/actors' && method === 'GET') return { body: bots.map(bot => ({ ...bot, kind: 'bot' })) };
+        if (route === '/executions/claim') {
+          const actor = fixture.requests.filter(request => request.url.endsWith('/executions/claim'))[nextClaim++]?.actor;
+          const next = actor ? executions.get(actor) : undefined;
+          if (actor) executions.delete(actor);
+          return { body: { execution: next ?? null } };
+        }
+        if (route.endsWith('/members')) return { body: members };
+        if (route.endsWith('/snapshot')) return { body: { room: roomState, members, messages: [], cursor: '7' } };
+        if (route.endsWith(`/messages/${quotedId}`)) return { body: original };
+        if (route.endsWith(`/messages/${postedId}`)) return { body: posted };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          posted = { id: postedId, seq: '8', authorId: selfId, author: { kind: 'human', name: 'Me' },
+            origin: 'user', deleted: false, threadRootId: body.threadRootId ?? null, content: body.content,
+            mentions: body.mentions, createdAt: '2026-10-03T00:00:01Z' };
+          for (const actor of body.mentions) executions.set(actor, { ...execution,
+            id: bots.find(bot => bot.id === actor)!.id, bot_id: actor, context_seq: '8', access_mode: 'owner' });
+          return { body: { id: postedId } };
+        }
+        return response(route);
+      });
+      const input = { groupId: roomId, text, clientId: 'isolated-reply', mentions: { all: false, botIds: [...picked] } };
+      const result = quote ? await service.sendMessage({ ...input, quote: { messageId: quotedId } })
+        : await service.chatServer!.reply({ ...input, rootId: quotedId });
+      expect(result).toMatchObject({ ok: true, messageId: postedId });
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect.soft(posts().map(([, , body]) => [body.mentions, body.threadRootId])).toEqual([[recipients, quote ? undefined : quotedId]]);
+      const expectedLanes = recipients.map(actor => bots.find(bot => bot.id === actor)!.externalId).sort();
+      expect.soft(vi.mocked(deps.dispatch).mock.calls.map(([call]) => call.targetSessionId).sort()).toEqual(expectedLanes);
+      expect(executions.size).toBe(0);
+    });
+
     it.each([
       ['quote', false, 'all'], ['thread', false, 'all'], ['quote', true, 'all'], ['thread', true, 'all'],
       ['quote', false, 'mentioned'], ['thread', false, 'mentioned'],
@@ -8488,6 +8544,67 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await unread()).toEqual({ count: before, mentioned: true });
       expect(await service.chatServer!.thread({ groupId: roomId, rootId, markRead: true })).toMatchObject({ ok: true, readBefore: 1 });
       expect(await unread()).toEqual({ count: after, mentioned: false });
+    });
+
+    it('excludes muted thread replies and mentionReadIds from desktop serverUnread and ignores peer needs_input/plans in teammateActivity', async () => {
+      const readMention = { ...replies[2], mentions: [selfId] };
+      const mutedThreadReply = { ...replies[1], mentions: [selfId] };
+      const peerMentionMain = msg('70000000-0000-4000-8000-000000099001', 20, aliceId, { mentions: [aliceId] });
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members,
+              messages: [peerMentionMain, readMention, mutedThreadReply, root],
+              cursor: '20',
+              mentionReadIds: [readMention.id],
+              reads: [
+                { thread_key: 'main', read_seq: '1' },
+                { thread_key: rootId, read_seq: '1', muted: true },
+              ],
+            },
+          };
+        }
+        if (route.endsWith('/executions')) {
+          return {
+            body: [{
+              id: '40000000-0000-4000-8000-000000000777',
+              conversation_id: roomId,
+              source_message_id: peerMentionMain.id,
+              bot_id: aliceId,
+              requester_id: aliceId,
+              status: 'needs_input',
+              epoch: 1,
+              updated_at: '2026-10-03T00:05:00Z',
+            }],
+          };
+        }
+        if (route.endsWith('/plans')) {
+          return {
+            body: [{
+              id: '40000000-0000-4000-8000-000000000778',
+              revision: 1,
+              kind: 'work',
+              source_message_id: peerMentionMain.id,
+              request_text: 'Peer plan',
+              organizer_id: botId,
+              creator_id: aliceId,
+              status: 'waiting',
+              current_step: 0,
+              created_at: '2026-10-03T00:00:00Z',
+              updated_at: '2026-10-03T00:00:01Z',
+              steps: [{ position: 0, botId, botName: 'Bot', task: 'draft', status: 'done' }],
+            }],
+          };
+        }
+        return threadResponse(route, method, body);
+      });
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error(JSON.stringify(detail));
+      expect(detail.group.serverUnread).toEqual({ count: 1, mentioned: false });
+      expect(detail.group.teammateActivity).toEqual({ phase: 'idle' });
     });
 
     it('exposes the server main readSequence on group detail when reads are present', async () => {

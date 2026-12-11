@@ -183,6 +183,8 @@
       "only": "지금 쓸 수 있는 유일한 소스",
       "soonest": "모든 소스의 할당량을 다 썼습니다. 이 소스가 가장 먼저 회복됩니다",
       "soonestUntil": "모든 소스의 할당량을 다 썼습니다. 이 소스가 가장 먼저 회복됩니다({{reset}})",
+      "creditsFallback": "구독 한도를 모두 써서 credits로 계속해요",
+      "creditsFallbackSource": "구독 한도를 모두 써서 {{source}}의 credits로 계속해요",
       "cheapest": "표시 가격이 가장 낮음",
       "cheapestFree": "구독 할당량이 남아 추가 비용 없음",
       "drain": "할당량이 다 떨어질 때까지 계속 사용",
