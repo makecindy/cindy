@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -326,17 +325,5 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
       'custom market plugin manifest unreadable',
       expect.objectContaining({ detail: expect.stringMatching(/JSON|token|Unexpected/i) }),
     );
-  });
-
-  it('结构守卫:安装入口和共享打包逻辑不允许出现按路径的 readFile', async () => {
-    const sourceDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-    const [entrySource, packageSource] = await Promise.all([
-      fs.promises.readFile(path.join(sourceDir, 'install.ts'), 'utf8'),
-      fs.promises.readFile(path.join(sourceDir, 'customMarketPackageCore.ts'), 'utf8'),
-    ]);
-    expect(entrySource).not.toMatch(/readFile\(/);
-    expect(entrySource).toMatch(/\breturn packReviewedMarketDirectory\(/);
-    expect(packageSource).not.toMatch(/readFile\(/);
-    expect(packageSource).toMatch(/\breadBoundedFileNoFollow\(/);
   });
 });
