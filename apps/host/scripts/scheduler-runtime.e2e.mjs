@@ -1501,7 +1501,7 @@ setInterval(() => {}, 1000);
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
     assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
-    isBusy: () => false, hasPendingInput: () => false, publish() {},
+    isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;
   database.queryOne = async (sql, params) => {

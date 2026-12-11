@@ -839,7 +839,10 @@ describe('production Session event pipeline', () => {
       });
       current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
       vi.setSystemTime(10_000);
-      const quietDone = event('done', { result: 'all clear' }, { sessionTurnGeneration: 1 });
+      const quietDone = event('done', { result: 'all clear' }, {
+        sessionTurnGeneration: 1,
+        turnOrigin: { kind: 'scheduler', scheduleId: 'quiet-schedule', runId: 'quiet-run' },
+      });
       current.emit(quietDone);
       expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
       expect(isSilencedTurnEvent('task', quietDone)).toBe(true);
@@ -855,6 +858,7 @@ describe('production Session event pipeline', () => {
         'task',
         { startedAtMs: 5_000, createdForSilentDispatch: true },
         'silent-tok',
+        'quiet-run',
       );
       expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
 
@@ -4920,6 +4924,28 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'task', activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'done', resultText: '我来补充',
     }));
+    await h.dispose();
+  });
+
+  it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    const clientId = 'bot-group:g1:turn:bot-a';
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
+    h.emit(event('error', {
+      isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
+    }));
+    await microtasks();
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    if (pending) {
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
+      expect(settleLaneTurn).not.toHaveBeenCalled();
+    } else {
+      expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(terminal);
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).not.toHaveBeenCalled();
+    }
     await h.dispose();
   });
 

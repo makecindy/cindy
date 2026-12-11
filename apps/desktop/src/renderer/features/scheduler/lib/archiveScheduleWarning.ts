@@ -387,7 +387,7 @@ export function archiveConfirmDescription(
     dirtyWorktree: boolean;
     unmergedWorktree?: boolean;
     gitOperationWorktree?: boolean;
-    worktreeCheckStatus?: 'timed-out' | 'unknown';
+    worktreeCheckStatus?: 'unknown';
     scheduleNames: readonly string[];
   },
   baseDescription = t('ccAgent.sidebar.confirmArchive.description'),
@@ -396,13 +396,11 @@ export function archiveConfirmDescription(
     ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
     : gitOperationWorktree
       ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
-      : worktreeCheckStatus === 'timed-out'
-        ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
-        : worktreeCheckStatus === 'unknown'
-          ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
-          : dirtyWorktree
-            ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-            : '';
+      : worktreeCheckStatus === 'unknown'
+        ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+        : dirtyWorktree
+          ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+          : '';
   return [
     baseDescription,
     worktreeWarning,

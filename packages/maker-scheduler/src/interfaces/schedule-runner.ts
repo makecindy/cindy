@@ -60,6 +60,7 @@ export interface FireResult {
   skipped?: boolean;
   quiet?: boolean;
   nextCheckAt?: number;
+  preRunCheckSucceeded?: boolean;
 }
 
 export interface ResidentExecutorEnsureInput {

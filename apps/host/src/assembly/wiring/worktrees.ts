@@ -1,0 +1,51 @@
+import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
+import type { createHostWriteAdmission, createProfileHoldNotifier } from '../../agent/profile-hold.js';
+import type { HostWorktreeLifecycle } from '../../agent/worktree-lifecycle.ts';
+import type { createPlatformClientBridge } from '../../platform/client-bridge.js';
+import type { createHostPluginRuntime } from '../../plugins/runtime.js';
+import type { HostAssemblySources } from '../context.js';
+import type { SharedWiringServices } from './services.js';
+
+export interface WorktreesServices extends Pick<SharedWiringServices,
+  'account' | 'agentGraph' | 'eventHub' | 'hostLog' | 'hostSsh'
+  | 'inputQueue' | 'serverApi' | 'taskWriteAdmission'
+> {
+  readonly currentDeviceId: string | null;
+  readonly getWorktreeLifecycle: () => HostWorktreeLifecycle;
+  readonly hostWriteRefusal: ReturnType<typeof createHostWriteAdmission>['reason'];
+  readonly ownerBoundary: ReturnType<typeof createOwnerBoundaryStop>;
+  readonly platformClient: ReturnType<typeof createPlatformClientBridge> | null;
+  readonly plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
+  readonly profileHolds: ReturnType<typeof createProfileHoldNotifier>;
+}
+
+export function wireWorktrees(ports: WorktreesServices) {
+  return {
+    reviewStart: {
+      queue: {
+        withReviewTurn: (...args) => ports.inputQueue.withReviewTurn(...args),
+        readAutoReviewHistory: id => ports.inputQueue.readAutoReviewHistory(id),
+        drainHistories: () => ports.inputQueue.drainHistories(),
+      },
+      session: id => ports.agentGraph?.maker.getSession(id),
+      send: (...args) => ports.inputQueue.sendPrivateReviewer(...args),
+      warn: ports.hostLog.warn.bind(ports.hostLog),
+      window: async (peer, request, signal) => ports.platformClient?.callReviewWindow(peer, request, signal),
+    },
+    github: {
+      owner: ports.taskWriteAdmission.readOwnerStamp, isBoundaryPending: ports.taskWriteAdmission.isOwnerBoundaryPending,
+      profileHoldGeneration: ports.taskWriteAdmission.profileHoldGeneration, held: () => !!ports.hostWriteRefusal(),
+      realm: () => ports.account.realm, deviceId: () => ports.currentDeviceId ?? 'local',
+      captureGitlabCredentialReader: () => ports.plugins?.captureGitlabCredentialReader() ?? null,
+      serverApi: ports.serverApi, onHold: ports.profileHolds.subscribe, onOwnerStop: ports.ownerBoundary.onStop,
+    },
+    gitReview: { getWorktree: () => ports.getWorktreeLifecycle(), getSshPool: () => ports.hostSsh?.pool ?? null },
+    worktreeWrites: {
+      ...ports.taskWriteAdmission,
+      getLifecycle: () => ports.getWorktreeLifecycle(),
+      hasLiveSession: sessionId => Boolean(ports.agentGraph?.maker.getSession(sessionId)),
+      publishProgress: (payload, ownerStamp) =>
+        ports.eventHub.publish({ type: 'plugin_push', channel: 'worktree:create-progress', payload, ownerStamp }),
+    },
+  } satisfies Partial<HostAssemblySources>;
+}

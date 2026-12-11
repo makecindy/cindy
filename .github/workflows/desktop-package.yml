@@ -24,18 +24,37 @@ on:
   pull_request:
     paths:
       - '.github/workflows/desktop-package.yml'
+      - '.npmrc'
+      - '.nvmrc'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'dependency-patches/**'
+      - 'apps/*/package.json'
+      - 'packages/*/package.json'
       - 'apps/desktop/scripts/desktop-package-ci.mts'
       - 'apps/desktop/scripts/package-desktop.mjs'
       - 'apps/desktop/scripts/ci/package-lib.mjs'
+      - 'apps/desktop/scripts/ci/main-bundle-load.test.cjs'
+      - 'apps/host/scripts/host-package-*.ts'
+      - 'apps/host/scripts/lifecycle.e2e.mjs'
+      - 'apps/host/src/control.mjs'
+      - 'apps/host/src/background.mjs'
+      - 'apps/host/src/server.mjs'
+      - 'apps/host/src/main.ts'
+      - 'apps/host/src/finish-host-shutdown.ts'
+      - 'apps/host/src/managed-stop.test.ts'
       - 'apps/desktop/scripts/package-native-abi.mts'
       - 'apps/desktop/scripts/native-abi-host-probe.mts'
       - 'apps/desktop/scripts/smoke-packaged.mjs'
       - 'apps/desktop/forge.config.ts'
+      - 'apps/desktop/vite.*.config.ts'
       - 'apps/desktop/src/main/bootstrap-electron.ts'
       - 'apps/desktop/src/main/nativeAbiSmokeTrace.ts'
       - 'apps/desktop/src/main/packagedNativeAbiSmoke.ts'
       - 'apps/desktop/src/main/localDb/nativeAbiProbe.ts'
       - 'scripts/packaged-attach/**'
+      - 'scripts/__tests__/packaged-attach.test.mts'
       - 'scripts/shared/packaged-env.mts'
 
 permissions:
@@ -84,6 +103,8 @@ jobs:
         env:
           NODE_OPTIONS: ${{ runner.os != 'macOS' && '--max-old-space-size=12288' || '' }}
         run: pnpm --filter desktop package:ci build
+      - name: Check production main-process imports without launching Electron
+        run: node --test apps/desktop/scripts/ci/main-bundle-load.test.cjs
       - run: pnpm --filter desktop package:ci verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -142,6 +163,8 @@ jobs:
           path: ${{ runner.temp }}/desktop-package
           merge-multiple: true
       - id: probe
+        env:
+          LIFECYCLE_RECEIPT: ${{ runner.os == 'Windows' && format('{0}/verified-host.json', runner.temp) || '' }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}pnpm --filter desktop package:native-abi
       - if: ${{ !cancelled() && steps.probe.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -150,6 +173,28 @@ jobs:
           path: ${{ runner.temp }}/native-abi/
           if-no-files-found: warn
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 7 }}
+      - name: Verify Windows managed stop, process exit and restart
+        if: runner.os == 'Windows' && steps.probe.outcome == 'success'
+        timeout-minutes: 25
+        working-directory: apps/host
+        env:
+          LIFECYCLE_RECEIPT: ${{ runner.temp }}/verified-host.json
+        shell: pwsh
+        run: |
+          $env:HOME = $env:USERPROFILE = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'lifecycle home')).FullName
+          $env:LANG = 'zh_CN.UTF-8'
+          $env:TSX_DISABLE_CACHE = '1'
+          Remove-Item Env:LC_ALL, Env:LC_CTYPE -ErrorAction SilentlyContinue
+          node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/managed-stop.test.ts scripts/host-package-process-tree.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs scripts/host-package-windows-lifecycle.ts
+      - if: ${{ !cancelled() && runner.os == 'Windows' && steps.probe.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-managed-stop-${{ env.DESKTOP_REGION }}
+          path: ${{ runner.temp }}/windows-lifecycle.json
+          if-no-files-found: error
+          retention-days: 7
       - id: attach
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.host-build.outcome == 'success' }}
         env:
@@ -164,5 +209,102 @@ jobs:
             ${{ runner.temp }}/packaged-attach/*.ndjson
             ${{ runner.temp }}/packaged-attach/*.log
             !${{ runner.temp }}/packaged-attach/driver.json
+          if-no-files-found: warn
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 7 }}
+
+  packaged-client-attach:
+    name: Packaged window (${{ matrix.target }})
+    needs: desktop-package-build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.target == 'linux-x64' && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":80}]}' || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15","timeout":95}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025","timeout":110}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":80},{"target":"darwin-arm64","runner":"macos-15","timeout":95},{"target":"win32-x64","runner":"windows-2025","timeout":110}]}') }}
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.target == 'linux-x64' && '1' || '' }}
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      DESKTOP_TARGET: ${{ matrix.target }}
+      HOST_TARGET: ${{ matrix.target }}
+      DESKTOP_REGION: ${{ inputs.region || 'global' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          lfs: true
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+      - if: runner.os == 'Windows'
+        run: rustup toolchain install stable --profile minimal
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth dbus-daemon build-essential pkg-config \
+            libwayland-bin libwayland-dev libxkbcommon-dev libjson-c-dev libpng-dev \
+            libx11-dev libxtst-dev libxfixes-dev libxext-dev libxcomposite-dev \
+            libglib2.0-dev libpipewire-0.3-dev libxcursor-dev
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/ensure-agent-binaries.mjs --kinds=claude,codex,ripgrep,pi --platform=current
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: node node_modules/playwright-core/cli.js install --no-shell chromium
+      - id: host-build
+        run: pnpm --filter @cindy/host package:ci build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cindy-desktop-*-${{ matrix.target }}-${{ env.DESKTOP_REGION }}
+          path: ${{ runner.temp }}/desktop-package
+          merge-multiple: true
+      - id: interactive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $available = [Environment]::UserInteractive -and ((Get-Process -Id $PID).SessionId -gt 0)
+          "available=$available" >> $env:GITHUB_OUTPUT
+      - id: window
+        shell: bash
+        env:
+          CINDY_TEST_ALLOW_GUI: '1'
+          TSX_DISABLE_CACHE: '1'
+          WINDOWS_INTERACTIVE: ${{ steps.interactive.outputs.available }}
+        run: |
+          unset LC_ALL LC_CTYPE XDT_OFFICIAL_SHARED_PROFILE SSH_AUTH_SOCK NODE_DEBUG
+          export LANG=zh_CN.UTF-8
+          args=(node --import tsx scripts/packaged-attach/driver.mts scenario attach
+            --run-dir "$RUNNER_TEMP/window-run" --host "$RUNNER_TEMP/host-release"
+            --desktop "$RUNNER_TEMP/desktop-package" --commit "$(git rev-parse HEAD)" --region "$DESKTOP_REGION")
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a dbus-run-session -- "${args[@]}"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            rc=0
+            "${args[@]}" || rc=$?
+            if [[ $rc == 4 && "$WINDOWS_INTERACTIVE" == False && ! -d "$RUNNER_TEMP/window-run" ]]; then
+              echo '{"platform":"win32","exitCode":4,"interactive":false,"passed":[]}' > "$RUNNER_TEMP/window-preflight.json"
+              echo "Windows interactive desktop unavailable. Window assertions were not run." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            exit "$rc"
+          else
+            CINDY_PACKAGED_ATTACH_OUTER_SANDBOX=1 /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/codesign") (literal "/usr/bin/productsign") (literal "/bin/launchctl"))' "${args[@]}"
+          fi
+      - if: ${{ !cancelled() && steps.window.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packaged-attach-${{ matrix.target }}-${{ env.DESKTOP_REGION }}
+          path: |
+            ${{ runner.temp }}/window-preflight.json
+            ${{ runner.temp }}/window-run/candidate.json
+            ${{ runner.temp }}/window-run/status-before.json
+            ${{ runner.temp }}/window-run/status-after.json
+            ${{ runner.temp }}/window-run/timeline.ndjson
+            ${{ runner.temp }}/window-run/latch.json
+            ${{ runner.temp }}/window-run/window-result.json
+            ${{ runner.temp }}/window-run/desktop.evidence.log
+            ${{ runner.temp }}/window-run/host.evidence.log
           if-no-files-found: warn
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 7 }}

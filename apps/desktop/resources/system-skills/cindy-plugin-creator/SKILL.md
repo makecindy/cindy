@@ -64,6 +64,7 @@ Use when implementing plugin code, calling host APIs or declaring access to reso
 Use for the UI surfaces and interactions the plugin actually exposes; mobile pages are optional.
 
 - [插件界面扩展：具名插件交互视图、原生入口、上下文与宿主操作](references/plugin-host-ui.md)
+- [插件界面扩展：SDK、外观与完整示例](references/plugin-host-ui-sdk.md)
 - [插件交互视图：生成首屏、SDK 交互与完整示例（§4.23）](references/plugin-interactive-pages.md)
 - [插件面板与主题适配（§5）](references/plugin-panels.md)
 - [插件一级主视图与导航 SVG（mainView.navIcon，§4.20）](references/plugin-main-view.md)
@@ -94,6 +95,7 @@ Use when the plugin listens for events, screens automation runs or interacts wit
 - [用 Forge 预演事件与控制节点（§4.6.5）](references/plugin-forge-simulation.md)
 - [插件发起 Agent 任务、请求自动化与查看伙伴（§4.11）](references/plugin-agent-tasks.md)
 - [插件调用与 Agent 共用的宿主工具 cindy.host.call](references/plugin-host-tools.md)
+- [宿主设置、定时任务与任务操作](references/plugin-host-tool-operations.md)
 - [插件管理所有来源的输入队列与共享运行控制](references/plugin-queue-control.md)
 - [读取与修改原生工具目录](references/plugin-native-tool-catalog.md)
 - [读取工具历史、自动化 Webhook 与 Node HTTP 示例](references/plugin-history-and-http.md)

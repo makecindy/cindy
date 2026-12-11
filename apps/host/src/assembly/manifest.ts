@@ -3,88 +3,10 @@ import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js'
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
-import { billingFamily } from './billing.js';
-import { botResourcesFamily } from './bot-resources.js';
-import { companionCloudAssembly } from './companion-cloud.js';
-import { companionProfileFamily } from './companion-profile.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
-import { ghostsFamily } from './ghosts.js';
-import { gitGithubFamily } from './git-github.js';
-import { gitReviewFamily } from './git-review.js';
-import { groupMessageEditFamily } from './group-message-edit.js';
-import { imBindingsAssembly } from './im-bindings.js';
-import { learnAssembly } from './learn.js';
-import { localDbRecordsAssembly } from './local-db-records.js';
-import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
-import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
-import { makerAtContextAssembly } from './maker-at-context.js';
-import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
-import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
-import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
-import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
-import { makerGoalAssembly } from './maker-goal.js';
-import { makerInputEditAssembly } from './maker-input-edit.js';
-import { makerMessageTurnAssembly } from './maker-message-turn.js';
-import { makerProjectAutomationAssembly } from './maker-project-automation.js';
-import { makerProviderAuthFamily } from './maker-provider-auth.js';
-import { makerSessionLifecycleFamily } from './maker-session-lifecycle.js';
-import { makerSessionStopAssembly } from './maker-session-stop.js';
-import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
-import { makerTitlePromptAssembly } from './maker-title-prompt.js';
-import { mediaPlanAssembly } from './media-plan.js';
-import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
-import { ownerLocationResetAssembly } from './owner-location-resets.js';
-import { pluginAuthorFamily } from './plugin-author.js';
-import { profileFamily } from './profile.js';
-import { providerCatalogFamily } from './provider-catalog.js';
-import { providerCustomFamily } from './provider-custom.js';
-import { remoteSshAssembly } from './remote-ssh.js';
-import { sessionActionsFamily } from './session-actions.js';
-import { sessionReadsAssembly } from './session-reads.js';
-import { sessionTaskSummaryFamily } from './session-task-summary.js';
-import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
+import * as domains from './domains/index.js';
 
-const families = [
-  billingFamily,
-  botResourcesFamily,
-  companionCloudAssembly,
-  companionProfileFamily,
-  ghostsFamily,
-  gitGithubFamily,
-  gitReviewFamily,
-  groupMessageEditFamily,
-  imBindingsAssembly,
-  learnAssembly,
-  localDbRecordsAssembly,
-  makerAgentBinariesFamily,
-  makerAgentResourceSettingsFamily,
-  makerAtContextAssembly,
-  makerAuxiliaryModelsFamily,
-  makerBackgroundTaskControlAssembly,
-  makerChatEmbeddingAssembly,
-  makerCollaborationSettingsFamily,
-  makerGoalAssembly,
-  makerInputEditAssembly,
-  makerMessageTurnAssembly,
-  makerProjectAutomationAssembly,
-  makerProviderAuthFamily,
-  makerSessionLifecycleFamily,
-  makerSessionStopAssembly,
-  makerSubscriptionPoolFamily,
-  makerTitlePromptAssembly,
-  mediaPlanAssembly,
-  orcaWorkerIndexAssembly,
-  ownerLocationResetAssembly,
-  pluginAuthorFamily,
-  profileFamily,
-  providerCatalogFamily,
-  providerCustomFamily,
-  remoteSshAssembly,
-  sessionActionsFamily,
-  sessionReadsAssembly,
-  sessionTaskSummaryFamily,
-  worktreeLifecycleFamily,
-] as const satisfies readonly HostFamilyAssembly[];
+const families = Object.values(domains).flat().sort((a, b) => a.family < b.family ? -1 : a.family > b.family ? 1 : 0);
 
 export type ManifestFamily = (typeof families)[number];
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = families;

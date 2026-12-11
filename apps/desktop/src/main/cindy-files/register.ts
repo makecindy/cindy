@@ -1,43 +1,26 @@
-import path from 'node:path';
 import { ipcMain } from 'electron';
-import { CindyFileError, type CindyFileOpenResult } from '../../shared/cindyFile';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
+import { claimPendingCindyInstall } from '../cindy-brain/openFileInstall';
 import { createLogger } from '../logger';
 import { getLocalThemesDir } from '../local-themes/loader';
 import { installThemePackage } from '../local-themes/packages';
 import { broadcastLocalThemes } from '../local-themes/register';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { inspectCindyFile } from './reader';
+import { openCindyFile, type CindyFileOpenPorts } from './cindyFilesCore';
 
 const log = createLogger('cindy-files');
 
-async function openCindyFile(filePath: unknown): Promise<CindyFileOpenResult> {
-  if (typeof filePath !== 'string' || filePath.length > 4096 || filePath.includes('\0')
-    || !path.isAbsolute(filePath) || !filePath.toLowerCase().endsWith('.cindy')) return { type: 'invalid' };
-  const owner = activeOwnerScopeKey();
-  const assertCurrent = () => {
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('Application session changed');
-  };
-  try {
-    assertCurrent();
-    const inspected = await inspectCindyFile(filePath);
-    assertCurrent();
-    if (inspected.type === 'plugin') return { type: 'plugin' };
-    const names = await installThemePackage(inspected, getLocalThemesDir(), assertCurrent);
-    assertCurrent();
-    await broadcastLocalThemes();
-    assertCurrent();
-    return { type: 'theme', names };
-  } catch (error) {
-    if (error instanceof CindyFileError) return { type: error.code };
-    log.warn('Cindy file import did not complete.');
-    return { type: 'failed' };
-  }
-}
+const ports: CindyFileOpenPorts = {
+  claimPendingInstall: (senderId, id) => claimPendingCindyInstall(senderId, id),
+  readOwnerScope: () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
+  installTheme: (inspected, assertCurrent) => installThemePackage(inspected, getLocalThemesDir(), assertCurrent),
+  broadcastThemes: () => broadcastLocalThemes(),
+  reportFailure: () => log.warn('Cindy file import did not complete.'),
+};
 
 export function registerCindyFileIpc(): void {
-  ipcMain.handle('cindy-files:open', async (event, filePath: unknown) => {
+  ipcMain.handle('cindy-files:open', async (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return openCindyFile(filePath);
+    return openCindyFile(request, event.sender.id, ports);
   });
 }

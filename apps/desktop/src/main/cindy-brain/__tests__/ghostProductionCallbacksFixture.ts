@@ -1,4 +1,10 @@
+import { inspectMarketCommit, sourceArchiveOptions } from '../pluginSourceReplacementCore.js';
+import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from '../localPluginPackageCore.js';
+import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
 import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
+import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
+import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import ts from 'typescript';
@@ -35,11 +41,20 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
+  stopRuntimeForUpdate,
+  trackUpdateRelease,
+  assertConfirmedGhostUninstallOwner,
+  ghostUninstallPackageOptions,
+  runGhostUninstall,
+  runGhostUninstallInApprovalLock,
+  throwIpcError,
   isHostClientMode: () => false,
   notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
+  desktopPluginHostToolReaders: {},
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

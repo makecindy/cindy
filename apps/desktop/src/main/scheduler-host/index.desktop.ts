@@ -82,6 +82,7 @@ import {
   deleteUnusedScheduledTask,
   readScheduledTargetArchivedAt,
   readScheduledTargetStatus,
+  setInflightScheduledRunProbe,
 } from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
 import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
@@ -344,3 +345,6 @@ export async function shutdownResidentExecutors(budgetMs = QUIT_RESWEEP_BUDGET_M
 export function noteResidentScriptTerminated(pid: number): void {
   residentSupervisor?.noteExternalTermination(pid);
 }
+setInflightScheduledRunProbe(
+  (sessionId, excludeRunId) => getSchedulerIfInitialized()?.hasInflightRunForSession(sessionId, excludeRunId) ?? false,
+);
