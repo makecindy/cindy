@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { SearchEvent } from '../search/types.js';
 
 function finishFakeChild(
   child: ChildProcessWithoutNullStreams,
@@ -198,6 +202,34 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(globs).toEqual(expect.arrayContaining(['*.txt', '*.md', '*.props', '*.axaml', '*.csproj.user', '*.razor', '*.graphqls', '*.thrift']));
     expect(args).not.toContain('*.nupkg');
     expect(args).not.toContain('-i');
+  });
+
+  it('emits only type:error when rg fails to spawn asynchronously', async () => {
+    const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const RipgrepSearcher = await importSearcher();
+    const workdir = await mkdtemp(path.join(tmpdir(), 'rg-spawn-'));
+
+    try {
+      const closed = new Promise<void>((resolve) => {
+        spawnHandler = (command, args, options) => {
+          const child = spawn(command, args, options);
+          child.once('close', () => resolve());
+          return child;
+        };
+      });
+      const searcher = new RipgrepSearcher({ rgPath: path.join(workdir, 'missing-rg'), logger: makeLogger() });
+      const events: SearchEvent[] = [];
+      searcher.on('event', (event: SearchEvent) => events.push(event));
+
+      const searchId = searcher.start({ query: 'needle', workdir, caseSensitive: false, maxMatches: 100 });
+      await closed;
+
+      const searchEvents = events.filter((event) => event.searchId === searchId);
+      expect(searchEvents.map((event) => event.type)).toEqual(['error']);
+      expect(searchEvents[0]).toMatchObject({ message: expect.stringContaining('ENOENT') });
+    } finally {
+      await rmdir(workdir);
+    }
   });
 
   it('emits type:error when rg exits with code 2', async () => {

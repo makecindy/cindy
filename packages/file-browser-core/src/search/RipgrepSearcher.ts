@@ -166,12 +166,7 @@ export class RipgrepSearcher extends EventEmitter {
     child.on('error', (err) => {
       if (state.ended) return;
       this.log.error('rg child error', { searchId, error: String(err) });
-      this.emit('event', {
-        type: 'error',
-        searchId,
-        message: String(err),
-      } satisfies SearchEvent);
-      this.finalize(searchId, false);
+      this.emitError(searchId, String(err));
     });
 
     child.on('close', (code, signal) => {
