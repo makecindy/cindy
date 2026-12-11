@@ -45,6 +45,49 @@ import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostK
 import { createPluginUiPromptPreferences, deferPluginUiPrompt } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.ts';
 import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.ts';
 import { ghostsIpcBindings } from './ghosts.ts';
+import { createOverrideSettingsFile } from '../../../desktop/src/main/maker-host/override-settings-file.ts';
+
+test('file opener save preserves a Desktop disable after Host resumes with a stale cache', async (t) => {
+  const fx = createFixture(t);
+  const file = ownerScopedUserDataPath('plugin-file-openers.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ helper: true, other: true }));
+  assert.equal((await fx.invoke('ghosts:file-opener:get', ['helper'])).body.result.enabled, true);
+  fx.setHeld(true);
+  const desktop = createOverrideSettingsFile({
+    filePath: () => file, defaults: {}, normalize: raw => raw,
+    log: { info() {}, warn() {} }, label: 'desktop-file-openers', preserveUnreadableFile: true,
+  });
+  await desktop.writePatchAtomic({ other: false });
+  fx.setHeld(false);
+  const result = await fx.invoke('ghosts:file-opener:set', ['helper', false]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.result, { declared: true, enabled: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: false, other: false });
+});
+
+for (const change of ['hold', 'hold-resume', 'owner', 'approval']) {
+  test(`file opener rejects ${change} changes while waiting for its settings lock`, async (t) => {
+    const fx = createFixture(t);
+    const file = ownerScopedUserDataPath('plugin-file-openers.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ helper: true, other: false }));
+    let pending;
+    await withCrossProcessLock(`${file}.lock`, { label: 'file-opener-test' }, async (lock) => {
+      assert.equal(lock.held, true);
+      pending = fx.invoke('ghosts:file-opener:set', ['helper', false]);
+      await flushFocus();
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+      if (change === 'hold') fx.setHeld(true);
+      if (change === 'hold-resume') { fx.setHeld(true); fx.setHeld(false); }
+      if (change === 'owner') fx.switchOwner('owner-b');
+      if (change === 'approval') fx.ghost.approvedFileOpenerExtensions = [];
+    });
+    const result = await pending;
+    assert.notEqual(result.status, 200);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+  });
+}
 
 function makeGhost(overrides = {}) {
   return {

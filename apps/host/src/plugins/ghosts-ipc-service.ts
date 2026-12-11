@@ -583,13 +583,14 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
     },
 
-    setFileOpener(
+    async setFileOpener(
       ghostId: string,
       enabled: boolean,
       owner: HostIpcOwnerStamp,
-    ): { declared: boolean; enabled: boolean } {
+    ): Promise<{ declared: boolean; enabled: boolean }> {
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
+      const assertRunEpoch = runtime.captureManagementMutation();
       const expectedOwner = runtime.captureMutationOwner();
       const release = runtime.acquireMutationLease(expectedOwner);
       try {
@@ -598,7 +599,17 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         if (!ghost?.approvedFileOpenerExtensions?.length) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
-        setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+        const storagePart = installedGhostStoragePart(ghost);
+        const assertWritable = () => {
+          assertMutationStillValid(runtime, owner);
+          assertRunEpoch();
+          const current = runtime.getGhost(ghostId);
+          if (!current?.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
+            throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+          }
+        };
+        await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable);
+        assertWritable();
         return { declared: true, enabled };
       } finally {
         release();
