@@ -44,6 +44,7 @@ interface Job {
   dbEpoch: number | null;
   ownerId: string | undefined;
   receiptDir: string;
+  abandoned: string[];
   persistCancellation(): boolean;
   request: ReturnType<typeof captureImportRequest>;
   runtime: Awaited<ReturnType<typeof importRuntime>>;
@@ -70,7 +71,13 @@ function newJob(view: ImportJobView, keys: string[], runtime: Job['runtime']): J
     dbEpoch: db?.clientEpoch ?? null,
     ownerId: db?.userId,
     receiptDir: receiptDir(),
-    persistCancellation: AsyncLocalStorage.bind(() => persist(job, false, cancelledView(job.view))),
+    abandoned: [],
+    persistCancellation: AsyncLocalStorage.bind(() => {
+      const abandoned = job.view.items.flatMap(item => isPendingItem(item) && item.sessionId ? [item.sessionId] : []);
+      if (!persist(job, false, cancelledView(job.view), abandoned)) return false;
+      job.abandoned = abandoned;
+      return true;
+    }),
     pushStamp: getActiveDataOwnerPushStamp(),
     keys,
     controller: new AbortController(),
@@ -93,25 +100,27 @@ function importAdmitted(job: Job): boolean {
   }
 }
 
+function isPendingItem(item: ImportItemView): boolean {
+  return item.status === 'queued' || item.status === 'running';
+}
+
 function cancelledView(view: ImportJobView): ImportJobView {
   return {
     ...view,
     status: 'cancelled',
     finishedAt: view.finishedAt ?? Date.now(),
-    items: view.items.map(item => item.status === 'queued' || item.status === 'running'
+    items: view.items.map(item => isPendingItem(item)
       ? { ...item, status: 'cancelled', step: null, sessionId: null, issue: null }
       : item),
   };
 }
 
-function persist(job: Job, required = false, view = job.controller.signal.aborted ? cancelledView(job.view) : job.view): boolean {
+function persist(job: Job, required = false, view = job.controller.signal.aborted ? cancelledView(job.view) : job.view,
+  abandoned = job.abandoned): boolean {
   try {
     job.request.preSend();
     const dir = importPath(job.receiptDir);
     fs.mkdirSync(dir, { recursive: true });
-    const abandoned = view.status === 'cancelled'
-      ? job.view.items.flatMap(item => item.status === 'running' && item.sessionId ? [item.sessionId] : [])
-      : [];
     atomicWriteFileSync(
       importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)),
       JSON.stringify({ keys: job.keys, view, ...(abandoned.length ? { abandoned } : {}) }),
@@ -122,6 +131,10 @@ function persist(job: Job, required = false, view = job.controller.signal.aborte
     log.warn('session import receipt write failed', { error: err instanceof Error ? err.message : String(err) });
     return false;
   }
+}
+
+async function abortAbandoned(requestId: string, abandoned: string[]): Promise<void> {
+  for (const sessionId of abandoned) await runImportTx({ action: 'abort', sessionId, requestId });
 }
 
 function emit(job: Job, force = false): void {
@@ -257,8 +270,10 @@ async function importOne(
   const signal = job.controller.signal;
   item.status = 'running';
   emit(job);
-  const sessionId = await pickSessionId(source.source, source.sourceSessionId);
+  const sessionId = item.sessionId ?? await pickSessionId(source.source, source.sourceSessionId);
+  if (signal.aborted) return;
   const route = await job.runtime.resolveRoute(adapter.native, adapter.preferredPluginEngine, pickPluginEngineRoute);
+  if (signal.aborted) return;
   if (!importAdmitted(job)) {
     Object.assign(item, { status: 'queued' });
     return;
@@ -412,6 +427,7 @@ async function importOne(
       throw error instanceof ImportAdmissionError ? error : new ImportAdmissionError('Import admission changed', { cause: error });
     };
     pause(err);
+    if (signal.aborted) return;
     const message = err instanceof Error ? err.message : String(err);
     log.warn('session import item failed', { key, cancelled: signal.aborted, error: message });
     await runImportTx({ action: 'abort', sessionId, requestId: job.view.requestId }).catch(pause);
@@ -428,11 +444,17 @@ async function importOne(
   }
 }
 
+function deferImportRecovery(job: Job): void {
+  recoveredOwners.delete(JSON.stringify([job.owner, job.dbEpoch]));
+  if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
+}
+
 async function runJob(job: Job): Promise<void> {
+  const { signal } = job.controller;
   const sources = await resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
   const queue = job.keys.filter((k) => {
     const item = itemView(job, k);
-    if (item.status !== 'queued' && item.status !== 'running') return false;
+    if (signal.aborted || !isPendingItem(item)) return false;
     if (!sources.has(k)) {
       Object.assign(item, { status: 'failed', issue: 'not-found' });
       return false;
@@ -449,24 +471,28 @@ async function runJob(job: Job): Promise<void> {
   };
   const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
     for (let key = queue.shift(); key; key = queue.shift()) {
-      if (!importAdmitted(job)) return;
-      if (job.controller.signal.aborted) {
-        Object.assign(itemView(job, key), { status: 'cancelled' });
-        continue;
-      }
+      if (signal.aborted || !importAdmitted(job)) return;
       await importOne(job, key, sources.get(key)!, checkDirectory);
     }
   });
   const settled = await Promise.allSettled(workers);
   const failed = settled.find(result => result.status === 'rejected');
-  if (job.controller.signal.aborted) Object.assign(job.view, cancelledView(job.view));
   if (!importAdmitted(job) || settled.some(result => result.status === 'rejected' && result.reason instanceof ImportAdmissionError)) {
-    recoveredOwners.delete(JSON.stringify([job.owner, job.dbEpoch]));
-    if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
+    deferImportRecovery(job);
     log.info('session import paused by admission change', { requestId: job.view.requestId });
     return;
   }
-  if (job.view.status !== 'cancelled') {
+  if (signal.aborted) {
+    try {
+      await abortAbandoned(job.view.requestId, job.abandoned);
+      job.request.preSend();
+      job.abandoned = [];
+    } catch (error) {
+      deferImportRecovery(job);
+      throw error;
+    }
+    Object.assign(job.view, cancelledView(job.view));
+  } else {
     if (failed) throw failed.reason;
     job.view.status = 'done';
     job.view.finishedAt = Date.now();
@@ -499,7 +525,7 @@ export async function startImport(keys: string[]): Promise<ImportJobView> {
   const inFlight = new Set<string>(reservedKeys);
   for (const other of jobs.values()) {
     if (!ownerCurrent(other) || other.view.status !== 'running') continue;
-    for (const item of other.view.items) if (item.status === 'queued' || item.status === 'running') inFlight.add(item.key);
+    for (const item of other.view.items) if (isPendingItem(item)) inFlight.add(item.key);
   }
   const unique = [...new Set(keys)].filter((k) => !inFlight.has(k));
   if (unique.length === 0) {
@@ -618,7 +644,7 @@ async function recover() {
     if (!parsed?.view || !Array.isArray(parsed.keys) || name !== parsed.view.requestId + '.json' || importJob(parsed.view.requestId)) continue;
     const view = parsed.view;
     const abandoned = Array.isArray(parsed.abandoned) ? parsed.abandoned.filter((id): id is string => typeof id === 'string') : [];
-    for (const sessionId of abandoned) await runImportTx({ action: 'abort', sessionId, requestId: view.requestId });
+    await abortAbandoned(view.requestId, abandoned);
     if (view.status !== 'running') {
       if (view.finishedAt && Date.now() - view.finishedAt > 7 * 24 * 3600_000) {
         await fsp.rm(file, { force: true }).catch(() => undefined);

@@ -142,7 +142,7 @@ test('imported PR references keep historical links and check admission at databa
   assert.deepEqual(links(), [1, 2]);
 });
 
-for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'cancel-during-abort']) test('two real import workers complete before resource release (' + mode + ')', async t => {
+for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'cancel-during-abort', 'cancel-requeued', 'cancel-requeued-and-revoke']) test('two real import workers complete before resource release (' + mode + ')', async t => {
   const retire = mode === 'retire';
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'session-owner-')));
   const dbFile = path.join(root, 'account.db');
@@ -171,6 +171,7 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
   let workersReturned = 0;
   const closedAfter: number[] = [];
   const closed = Promise.withResolvers<void>();
+  const recoveryClosed = Promise.withResolvers<void>();
   let generation = 0;
   const ops = createImportProjectOperations({
     profileDir: root, lockRoot: root, capture() {
@@ -180,13 +181,17 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
     },
     pin: () => {
       const jobResource = starting;
+      const recoveryResource = scanPause !== undefined;
       return {
         identity: root, assertCurrent() {},
         pathFor(file) {
           if (!file.startsWith(root + path.sep)) throw Error('outside fixture');
           return file;
         },
-        close() { if (jobResource) { closedAfter.push(workersReturned); closed.resolve(); } },
+        close() {
+          if (jobResource) { closedAfter.push(workersReturned); closed.resolve(); }
+          if (recoveryResource) recoveryClosed.resolve();
+        },
       };
     },
   });
@@ -232,7 +237,61 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
   await started.promise;
   assert.equal((await imports.status(job.requestId))?.requestId, job.requestId);
   let drained = false;
-  if (mode === 'resume') {
+  if (mode === 'cancel-requeued' || mode === 'cancel-requeued-and-revoke') {
+    const pendingCommits = Promise.withResolvers<void>();
+    const releaseCommits = Promise.withResolvers<void>();
+    const tx = client.tx.bind(client);
+    let commits = 0;
+    client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      if (name === 'sessionImport.execute' && (args as { action: string }).action === 'commit') {
+        if (++commits === 2) pendingCommits.resolve();
+        await releaseCommits.promise;
+      }
+      return tx(name, args, transferList, preSend);
+    }) as typeof client.tx;
+    gates.forEach(gate => gate.resolve());
+    await pendingCommits.promise;
+    const receipt = path.join(root, fs.readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .find(file => path.basename(file) === job.requestId + '.json')!);
+    const sessionIds = job.items.map(item => item.sessionId).sort();
+    assert.equal(reader.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NOT NULL').pluck().get(), 2);
+    fs.writeFileSync(receipt, JSON.stringify({ keys: job.items.map(item => item.key), view: job }));
+    generation++;
+    releaseCommits.resolve();
+    await closed.promise;
+    client.tx = tx;
+
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const { invalidateImportScan } = await import('../../../desktop/src/main/session-import/scan.ts');
+    invalidateImportScan();
+    scanPause = { entered: entered.resolve, wait: release.promise };
+    const scanResult = imports.scan().then(() => null, (error: unknown) => error);
+    try {
+      await entered.promise;
+      const recovered = await imports.status(job.requestId);
+      const revoke = mode === 'cancel-requeued-and-revoke';
+      assert.deepEqual(recovered?.items.map(item => item.status), ['queued', 'queued']);
+      assert.deepEqual(recovered.items.map(item => item.sessionId).sort(), sessionIds);
+      assert.equal(await imports.cancel(job.requestId), true);
+      if (revoke) generation++;
+      release.resolve();
+      const scanError = await scanResult;
+      if (revoke) assert.match(String(scanError), /withdrawn/);
+      else assert.equal(scanError, null);
+      await recoveryClosed.promise;
+      if (revoke) await imports.scan();
+      const cancelled = await imports.status(job.requestId);
+      assert.equal(cancelled?.status, 'cancelled');
+      assert.deepEqual(cancelled.items.map(item => [item.status, item.sessionId]), [['cancelled', null], ['cancelled', null]]);
+      assert.equal(JSON.parse(fs.readFileSync(receipt, 'utf8')).abandoned, undefined);
+      assert.equal(count, 2);
+    } finally {
+      release.resolve();
+      scanPause = undefined;
+      await scanResult;
+      await recoveryClosed.promise;
+    }
+  } else if (mode === 'resume') {
     const commitEntered = Promise.withResolvers<void>();
     const commitRelease = Promise.withResolvers<void>();
     const tx = client.tx.bind(client);
