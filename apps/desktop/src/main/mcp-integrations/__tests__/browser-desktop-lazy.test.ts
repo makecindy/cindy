@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { createBrowserHostTools } from '@cindy/mcps';
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), handle: vi.fn(), dispose: vi.fn(), setRoots: vi.fn(), setControl: vi.fn(),
@@ -57,6 +58,32 @@ it('registers IPC, keeps recipe loading lazy, shares one runtime across concurre
   expect(mocks.dispose).toHaveBeenCalledOnce();
   await expect(retained.call({ action: 'start' })).resolves.toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' });
   expect(mocks.runtimeCall).toHaveBeenCalledTimes(2);
+});
+
+it('lists registered browser tools cold and checks the live backend scope on dispatch', async () => {
+  const desktop = await loadDesktop();
+  const scope = { lifecycle: {}, backend: {} };
+  const resolveProfile = vi.fn(() => 'rsb');
+  mocks.create.mockReturnValue({ getBrowserMcpDeps: () => ({
+    getBackendScope: () => ({ ...scope }), resolveProfile,
+    getBackendKind: () => 'rsb-webview', backendCapabilities: () => ({}),
+    getRuntime: () => ({ call: mocks.runtimeCall }),
+  }) });
+  const tools = createBrowserHostTools(desktop.getBrowserMcpDeps());
+  expect(tools.list?.()).toContainEqual({ name: 'browser', category: 'browser' });
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.runtimeCall).not.toHaveBeenCalled();
+
+  const status = await tools.call('browser', { action: 'status' });
+  expect(status.isError).toBe(false);
+  expect(mocks.create).toHaveBeenCalledOnce();
+  expect(mocks.runtimeCall.mock.calls[0][0]).toMatchObject({ action: 'status', profile: 'rsb' });
+
+  resolveProfile.mockImplementationOnce(() => { scope.backend = {}; return 'rsb'; });
+  const stale = await tools.call('browser', { action: 'status' });
+  expect(stale.isError).toBe(true);
+  expect(mocks.runtimeCall).toHaveBeenCalledOnce();
+  await tools.close();
 });
 
 it('blocks a delayed first backend request after dispose without constructing or dispatching a runtime', async () => {
