@@ -1,3 +1,5 @@
+import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
+import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
@@ -104,7 +106,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'session.treeRehydrate':
       return sessionTreeRehydrate(db, txArgs);
     case 'fork.session':
-      return forkSession(db, txArgs);
+      return forkSession(db, txArgs, assertCommit);
     case 'embedding.markDone':
       return embeddingMarkDone(db, txArgs);
     case 'embedding.commit':
@@ -121,6 +123,9 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return orcaReleaseWorkerCreationReservation(db, txArgs);
     case 'orca.upsertWorker':
       return orcaUpsertWorker(db, txArgs);
+    case 'orca.updateWorkerIdentity': return updateOrcaIdentity(db, txArgs as Parameters<typeof updateOrcaIdentity>[1]);
+    case 'orca.markMemberRole': return markOrcaMemberRole(db, txArgs as Parameters<typeof markOrcaMemberRole>[1]);
+    case 'orca.promoteSideChatLead': return promoteOrcaSideChatLead(db, txArgs as Parameters<typeof promoteOrcaSideChatLead>[1], assertCommit);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(db, txArgs);
     case 'orca.removeWorker':
@@ -152,7 +157,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'session.agentSwitchFallback':
       return sessionAgentSwitchFallback(db, txArgs);
     case 'context.rebuild':
-      return contextRebuild(db, txArgs);
+      return contextRebuild(db, txArgs, assertCommit);
     case 'pluginTasks.createPage':
       return registerPluginPage(db, txArgs as unknown as Parameters<typeof registerPluginPage>[1]);
     case 'pluginTasks.updatePage':
@@ -1638,7 +1643,7 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   transaction();
 }
 
-function contextRebuild(db: Database.Database, args: unknown): void {
+function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () => void): { updatedAt: number; reused?: true } | undefined {
   const payload = asRecord(args, 'context.rebuild args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const markerId = expectString(payload.markerId, 'markerId');
@@ -1651,32 +1656,45 @@ function contextRebuild(db: Database.Database, args: unknown): void {
       ? null
       : expectNumber(payload.expectedClearedAt, 'expectedClearedAt');
   const transaction = db.transaction(() => {
-    const replacement = payload.replacementRoute === undefined
-      ? null : asRecord(payload.replacementRoute, 'replacementRoute');
-    const sessionResult = replacement
-      ? db.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-        ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
-          nullableString(replacement.providerId), nullableString(replacement.effort),
-          fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
-          expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
-      : payload.expectedSdkSessionId !== undefined
+    assertCommit?.();
+    let timestamp = markerCreatedAt;
+    if (payload.manualAcp !== undefined) {
+      const condition = asRecord(payload.manualAcp, 'manualAcp');
+      const outcome = applyManualAcpRebuild(db, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
+      if (outcome.reused) return outcome;
+      timestamp = outcome.updatedAt;
+    } else {
+      const replacement = payload.replacementRoute === undefined
+        ? null : asRecord(payload.replacementRoute, 'replacementRoute');
+      const sessionResult = replacement
         ? db.prepare(
-            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-          ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
-      : db.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
-        ).run(updatedAt, sessionId, expectedClearedAt);
-    if (sessionResult.changes !== 1) {
-      throw Object.assign(new Error(`Session missing or clear-boundary changed: ${sessionId}`), {
-        code: 'PRECONDITION_FAILED',
-      });
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+          ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
+            nullableString(replacement.providerId), nullableString(replacement.effort),
+            fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
+            expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
+        : payload.expectedSdkSessionId !== undefined
+          ? db.prepare(
+              'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+            ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
+        : db.prepare(
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
+          ).run(updatedAt, sessionId, expectedClearedAt);
+      if (sessionResult.changes !== 1) {
+        throw Object.assign(new Error(`Session missing or clear-boundary changed: ${sessionId}`), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }
     }
     db.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
-    ).run(markerId, markerClientId, sessionId, markerContent, markerCreatedAt, markerCreatedAt);
+    ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
+    if (payload.manualAcp !== undefined) {
+      assertCommit?.();
+      return { updatedAt: timestamp };
+    }
   });
-  transaction();
+  return payload.manualAcp !== undefined ? transaction.immediate() : transaction();
 }
 
 function messageInsert(db: Database.Database, args: unknown): { changes: number } {
@@ -1980,8 +1998,9 @@ function messageDelete(
 
   const transaction = db.transaction(() => {
     const scoped = payload.requestedClientId !== undefined;
+    const hashTool = (tool: string) => createHash('sha256').update(tool).digest('hex');
     const proof = scoped ? planMessageDelete(db, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
-      tool => createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX) : null;
+      hashTool, UI_ACTION_TRIGGER_PREFIX) : null;
     if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
       || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
       throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
@@ -2000,6 +2019,7 @@ function messageDelete(
       }
       return target;
     });
+    const evidence = proof?.evidence ?? planMessageDelete(db, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
       const jobs = db.prepare(
@@ -2108,7 +2128,7 @@ function messageDelete(
       "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(proof?.evidence.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(evidence?.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error(`Message 删除竞态: ${target.clientId}`), {
@@ -2988,7 +3008,7 @@ function parseRewindAgentMeta(raw: string | null): { uuid?: string; transcriptPa
   }
 }
 
-function forkSession(db: Database.Database, args: unknown): { messageCount: number } {
+function forkSession(db: Database.Database, args: unknown, assertCommit?: () => void): { messageCount: number } {
   const payload = asRecord(args, 'fork.session args');
   const sourceSessionId = expectString(payload.sourceSessionId, 'sourceSessionId');
   const sourceClearedAt = nullableNumber(payload.sourceClearedAt);
@@ -3013,6 +3033,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   );
   const transaction = db.transaction(() => {
+    assertCommit?.();
     if (payload.sourceAnchorClientId != null && !db.prepare(
       `SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id
        WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ?
@@ -3168,6 +3189,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
         markerCreatedAt,
       );
     }
+    assertCommit?.();
     return { messageCount: sourceMessages.length };
   });
   return transaction();
@@ -3465,10 +3487,10 @@ function orcaSetWorkerFocus(db: Database.Database, args: unknown): void {
   const workerId = expectString(payload.workerId, 'workerId');
   const now = expectNumber(payload.now, 'now');
   const clearOthers = db.prepare('UPDATE orca_workers SET focused = 0, updated_at = ? WHERE team_id = ? AND focused = 1');
-  const setOne = db.prepare('UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ?');
+  const setOne = db.prepare("UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ? AND team_id = ? AND EXISTS (SELECT 1 FROM orca_teams WHERE id = ? AND status = 'active' AND (? IS NULL OR lead_session_id = ?))");
   db.transaction(() => {
     clearOthers.run(now, teamId);
-    setOne.run(now, workerId);
+    if (setOne.run(now, workerId, teamId, teamId, payload.leadSessionId ?? null, payload.leadSessionId ?? null).changes !== 1) throw new Error('WORKER_STATE_CHANGED');
   })();
 }
 
@@ -3588,7 +3610,8 @@ function orcaUpsertWorker(db: Database.Database, args: unknown): void {
       const remote = asRecord(payload.remoteExecution, 'remoteExecution');
       if (remote.proxySession !== undefined) {
         const proxy = asRecord(remote.proxySession, 'remoteExecution.proxySession');
-        db.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+        const hiddenAt = proxy.hiddenAt == null ? null : expectNumber(proxy.hiddenAt, 'proxySession.hiddenAt');
+        const baseParams = [
           sessionId, expectString(proxy.title, 'proxySession.title'),
           expectString(proxy.model, 'proxySession.model'),
           proxy.effort == null ? 'high' : expectString(proxy.effort, 'proxySession.effort'),
@@ -3596,7 +3619,17 @@ function orcaUpsertWorker(db: Database.Database, args: unknown): void {
           expectString(proxy.agentKind, 'proxySession.agentKind'), now, now,
           proxy.providerId == null ? null : expectString(proxy.providerId, 'proxySession.providerId'),
           proxy.agentDeviceId == null ? null : expectString(proxy.agentDeviceId, 'proxySession.agentDeviceId'),
-        );
+        ];
+        if (hiddenAt !== null) {
+          db.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id, hidden_at) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?, ?)").run(
+            ...baseParams,
+            hiddenAt,
+          );
+        } else {
+          db.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+            ...baseParams,
+          );
+        }
       }
     }
     if (payload.focused === true) {

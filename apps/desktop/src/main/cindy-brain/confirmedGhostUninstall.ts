@@ -10,6 +10,8 @@ export function readConfirmedGhostUninstall(value: unknown): ConfirmedGhostUnins
   if (!expected || !isDataOwnerPushStamp(expected.owner) ||
       typeof expected.physicalId !== 'string' || !parsePluginInstallRelId(expected.physicalId) ||
       !isGhostInstallApprovalToken(expected.approval) ||
+      (expected.fingerprint !== undefined && (expected.approval !== 'invalid' ||
+        typeof expected.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(expected.fingerprint))) ||
       typeof expected.version !== 'string' || !expected.version) {
     throwIpcError('INVALID_PARAMS', 'Invalid confirmed plugin installation');
   }

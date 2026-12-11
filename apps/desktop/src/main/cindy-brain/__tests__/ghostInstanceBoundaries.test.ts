@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { GhostCardActionDispatcher } from '../cardActionDispatch.js';
@@ -14,7 +15,8 @@ const load = createGhostProductionCallbacks<{
   resolveMobilePluginMedia: (id: string, url: string, current: () => boolean) => Promise<unknown>;
   setGhostEnabledForUser: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
 }>({ functions: ['findGhostForInstanceId', 'findGhostForPhysicalStoragePart', 'resolveGhostWebviewAttach',
-  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser'],
+  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser',
+  'captureGhostMutationOwner', 'isSameGhostMutationOwner', 'isSameAppSession'], variables: ['ghostOwnerScope'],
   initialize: 'let cardActionDispatcherSingleton = null;' });
 
 const loadUsageBinding = createGhostProductionCallbacks<{
@@ -43,14 +45,21 @@ function harness() {
   });
   const stop = vi.fn();
   const cancelModelPicker = vi.fn();
+  const revokeConfirmations = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
     blobUrl: (hash, ext) => 'cindy-media://blobs/' + hash + ext });
-  const api = load({ availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
+  const gate = new PluginRetirement({ identity: id => {
+    const ghost = ghosts.find(item => installedGhostStoragePart(item) === id);
+    return ghost?.enabled && ghost.approval.state === 'approved' ? { owner: 'owner', revision: ghost.approval.revision } : null;
+  }, scopeOwner: () => 'owner', invalidate() {}, revoke: async () => {} });
+  const api = load({ pluginRetirement: gate, availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
+    pluginDownloads: { revokeConfirmations },
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
+      runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
       findInstalledInstance: (key: string) => ghosts.find((ghost) => installedGhostStoragePart(ghost) === key) }),
     beginGhostMutation: () => vi.fn(), captureGhostMutationOwner: vi.fn(),
@@ -76,11 +85,30 @@ function harness() {
     ghostInstallApprovalToken, log: { info: vi.fn(), warn: vi.fn() },
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
-  return { ...api, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
-    reportOperation, recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
+  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
+    reportOperation, recordAcceptedPluginUsage, revokeConfirmations, setStoredId: (id: string) => { storedId = id; } };
 }
 
 describe('production plugin instance boundaries', () => {
+  it.each([false, true])('keeps disable admission closed through persistence (rejected: %s)', async rejected => {
+    const f = harness(), id = installedGhostStoragePart(f.organization);
+    const old = f.gate.begin(id); old.release();
+    const persist = f.setEnabled.getMockImplementation()!;
+    f.setEnabled.mockImplementation(async (...args) => {
+      await Promise.resolve();
+      expect(f.gate.admit(id)).not.toBeNull();
+      expect(() => f.gate.begin(id)).toThrow(PluginLifecycleInvalidated);
+      expect(f.gate.admit(installedGhostStoragePart(f.root))).toBeNull();
+      if (rejected) throw new Error('persistence failed');
+      return persist(...args);
+    });
+    const disabling = f.setGhostEnabledForUser('helper', false);
+    if (rejected) await expect(disabling).rejects.toThrow('persistence failed');
+    else await disabling;
+    expect(old.generationCurrent()).toBe(false);
+    expect(f.gate.admit(id) === null).toBe(rejected);
+  });
+
   it('rejects a confirmed close after source replacement before stopping any runtime', async () => {
     const fixture = harness();
     const confirmedApproval = ghostInstallApprovalToken(fixture.organization.approval);
@@ -89,9 +117,11 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.setEnabled).not.toHaveBeenCalled();
     expect(fixture.stop).not.toHaveBeenCalled();
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
+    expect(fixture.revokeConfirmations).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
     expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
+    expect(fixture.revokeConfirmations).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
   });
   it('does not disable a logical twin after the original physical target disappears', async () => {

@@ -206,7 +206,9 @@
       "lessBusy": "Le altre fonti stanno eseguendo attività, quindi questa fonte inattiva ha la precedenza",
       "paygFallback": "Le fonti primarie e di riserva non sono disponibili. Verrà usata una fonte a consumo.",
       "secondaryFallback": "Le fonti primarie non sono disponibili o hanno risorse limitate, utilizzo della fonte di riserva",
-      "tierFallback": "Le fonti primarie e di riserva non sono disponibili, utilizzo della fonte alternativa"
+      "tierFallback": "Le fonti primarie e di riserva non sono disponibili, utilizzo della fonte alternativa",
+      "creditsFallback": "Quota dell’abbonamento esaurita. Continuo con i crediti",
+      "creditsFallbackSource": "Quota dell’abbonamento esaurita. Continuo con i crediti di {{source}}"
     },
     "picker": {
       "switched": "“{{name}}” ha cambiato il modello di questa attività in {{model}}",

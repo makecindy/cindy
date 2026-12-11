@@ -52,6 +52,7 @@ import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
+import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshotCore.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
   supplyMcpAppDocument,
@@ -78,6 +79,7 @@ export function registerMcpAppsIpc(
   ) => Promise<AutoReviewDecision>,
   allowPendingPage?: (sessionId: string, requestId: string) => void,
   isComposerWindow?: (window: BrowserWindow) => boolean,
+  composerSnapshots?: ComposerSnapshotDelivery,
 ): void {
   let saving = false;
   const slots = new McpAppViewSlots();
@@ -222,6 +224,7 @@ export function registerMcpAppsIpc(
     }
   });
   ipcMain.removeHandler(MCP_APPS_INVOKE);
+  const receiveComposerSnapshot = createComposerSnapshotReceiver(composerSnapshots, assertSession);
   const answerLog = createLogger('answer-plugin-call');
   const answerCalls = createAnswerPluginCall({
     assertSession,
@@ -257,6 +260,12 @@ export function registerMcpAppsIpc(
     if (typeof sessionId !== 'string' && (sessionId !== null || remote)) throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
     try {
+      if (raw && typeof raw === 'object' && 'op' in raw && raw.op === 'composer-snapshot') {
+        const sender = remote ? undefined : event.sender;
+        const window = sender && BrowserWindow.fromWebContents(sender);
+        await receiveComposerSnapshot(window && isComposerWindow?.(window) ? sender : undefined, sessionId, raw);
+        return {};
+      }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action-cancel') {
         const requestId = 'requestId' in raw && raw.requestId;
         if (typeof requestId !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
@@ -423,7 +432,7 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId), host.isLocalPluginView(document.viewId)),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');

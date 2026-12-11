@@ -24,6 +24,7 @@ import {
   notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
+  trackRevokedByokEngineStop,
   type PluginHarness,
   type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
@@ -162,7 +163,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             throw new AgentStartupStoppedError(new Error('Enterprise BYOK model relay is not supported on this host'));
           }
           try {
-            modelProxy = options.hostModelRoute.providerId.startsWith('byok-')
+            modelProxy = options.sessionId
               ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
               : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {
@@ -183,6 +184,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.profileDir ? { profileDir: modelProxy.profileDir } : {}),
                 ...(modelProxy.contextWindow !== undefined ? { contextWindow: modelProxy.contextWindow } : {}),
                 ...(modelProxy.maxOutputTokens !== undefined ? { maxOutputTokens: modelProxy.maxOutputTokens } : {}),
                 ...(modelProxy.byokRelay ? { byokRelay: modelProxy.byokRelay } : {}),
@@ -217,8 +219,15 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
-          if (activeProxy.byokRelay) proc.hostStopReason = 'byok-model-relay-revoked';
-          void transport.close().catch(() => {});
+          if (activeProxy.byokRelay) {
+            proc.hostStopReason = 'byok-model-relay-revoked';
+            if (activeProxy.byokRelay.bindingRemoved?.()) proc.byokBindingRemoved = true;
+            const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
+            const exited = new Promise<void>(resolve => { transport.onClose(() => resolve()); });
+            const stop = transport.close();
+            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop, exited);
+            void stop.catch(() => {});
+          } else void transport.close().catch(() => {});
         });
         transport.onClose(() => {
           detachRevoked?.();

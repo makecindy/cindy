@@ -733,7 +733,8 @@
       "groupIm": "IM",
       "imFolder": "IM",
       "manageDevices": "Gestisci dispositivi",
-      "automationGenerated": "Creata da un’automazione"
+      "automationGenerated": "Creata da un’automazione",
+      "showTeammateTasks": "Mostra le sessioni degli amici"
     },
     "search": {
       "placeholder": "Cerca titoli o contenuti…",
@@ -1346,7 +1347,8 @@
       "not-found": "Impossibile importare: la cronologia originale non è più disponibile",
       "disk-full": "Impossibile importare: spazio su disco insufficiente",
       "native-unloadable": "Impossibile importare: la cronologia originale non può essere caricata"
-    }
+    },
+    "folderUnconfirmed": "Stato della cartella non confermato"
   },
   "liveActivity": {
     "waitingForUpdate": "In attesa di aggiornamento"

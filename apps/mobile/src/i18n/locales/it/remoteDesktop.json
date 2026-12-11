@@ -220,5 +220,6 @@
   "routeDirect": "Diretto",
   "routeRelay": "Tramite relay",
   "connectionRouteHint": "La modalità automatica si adatta alla rete. Passa al relay se una connessione diretta tra regioni va a scatti.",
-  "connectionRouteRelayUnavailable": "Su questa rete non è configurato alcun relay. Verrà usata la connessione diretta."
+  "connectionRouteRelayUnavailable": "Su questa rete non è configurato alcun relay. Verrà usata la connessione diretta.",
+  "lockScreenServiceRequired": "Il computer Windows è bloccato e il controllo della schermata di blocco non è attivo. Dopo un aggiornamento o un riavvio di Cindy, devi autorizzarlo di nuovo. Sblocca il computer, autorizza di nuovo il controllo della schermata di blocco in Impostazioni → Connessione remota → Desktop remoto e riconnettiti."
 }

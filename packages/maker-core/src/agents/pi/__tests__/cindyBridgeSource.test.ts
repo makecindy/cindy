@@ -721,6 +721,20 @@ describe('cindy-bridge extension source', () => {
     expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
     }));
+    const signal = new AbortController().signal;
+    const geminiConfig = { maxOutputTokens: 8096, abortSignal: signal };
+    sandbox.runtimeModelControl = vi.fn(async () => ({ request: {
+      contents: [{ role: 'user', parts: [{ text: 'Folded context' }] }],
+      config: { maxOutputTokens: 8096, abortSignal: { invalid: true } },
+    } }));
+    const gemini = await callback({ payload: { contents: [], config: geminiConfig } }, {
+      ...ctx(1), model: { api: 'google-generative-ai', id: 'gemini-fixture', provider: 'fixture' },
+    });
+    expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      phase: 'payload', request: { contents: [], config: { maxOutputTokens: 8096 } },
+    }));
+    expect(gemini.contents).toEqual([{ role: 'user', parts: [{ text: 'Folded context' }] }]);
+    expect((gemini.config as typeof geminiConfig).abortSignal).toBe(signal);
 
     sandbox.modelRequestControlActive = false;
     const call = (id: unknown, name: unknown) => ({ id, type: 'function', function: { name, arguments: '{}' } });
@@ -2583,6 +2597,57 @@ it.each(['list_machines', 'ask_user_question_async', 'manage_user_questions'])('
   expect(calls.at(-1)).toMatchObject({ method: 'tools/call', params: { name, arguments: args } });
   expect(direct.resolveHookedCall(name, {}).qualifiedName).toBe('mcp__cindy_helper__' + name);
   expect(direct.resolveHookedCall('read', {})).toBeNull();
+});
+
+it('registers the host ghost_call as mcp__cindy__ghost_call with the gateway identity', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const calls: unknown[] = [];
+  const client = { request: async (method: string, params: unknown, signal?: AbortSignal) => {
+    calls.push({ method, params, signal });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const ghostCall = {
+    name: 'ghost_call',
+    description: 'Call a plugin tool',
+    inputSchema: { type: 'object', properties: { ghost_id: { type: 'string' }, tool: { type: 'string' }, args: { type: 'object' } } },
+  };
+
+  const withoutGhostCall = new context.Gateway();
+  withoutGhostCall.add('cindy', client, [{ name: 'ghost_info', inputSchema: { type: 'object' } }]);
+  const absent: any[] = [];
+  withoutGhostCall.register({ registerTool: (tool: unknown) => absent.push(tool) });
+  expect(absent.map((tool) => tool.name)).not.toContain('mcp__cindy__ghost_call');
+  expect(withoutGhostCall.resolveHookedCall('mcp__cindy__ghost_call', {})).toBeNull();
+
+  const gateway = new context.Gateway();
+  gateway.add('cindy', client, [ghostCall]);
+  const tools: any[] = [];
+  gateway.register({ registerTool: (tool: unknown) => tools.push(tool) });
+  const tool = tools.find((item) => item.name === 'mcp__cindy__ghost_call');
+  expect(tool.description).toBe(ghostCall.description);
+  expect(tool.parameters).toEqual(ghostCall.inputSchema);
+
+  const args = { ghost_id: 'x-manager', namespace: null, tool: 'x_status', args: { probe: true } };
+  const controller = new AbortController();
+  await tool.execute('call-1', args, controller.signal);
+  expect(calls).toEqual([{ method: 'tools/call', params: { name: 'ghost_call', arguments: args }, signal: controller.signal }]);
+
+  const direct = gateway.resolveHookedCall('mcp__cindy__ghost_call', args);
+  const viaGateway = gateway.resolveHookedCall('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args });
+  expect(direct.qualifiedName).toBe('mcp__cindy__ghost_call');
+  expect(viaGateway.qualifiedName).toBe(direct.qualifiedName);
+  expect(viaGateway.args).toEqual(direct.args);
 });
 
 it('classifies MCP discovery errors by the registered server before matching the tool (#6926)', async () => {

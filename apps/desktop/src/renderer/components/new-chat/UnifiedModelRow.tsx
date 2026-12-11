@@ -3,7 +3,7 @@ import { localizedModelName } from '@/lib/modelDisplayNames';
 import { Lock, SlidersHorizontal, Star } from 'lucide-react';
 import { SpeedIcon } from './SpeedIcon';
 import { useTranslation } from 'react-i18next';
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 
 import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
 
@@ -24,7 +24,7 @@ import { RowQuickConfigButton } from './EffortQuickMenu';
 
 import { agentOptionOf } from './agentOptions';
 import { ModelIconMark } from './ModelSelector';
-import { anchorKey, type UnifiedAnchor, type UnifiedRowConfig } from './unifiedModelSelection';
+import { anchorKey, type BoundPluginDisplayEntry, type UnifiedAnchor, type UnifiedRowConfig } from './unifiedModelSelection';
 
 export type { UnifiedRowPriceDisplay } from './priceTierMarks';
 
@@ -52,6 +52,7 @@ export function UnifiedModelRow({
   entry,
   anchor,
   config,
+  pluginMark,
   selected,
   active,
   isFavoriteRow,
@@ -86,9 +87,10 @@ export function UnifiedModelRow({
   position?: { index: number; total: number } | undefined;
   sourceLabel?: string;
   sourceNotice?: string | undefined;
-  entry: UnifiedModelEntry;
+  entry: UnifiedModelEntry | BoundPluginDisplayEntry;
   anchor: UnifiedAnchor;
-  config: UnifiedRowConfig;
+  config: UnifiedRowConfig | null;
+  pluginMark?: ReactNode;
   selected: boolean;
   active: boolean;
   isFavoriteRow: boolean;
@@ -98,7 +100,7 @@ export function UnifiedModelRow({
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
-  onSelect: () => void;
+  onSelect: (element: HTMLElement) => void;
   onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   quickConfigOpen?: boolean;
   onStar?: () => void;
@@ -116,9 +118,9 @@ export function UnifiedModelRow({
   const displayName = localizedModelName(entry.displayName, t);
   const description = localizedModelDescription({ id: entry.modelId, group: entry.group }, t);
   const provider = providers.find((item) => item.id === entry.providerId);
-  const wireModelId = config.wireModelId ?? entry.modelId;
-  const showModelId = isCustomRoutedProvider(provider) && wireModelId !== displayName;
-  const source = entry.capabilities[config.agent]?.discoveredSource;
+  const wireModelId = config?.wireModelId ?? entry.modelId;
+  const showModelId = (!config || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
+  const source = config ? entry.capabilities[config.agent]?.discoveredSource : undefined;
   const supplier = modelSupplierLabel(source);
   const duplicateSupplier = hasDuplicateSupplier(provider, supplier);
   const supplierLabel = duplicateSupplier ? `${supplier} (${source!.providerId})` : supplier;
@@ -130,15 +132,15 @@ export function UnifiedModelRow({
         ? supplierLabel + sourceLabel.slice(connectionLabel.length) : sourceLabel
     : sourceLabel;
   const priceSymbol = priceDisplay?.symbol ?? '$';
-  const engineOption = agentOptionOf(config.engine);
+  const engineOption = config ? agentOptionOf(config.engine) : null;
   const openConfig = (element: HTMLElement, toggle = false) => {
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
-  const tripleTitle = `${engineOption.label}${
+  const tripleTitle = config && engineOption ? `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined;
   const quickConfigurable = !measurementOnly && !!onQuickConfig && customizable && !paymentRequired &&
-    configurationEnabled === true && (
+    configurationEnabled === true && config && (
       config.fastCapable ||
       (config.efforts.length > 1 && !!config.effort &&
         !(config.agent === 'pi' && config.capability?.thinkingToggle === true))
@@ -167,10 +169,10 @@ export function UnifiedModelRow({
       event.preventDefault();
       openConfig(event.currentTarget);
     },
-    onClick: () => {
+    onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
       if (interactionDisabled) return;
       if (paymentRequired) onPaymentRequired?.();
-      else onSelect();
+      else onSelect(event.currentTarget);
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
@@ -189,7 +191,7 @@ export function UnifiedModelRow({
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      onSelect();
+      onSelect(event.currentTarget);
     },
   };
 
@@ -264,7 +266,7 @@ export function UnifiedModelRow({
       </span>
     ) : null;
 
-  const sourceDetails = sourceLabel ? (
+  const sourceDetails = sourceLabel && config ? (
     !measurementOnly && (
       <ModelSourceDetails
         className={narrowLayout ? 'w-auto min-w-0 shrink pl-0 pt-0' : undefined}
@@ -275,7 +277,7 @@ export function UnifiedModelRow({
           provider?.openAiAccount?.identity?.trim() ||
             provider?.subscriptionAccount?.identity?.trim()
         }
-        modelId={config.wireModelId ?? entry.modelId}
+        modelId={config?.wireModelId ?? entry.modelId}
         agent={config.agent}
       />
     )
@@ -309,7 +311,7 @@ export function UnifiedModelRow({
     </>
   );
   const showCustomize = !!configurationEnabled && customizable;
-  const tripleContent = (
+  const tripleContent = config && engineOption ? (
     <>
       {measurementOnly
         ? <span className="h-3 w-3 shrink-0" />
@@ -323,7 +325,7 @@ export function UnifiedModelRow({
         ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
         : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
     </>
-  );
+  ) : pluginMark;
   const routeDetails = (
     <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
       {quickConfigurable ? (

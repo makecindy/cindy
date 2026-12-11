@@ -51,5 +51,13 @@
     "loadFailedTitle": "Impossibile caricare le note di rilascio",
     "loadFailedBody": "Controlla la connessione e riprova.",
     "retry": "Riprova"
+  },
+  "testFlightNativeAvailableBody": "Una nuova build TestFlight ({{version}}) include aggiornamenti nativi. Apri TestFlight per aggiornare.",
+  "testFlight": {
+    "drawerTitle": "Aggiornamento TestFlight",
+    "nativeUpdateSubtitle": "{{version}} · Aggiornamento nativo",
+    "viewAction": "Visualizza",
+    "dismiss": "Chiudi l’avviso di aggiornamento",
+    "updateAvailableBadge": "Aggiorna"
   }
 }

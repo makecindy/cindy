@@ -136,10 +136,10 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
     view.result.current.setHideAutomations(true);
   });
   const ordinary = { projects: ['local:/ordinary'], creators: ['teammate-a'], vendor: ['pi'], lastActivity: '30d', hideAutomations: true };
-  const unrestricted = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
-  const resetButStillHiding = { ...unrestricted, hideAutomations: true };
+  const defaults = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
+  const resetButStillHiding = { ...defaults, hideAutomations: true };
   act(() => mode.result.current.setMode('inbox'));
-  expect(view.result.current).toMatchObject(unrestricted);
+  expect(view.result.current).toMatchObject(defaults);
   act(() => {
     view.result.current.toggleProject('/triage');
     view.result.current.setCreatorsNone();

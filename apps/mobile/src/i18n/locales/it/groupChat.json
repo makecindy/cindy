@@ -457,7 +457,9 @@
     "unavailable": "Il server o il computer attuale non supporta ancora questa azione.",
     "dissolved": "Questo gruppo è stato sciolto. Puoi ancora leggere la cronologia disponibile.",
     "failed": "Impossibile completare questa azione. Riprova.",
-    "lastOwner": "Trasferisci la proprietà o sciogli questo gruppo prima di uscire."
+    "lastOwner": "Trasferisci la proprietà o sciogli questo gruppo prima di uscire.",
+    "leaveAndDissolve": "Esci e sciogli il gruppo",
+    "leaveAndDissolveNote": "Non restano altri membri. Se esci, il gruppo verrà sciolto e rimosso dal tuo elenco. La cronologia resta accessibile nelle chat di gruppo nascoste o tramite la ricerca."
   },
   "thread": {
     "openFailed": "Impossibile aprire questa discussione. Riprova.",
@@ -740,7 +742,14 @@
     "thisComputer": "Questo computer",
     "changeGroupPicture": "Cambia foto del gruppo",
     "resetGroupPicture": "Mostra le foto dei membri",
-    "groupPictureFailed": "Impossibile cambiare la foto del gruppo. Riprova."
+    "groupPictureFailed": "Impossibile cambiare la foto del gruppo. Riprova.",
+    "leaveAndDissolveHint": "Non restano altri membri. Il gruppo verrà sciolto e rimosso dal tuo elenco",
+    "transferLeaveTitle": "Trasferisci la gestione ed esci",
+    "transferLeaveDescription": "Scegli chi gestirà il gruppo prima di uscire. Anche i tuoi amici lasceranno il gruppo.",
+    "transferLeaveLabel": "Nuovo responsabile del gruppo",
+    "transferLeaveConfirm": "Trasferisci ed esci",
+    "transferLeaveRowHint": "Scegli chi gestirà il gruppo ed esci in un solo passaggio",
+    "hideQuiet": "Nascondi solo dal mio elenco"
   },
   "invitation": {
     "join": "Unisciti al gruppo",
@@ -814,11 +823,7 @@
     "title": "Risposta del compagno non riuscita",
     "one": "{{name}} non ha potuto rispondere",
     "oneAnonymous": "Il compagno non ha potuto rispondere",
-    "many_one": "{{count}} risposta non riuscita",
-    "many_other": "{{count}} risposte non riuscite",
-    "many_many": "{{count}} risposte non riuscite",
-    "inlineMany": "Non hanno risposto: {{names}} e altri {{count}} compagni",
-    "dismissAll": "Cancella tutto"
+    "inlineMany": "Non hanno risposto: {{names}} e altri {{count}} compagni"
   },
   "topicCard": {
     "replyTopic": "Rispondi all’argomento",

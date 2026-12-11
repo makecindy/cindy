@@ -18,6 +18,8 @@ import {
   type PluginSuggestionRequest,
 } from '@/features/cc-agent/pendingPluginSuggestion';
 import { GhostPluginPage } from '../GhostPluginPage';
+import { useCatalogDevice } from '../useCatalogDevice';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
@@ -31,10 +33,11 @@ const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRen
   readmeRenders: vi.fn(),
   detailRenders: vi.fn(),
   confirmDialog: vi.fn(),
-  catalog: { device: null as { deviceId: string; name: string } | null },
+  catalog: { device: null as { deviceId: string; name: string } | null, useRealScope: false },
   pickAndUpdateGhost: vi.fn(),
   auth: {
     user: { membershipKind: 'personal' },
+    isAuthenticated: false,
     mode: 'local' as Parameters<typeof pluginCatalogOwnerKey>[0],
     dataOwnerId: 'navigation-owner',
     dataOwnerGeneration: 0,
@@ -60,8 +63,21 @@ vi.mock('../PluginReadmeSection', async importOriginal => {
   } };
 });
 
-vi.mock('../useCatalogDevice', () => ({ CatalogDeviceScope: ({ children }: { children: (...args: unknown[]) => unknown }) =>
-  children(catalog.device, false, 1, { selected: catalog.device, onSelect: vi.fn(), directory: { candidates: [], online: false, relayOnline: false } }) }));
+vi.mock('../useCatalogDevice', async importOriginal => {
+  const actual = await importOriginal<typeof import('../useCatalogDevice')>();
+  return {
+    ...actual,
+    CatalogDeviceScope: (props: Parameters<typeof actual.CatalogDeviceScope>[0]) => catalog.useRealScope
+      ? <actual.CatalogDeviceScope {...props} />
+      : props.children(catalog.device, false, 1, {
+        selected: catalog.device, onSelect: vi.fn(), directory: { candidates: [], target: undefined, online: false, relayOnline: false },
+      }),
+  };
+});
+vi.mock('../PluginDevicePicker', async importOriginal => ({
+  ...(await importOriginal<typeof import('../PluginDevicePicker')>()),
+  usePluginDeviceDirectory: () => ({ candidates: [], target: undefined, online: false, relayOnline: false }),
+}));
 
 vi.mock('../GhostPagePanelHost', () => ({
   GhostPagePanelHost: ({ ghost }: { ghost: { manifest: { id: string } } }) => (
@@ -167,6 +183,8 @@ beforeEach(() => {
   readmeRenders.mockClear();
   confirmDialog.mockReset();
   catalog.device = null;
+  catalog.useRealScope = false;
+  auth.isAuthenticated = false;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
@@ -277,6 +295,54 @@ function page(entry: string, withRetirementNavigation = false) {
     </MemoryRouter>
   );
 }
+
+it('switches a remembered remote catalog to the exact local plugin settings', async () => {
+  catalog.useRealScope = true;
+  auth.isAuthenticated = true;
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration(auth.dataOwnerId);
+  const installed: InstalledGhost = {
+    manifest: { ...detail.manifest, name: 'Bound Droid', settingsHtml: 'settings.html' },
+    dir: 'plugins/_ns/acme/navigation-plugin', namespace: 'acme', namespaceState: 'confirmed',
+    enabled: false, approval: { state: 'approved', revision: 'bound-droid' },
+  };
+  const decoy: InstalledGhost = { ...installed, dir: 'plugins/_ns/other/navigation-plugin', namespace: 'other',
+    manifest: { ...installed.manifest, name: 'Other Droid' } };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: [decoy, installed] });
+  function EntryWithoutPage() {
+    const { device, selectDevice } = useCatalogDevice();
+    const navigate = useNavigate();
+    const { search } = useLocation();
+    return <>
+      <button onClick={() => selectDevice({ deviceId: 'remote-computer', name: 'Remote Computer' })}>Remember remote catalog</button>
+      <button onClick={() => navigate('/plugins?ghost=_ns__acme__navigation-plugin&section=settings&device=local')}>Open local plugin settings</button>
+      <output aria-label="catalog scope">{device?.name ?? 'Local computer'}</output>
+      <output aria-label="plugin link query">{search}</output>
+    </>;
+  }
+  function WithPage() {
+    const { pathname } = useLocation();
+    return pathname === '/plugins' ? <GhostPluginPage /> : null;
+  }
+  try {
+    render(<MemoryRouter initialEntries={['/new']}><EntryWithoutPage /><WithPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Remember remote catalog' }));
+    expect(screen.getByLabelText('catalog scope').textContent).toBe('Remote Computer');
+    fireEvent.click(screen.getByRole('button', { name: 'Open local plugin settings' }));
+    expect(await screen.findByRole('heading', { name: 'Bound Droid' })).toBeTruthy();
+    const configuration = screen.getByRole('region', { name: 'settings.ghosts.detail.configurationTitle' });
+    const settings = within(configuration).getByText('settings.ghosts.detail.settingsTitle');
+    const target = settings.closest('[tabindex="-1"]');
+    expect(target).not.toBeNull();
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(target);
+    expect(document.activeElement).toBe(target);
+    expect(screen.queryByRole('heading', { name: 'Other Droid' })).toBeNull();
+    expect(screen.getByLabelText('catalog scope').textContent).toBe('Local computer');
+    expect(screen.getByLabelText('plugin link query').textContent).toBe('');
+  } finally {
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
 
 describe('installed recent usage', () => {
   function setupRecentUsage(ids: string[]) {
@@ -511,7 +577,7 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const view = (active: boolean) => <MemoryRouter initialEntries={['/plugins']}><GhostPluginPage active={active} /></MemoryRouter>;
   const warm = render(view(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.some(([input]) => input.counts)).toBe(true);
   expect(query.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.scope)).toEqual(['public']);
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
@@ -520,15 +586,15 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   query.mockClear();
   clock.mockReturnValue(131_000);
   const mounted = render(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   memory.catalogRevision += 1;
   mounted.rerender(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   expect(memory.browser.current.pages).toBe(pages);
   mounted.rerender(view(true));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.filter(([input]) => !input.counts)).toHaveLength(1);
   expect(query.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
   const reads = query.mock.calls.length;

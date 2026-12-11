@@ -259,7 +259,9 @@
     "legacy": "L'account in abbonamento assegnato a questa attività non è disponibile. Controlla lo stato dell'accesso e dell'utilizzo sul computer che esegue l'attività, oppure scegli un'altra origine del modello. Questa attività non cambia account automaticamente.",
     "providerGroupMemberPaused": "Il computer assegnato a questa sessione è in pausa nel suo gruppo di computer e non è disponibile un sostituto. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
     "providerGroupMemberRemoved": "Il computer assegnato a questa sessione è stato rimosso dal suo gruppo di computer e non è disponibile un sostituto. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
-    "providerGroupMemberUnavailable": "Il computer assegnato a questa sessione è in pausa o non è più disponibile nel suo gruppo di computer. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli."
+    "providerGroupMemberUnavailable": "Il computer assegnato a questa sessione è in pausa o non è più disponibile nel suo gruppo di computer. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
+    "poolCooling": "Gli account di questo modello sono in pausa. Riprova al termine della pausa.",
+    "poolVerification": "Apri le impostazioni del fornitore sul computer che esegue la sessione, completa la verifica dell’account e riprova."
   },
   "routeRecovery": {
     "retrying": "Nuovo tentativo automatico",

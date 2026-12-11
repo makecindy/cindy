@@ -26,7 +26,7 @@ if (mode === 'workspace') {
     if (path.basename(String(target)) === 'SKILL.md') process.exit(83);
   };
   await migrateBotSkillsIntoProfileFolder(owner, botId, legacy, undefined, {
-    ownerId: 'fixture-owner', assertWritable() {}, async verifyBot() {},
+    ownerId: 'fixture-owner', assertWritable() {}, async verifyBot() {}, async readProjectMode() { return false; },
   });
 }
 

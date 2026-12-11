@@ -148,6 +148,13 @@ function branchCoverage(path, all) {
   return missing.length ? [{ surface: path, missing, note: '分支缺失' }] : [];
 }
 
+function switchCoverage(path, all) {
+  if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
+  const src = read(path);
+  const missing = all.filter((locale) => !new RegExp("\\bcase\\s+['\"]" + esc(locale) + "['\"]\\s*:").test(src));
+  return missing.length ? [{ surface: path, missing, note: '语种分支缺失' }] : [];
+}
+
 function dirCoverage(dir, all, suffixes, map = (l) => l) {
   const gaps = [];
   for (const locale of all) {
@@ -185,7 +192,7 @@ function main() {
 
   gaps.push(...recordCoverage('apps/desktop/src/renderer/i18n/index.ts', all.filter((l) => l !== 'en')));
   gaps.push(...recordCoverage('apps/desktop/src/renderer/i18n/cloudStrings.ts', all.filter((l) => l !== 'en')));
-  gaps.push(...recordCoverage('apps/mobile/src/i18n/index.ts', all.filter((l) => l !== 'en')));
+  gaps.push(...switchCoverage('apps/mobile/src/i18n/index.ts', all));
 
   for (const locale of modern) {
     const desktopCopyPath = `apps/desktop/src/renderer/i18n/locales/${locale}/common.json`;

@@ -64,6 +64,47 @@
       "passed": "Superato",
       "failed": "Non superato",
       "skipped": "Saltato o neutro"
+    },
+    "capsule": {
+      "short": {
+        "failed": "Controlli non superati",
+        "conflict": "Con conflitti",
+        "pending": "Controlli in corso",
+        "passed": "Controlli superati",
+        "open": "Aperta",
+        "draft": "Bozza",
+        "unavailable": "Stato non disponibile",
+        "merged": "Integrata",
+        "closed": "Chiusa"
+      },
+      "pendingProgress": "Controlli {{completed}}/{{total}}",
+      "all": {
+        "failed": "Tutti i controlli non superati",
+        "conflict": "Tutte con conflitti",
+        "pending": "Controlli in corso",
+        "passed": "Tutti i controlli superati",
+        "open": "Tutte aperte",
+        "draft": "Tutte in bozza",
+        "unavailable": "Stato non ancora caricato",
+        "merged": "Tutte integrate",
+        "closed": "Tutte chiuse"
+      },
+      "count": {
+        "failed": "{{count}} con controlli non superati",
+        "conflict": "{{count}} con conflitti",
+        "pending": "{{count}} con controlli in corso",
+        "passed": "{{count}} con controlli superati",
+        "open": "{{count}} aperte",
+        "draft": "{{count}} in bozza",
+        "unavailable": "{{count}} non disponibili",
+        "merged": "{{count}} integrate",
+        "closed": "{{count}} chiuse"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PR, {{summary}}",
+      "expandHint": "Espande le schede delle PR",
+      "collapse": "Comprimi le schede delle PR",
+      "accessibilityLabel_many": "{{count}} PR, {{summary}}"
     }
   },
   "paneResize": {
@@ -567,7 +608,10 @@
     "removeRecentDirAction": "Rimuovi",
     "removeRecentDirFailed": "Impossibile rimuovere la cartella recente",
     "recentDirRemoved": "Rimossa dalle cartelle recenti",
-    "holdToTalkPlaceholder": "A cosa lavoriamo oggi? Puoi anche tenere premuto per parlare"
+    "holdToTalkPlaceholder": "A cosa lavoriamo oggi? Puoi anche tenere premuto per parlare",
+    "projectListIncomplete": "L’elenco dei progetti potrebbe essere incompleto",
+    "projectListRetry": "Riprova",
+    "projectListRetryLabel": "Ricarica l’elenco dei progetti"
   },
   "menu": {
     "moveToProject": "Sposta attività",
@@ -667,7 +711,9 @@
         "claude": "Abbonamento a Claude",
         "xai": "Abbonamento SuperGrok",
         "gateway": "Cindy AI"
-      }
+      },
+      "partialEstimate": "Alcuni dati di utilizzo non hanno una stima",
+      "estimateUnavailable": "Nessuna stima"
     },
     "refreshContextUsage": "Aggiorna l'utilizzo del contesto",
     "currentSessionSpend": "Questa sessione",
@@ -743,8 +789,9 @@
     "codexThreadLost": "La modalità di autenticazione di Codex è cambiata, quindi questa sessione non può continuare. Avvia una nuova sessione.",
     "remoteCompactEncryptedContent": "La compattazione del contesto non è riuscita perché il modello non ha potuto leggere la cronologia crittografata. La continuazione automatica non è stata completata. Riprova per tentare il recupero.",
     "encryptedContentInvalid": "Il cambio di fornitore ha reso la crittografia non disponibile, quindi questa sessione funziona solo con il fornitore originale. Gestiscila sul computer (usa “Avvia una nuova sessione da qui” per eliminare il contenuto crittografato del protocollo e continuare in una nuova sessione).",
-    "providerSafetyRefusal": "Le regole di sicurezza del fornitore del modello hanno bloccato questa risposta. Modifica la tua richiesta e prova a inviarla di nuovo.",
-    "providerSafetyRefusalWithProvider": "{{provider}} ha bloccato questa risposta in base ai propri criteri di sicurezza. Modifica la tua richiesta e prova a inviarla di nuovo.",
+    "providerSafetyRefusal": "Le regole di sicurezza del fornitore del modello hanno bloccato questa risposta. Modifica la richiesta oppure cambia modello e riprova.",
+    "providerSafetyRefusalWithProvider": "{{provider}} ha bloccato questa risposta in base ai propri criteri di sicurezza. Modifica la richiesta oppure cambia modello e riprova.",
+    "switchModelAndRetry": "Cambia modello e riprova",
     "overloadBusy": "Il fornitore del modello è temporaneamente occupato e non ha capacità disponibile. Riprova più tardi oppure passa a un altro modello.",
     "overloadBusyWithProvider": "{{provider}} è temporaneamente occupato e non ha capacità disponibile. Riprova più tardi o passa a un altro modello.",
     "streamInterrupted": "Il flusso di risposta del fornitore del modello si è interrotto durante la risposta. Riprova più tardi.",
@@ -767,7 +814,8 @@
     "certificateError": "Verifica del certificato non riuscita. Controlla che il nome host dell’URL di base corrisponda al certificato e verifica la catena di certificati e la configurazione di attendibilità delle CA della tua organizzazione.",
     "companionModelRequired": "Sul computer principale di questo compagno non è disponibile un modello per i compagni. Su quel computer, scegli un modello attivo in Impostazioni → Provider di modelli → Instradamento intelligente → Modelli per compagni, poi riprova a inviare il messaggio originale.",
     "upstreamServerError": "Il servizio del provider del modello ha restituito un errore (server_error). La risposta non è stata completata.",
-    "upstreamServerErrorWithProvider": "{{provider}} ha restituito un errore (server_error). La risposta non è stata completata."
+    "upstreamServerErrorWithProvider": "{{provider}} ha restituito un errore (server_error). La risposta non è stata completata.",
+    "requestBudgetExceeded": "Questa richiesta supera il budget disponibile. Riduci la richiesta o scegli un modello con un budget maggiore, poi riprova."
   },
   "row": {
     "markRead": "Segna come letto",
@@ -795,7 +843,8 @@
     "taskCleared": "Questa attività è stata cancellata dopo che hai inviato il messaggio. Il messaggio salvato è stato conservato per consentirti di rivederlo.",
     "restoreFailed": "Non è stato possibile ripristinare i messaggi salvati. Non sono stati eliminati. Riavvia l'app e riprova.",
     "recoveryTarget": "Mantieni il computer originale durante il recupero di questa attività. I suoi messaggi successivi vengono comunque salvati.",
-    "taskAlreadyCreated": "Questa attività esiste già sul computer. L'elaborazione dei messaggi salvati riprenderà lì."
+    "taskAlreadyCreated": "Questa attività esiste già sul computer. L'elaborazione dei messaggi salvati riprenderà lì.",
+    "maintenanceRetry": "Il servizio in background di Cindy si sta preparando per la manutenzione. La bozza è salva. Riprova più tardi."
   },
   "remoteError": {
     "REMOTE_AGENT_GROUP_FULL": "Tutti gli account o i computer che possono eseguire questa attività hanno raggiunto il limite di esecuzioni simultanee. Attendi che un'attività in corso termini oppure aumenta il limite nelle Impostazioni del fornitore.",
@@ -869,7 +918,8 @@
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Questa condivisione usa il sistema precedente e non può essere utilizzata mentre “Usa solo Agent-Net” è attivo. Disattiva l'opzione per continuare o passa a un altro modello.",
     "REMOTE_AGENT_SHARE_REMOVED": "Questa condivisione non è più disponibile (il proprietario l'ha rimossa o l'hai abbandonata). Passa a un altro modello per continuare.",
     "REMOTE_AGENT_SHARE_UNAVAILABLE": "Il fornitore condiviso è temporaneamente non disponibile. Il computer del proprietario potrebbe essere offline oppure la condivisione è al momento disattivata. Riprova più tardi o passa a un altro modello per continuare.",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Scegli un modello con una finestra di contesto nota oppure imposta la finestra di questo modello sul computer che esegue la sessione e selezionalo di nuovo. Poi invia di nuovo il messaggio."
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Scegli un modello con una finestra di contesto nota oppure imposta la finestra di questo modello sul computer che esegue la sessione e selezionalo di nuovo. Poi invia di nuovo il messaggio.",
+    "PLUGIN_ENGINE_RESUME_TIMEOUT": "Il motore del plugin non ha risposto in tempo. Controlla la rete o le impostazioni del Proxy e riprova in questa sessione."
   },
   "collab": {
     "modeLabel": "Modalità collaborazione",

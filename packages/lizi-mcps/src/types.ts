@@ -214,6 +214,7 @@ export interface SlackHookMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
   getBridge(): SlackToolBridgeLike | null;
+  isSupersededByPlugin?: (workingDir?: string) => boolean;
   workingDir?: string;
   logger?: LiziMcpLogger;
 }
@@ -254,7 +255,7 @@ export interface SchedulerMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
-  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   getLocalDeviceId?: () => string | null;

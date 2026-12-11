@@ -1546,4 +1546,119 @@ describe('restart persistence (text only)', () => {
       setComposerDraftOwner(null);
     }
   });
+
+  it('passes distinct DraftChangeSource values for clear, local, and storage-sync updates', async () => {
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const dispatchStorage = captureStorageEvents();
+    const owner = 'source-owner';
+    const hydratedKey = `cindy.composerDraft.v1:owner:${owner}:hydrated-task`;
+    const sharedKey = `cindy.composerDraft.v1:owner:${owner}:shared-task`;
+    storage.setItem(
+      hydratedKey,
+      JSON.stringify({ v: 1, text: plainTextToTiptapDoc('persisted'), updatedAt: Date.now() }),
+    );
+    try {
+      vi.stubGlobal('window', {
+        electronAPI: {
+          composerDraft: {
+            list: () => new Promise(() => {}),
+            mutate: vi.fn(async () => ({ applied: true, draft: null, revision: 1 })),
+            onChanged: () => () => {},
+          },
+        },
+      });
+      const fresh = await restart();
+      fresh.setComposerDraftOwner(owner);
+      const hydratedSources: string[] = [];
+      const unsubHydrated = fresh.subscribeDraft('hydrated-task', (source) => {
+        hydratedSources.push(source);
+      });
+      vi.stubGlobal('window', {});
+      fresh.setComposerDraftOwner(owner);
+      expect(hydratedSources).toEqual(['storage-sync']);
+
+      const sharedSources: string[] = [];
+      const unsubShared = fresh.subscribeDraft('shared-task', (source) => {
+        sharedSources.push(source);
+      });
+      asOtherWindow(storage, dispatchStorage, () => {
+        storage.setItem(
+          sharedKey,
+          JSON.stringify({ v: 1, text: plainTextToTiptapDoc('from other window'), updatedAt: Date.now() }),
+        );
+      });
+      asOtherWindow(storage, dispatchStorage, () => {
+        removePersistedComposerDraft(`owner:${owner}:shared-task`);
+      });
+      fresh.saveDraft('shared-task', draft({ text: plainTextToTiptapDoc('local edit') }));
+      fresh.clearDraftAndNotify('shared-task');
+      expect(sharedSources).toEqual(['storage-sync', 'storage-sync', 'local', 'clear']);
+
+      unsubHydrated();
+      unsubShared();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('suppresses host-sync notifications when clearing or syncing an already-empty draft', async () => {
+    const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown }) => void>();
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    const mutate = vi.fn(async () => ({ applied: true, draft: null, revision: 1 }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list, onChanged: () => () => {} },
+        deviceLink: {
+          invoke: vi.fn(async () => ({ draft: null, revision: 0 })),
+          onRemotePush: (cb: (push: { deviceId: string; channel: string; payload: unknown }) => void) => {
+            remoteListeners.add(cb);
+            return () => { remoteListeners.delete(cb); };
+          },
+        },
+      },
+    });
+    const deviceId = 'mac-empty';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const push = (payload: unknown) => {
+      for (const cb of remoteListeners) {
+        cb({ deviceId, channel: 'maker:composer-draft:changed', payload });
+      }
+    };
+    try {
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('empty-clear-owner');
+      await Promise.resolve();
+      const sources: string[] = [];
+      const unsubscribe = fresh.subscribeDraft(remoteKey, (source) => {
+        sources.push(source);
+      });
+
+      push({ sessionKey: '__new__', op: 'clear', revision: 1, updatedAt: 1000 });
+      push({
+        sessionKey: '__new__',
+        op: 'setText',
+        revision: 2,
+        updatedAt: 2000,
+        draft: { sessionKey: '__new__', text: '', attachments: [], revision: 2, updatedAt: 2000 },
+      });
+      expect(sources).toEqual([]);
+
+      push({
+        sessionKey: '__new__',
+        op: 'setText',
+        revision: 3,
+        updatedAt: 3000,
+        draft: { sessionKey: '__new__', text: 'remote text', attachments: [], revision: 3, updatedAt: 3000 },
+      });
+      push({ sessionKey: '__new__', op: 'clear', revision: 4, updatedAt: 4000 });
+      expect(sources).toEqual(['host-sync', 'host-sync']);
+      expect(fresh.getDraft(remoteKey)).toBeUndefined();
+      unsubscribe();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
 });
