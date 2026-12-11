@@ -1533,16 +1533,23 @@ export class AgentInputCoordinator {
     this.emitProjection(sessionId);
   }
 
-  private emitProjection(sessionId: string): void {
-    const projection = this.getProjection(sessionId);
+  private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
     this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
+  private hasPotentialTailError(state: SessionInputState): boolean {
+    if (state.error !== null || state.detachedSteerPersistenceError !== null) return true;
+    const head = state.pendingQueue[0];
+    return state.queuePausedByRestore && !state.recovery && Boolean(head && this.queuedRemoteCompatRefusals.has(head));
+  }
+
   private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
     if (this.states.get(sessionId) !== state) return;
-    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
-    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
+    const previous = this.emittedTailRecoveries.get(state) ?? '';
+    if (!previous && !this.hasPotentialTailError(state)) return;
+    const projection = this.getProjection(sessionId);
+    if (tailRecoveryKey(projection.tailRecovery) !== previous) this.emitProjection(sessionId, projection);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {

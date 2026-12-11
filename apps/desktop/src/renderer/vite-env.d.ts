@@ -4871,7 +4871,8 @@ interface ElectronAPI {
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
     }>;
-    setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean }>;
+    confirmMemberSettings: (id: string) => Promise<{ pending: boolean }>;
+    setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }>;
     setRemoteTerminalEnabled?: (enabled: boolean) => Promise<{ remoteTerminalEnabled: boolean }>;
     setKeepAwake: (enabled: boolean) => Promise<{ keepAwake: boolean }>;
     setRemotePowerControlEnabled?: (
@@ -4929,9 +4930,9 @@ interface ElectronAPI {
     /** 被控端:一键断开当前所有控制链路 */
     disconnectAll: () => Promise<{ ok: true }>;
     /** 被控端:撤销某控制端的访问权限(逐设备黑名单) */
-    revoke: (deviceId: string) => Promise<{ ok: true }>;
+    revoke: (deviceId: string) => Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }>;
     /** 被控端:恢复某控制端的访问权限 */
-    restore: (deviceId: string) => Promise<{ ok: true }>;
+    restore: (deviceId: string) => Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }>;
     /** 同账号某设备 presence 变化(上线/下线/开关/busy) */
     onPresenceChanged: (cb: (snap: DeviceLinkPresenceSnapshot) => void) => () => void;
     /** 本机 relay 连接状态变化 */

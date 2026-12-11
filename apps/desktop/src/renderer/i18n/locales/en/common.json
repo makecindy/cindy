@@ -7495,6 +7495,7 @@
       },
       "toast": {
         "revoked": "Access revoked for this device",
+        "databasePending": "Settings saved, awaiting database confirmation",
         "revokeFailed": "Failed to revoke access",
         "restored": "Access restored for this device",
         "restoreFailed": "Failed to restore access"

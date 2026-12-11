@@ -7434,6 +7434,7 @@
       },
       "toast": {
         "revoked": "이 기기의 액세스 권한을 철회했습니다",
+        "databasePending": "설정이 저장되었습니다. 데이터베이스 확인 대기 중",
         "revokeFailed": "철회에 실패했습니다",
         "restored": "이 기기의 액세스 권한을 복원했습니다",
         "restoreFailed": "복원에 실패했습니다"

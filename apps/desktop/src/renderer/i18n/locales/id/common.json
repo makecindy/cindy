@@ -7481,6 +7481,7 @@
       },
       "toast": {
         "revoked": "Akses perangkat itu sudah dicabut",
+        "databasePending": "Pengaturan tersimpan, menunggu konfirmasi basis data",
         "revokeFailed": "Gagal mencabut akses",
         "restored": "Akses perangkat itu sudah dipulihkan",
         "restoreFailed": "Gagal memulihkan akses"
