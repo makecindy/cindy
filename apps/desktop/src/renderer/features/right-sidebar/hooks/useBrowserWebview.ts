@@ -4,6 +4,7 @@ import type { WebviewTag } from 'electron';
 import { selectPersistableFavicon } from '../../../../shared/faviconPersistence';
 import {
   callWebviewSafely,
+  extractWebviewErrorMessage,
   isPromiseLike,
   isUnattachedOrInvalidGuestError,
   parseInvalidGuestInstanceId,
@@ -93,6 +94,7 @@ export function useBrowserWebview(
   tabIdRef.current = tabId;
   const mountedRef = useRef(true);
   const navigationSeqRef = useRef(0);
+  const pendingLoadSeqRef = useRef<number | null>(null);
   const visibleRef = useRef(visible === true);
   visibleRef.current = visible === true;
 
@@ -138,7 +140,7 @@ export function useBrowserWebview(
         isSameNavigationUrl(nextUrl, suppress.staleUrl) &&
         !isSameNavigationUrl(nextUrl, suppress.targetUrl)
       ) {
-        suppressStaleUrlRef.current = null;
+        if (pendingLoadSeqRef.current !== navigationSeqRef.current) suppressStaleUrlRef.current = null;
         return false;
       }
       suppressStaleUrlRef.current = null;
@@ -147,6 +149,17 @@ export function useBrowserWebview(
     setUrl(nextUrl);
     return true;
   }, []);
+
+  const syncGuestUrl = useCallback((wv: WebviewTag, fallbackUrl?: string) => {
+    suppressStaleUrlRef.current = null;
+    let currentUrl: string | undefined;
+    try {
+      currentUrl = wv.getURL?.();
+    } catch {
+    }
+    const observedUrl = currentUrl || fallbackUrl;
+    if (observedUrl) setObservedUrl(observedUrl);
+  }, [setObservedUrl]);
 
   useEffect(() => {
     if (!enabled) {
@@ -243,23 +256,9 @@ export function useBrowserWebview(
       }
     };
     const onFailLoad = (e: Electron.DidFailLoadEvent) => {
-      if (e.isMainFrame === false) return;
+      if (e.isMainFrame === false || pendingLoadSeqRef.current === navigationSeqRef.current) return;
       const suppress = suppressStaleUrlRef.current;
-      if (suppress && e.validatedURL && isSameNavigationUrl(e.validatedURL, suppress.staleUrl)) return;
-      if (e.errorCode === -3) {
-        if (suppress) {
-          suppressStaleUrlRef.current = null;
-          try {
-            const currentUrl = entry.webview.getURL?.();
-            if (currentUrl) setObservedUrl(currentUrl);
-          } catch {
-            setObservedUrl(suppress.staleUrl);
-          }
-        }
-        setIsLoading(false);
-        refreshNav();
-        return;
-      }
+      if (e.errorCode === -3 && suppress) syncGuestUrl(entry.webview, suppress.staleUrl);
       setIsLoading(false);
       refreshNav();
     };
@@ -336,7 +335,7 @@ export function useBrowserWebview(
       entry.webview.removeEventListener('responsive', onResponsive);
       unsubResourceEvent();
     };
-  }, [enabled, tabId, sessionId, setObservedUrl, entryEpoch, visible]);
+  }, [enabled, tabId, sessionId, setObservedUrl, syncGuestUrl, entryEpoch, visible]);
 
   const navigate = useCallback((nextUrl: string) => {
     const wv = webviewRef.current;
@@ -364,9 +363,9 @@ export function useBrowserWebview(
       staleUrl = wv?.getURL?.() || staleUrl;
     } catch {
     }
-    if (!isSameNavigationUrl(staleUrl, nextUrl)) {
-      suppressStaleUrlRef.current = { targetUrl: nextUrl, staleUrl };
-    }
+    suppressStaleUrlRef.current = isSameNavigationUrl(staleUrl, nextUrl)
+      ? null
+      : { targetUrl: nextUrl, staleUrl };
     urlRef.current = nextUrl;
     setUrl(nextUrl);
     setFavicon(null);
@@ -376,30 +375,38 @@ export function useBrowserWebview(
       return;
     }
     setIsLoading(true);
-    const fallbackToSrc = () => {
-      if (isWebviewLive(wv)) callWebviewSafely(() => wv.setAttribute('src', nextUrl));
+    pendingLoadSeqRef.current = navSeq;
+    const settleLoad = (): boolean => {
+      if (pendingLoadSeqRef.current !== navSeq) return false;
+      pendingLoadSeqRef.current = null;
+      return mountedRef.current && navigationSeqRef.current === navSeq && webviewRef.current === wv;
+    };
+    const onLoadRejected = (reason: unknown, synchronous = false) => {
+      if (!settleLoad()) return;
+      setIsLoading(false);
+      if (!isWebviewLive(wv)) return;
+      if (extractWebviewErrorMessage(reason).includes('ERR_ABORTED (-3)')) {
+        syncGuestUrl(wv, suppressStaleUrlRef.current?.staleUrl);
+      } else if (
+        isSameNavigationUrl(urlRef.current, nextUrl) &&
+        (synchronous || shouldFallbackToSrc(wv, reason))
+      ) {
+        callWebviewSafely(() => wv.setAttribute('src', nextUrl));
+      }
     };
     try {
       const pending = wv.loadURL(nextUrl);
       if (isPromiseLike(pending)) {
-        void Promise.resolve(pending).catch((reason) => {
-          if (
-            !mountedRef.current ||
-            navigationSeqRef.current !== navSeq ||
-            webviewRef.current !== wv ||
-            !isSameNavigationUrl(urlRef.current, nextUrl)
-          ) {
-            return;
-          }
-          setIsLoading(false);
-          if (shouldFallbackToSrc(wv, reason)) fallbackToSrc();
-        });
+        void Promise.resolve(pending).then(() => {
+          if (settleLoad() && suppressStaleUrlRef.current && isWebviewLive(wv)) syncGuestUrl(wv);
+        }, onLoadRejected);
+      } else {
+        settleLoad();
       }
-    } catch {
-      setIsLoading(false);
-      fallbackToSrc();
+    } catch (reason) {
+      onLoadRejected(reason, true);
     }
-  }, [isWebviewLive]);
+  }, [isWebviewLive, syncGuestUrl]);
   const reload = useCallback(() => {
     navigationAttemptsRef.current = [];
     navigationFuseTrippedRef.current = false;

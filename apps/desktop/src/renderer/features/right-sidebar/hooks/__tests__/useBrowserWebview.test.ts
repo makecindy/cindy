@@ -766,6 +766,54 @@ describe('useBrowserWebview', () => {
     },
   );
 
+  it.each(['did-navigate', 'did-navigate-in-page'])(
+    'settles the current rejection after %s changes the observed URL',
+    async (event) => {
+      const pending = Promise.withResolvers<void>();
+      mockWebview.loadURL.mockReturnValueOnce(pending.promise);
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('https://example.com/requested'));
+      act(() => mockWebview.dispatch(event, { url: 'https://example.com/observed', isMainFrame: true }));
+      await act(async () => pending.reject(new Error('Invalid guestInstanceId: 7')));
+
+      expect(result!.url).toBe('https://example.com/observed');
+      expect(result!.isLoading).toBe(false);
+      expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])('settles a redirect back to the previous URL (success: %s)', async (succeeds) => {
+    const pending = Promise.withResolvers<void>();
+    const previousUrl = 'https://www.taptap.cn/';
+    const requestedUrl = 'https://example.com/redirect';
+    mockWebview.loadURL.mockReturnValueOnce(pending.promise);
+    let result: UseBrowserWebviewResult | null = null;
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+    act(() => result!.navigate(requestedUrl));
+    act(() => {
+      mockWebview.dispatch('did-redirect-navigation', { url: previousUrl, isMainFrame: true });
+      if (succeeds) mockWebview.dispatch('did-navigate', { url: previousUrl });
+      else mockWebview.dispatch('did-fail-load', { errorCode: -3, validatedURL: previousUrl, isMainFrame: true });
+    });
+    expect(result!.url).toBe(requestedUrl);
+
+    await act(async () => {
+      if (succeeds) {
+        pending.resolve();
+        mockWebview.dispatch('did-stop-loading');
+      } else {
+        pending.reject(new Error('ERR_ABORTED (-3) loading redirected URL'));
+      }
+    });
+
+    expect(result!.url).toBe(previousUrl);
+    expect(result!.isLoading).toBe(false);
+    expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+  });
+
   it('falls back once to src attribute when loadURL rejects with Invalid guestInstanceId on a connected unattached webview', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
