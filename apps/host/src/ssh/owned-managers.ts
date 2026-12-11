@@ -19,13 +19,17 @@ export type UpgradeEntry = { hostId: string; agent: Agent; currentVersion: strin
 export type ManagerLogger = Parameters<typeof pi.piManagerList>[1];
 type ManagerHost = ReturnType<typeof managedSshTransport>;
 
-async function ccProcess(io: ManagerHost, stop = false) {
-  const script = `PID=$(cat "${REMOTE_CC_MGR_PID_PATH}" 2>/dev/null || true)
+export function ccManagerProcessScript(stop: boolean) {
+  return `PID=$(cat "${REMOTE_CC_MGR_PID_PATH}" 2>/dev/null || true)
 case "$PID" in *[!0-9]*|"") exit 0;; esac
 CMD=$(ps -p "$PID" -o command= 2>/dev/null || true)
 [ -n "$CMD" ] || exit 0
-case "$CMD" in *"${REMOTE_CC_MGR_BUNDLE_PATH}"*"--socket ${REMOTE_CC_MGR_SOCK_PATH}"*) ;; *) exit 1;; esac
-${stop ? 'kill "$PID" || exit 1; i=0; while kill -0 "$PID" 2>/dev/null; do [ "$i" -lt 40 ] || exit 1; sleep 0.1; i=$((i+1)); done' : 'echo ALIVE'}`;
+case "$CMD" in *"${REMOTE_CC_MGR_BUNDLE_PATH}"*"--socket ${REMOTE_CC_MGR_SOCK_PATH}"*) ;; *) exit 0;; esac
+${stop ? 'kill "$PID" 2>/dev/null; i=0; while kill -0 "$PID" 2>/dev/null; do [ "$i" -ne 25 ] || kill -9 "$PID" 2>/dev/null; [ "$i" -lt 40 ] || exit 1; sleep 0.1; i=$((i+1)); done' : 'echo ALIVE'}`;
+}
+
+async function ccProcess(io: ManagerHost, stop = false) {
+  const script = ccManagerProcessScript(stop);
   const result = await io.exec(`bash -c ${shellQuoteSh(script)}`, { timeoutMs: 5_000, label: stop ? 'cc-mgr-upgrade-stop' : 'cc-mgr-alive' });
   if (result.exitCode !== 0) throw new Error('Could not verify the CC manager process');
   return result.stdout.trim() === 'ALIVE';
