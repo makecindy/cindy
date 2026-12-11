@@ -150,8 +150,13 @@ export function useRemoteResourceSession(
           if (!valid()) return;
           if (!session || session.id !== target.sessionId || (resourceKind === 'bot' && session.source !== 'bot')) throw new Error(t('devices.resources.noConversation'));
           const prior = remoteSessionStore.getSessionDeviceId(session.id);
-          if (prior && prior !== deviceId) throw new Error(t('devices.resources.noConversation'));
-          remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          if (prior && prior !== deviceId) {
+            const rebound = resourceKind === 'bot' && session.source === 'bot'
+              && remoteSessionStore.rebindCompanionSessionDevice?.(deviceId, deviceName, session) === true;
+            if (!rebound) throw new Error(t('devices.resources.noConversation'));
+          } else {
+            remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          }
           onCanonicalRedirect?.({ collectionId, kind: resourceKind, id: resourceId });
           router.setParams({ sessionId: session.id });
           return;

@@ -61,8 +61,17 @@ function RemoteResourceResolverScreenContent() {
   const collectionId = firstParam(params.collectionId);
   const resourceId = firstParam(params.resourceId);
   const resourceKind = firstParam(params.resourceKind);
-  const deviceId = firstParam(params.deviceId);
-  const deviceName = deviceDisplayName(deviceId, firstParam(params.deviceName));
+  const routeDeviceId = firstParam(params.deviceId);
+  const migratedHomeDeviceId = resourceKind === 'bot'
+    ? remoteSessionStore.getCompanionHomeDeviceId?.('', resourceId) ?? null
+    : null;
+  const deviceId = migratedHomeDeviceId || routeDeviceId;
+  const deviceName = deviceDisplayName(
+    deviceId,
+    deviceId === routeDeviceId
+      ? firstParam(params.deviceName)
+      : remoteSessionStore.getDeviceDirectory?.()?.devices.find((item) => item.deviceId === deviceId)?.name,
+  );
   const title = firstParam(params.title) || t('devices.resources.titleFallback');
   const host = useMemo<RemoteResourceHostTarget>(
     () => ({ deviceId, deviceName }),
@@ -124,10 +133,15 @@ function RemoteResourceResolverScreenContent() {
       if (profileOpenRef.current) return true;
       if (!session || session.id !== target.sessionId || (resourceKind === 'bot' && session.source !== 'bot')) throw new Error(t('devices.resources.noConversation'));
       const existingOrigin = remoteSessionStore.getSessionDeviceId(session.id);
-      if (existingOrigin && existingOrigin !== deviceId) throw new Error(t('devices.resources.noConversation'));
+      if (existingOrigin && existingOrigin !== deviceId) {
+        const rebound = resourceKind === 'bot' && session.source === 'bot'
+          && remoteSessionStore.rebindCompanionSessionDevice?.(deviceId, deviceName, session) === true;
+        if (!rebound) throw new Error(t('devices.resources.noConversation'));
+      } else {
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+      }
       recovery.current?.succeeded();
       setPreparation(null);
-      remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
       router.replace(inheritTaskListEntry({
         pathname: '/sessions/[sessionId]',
         params: {

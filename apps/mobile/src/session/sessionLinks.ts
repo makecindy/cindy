@@ -97,16 +97,30 @@ export function parseSessionDeepLinkUrl(url: string): SessionDeepLinkTarget | nu
 
 export function resolveSessionLinkDeviceId({
   listedDeviceId,
+  listedPhysicalDeviceId,
   linkedDeviceId,
   currentDeviceId,
   deviceIdSource,
+  resourceKind,
+  companionHomeDeviceId,
 }: {
   listedDeviceId?: string | null;
+  listedPhysicalDeviceId?: string | null;
   linkedDeviceId?: string | null;
   currentDeviceId?: string | null;
   deviceIdSource?: string | null;
+  resourceKind?: string | null;
+  companionHomeDeviceId?: string | null;
 }): string | null {
   if (linkedDeviceId && (deviceIdSource === 'mcp-app' || isSharedTaskPeer(linkedDeviceId))) return linkedDeviceId;
+  if (companionHomeDeviceId) return companionHomeDeviceId;
+  if (
+    resourceKind === 'bot'
+    && linkedDeviceId
+    && (!listedPhysicalDeviceId || listedPhysicalDeviceId !== linkedDeviceId)
+  ) {
+    return linkedDeviceId;
+  }
   return listedDeviceId || linkedDeviceId || currentDeviceId || null;
 }
 

@@ -39,6 +39,7 @@ import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
 import { cloudCompanionRoute } from './teammateNavigation';
+import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
   mobileSessionIdentityKey,
@@ -120,8 +121,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
-    [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
+  const items = useMemo(() => {
+    const base = cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items;
+    return dedupeMigratedTeammateRows(base, roster.isOnline);
+  }, [cloud.actors, cloud.deviceNames, cloud.supported, roster.isOnline, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
   const refreshCloud = cloud.refresh;
   useEffect(() => { if (cloud.supported) void refreshCloud(); }, [cloud.supported, listedCompanions, refreshCloud, refreshKey]);

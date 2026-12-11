@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   t: (key: string) => key, metadataVerified: true,
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
-  store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn() },
+  store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
   router: { replace: vi.fn(), setParams: vi.fn() },
   onCanonicalRedirect: vi.fn(),
   auth: { user: { id: 'owner' }, accountGeneration: 1 },
@@ -495,6 +495,22 @@ it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED', 'NOT_FOUND'])('closes local queuin
   await render(); expect(result.canCompose).toBe(false); expect(result.ready).toBe(false);
   await act(async () => vi.advanceTimersByTimeAsync(60000));
   expect(h.get).toHaveBeenCalledTimes(1);
+});
+
+it('rebinds a canonical bot redirect when the session was previously cached on another computer, and rejects non-bot conflicts', async () => {
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-2' } }], display: { title: 'Moved bot' } });
+  h.link.invoke.mockResolvedValue({ id: 'task-2', source: 'bot' });
+  h.store.getSessionDeviceId.mockReturnValue('old-mac');
+  h.store.rebindCompanionSessionDevice.mockReturnValueOnce(true);
+  await render(true);
+  expect(h.store.rebindCompanionSessionDevice).toHaveBeenCalledExactlyOnceWith('mac', 'My Mac', { id: 'task-2', source: 'bot' });
+  expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
+
+  h.router.setParams.mockClear();
+  h.store.rebindCompanionSessionDevice.mockReturnValueOnce(false);
+  await act(async () => result.retry());
+  expect(h.router.setParams).not.toHaveBeenCalled();
+  expect(result.error).toContain('devices.resources.noConversation');
 });
 
 it.each(['/context', '/learn keep this', '/help', 'keep this message'])('preserves offline command drafts without blocking local text: %s', draft => {

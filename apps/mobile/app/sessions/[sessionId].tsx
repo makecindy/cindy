@@ -71,6 +71,8 @@ import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/M
 import { CompanionHeader } from '@/session/CompanionHeader';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
+import { remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { readCachedCompanionHomeTarget } from '@/session/companionHomeResolution';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
 import { useHiddenHistoryChase } from '@/session/hiddenHistoryChase';
 import { collectCompanionPluginInvocations, companionPluginSourceMessages } from '@/session/pluginInvocations';
@@ -1258,12 +1260,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const shareSelectionActive = useShareSelectionActive(sessionId);
   const shareSelectionCount = useShareSelectionCount();
   const shareSelectionRevision = useShareSelectionRevision();
+  const resourceCacheRevision = useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = remoteSessionStore.getSessions?.()?.find((item) => item.id === sessionId);
   const deviceId = resolveSessionLinkDeviceId({
     listedDeviceId: listedSession?.canonicalDeviceId ?? listedSession?.deviceLinkDeviceId,
+    listedPhysicalDeviceId: listedSession?.deviceLinkDeviceId,
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
+    resourceKind: readRouteParam(params.resourceKind),
+    companionHomeDeviceId: remoteSessionStore.getCompanionHomeDeviceId?.(
+      sessionId,
+      readRouteParam(params.resourceKind) === 'bot' ? readRouteParam(params.resourceId) : undefined,
+    ),
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   }) ?? '';
   const rewindRequestSeqRef = useRef(0);
@@ -2426,7 +2435,63 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     connectionIssue,
     isDeviceUnresponsive,
   );
-  const cloudHome = useCloudCompanionHome(!!companionResource);
+  const routeResourceKind = readRouteParam(params.resourceKind);
+  const routeResourceId = readRouteParam(params.resourceId);
+  const routeResourceCollectionId = readRouteParam(params.resourceCollectionId);
+  const routeDeviceIdSource = readRouteParam(params.deviceIdSource);
+  const cloudHome = useCloudCompanionHome(
+    !!companionResource || routeResourceKind === 'bot' || currentSession?.source === 'bot',
+  );
+  useEffect(() => {
+    if (
+      !sessionId
+      || isSharedTaskPeer(deviceId)
+      || routeDeviceIdSource === 'mcp-app'
+      || companionEntry.readOnly
+      || companionEntry.threadRootSessionId
+      || companionEntry.threadRootClientId
+    ) return;
+    const resolved = readCachedCompanionHomeTarget(
+      sessionId,
+      routeResourceKind === 'bot' ? routeResourceId : companionResource?.ref.id,
+      getPresenceAvailability,
+      `${auth.user?.id ?? ''}:${auth.accountGeneration}`,
+    );
+    if (!resolved || !resolved.deviceId) return;
+    const needsDeviceUpdate = resolved.deviceId !== linkedDeviceId;
+    const needsSessionUpdate = Boolean(resolved.sessionId && resolved.sessionId !== sessionId);
+    const needsResourceParams = routeResourceKind !== 'bot'
+      || routeResourceId !== resolved.botId
+      || routeResourceCollectionId !== 'teammates';
+    if (!needsDeviceUpdate && !needsSessionUpdate && !needsResourceParams) return;
+    router.setParams({
+      deviceId: resolved.deviceId,
+      ...(resolved.deviceName ? { deviceName: resolved.deviceName } : {}),
+      ...(needsSessionUpdate && resolved.sessionId ? { sessionId: resolved.sessionId } : {}),
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: resolved.botId,
+    });
+  }, [
+    auth.accountGeneration,
+    auth.user?.id,
+    cloudHome.actors,
+    cloudHome.supported,
+    companionEntry.readOnly,
+    companionEntry.threadRootClientId,
+    companionEntry.threadRootSessionId,
+    companionResource?.ref.id,
+    deviceId,
+    getPresenceAvailability,
+    linkedDeviceId,
+    resourceCacheRevision,
+    routeDeviceIdSource,
+    routeResourceCollectionId,
+    routeResourceId,
+    routeResourceKind,
+    router,
+    sessionId,
+  ]);
   const cloudHomeActor = cloudHome.supported && companionResource
     ? (cloudHome.actors.find(
           (actor) => actor.kind === 'bot' && actor.externalId === companionResource.ref.id && actor.homeDeviceId === deviceId) ?? null)
@@ -3929,11 +3994,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && messageAuthorityCurrent()
         && readAckGateGenRef.current === readAckGateGenAtStart,
       (sessionMeta) => {
-        if (readRouteParam(params.resourceKind)) {
+        const resourceKind = readRouteParam(params.resourceKind);
+        if (resourceKind) {
           const origin = remoteSessionStore.getSessionDeviceId(sessionId);
           if (!sessionMeta || sessionMeta.id !== sessionId
-            || (readRouteParam(params.resourceKind) === 'bot' && sessionMeta.source !== 'bot')
-            || (origin && origin !== deviceId)) throw new Error(t('devices.resources.noConversation'));
+            || (resourceKind === 'bot' && sessionMeta.source !== 'bot')) {
+            throw new Error(t('devices.resources.noConversation'));
+          }
+          if (origin && origin !== deviceId) {
+            const rebound = resourceKind === 'bot' && sessionMeta.source === 'bot'
+              && remoteSessionStore.rebindCompanionSessionDevice?.(deviceId, deviceName, sessionMeta) === true;
+            if (!rebound) throw new Error(t('devices.resources.noConversation'));
+            confirmRestoredSession(deviceId, sessionId);
+            setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);
+            return;
+          }
         }
         confirmRestoredSession(deviceId, sessionId);
         remoteSessionStore.upsertDeviceSession(deviceId, deviceName, sessionMeta);

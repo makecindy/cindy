@@ -149,6 +149,27 @@ describe('session links', () => {
     })).toBe('execution-device');
   });
 
+  it('prefers the resolved companion home device or explicit bot route device over a stale shard on another computer', () => {
+    expect(resolveSessionLinkDeviceId({
+      listedDeviceId: 'old-mac',
+      listedPhysicalDeviceId: 'old-mac',
+      linkedDeviceId: 'old-mac',
+      companionHomeDeviceId: 'new-mini',
+    })).toBe('new-mini');
+    expect(resolveSessionLinkDeviceId({
+      listedDeviceId: 'old-mac',
+      listedPhysicalDeviceId: 'old-mac',
+      linkedDeviceId: 'new-mini',
+      resourceKind: 'bot',
+    })).toBe('new-mini');
+    expect(resolveSessionLinkDeviceId({
+      listedDeviceId: 'canonical-mac',
+      listedPhysicalDeviceId: 'relinked-old-id',
+      linkedDeviceId: 'relinked-old-id',
+      resourceKind: 'bot',
+    })).toBe('canonical-mac');
+  });
+
   it('shortens long session ids for display', () => {
     expect(shortSessionId('03e0c22d-19db-4ac5-814f-1ea04040b471')).toBe('03e0c22d…b471');
     expect(shortSessionId('short-id')).toBe('short-id');

@@ -41,9 +41,18 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
         const cached = readRemoteCollectionCache(owner, identity.collectionId);
         writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200));
         const preview = teammateSessionPreview(hosted, user?.id ?? '', i18n.language);
-        if (preview && !remoteSessionStore.getSessions().some(session => session.id === preview.id)
-          && !remoteSessionStore.getSessionDeviceId(preview.id)) {
-          remoteSessionStore.upsertDeviceSession(hosted.host.deviceId, hosted.host.deviceName, preview);
+        if (preview) {
+          const existingSession = remoteSessionStore.getSessions().find(session => session.id === preview.id);
+          const existingDeviceId = remoteSessionStore.getSessionDeviceId(preview.id);
+          if (!existingSession && !existingDeviceId) {
+            remoteSessionStore.upsertDeviceSession(hosted.host.deviceId, hosted.host.deviceName, preview);
+          } else if (
+            existingDeviceId
+            && existingDeviceId !== hosted.host.deviceId
+            && existingSession?.source === 'bot'
+          ) {
+            remoteSessionStore.rebindCompanionSessionDevice?.(hosted.host.deviceId, hosted.host.deviceName, preview);
+          }
         }
         const route = teammateResourceRoute(hosted, i18n.language, options?.settings);
         const state = options?.replace && options.leaving ? navigation.getState() : null;

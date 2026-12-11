@@ -6003,6 +6003,73 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionDeviceId('dup')).toBe('current-mac');
   });
 
+  it('prefers the fresher, live, and online shard when two known devices contain the same migrated session id', () => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'old-mac', name: 'Old Mac', online: false },
+      { deviceId: 'new-mini', name: 'New Mini', online: true },
+    ], true);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('old-mac', 'Old Mac', [
+      session('migrated', { source: 'bot', updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    remoteSessionStore.setDeviceSessions('new-mini', 'New Mini', [
+      session('migrated', { source: 'bot', updatedAt: '2026-12-11T02:51:00.000Z' }),
+    ]);
+
+    expect(remoteSessionStore.getSessionDeviceId('migrated')).toBe('new-mini');
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 'migrated')).toMatchObject({
+      deviceLinkDeviceId: 'new-mini',
+      canonicalDeviceId: 'new-mini',
+      updatedAt: '2026-12-11T02:51:00.000Z',
+    });
+
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('old-mac', 'Old Mac', [
+      session('tie', { updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('new-mini', 'New Mini', [
+      session('tie', { updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    expect(remoteSessionStore.getSessionDeviceId('tie')).toBe('old-mac');
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'old-mac', name: 'Old Mac', online: false },
+      { deviceId: 'new-mini', name: 'New Mini', online: true },
+    ], true);
+    expect(remoteSessionStore.getSessionDeviceId('tie')).toBe('new-mini');
+  });
+
+  it('rebinds a migrated bot session from an old shard while refusing to hijack a non-bot task', () => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.upsertDeviceSession('old-mac', 'Old Mac', session('bot-chat', {
+      source: 'bot',
+      updatedAt: '2026-12-08T10:00:00.000Z',
+    }));
+    expect(remoteSessionStore.getSessionDeviceId('bot-chat')).toBe('old-mac');
+    expect(remoteSessionStore.rebindCompanionSessionDevice('new-mini', 'New Mini', session('bot-chat', {
+      source: 'bot',
+      cacheSeeded: true,
+      updatedAt: '',
+    }))).toBe(true);
+    expect(remoteSessionStore.getSessionDeviceId('bot-chat')).toBe('new-mini');
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 'bot-chat')?.deviceLinkDeviceId).toBe('new-mini');
+
+    remoteSessionStore.upsertDeviceSession('old-mac', 'Old Mac', session('ordinary-task', { source: 'user' }));
+    expect(remoteSessionStore.rebindCompanionSessionDevice('new-mini', 'New Mini', session('ordinary-task', {
+      source: 'bot',
+    }))).toBe(false);
+    expect(remoteSessionStore.getSessionDeviceId('ordinary-task')).toBe('old-mac');
+  });
+
   it('does not merge two unknown same-name shards (canonicalDeviceId stays the original id)', () => {
     remoteSessionStore.setDeviceIdentity([]);
     remoteSessionStore.setDeviceSessions('ghost-1', 'MacBook Pro', [session('g1')]);

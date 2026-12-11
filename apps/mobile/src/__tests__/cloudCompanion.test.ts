@@ -5,6 +5,7 @@ import {
   CLOUD_SWITCH_TIMEOUT_MS, cloudActorForRow, cloudCompanionMessages, cloudSwitchAfterSetHome, cloudSwitchCandidates,
   cloudSwitchTick, cloudCompanionRows, cloudHomeTargets, type CloudSwitchState,
 } from '@/chat/cloudCompanion';
+import { dedupeMigratedTeammateRows, resolveCompanionHomeTarget } from '@/session/companionHomeResolution';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -210,5 +211,68 @@ describe('Chat Server client for companions', () => {
     expect(request).toHaveBeenLastCalledWith(`/conversations/${id(5)}/messages?limit=100`);
     await expect(client.history(id(5), first.before)).resolves.toMatchObject({ before: null });
     expect(request).toHaveBeenLastCalledWith(`/conversations/${id(5)}/messages?limit=100&before=201`);
+  });
+
+  it('dedupes migrated teammate rows sharing botId and conversation session while keeping independent bots separate', () => {
+    const withChat = (botId: string, deviceId: string, sessionId: string, timestamp: number): HostedRemoteCollectionItem => ({
+      ...row(botId, deviceId),
+      item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: botId },
+        revision: '1',
+        display: { title: botId, timestamp },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId } }],
+      },
+    });
+    const rows = dedupeMigratedTeammateRows([
+      withChat('bot-moved', 'old-mac', 'sess-shared', 100),
+      withChat('bot-moved', 'new-mini', 'sess-shared', 200),
+      withChat('cindy-default', 'old-mac', 'sess-a', 100),
+      withChat('cindy-default', 'new-mini', 'sess-b', 200),
+    ], (host) => host.deviceId === 'new-mini');
+    expect(rows.map((item) => `${item.host.deviceId}:${item.item.ref.id}`)).toEqual([
+      'new-mini:bot-moved',
+      'old-mac:cindy-default',
+      'new-mini:cindy-default',
+    ]);
+  });
+
+  it('resolves migrated companion home from cloud actors or online teammate rows even when opened by sessionId alone', () => {
+    const withChat = (botId: string, deviceId: string, sessionId: string, timestamp: number): HostedRemoteCollectionItem => ({
+      ...row(botId, deviceId),
+      item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: botId },
+        revision: '1',
+        display: { title: botId, timestamp },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId } }],
+      },
+    });
+    const staleOld = withChat('bot-1', 'old-mac', 'sess-old', 100);
+    const liveNew = withChat('bot-1', 'new-mini', 'sess-new', 200);
+    expect(resolveCompanionHomeTarget({
+      sessionId: 'sess-old',
+      cloudSupported: true,
+      cloudActors: [actor(1, 'bot-1', 'new-mini')],
+      teammateRows: [staleOld, liveNew],
+      isDeviceOnline: (deviceId) => deviceId === 'new-mini',
+    })).toEqual({
+      deviceId: 'new-mini',
+      deviceName: 'Mac new-mini',
+      botId: 'bot-1',
+      sessionId: 'sess-new',
+    });
+
+    const migratedSameSession = withChat('bot-local', 'new-mini', 'sess-same', 200);
+    expect(resolveCompanionHomeTarget({
+      sessionId: 'sess-same',
+      cloudSupported: false,
+      cloudActors: [],
+      teammateRows: [withChat('bot-local', 'old-mac', 'sess-same', 100), migratedSameSession],
+      isDeviceOnline: (deviceId) => deviceId === 'new-mini',
+    })).toEqual({
+      deviceId: 'new-mini',
+      deviceName: 'Mac new-mini',
+      botId: 'bot-local',
+      sessionId: 'sess-same',
+    });
   });
 });

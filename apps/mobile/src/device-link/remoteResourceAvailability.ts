@@ -19,6 +19,10 @@ export function readRemoteCollectionCache(owner: string, collectionId: string): 
   return collections.get(collectionId) ?? [];
 }
 
+export function peekRemoteCollectionCache(owner: string, collectionId: string): HostedRemoteCollectionItem[] {
+  return owner === cacheOwner ? collections.get(collectionId) ?? [] : [];
+}
+
 export function hasRemoteCollectionCache(owner: string, collectionId: string): boolean {
   return owner === cacheOwner && collections.has(collectionId);
 }

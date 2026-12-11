@@ -3,7 +3,8 @@ import { drawerConversationTarget, taskListEntryParams } from './taskListNavigat
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import type { Href } from 'expo-router';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
-import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
@@ -49,7 +50,8 @@ export interface SessionTaskChrome {
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
-  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
+  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceKind?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
+  useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const sessionId = readRouteParam(params.sessionId) ?? '';
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = useRemoteSessionLinkTarget(sessionId);
@@ -57,8 +59,14 @@ export function SessionTaskLayout({ children }: {
   const pageLink = explicitlyLinked?.source === 'plugin-page' || listedSession?.source === 'plugin-page';
   const deviceId = ((pageLink ? linkedDeviceId : undefined) ?? resolveSessionLinkDeviceId({
     listedDeviceId: listedSession?.canonicalDeviceId ?? listedSession?.deviceLinkDeviceId,
+    listedPhysicalDeviceId: listedSession?.deviceLinkDeviceId,
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
+    resourceKind: readRouteParam(params.resourceKind),
+    companionHomeDeviceId: remoteSessionStore.getCompanionHomeDeviceId?.(
+      sessionId,
+      readRouteParam(params.resourceKind) === 'bot' ? readRouteParam(params.resourceId) : undefined,
+    ),
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);
