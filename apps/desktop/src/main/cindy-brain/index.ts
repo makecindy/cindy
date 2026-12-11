@@ -11277,7 +11277,7 @@ export function registerGhostIpc(
     if (!ghost?.approvedFileOpenerExtensions?.length) return { declared: false, enabled: false };
     return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
   });
-  ipcMain.handle('ghosts:file-opener:set', (event, ghostId: unknown, enabled: unknown) => {
+  ipcMain.handle('ghosts:file-opener:set', async (event, ghostId: unknown, enabled: unknown) => {
     assertTrustedAppRendererEvent(event);
     const owner = captureGhostMutationOwner();
     if (typeof ghostId !== 'string' || ghostId.trim().length === 0) {
@@ -11288,7 +11288,16 @@ export function registerGhostIpc(
     try {
       const ghost = findGhostForInstanceId(ghostId);
       if (!ghost?.approvedFileOpenerExtensions?.length) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
-      setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+      const storagePart = installedGhostStoragePart(ghost);
+      const assertWritable = () => {
+        if (!isSameGhostMutationOwner(owner)) throwIpcError('OWNER_CHANGED', 'Active account changed');
+        const current = findGhostForInstanceId(ghostId);
+        if (!current?.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
+          throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+        }
+      };
+      await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable);
+      assertWritable();
       return { declared: true, enabled };
     } finally {
       release();
