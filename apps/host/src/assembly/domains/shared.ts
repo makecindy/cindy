@@ -8,6 +8,7 @@ import { makerAgentResourceSettingsFamily } from '../maker-agent-resource-settin
 import { mediaPlanAssembly } from '../media-plan.js';
 import { ownerLocationResetAssembly } from '../owner-location-resets.js';
 import { profileFamily } from '../profile.js';
+import { savedSettingsFamily } from '../saved-settings.js';
 
 export const families = [
   billingFamily,
@@ -20,4 +21,5 @@ export const families = [
   mediaPlanAssembly,
   ownerLocationResetAssembly,
   profileFamily,
+  savedSettingsFamily,
 ] as const;
