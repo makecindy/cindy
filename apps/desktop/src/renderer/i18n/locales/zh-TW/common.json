@@ -4167,6 +4167,8 @@
     "providers": {
       "imagesOnly": "僅生圖",
       "tasksInUse": {
+        "nextTurnTarget": "下一輪 → {{target}}",
+        "nextTurnSourceDisabled": "下一輪將嘗試切換來源",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",

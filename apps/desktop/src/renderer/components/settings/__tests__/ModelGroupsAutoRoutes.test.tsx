@@ -9,6 +9,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { ReactNode } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { ProviderTasksDialog } from '../ProviderTasksInUse';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../providerTaskRows';
 import { useProviderTasksInUse } from '../useProviderTasksInUse';
@@ -37,7 +38,8 @@ vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, args?: { count?: number; time?: string }) => {
+    t: (key: string, args?: { count?: number; time?: string; target?: string }) => {
+      if (args?.target) return `${key}:${args.target}`;
       return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
     },
     i18n: { language: 'zh-CN' },
@@ -1296,6 +1298,9 @@ it('shows and moves only sessions managed by this automatic route, using the sup
   }) as Session;
   const sessions = [
     session('Managed child', local.id, binding('src:child', routeId)),
+    { ...session('Managed pending', local.id, binding('src:child', routeId)), runtimePending: {
+      generation: 1, source: 'agent', profile: { providerId: account.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
+    } } satisfies Session,
     session('Managed remote', remote.id, binding(routeId), 'other-computer'),
     session('Managed share', share.id, binding(routeId), 'share:alex'),
     session('Selected directly', local.id),
@@ -1331,16 +1336,28 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     groupMembers: new Map([[providerTaskKey('other-computer', groupMember.id), { deviceId: null, providerId: 'group' }]]),
   };
   const previous = window.electronAPI;
-  window.electronAPI = { localDb: { sessions: { list: async () => sessions } } } as unknown as typeof window.electronAPI;
+  const config = { routes: [{
+    id: 'src:child', name: 'OpenAI', parent: { id: routeId, name: 'OpenAI' }, strategy: 'rotate' as const,
+    candidates: [
+      { providerId: local.id, agentKind: 'codex' as const, model: 'gpt-6.2-sol', off: true },
+      { providerId: remote.id, agentKind: 'codex' as const, model: 'gpt-6.2-sol', agentDeviceId: 'other-computer' },
+    ],
+  }] };
+  window.electronAPI = {
+    localDb: { sessions: { list: async () => sessions } },
+    modelGroups: { get: async () => config },
+  } as unknown as typeof window.electronAPI;
   sessionsStore.reset();
-  const props = { config: { routes: [] }, options, taskRouteIndex, save: async () => true, onBack: () => undefined };
+  const props = { config, options, taskRouteIndex, save: async () => true, onBack: () => undefined };
   const pill = (row: number) => within(document.querySelector(`[data-source-route-member="${row}"]`) as HTMLElement);
   const useCount = (count: number) => `settings.providers.tasksInUse.tip:${count}`;
-  const managedTaskDetails = (dialog: HTMLElement) => {
-    const row = within(dialog).getByText('Managed child').closest<HTMLElement>('.provider-task-row')!;
+  const managedTaskDetails = (dialog: HTMLElement, title = 'Managed child') => {
+    const row = within(dialog).getByText(title).closest<HTMLElement>('.provider-task-row')!;
     return {
       status: within(row).getByText(/^settings\.providers\.tasksInUse\.status\./).textContent,
       modelName: within(row).getByTitle('gpt-6.2-sol').textContent,
+      engine: row.querySelector('[data-provider-task-engine]')?.textContent,
+      nextTurn: row.querySelector('[data-provider-task-next-turn]')?.textContent,
     };
   };
   function SupplierPanelDialog({ deviceId = null, provider = local }: { deviceId?: string | null; provider?: ProviderView }) {
@@ -1349,7 +1366,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
   }
   try {
     const view = render(<MemoryRouter><SourceRouteDetail {...props} route={route} /></MemoryRouter>);
-    const localPill = await pill(0).findByRole('button', { name: useCount(1) });
+    const localPill = await pill(0).findByRole('button', { name: useCount(2) });
     expect(pill(1).getByRole('button', { name: useCount(1) })).toBeTruthy();
     expect(pill(2).getByRole('button', { name: useCount(1) })).toBeTruthy();
     for (const row of [3, 4]) expect(pill(row).queryByRole('button', { name: useCount(1) })).toBeNull();
@@ -1362,17 +1379,37 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     }
     expect(within(dialog).queryByText('settings.providers.tasksInUse.smartRouting')).toBeNull();
 
+    await waitFor(() => expect(managedTaskDetails(dialog).nextTurn).toBe('settings.providers.tasksInUse.nextTurnSourceDisabled'));
+    const sourceDisabledDetails = managedTaskDetails(dialog);
+    const pendingDetails = managedTaskDetails(dialog, 'Managed pending');
+    expect(pendingDetails).toEqual({
+      status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for local', engine: 'Codex',
+      nextTurn: 'settings.providers.tasksInUse.nextTurnTarget:Catalog model for account-pool · account-pool',
+    });
+    view.rerender(<MemoryRouter><SupplierPanelDialog /></MemoryRouter>);
+    const localProviderDialog = await screen.findByRole('dialog');
+    expect(managedTaskDetails(localProviderDialog)).toEqual(sourceDisabledDetails);
+    expect(managedTaskDetails(localProviderDialog, 'Managed pending')).toEqual(pendingDetails);
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBeUndefined();
+    act(() => makerChatStore.noteAgentSwitchIntent('Selected directly', 'codex', { model: 'gpt-6.2-sol', providerId: account.id }));
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBe(pendingDetails.nextTurn);
+    act(() => makerChatStore.clearAgentSwitchIntent('Selected directly'));
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBeUndefined();
+    view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={route} /></MemoryRouter>);
+    fireEvent.click(await pill(0).findByRole('button', { name: useCount(2) }));
+    const reopened = await screen.findByRole('dialog');
+
     act(() => sessionsStore.patchLocal('Managed child', {
       agentDeviceId: 'other-computer',
       runtimeEffective: { providerId: remote.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
     }));
-    await waitFor(() => expect(within(dialog).queryByText('Managed child')).toBeNull());
-    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.tasksInUse.close' }));
+    await waitFor(() => expect(within(reopened).queryByText('Managed child')).toBeNull());
+    fireEvent.click(within(reopened).getByRole('button', { name: 'settings.providers.tasksInUse.close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(pill(0).queryByRole('button', { name: useCount(1) })).toBeNull();
+    expect(pill(0).getByRole('button', { name: useCount(1) })).toBeTruthy();
     fireEvent.click(await pill(1).findByRole('button', { name: useCount(2) }));
     const routeDetails = managedTaskDetails(await screen.findByRole('dialog'));
-    expect(routeDetails).toEqual({ status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for remote' });
+    expect(routeDetails).toEqual({ status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for remote', engine: 'Codex', nextTurn: undefined });
     view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={{ ...route, auto: undefined }} /></MemoryRouter>);
     expect(pill(1).queryByRole('button', { name: useCount(2) })).toBeNull();
     view.rerender(<MemoryRouter><SupplierPanelDialog deviceId="other-computer" provider={remote} /></MemoryRouter>);
@@ -1382,7 +1419,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     view.rerender(<MemoryRouter><SupplierPanelDialog /></MemoryRouter>);
     const providerDialog = await screen.findByRole('dialog');
     expect(within(providerDialog).getByText('Selected directly')).toBeTruthy();
-    expect(within(providerDialog).getByRole('button', { name: 'settings.providers.tasksInUse.smartRouting' })).toBeTruthy();
+    expect(within(providerDialog).getAllByRole('button', { name: 'settings.providers.tasksInUse.smartRouting' })).toHaveLength(2);
   } finally {
     cleanup();
     window.electronAPI = previous;

@@ -2799,6 +2799,7 @@ function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatSt
     prev.queueInteractionLocks !== next.queueInteractionLocks ||
     prev.queueAbortPending !== next.queueAbortPending ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev.agentSwitchIntent !== next.agentSwitchIntent ||
     prev._authRetryInFlight !== next._authRetryInFlight ||
     prev.pendingTaskWake !== next.pendingTaskWake ||
     prev.taskUpdates !== next.taskUpdates ||

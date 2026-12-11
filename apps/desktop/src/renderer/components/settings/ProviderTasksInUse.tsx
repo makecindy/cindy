@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { SidebarRightStatusIndicator } from '@/features/cc-agent/sidebar/SidebarRightStatusIndicator';
@@ -13,6 +14,7 @@ import { localizedModelName } from '@/lib/modelDisplayNames';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { displayNameOfStoredModelId, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from '../../../shared/agentKindConversion';
+import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { providerTaskSummary, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
@@ -142,7 +144,7 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
   }
 
   function renderRow(row: ProviderTaskRow) {
-    const { session, status, activityAt } = row;
+    const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
     const selection = session.modelGroupBinding?.selection;
     const route = session.runtimeEffective ?? session;
     const source = providerCatalog.find(candidate => candidate.id === route.providerId) ?? provider;
@@ -153,25 +155,40 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
     const routingLabelClass = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
-    return <div key={session.id} className="provider-task-row relative flex min-h-14 items-center gap-2 rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
-      <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
-          <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
-        </span>
-      </button>
-      <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
-        <div className="flex max-w-full items-center gap-1.5">
-          <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
-          {!routeScoped && selection && (selection.deviceId
-            ? <span className={routingLabelClass}>{t(`${key}.smartRouting`)}</span>
-            : <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(selection.id)} className={`${routingLabelClass} hover:bg-[var(--surface-hover)]`}>{t(`${key}.smartRouting`)}</button>)}
+    const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
+    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
+    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
+    const nextTurnText = nextTurn?.kind === 'pendingSwitch'
+      ? t(`${key}.nextTurnTarget`, { target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · ') })
+      : nextTurn?.kind === 'sourceDisabled' ? t(`${key}.nextTurnSourceDisabled`) : undefined;
+    return <div key={session.id} className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
+      <div className="flex min-h-14 items-center gap-2">
+        <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
+            <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
+          </span>
+        </button>
+        <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
+          <div className="flex max-w-full items-center gap-1.5">
+            <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
+            {!routeScoped && selection && (selection.deviceId
+              ? <span className={routingLabelClass}>{t(`${key}.smartRouting`)}</span>
+              : <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(selection.id)} className={`${routingLabelClass} hover:bg-[var(--surface-hover)]`}>{t(`${key}.smartRouting`)}</button>)}
+          </div>
+          <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
+            <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
+              <VendorIcon vendor={agentKind} iconDataUrl={pluginEngine?.iconDataUrl} colorClassName="text-[var(--text-tertiary)]" />
+              <span className="truncate">{engineName}</span>
+            </span>
+            <span className="shrink-0">{formatSidebarTime(activityAt, t)}</span>
+          </div>
         </div>
-        <span className="text-[var(--text-tertiary)]">{formatSidebarTime(activityAt, t)}</span>
       </div>
+      {nextTurnText && <p className="break-words pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>{nextTurnText}</p>}
     </div>;
   }
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {

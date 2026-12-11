@@ -4275,6 +4275,8 @@
     "providers": {
       "imagesOnly": "Solo imágenes",
       "tasksInUse": {
+        "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnSourceDisabled": "Se probará otra fuente en el próximo turno",
         "count": {
           "running_many": "{{count}} en ejecución",
           "running_one": "{{count}} en ejecución",

@@ -4,7 +4,7 @@ import { collectRemoteProviderGroups } from '@/lib/remoteProviderGroups';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
@@ -27,6 +27,46 @@ describe('provider tasks in use', () => {
     const acp = { agentKind: 'acp', providerId: 'engine', model: 'gpt-5.5' };
     expect(sessionProviderSource(acp, providers, [{ providerId: 'engine' }])).toBe('engine');
     expect(sessionProviderSource(acp, providers)).toBeNull();
+  });
+
+  it('shows the staged model and source without moving the task before its next turn', () => {
+    const target = provider('next', { name: 'Next source', models: { codex: [{ id: 'gpt-6', name: 'Next model', mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: 'medium' }] } });
+    const key = providerTaskKey(null, 'openai');
+    const index = localProviderTaskIndex([...providers, target], key, 'self');
+    const session = task('manual');
+    const intent = { target: 'codex' as const, model: 'gpt-6', providerId: target.id };
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, intent)).toEqual({
+      kind: 'pendingSwitch', modelName: 'Next model', source: target,
+    });
+    expect(attributeProviderTask(session, index)?.key).toBe(key);
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, preparation: 'failed' })).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, model: session.model, providerId: 'openai' })).toBeUndefined();
+  });
+
+  it('reports a disabled current source without guessing a destination or changing route weights', () => {
+    const key = providerTaskKey(null, 'openai');
+    const index = localProviderTaskIndex(providers, key, 'self');
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const child = {
+      id: 'src:openai-child', name: 'OpenAI child', parent, strategy: 'rotate' as const, autoSwitch: false as const,
+      candidates: [
+        { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai', off: true, weight: 4 },
+        { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'xd', weight: 8 },
+      ],
+    };
+    const bound = task('bound', { modelGroupBinding: {
+      selection: { type: 'route', id: child.id }, parentId: parent.id, routeName: child.name, autoSwitch: false,
+    } });
+    const config = { routes: [child] };
+    const before = JSON.stringify(config);
+    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toEqual({ kind: 'sourceDisabled' });
+    expect(JSON.stringify(config)).toBe(before);
+    expect(resolveProviderTaskNextTurn(bound, index, {
+      routes: [{ ...child, candidates: child.candidates.map(candidate => ({ ...candidate, off: true })) }],
+    }, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(task('direct'), index, config, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(bound, index, config, { target: 'codex', model: 'gpt-5.5', providerId: 'xd' }))
+      .toMatchObject({ kind: 'pendingSwitch' });
   });
 
   it('includes only active local routes and folds aliases into the destination pool', () => {
@@ -85,8 +125,8 @@ describe('provider tasks in use', () => {
     });
     const shares = [{ shareId: 'plain', providerId:'shared' }, { shareId:'folded-share', providerId:'shared' }, { shareId:'engine-share', providerId:'acp-plugin:shared' }];
     const engines = [
-      { deviceId: null, engine: { providerId:'acp-plugin:local', models: [{id:'gpt-5.5',displayName:'Local engine model'}] } },
-      { deviceId: 'owned-device', engine: { providerId:'acp-plugin:remote', models: [{id:'gpt-5.5',displayName:'Remote engine model'}] } },
+      { deviceId: null, engine: { providerId:'acp-plugin:local', name:'Local plugin engine', models: [{id:'gpt-5.5',displayName:'Local engine model'}] } },
+      { deviceId: 'owned-device', engine: { providerId:'acp-plugin:remote', name:'Remote plugin engine', models: [{id:'gpt-5.5',displayName:'Remote engine model'}] } },
     ];
     const visible = new Set([
       providerTaskKey(null, own.id), providerTaskKey(null, localGroup.id), providerTaskKey(null, sharedLocal.id),
@@ -116,7 +156,9 @@ describe('provider tasks in use', () => {
     check({ agentKind:'acp' as Session['agentKind'],providerId:'acp-plugin:local' },null,'acp-plugin:local');
     check({ agentKind:'acp' as Session['agentKind'],agentDeviceId:'owned-device',providerId:'acp-plugin:remote' },'owned-device','acp-plugin:remote');
     check({ agentKind:'acp' as Session['agentKind'],agentDeviceId:'share:engine-share',providerId:'acp-plugin:shared' },'share:engine-share','acp-plugin:shared');
-    expect(attributeProviderTask(task('plugin',{ agentKind:'acp' as Session['agentKind'],agentDeviceId:'owned-device',providerId:'acp-plugin:remote' }),index)?.modelName).toBe('Remote engine model');
+    expect(attributeProviderTask(task('plugin',{ agentKind:'acp' as Session['agentKind'],agentDeviceId:'owned-device',providerId:'acp-plugin:remote' }),index)).toMatchObject({
+      modelName: 'Remote engine model', pluginEngine: { name: 'Remote plugin engine' },
+    });
     for (const extra of [
       { agentDeviceId:'offline',providerId:null }, { agentDeviceId:'offline',providerId:direct.id },
       { agentDeviceId:'share:missing', providerId:'shared' }, { agentDeviceId:'share:plain',providerId:'wrong' },

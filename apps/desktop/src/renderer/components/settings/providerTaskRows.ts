@@ -1,28 +1,49 @@
 import { actualSourceIdForModel, effectiveSourceIdForModel, findCatalogModel, displayNameOfStoredModelId, type ProviderView, type ListedSourceRef } from '@cindy/model-providers';
-import { dbToMakerAgentKind, isPluginEngineKind } from '../../../shared/agentKindConversion';
+import { dbToMakerAgentKind, isPluginEngineKind, normalizeDbEngineKind } from '../../../shared/agentKindConversion';
 import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
-import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
+import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
+import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind } from '../../../shared/modelGroups';
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 
 export type ProviderTaskStatus = 'running' | 'awaiting' | 'error' | 'idle';
-export interface ProviderTaskRow { session: Session; status: ProviderTaskStatus; activityAt: string; modelName?: string }
+type TaskProviderName = Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlias'>;
+type PluginEngineIdentity = Partial<Pick<PluginEngineView, 'name' | 'iconDataUrl'>>;
+
+export type ProviderTaskNextTurn =
+  | { kind: 'pendingSwitch'; modelName: string; source?: TaskProviderName | string }
+  | { kind: 'sourceDisabled' };
+
+export interface ProviderTaskRow {
+  session: Session;
+  status: ProviderTaskStatus;
+  activityAt: string;
+  agentKind: ModelGroupAgentKind;
+  modelName?: string;
+  pluginEngine?: PluginEngineIdentity;
+  nextTurn?: ProviderTaskNextTurn;
+}
 export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: ReturnType<typeof providerTaskSummary> }
 
 const priority: Record<ProviderTaskStatus, number> = { running: 0, awaiting: 1, error: 1, idle: 2 };
 
 export function selectProviderTasks(sessions: readonly Session[], providers: readonly ProviderView[], providerId: string, selfDeviceId: string | null): Session[] {
   const key = providerTaskKey(null, providerId);
-  const index: ProviderTaskRouteIndex = {
+  const index = localProviderTaskIndex(providers, key, selfDeviceId);
+  return sessions.filter(session => attributeProviderTask(session, index)?.key === key);
+}
+
+export function localProviderTaskIndex(providers: readonly ProviderView[], key: string, selfDeviceId: string | null): ProviderTaskRouteIndex {
+  return {
     selfDeviceId, local: providers, remote: new Map(), shares: [], engines: [],
     visible: new Set([key]), foldedInto: new Map(), groupMembers: new Map(),
   };
-  return sessions.filter(session => attributeProviderTask(session, index)?.key === key);
 }
 
 export function providerTaskKey(deviceId: string | null, providerId: string): string {
@@ -33,21 +54,37 @@ export interface ProviderTaskRouteIndex {
   selfDeviceId: string | null;
   local: readonly ProviderView[];
   remote: ReadonlyMap<string, { providers: readonly ProviderView[] }>;
-  shares: readonly { shareId: string; providerId: string }[];
-  engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> }[];
+  shares: readonly { shareId: string; providerId: string; providerLabel?: string }[];
+  engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity }[];
+  engineIdentities?: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId'> & PluginEngineIdentity }[];
   visible: ReadonlySet<string>;
   foldedInto: ReadonlyMap<string, ListedSourceRef>;
   groupMembers: ReadonlyMap<string, ListedSourceRef>;
 }
 
-export interface ProviderTaskAttribution { key: string; modelName?: string }
+export interface ProviderTaskAttribution { key: string; modelName?: string; pluginEngine?: PluginEngineIdentity }
+
+function engineIdentity(index: ProviderTaskRouteIndex, providerId: string | null, deviceId: string | null): PluginEngineIdentity | undefined {
+  const engineKey = pluginEngineKeyFromProviderId(providerId);
+  const entry = (index.engineIdentities ?? index.engines).find(item =>
+    item.deviceId === deviceId && (item.engine.providerId === providerId
+      || (engineKey && pluginEngineKeyFromProviderId(item.engine.providerId) === engineKey)),
+  )?.engine;
+  if (entry) return { name: entry.name, iconDataUrl: entry.iconDataUrl };
+  const share = index.shares.find(item => item.shareId === providerShareIdOfAgentDeviceId(deviceId));
+  return share?.providerLabel ? { name: share.providerLabel } : undefined;
+}
+
+function providerTaskDeviceId(deviceId: string | null | undefined, index: ProviderTaskRouteIndex): string | null {
+  return deviceId && deviceId !== index.selfDeviceId ? deviceId : null;
+}
 
 export function attributeProviderTask(session: Session, index: ProviderTaskRouteIndex): ProviderTaskAttribution | null {
   if (session.status !== 'active' || session.hiddenAt || session.deviceLinkDeviceId
     || (session.remoteHostId && session.agentKind === 'codex')) return null;
   const route = session.runtimeEffective ?? session;
   const explicit = route.providerId?.trim() || null;
-  const deviceId = session.agentDeviceId && session.agentDeviceId !== index.selfDeviceId ? session.agentDeviceId : null;
+  const deviceId = providerTaskDeviceId(session.agentDeviceId, index);
   const shareId = providerShareIdOfAgentDeviceId(deviceId);
   const share = shareId ? index.shares.find(item => item.shareId === shareId) : undefined;
   if (shareId && !share) return null;
@@ -104,7 +141,58 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
     if (!next) return null;
     key = providerTaskKey(next.deviceId, next.providerId);
   }
-  return { key, modelName: modelName ?? (!share || key !== providerTaskKey(deviceId, source) ? displayNameOfStoredModelId(route.model) : undefined) };
+  return {
+    key,
+    modelName: modelName ?? (!share || key !== providerTaskKey(deviceId, source) ? displayNameOfStoredModelId(route.model) : undefined),
+    ...(engine ? { pluginEngine: engineIdentity(index, explicit, deviceId) } : {}),
+  };
+}
+
+export function providerTaskAutoRouteSelection(session: Session, selfDeviceId: string | null) {
+  const binding = session.modelGroupBinding;
+  if (!binding?.parentId || !isAutoModelGroupId(binding.parentId) || binding.pendingSwitch || session.source === 'review'
+    || (binding.selection.deviceId && binding.selection.deviceId !== selfDeviceId)) return null;
+  return binding.selection;
+}
+
+export function resolveProviderTaskNextTurn(
+  session: Session,
+  index: ProviderTaskRouteIndex,
+  config: ModelGroupsConfig,
+  intent: AgentSwitchIntentRecord | null,
+): ProviderTaskNextTurn | undefined {
+  const current = session.runtimeEffective ?? session;
+  const currentDeviceId = providerTaskDeviceId(session.agentDeviceId, index);
+  const pending = intent?.preparation !== 'failed' && intent
+    ? { agentKind: intent.target, model: intent.model, providerId: intent.providerId,
+      deviceId: intent.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(intent.agentDeviceId, index) }
+    : session.runtimePending?.source === 'agent' ? { ...session.runtimePending.profile, deviceId: currentDeviceId } : null;
+  if (pending && (
+    pending.model !== current.model || pending.providerId !== (current.providerId ?? null) ||
+    normalizeDbEngineKind(pending.agentKind) !== normalizeDbEngineKind(current.agentKind) || pending.deviceId !== currentDeviceId
+  )) {
+    const catalog = pending.deviceId ? index.remote.get(pending.deviceId)?.providers ?? [] : index.local;
+    const share = index.shares.find(item => item.shareId === providerShareIdOfAgentDeviceId(pending.deviceId));
+    const providerId = pending.providerId
+      ?? share?.providerId
+      ?? sessionProviderSource(pending, catalog);
+    const engine = index.engines.find(item => item.deviceId === pending.deviceId && item.engine.providerId === providerId)?.engine;
+    const provider = catalog.find(item => item.id === (pluginEngineHostProviderIdFromProviderId(providerId) ?? providerId));
+    const modelName = engine?.models.find(model => model.id === pending.model)?.displayName
+      ?? findCatalogModel(provider, pending.model, dbToMakerAgentKind(pending.agentKind))?.name
+      ?? displayNameOfStoredModelId(pending.model);
+    const source = share?.providerLabel ?? provider ?? engineIdentity(index, providerId, pending.deviceId)?.name ?? providerId ?? undefined;
+    return { kind: 'pendingSwitch', modelName, source };
+  }
+
+  const route = findModelGroupRoute(config, providerTaskAutoRouteSelection(session, index.selfDeviceId));
+  if (!route?.parent || !isAutoModelGroupId(route.parent.id)) return undefined;
+  const currentCandidates = route.candidates.filter(candidate => candidate.providerId === current.providerId
+    && candidate.model === current.model && candidate.agentKind === normalizeDbEngineKind(current.agentKind)
+    && providerTaskDeviceId(candidate.agentDeviceId, index) === currentDeviceId);
+  if (currentCandidates.length > 0 && currentCandidates.every(candidate => candidate.off)
+    && route.candidates.some(candidate => !candidate.off)) return { kind: 'sourceDisabled' };
+  return undefined;
 }
 
 export function rankProviderTasks(
@@ -129,7 +217,10 @@ export function rankProviderTasks(
     });
     const kind = resolveSessionRowRightStatus(projected, false);
     const status: ProviderTaskStatus = kind === 'running' || kind === 'awaiting' || kind === 'error' ? kind : 'idle';
-    return { session, status, activityAt: getSessionListActivityAt(session) };
+    return {
+      session, status, activityAt: getSessionListActivityAt(session),
+      agentKind: normalizeDbEngineKind(session.runtimeEffective?.agentKind ?? session.agentKind),
+    };
   }).sort((a, b) => priority[a.status] - priority[b.status] || Date.parse(b.activityAt) - Date.parse(a.activityAt));
 }
 

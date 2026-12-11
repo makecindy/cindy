@@ -3587,6 +3587,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       ...remotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
     ];
     for (const entry of engines) visible.add(providerTaskKey(entry.deviceId, entry.engine.providerId));
+    const engineIdentities = [
+      ...allPluginEngines.map(engine => ({ deviceId: null, engine })),
+      ...offeredRemotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
+    ];
     const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
     for (const share of receivedShares) {
       const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
@@ -3595,15 +3599,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (cached) remote.set(deviceId, cached);
     }
     return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
-      engines, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
+      engines, engineIdentities, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
   }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
-    remotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId, currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
+    remotePluginEngines, allPluginEngines, offeredRemotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId,
+    currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
   const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
     : selectedRemoteEngine ? providerTaskKey(selectedRemoteEngine.deviceId, selectedRemoteEngine.engine.providerId)
     : effectiveSelected ? providerTaskKey(null, localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id) : '';
-  const selectedTaskUsage = pageHooks.useProviderTasksInUse(selectedTaskKey, currentProviders, taskRouteIndex);
+  const selectedTaskUsage = pageHooks.useProviderTasksInUse(hideProviderSelection ? '' : selectedTaskKey, currentProviders, taskRouteIndex);
   const selectedLocalId = !otherDeviceSelected && !cindySigninActive ? effectiveSelected?.id ?? null : null;
   const selectedEngineRailGroup = selectedEngine && !sharedEngines.some(engine => engine.key === selectedEngine.key)
     ? pluginEngineRailGroup(selectedEngine)
