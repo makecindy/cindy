@@ -445,6 +445,20 @@ export interface RemoteHostActivityPhase {
   startedAtMs?: number;
 }
 
+function isNewerRemoteErrorTurn(
+  host: RemoteHostActivityPhase,
+  previous: SessionErrorAttentionDeadline | undefined,
+): boolean {
+  if (!previous) return false;
+  if (host.startedAtMs !== undefined && previous.turnStartedAtMs !== undefined) {
+    return host.startedAtMs > previous.turnStartedAtMs;
+  }
+  if (host.lastActivityAtMs !== undefined && previous.occurredAtMs !== undefined) {
+    return host.lastActivityAtMs > previous.occurredAtMs;
+  }
+  return false;
+}
+
 export function reconcileRemoteSessionActivityWithHostPhase(
   deviceId: string,
   hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase | undefined>,
@@ -502,8 +516,17 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       )
       : undefined;
     if (activity.phase === host.phase) {
-      if (errorAttention !== previousErrorAttention) {
-        writeRemoteSessionActivityEntry(sessionId, deviceId, { ...rest, ...(errorAttention ? { errorAttention } : {}) });
+      const newerTurn = host.phase === 'error'
+        && host.attention
+        && isNewerRemoteErrorTurn(host, previousErrorAttention);
+      if (newerTurn) clearSuppressionEntry(deviceId, sessionId);
+      const attention = newerTurn ? true : activity.attention;
+      if (attention !== activity.attention || errorAttention !== previousErrorAttention) {
+        writeRemoteSessionActivityEntry(sessionId, deviceId, {
+          ...rest,
+          attention,
+          ...(errorAttention ? { errorAttention } : {}),
+        });
       }
       continue;
     }
