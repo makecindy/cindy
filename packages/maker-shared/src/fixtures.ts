@@ -630,7 +630,7 @@ export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
   if (id === 'qa-mention-geometry') {
     for (let index = 1; index <= GROUP_MENTION_GEOMETRY_STAGES; index++) {
       const text = index === 10
-        ? Array.from({ length: 32 }, (_, line) => `超高原文 · 段落 ${line + 1}：这是合成消息，用来验证原文比可见区更高时不会来回移动。`).join('\n\n')
+        ? Array.from({ length: 11 }, (_, line) => `超高原文 · 段落 ${line + 1}：${'这是合成消息，用来验证原文比可见区更高时不会来回移动。原有文字、头像和消息间距都应保持稳定。'.repeat(4)}`).join('\n\n')
         : '这是一条固定位置的合成消息，用来核对定位前后原文与可见区边缘。';
       append(`qa-geometry-${index}`, index % 3 === 1 ? 'Lin' : 'Nana', `@Alex 定位样例 ${index}：${text}`, true);
     }

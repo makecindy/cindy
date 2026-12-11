@@ -167,7 +167,8 @@ describe('personal mention cross-client QA data', () => {
     const baseline = groupMentionQaFixture('qa-mention-geometry', 0);
     expect(baseline.mentions).toEqual([]);
     expect(baseline.group.messages).toHaveLength(18);
-    expect(baseline.group.messages[9].content.split('\n\n')).toHaveLength(32);
+    expect(baseline.group.messages[9].content.split('\n\n')).toHaveLength(11);
+    expect(baseline.group.messages[9].content.length).toBeLessThan(4000);
     for (const stage of [1, 5, 10, 18]) {
       const selected = groupMentionQaFixture('qa-mention-geometry', stage);
       expect(selected.group.messages).toEqual(baseline.group.messages);
