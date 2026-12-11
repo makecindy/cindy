@@ -6,12 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HOST_IPC_FAMILIES, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, checkHostIpcValue } from '@cindy/maker-shared/host-ipc-registry';
-import { bindCloudDirectory, cloudDirectoryPorts, type DirectorySession } from './cloud-instance-directory.js';
+import { bindCloudDirectory, cloudDirectoryPorts, cloudInstanceDirectoryFamily, type DirectorySession } from './cloud-instance-directory.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { hostOutbound } from '../outbound.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import type { CloudClientFetch } from '../../../desktop/src/main/cloud-settings-client/transport.js';
 
 const entries = HOST_IPC_FAMILIES['cloud-instance-directory']!;
 const owner = { dataOwnerId: 'cloud-directory-fixture', ownerGeneration: 1 };
@@ -19,7 +22,7 @@ const owned = { instanceId: 'i-1', deviceId: 'd-1', customLabel: '工程', nameS
   instanceId: 'i-1', deviceId: 'd-1', desiredState: 'stopped', runtimeState: 'sleeping', image: 'fixture:v1',
   readiness: { ready: false }, updateAvailable: false, latestReleaseTag: null, upgrade: { state: 'idle' },
 } };
-function fixture(fetcher: typeof fetch) {
+function fixture(fetcher?: typeof fetch) {
   const session: DirectorySession = { owner: owner.dataOwnerId, generation: owner.ownerGeneration,
     token: 'synthetic-access', device: 'fixture-desktop', realm: 'cn' };
   const bindings = bindCloudDirectory({ session: () => session, endpoint: () => 'https://directory.invalid' }, fetcher);
@@ -85,6 +88,32 @@ test('Desktop negotiates the three directory contracts and reads the sleeping in
   assert.deepEqual(await proxy.invoke(list!, [{}]), [await proxy.invoke(read!, [{ deviceId: 'd-1' }])]);
 });
 
+test('directory uses Host outbound transport and rechecks scope before dispatch after proxy resolution', async t => {
+  const entered = Promise.withResolvers<void>();
+  const proxyResolved = Promise.withResolvers<void>();
+  let sent = 0;
+  const resolveProxy: CloudClientFetch = async (url, init, beforeDispatch) => {
+    assert.equal(url, 'https://directory.invalid/client/access');
+    assert.equal(init?.method, 'GET');
+    assert.equal(init?.redirect, 'error');
+    entered.resolve();
+    await proxyResolved.promise;
+    assert.ok(beforeDispatch);
+    beforeDispatch();
+    sent++;
+    return Response.json({ schemaVersion: 1, allowed: true });
+  };
+  const outbound = t.mock.method(hostOutbound, 'outboundFetch', resolveProxy);
+  const directory = fixture();
+  const result = directory.call('instance-access');
+  await Promise.race([entered.promise, result.then(() => assert.fail('request bypassed Host outbound transport'))]);
+  directory.session.realm = 'global';
+  proxyResolved.resolve();
+  assert.equal((await result).body.error.code, 'owner_scope_changed');
+  assert.equal(outbound.mock.callCount(), 1);
+  assert.equal(sent, 0);
+});
+
 test('account, realm and cancellation each invalidate a pending directory read; delivery checks the original realm again', async () => {
   for (const change of ['account', 'realm', 'abort', 'after-read'] as const) {
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -135,8 +164,9 @@ test('cold account and device projection never initializes profile storage', asy
   const beforeCold = await fs.readdir(profile);
   configureUserDataDir(profile);
   let device: string | null = null;
-  const ports = cloudDirectoryPorts(() => ({ accountOwner: owner.dataOwnerId, runtimeOwner: owner.dataOwnerId,
-    authenticated: true, token: 'synthetic-access', realm: 'cn', device }));
+  const readAccountSnapshot = () => ({ accountOwner: owner.dataOwnerId, runtimeOwner: owner.dataOwnerId,
+    authenticated: true, token: 'synthetic-access', realm: 'cn', device });
+  const ports = cloudDirectoryPorts(readAccountSnapshot);
   assert.equal(ports.session(), null);
   assert.deepEqual(await fs.readdir(profile), beforeCold);
   const active = commitVolatileAppSession('cloud', owner.dataOwnerId);
@@ -145,7 +175,8 @@ test('cold account and device projection never initializes profile storage', asy
   device = 'memory-only-device';
   assert.equal(ports.session()?.generation, active.generation);
   assert.equal(ports.session()?.device, 'memory-only-device');
-  const bindings = bindCloudDirectory(ports, async () => Response.json({ schemaVersion: 1, allowed: true }));
+  t.mock.method(hostOutbound, 'outboundFetch', async () => Response.json({ schemaVersion: 1, allowed: true }));
+  const bindings = cloudInstanceDirectoryFamily.bind(testAssemblyContext({ readAccountSnapshot }));
   const result = await bindings['cloud-settings-client:instance-access']!([{}], { caller: 'local',
     owner: { ...owner, ownerGeneration: active.generation }, signal: new AbortController().signal });
   assert.deepEqual(result, { schemaVersion: 1, allowed: true });

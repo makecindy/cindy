@@ -1,10 +1,11 @@
 import { peekCommittedAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
+import { hostOutbound } from '../outbound.mjs';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import { createCloudInstanceControl } from '../../../desktop/src/main/cloud-settings-client/instanceControl.js';
 import { createCloudInstanceOnboarding } from '../../../desktop/src/main/cloud-settings-client/onboarding.js';
-import { createCloudClientHttp, CloudClientError, type CloudClientIdentity } from '../../../desktop/src/main/cloud-settings-client/transport.js';
+import { createCloudClientHttp, CloudClientError, type CloudClientFetch, type CloudClientIdentity } from '../../../desktop/src/main/cloud-settings-client/transport.js';
 import { cloudBusyMessage } from '../../../desktop/src/shared/cloudSettingsErrors.js';
 import { cloudInstanceTargetSchema, type CloudInstanceView, type CloudMaintenanceView, type CloudMaintenanceCalendar, type CloudUpgradeOperation } from '../../../desktop/src/shared/cloudInstanceControl.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -45,10 +46,13 @@ export function cloudDirectoryPorts(snapshot: () => {
 }
 
 declare module './family-ports.js' {
-  interface HostFamilySources { readonly cloudDirectory?: DirectoryPorts; }
+  interface HostFamilySources { readonly readAccountSnapshot?: Parameters<typeof cloudDirectoryPorts>[0]; }
 }
 
-export function bindCloudDirectory(ports: DirectoryPorts | undefined, fetcher = fetch): Record<string, HostIpcBinding> {
+export function bindCloudDirectory(
+  ports: DirectoryPorts | undefined,
+  fetcher: CloudClientFetch = hostOutbound.outboundFetch,
+): Record<string, HostIpcBinding> {
   const identity = (): (CloudClientIdentity & { owner: string }) | null => {
     if (!ports) return null;
     const session = ports.session();
@@ -58,7 +62,7 @@ export function bindCloudDirectory(ports: DirectoryPorts | undefined, fetcher = 
     const { owner, generation, realm, device, token: accessToken } = session;
     return { owner, key: JSON.stringify([owner, generation, realm, device, baseUrl]), generation, baseUrl, accessToken };
   };
-  const deps = { identity, http: createCloudClientHttp(fetcher) };
+  const deps = { identity, http: createCloudClientHttp({ guardedFetch: fetcher }) };
   const directory = createCloudInstanceOnboarding(deps);
   const instances = createCloudInstanceControl(deps);
   let callerId = 0;
@@ -129,7 +133,10 @@ function fields(p: string): HostIpcResultFields[string] {
 
 export const cloudInstanceDirectoryFamily = {
   family: 'cloud-instance-directory',
-  ports: { cloudDirectory: 'lazy' },
-  bind: ctx => bindCloudDirectory(ctx.cloudDirectory),
+  ports: { readAccountSnapshot: 'lazy' },
+  bind(ctx) {
+    const readAccountSnapshot = ctx.readAccountSnapshot;
+    return bindCloudDirectory(readAccountSnapshot && cloudDirectoryPorts(readAccountSnapshot));
+  },
   resultFields: { [access]: { result: { schemaVersion: 'required', allowed: 'required' } }, [list]: fields('result[]'), [read]: fields('result') },
 } satisfies HostFamilyAssembly;
