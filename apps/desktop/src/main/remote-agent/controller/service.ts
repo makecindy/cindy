@@ -1,4 +1,5 @@
 import { remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from './readRecovery';
+import type { RemoteEventProjection } from './eventProjection';
 import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
@@ -109,7 +110,7 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
-  onRemoteReadInterrupted?(sessionId: string, read: RemoteRunReadCheckpoint): boolean;
+  onRemoteReadInterrupted?(sessionId: string, read: RemoteRunReadCheckpoint, projection: RemoteEventProjection): boolean;
   onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): boolean;
   onRemoteReadRestored?(sessionId: string, runId: string): void;
   listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
@@ -781,11 +782,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       nativeHistoryBackup: !shared && !isProviderSharePeer(target) && !opts[LOCAL_AGENT_CLIENT],
       ...(opts[LOCAL_AGENT_CLIENT] || !sessionId ? {} : {
         remoteRunRecovery: deps.onRemoteRunEnded !== undefined,
-        onReadInterrupted: (runId, position, nativeId) => {
+        onReadInterrupted: (runId, position, nativeId, projection) => {
           if (shared && (!shareId || !shareIdentity || runTarget === input.deviceId)) return false;
           return deps.onRemoteReadInterrupted?.(sessionId, {
             ...position, runId, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
-          }) === true;
+          }, projection) === true;
         },
         onRunEnded: (runId: string, nativeId: string) => {
           if (shared) {

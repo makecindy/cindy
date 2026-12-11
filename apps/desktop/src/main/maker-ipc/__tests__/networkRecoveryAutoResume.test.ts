@@ -985,7 +985,13 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
 }
 
 function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRecoveryAutoResumeDeps['continueSession'] {
-  bindings = { isSleepWorkHeld: () => false, REMOTE_RUN_ENDED_REASON, ...bindings };
+  bindings = {
+    isSleepWorkHeld: () => false,
+    interruptedRemoteReadProjection: () => undefined,
+    releaseInterruptedRemoteRead: () => {},
+    REMOTE_RUN_ENDED_REASON,
+    ...bindings,
+  };
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
   const helperEnd = source.indexOf('async function resumeStartupInterruptedSessionNow(', helperStart);
@@ -1007,6 +1013,7 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
   cancel: NetworkRecoveryAutoResumeDeps['cancel'];
   restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>;
 } {
+  bindings = { releaseInterruptedRemoteRead: () => {}, ...bindings };
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const eligibleStart = source.indexOf('async function isNetworkRecoveryAutoResumeEligible(');
   const restoreStart = source.indexOf('async function restoreSavedNetworkRecoveryWait(');
@@ -1134,13 +1141,14 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       persistRemoteReadMessages,
       settleInterruptedRemoteSchedule: async () => { effects.push('schedule'); },
       markSessionTurnEndedDurable: async () => { effects.push('turn'); return true; },
+      releaseInterruptedRemoteRead: () => { effects.push('release'); },
     });
     const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
 
     await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
     expect(effects).toEqual([]);
     await expect(wake(sessionId, token, info)).resolves.toBe('superseded');
-    expect(effects).toEqual(['messages', 'checkpoint', 'schedule', 'turn', 'take', 'discard']);
+    expect(effects).toEqual(['messages', 'checkpoint', 'schedule', 'turn', 'take', 'release', 'discard']);
     expect(poll).toHaveBeenCalledTimes(2);
   });
 

@@ -282,6 +282,7 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
   onEvent(event: unknown): void;
+  forkReadProjection(): RemoteEventProjection;
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
@@ -920,6 +921,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (disposed) return;
       queue.push(event);
     },
+    forkReadProjection: () => projection.fork(),
     onEvent(event) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;

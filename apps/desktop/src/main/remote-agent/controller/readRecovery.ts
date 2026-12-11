@@ -5,6 +5,7 @@ import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem, type ProviderSh
 import type { AgentEvent } from '@cindy/maker-core';
 import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
 import type { RemoteAgentInvoke } from './poller';
+import type { RemoteEventProjection } from './eventProjection';
 
 export const MAX_REMOTE_READ_PARTIAL_BYTES = 1024 * 1024;
 
@@ -31,6 +32,7 @@ interface RecoveredAssistant {
 
 export interface RecoveredRemoteEvent {
   offset: number;
+  projectionIndex?: number;
   event: AgentEvent;
 }
 
@@ -83,7 +85,7 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
 
 type TerminalReadOutcome = 'completed' | 'ended' | 'invalid';
 
-export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint) {
+export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, projection?: RemoteEventProjection) {
   let position = checkpoint;
   return async (invoke: RemoteAgentInvoke, persistPage?: PersistRemoteReadPage): Promise<TerminalReadOutcome | 'pending'> => {
     if (position.readOutcome) return position.readOutcome;
@@ -102,9 +104,17 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint) {
 
     const bytes = prefix.length && data.length ? Buffer.concat([prefix, data]) : data;
     const events: RecoveredRemoteEvent[] = [];
+    const nextProjection = projection?.fork();
+    const append = (offset: number, projected: readonly AgentEvent[]) => {
+      for (const [projectionIndex, event] of projected.entries()) {
+        if (event.turnScope === 'background') continue;
+        events.push({ offset, ...(projectionIndex ? { projectionIndex } : {}), event });
+      }
+    };
     let readFailed = position.readFailed;
     let readOutcome: TerminalReadOutcome | undefined = run.missing ? 'ended' : undefined;
     let start = 0;
+    let terminalOffset = cursor;
     while (!readOutcome) {
       const end = bytes.indexOf(0x0a, start);
       if (end < 0) break;
@@ -112,6 +122,7 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint) {
       const item = parseRemoteAgentStreamItem(bytes.toString('utf8', start, end));
       start = end + 1;
       if (item?.t === 'closed') {
+        terminalOffset = offset;
         readOutcome = item.reason === 'controller-gone' ? 'ended' : 'invalid';
       } else if (item?.t === 'event') {
         const event = item.event as AgentEvent | undefined;
@@ -119,9 +130,10 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint) {
         const outcome = event.data as { isTerminal?: unknown; status?: unknown } | undefined;
         if (event.type === 'error' && outcome?.isTerminal === true) readFailed = true;
         if (isProductTurnDoneEvent(event)) {
+          terminalOffset = offset;
           readOutcome = readFailed || outcome?.status === 'cancelled' || outcome?.status === 'failed' ? 'invalid' : 'completed';
         } else {
-          events.push({ offset, event });
+          append(offset, nextProjection?.project(event) ?? [event]);
         }
       }
     }
@@ -135,7 +147,11 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint) {
       readFailed,
       readOutcome,
     };
+    if (nextProjection && (readOutcome === 'completed' || readOutcome === 'ended')) {
+      append(terminalOffset, nextProjection.flush());
+    }
     position = persistPage && readOutcome !== 'invalid' ? await persistPage(next, events) : next;
+    projection = readOutcome ? undefined : nextProjection;
     return readOutcome ?? 'pending';
   };
 }

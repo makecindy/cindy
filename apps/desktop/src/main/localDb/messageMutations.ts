@@ -36,7 +36,7 @@ export async function writeMessageContentRow(
   content: unknown,
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   assertCommit?: () => void,
-  remoteReadCursor?: { runId: string; offset: number },
+  remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
   const serialized = safeStringify(content);

@@ -13,9 +13,10 @@ import { remoteAgentEventMapper } from '../remote-agent/controller/eventMap.js';
 import type { RecoveredRemoteEvent, RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery.js';
 import { projectQuietScheduledOutput } from '../scheduler-host/silent-output.js';
 import { redactToolInputForUntrustedBoundary } from '../toolInputRedaction.js';
+import { isFullAssistantTextBoundary } from './sessionEventStreamCore.js';
 
 type RecoveredMessage = Parameters<typeof createMessage>[1];
-type RemoteReadCursor = { runId: string; offset: number };
+type RemoteReadCursor = { runId: string; offset: number; projectionIndex?: number };
 type ExistingMessage = { clientId: string; content: unknown; remoteReadCursor?: RemoteReadCursor };
 type Identity = {
   clientId: string;
@@ -40,24 +41,27 @@ async function replayRemoteReadMessages(
 ): Promise<RemoteRunReadCheckpoint> {
   const mapEvent = agentKind === 'acp' ? undefined : remoteAgentEventMapper(agentKind);
   let assistant = checkpoint.assistant;
-  for (const { offset, event: wireEvent } of events) {
+  for (const { offset, projectionIndex, event: wireEvent } of events) {
+    const eventIdentity = projectionIndex ? `${offset}:${projectionIndex}` : offset;
     const event = projectQuietScheduledOutput(mapEvent?.(wireEvent) ?? wireEvent);
     if (!event || event.hostProjection || !event.data || typeof event.data !== 'object') continue;
     const data = event.data as Record<string, unknown>;
     const agentMeta = event.agentMeta as AgentMeta | undefined;
     if (event.type === 'text' && typeof data.text === 'string') {
-      const nativeId = typeof data.agentMessageId === 'string' ? data.agentMessageId
-        : typeof agentMeta?.uuid === 'string' ? agentMeta.uuid : undefined;
+      const agentMessageId = typeof data.agentMessageId === 'string' && data.agentMessageId ? data.agentMessageId : undefined;
+      const nativeId = agentMessageId ?? (typeof agentMeta?.uuid === 'string' ? agentMeta.uuid : undefined);
       const sameBlock = !event.standaloneText && assistant !== undefined
         && (nativeId === undefined || assistant.nativeId === undefined || assistant.nativeId === nativeId);
-      const clientId = sameBlock && assistant ? assistant.clientId : recoveredClientId(checkpoint.runId, 'assistant', offset);
-      const existing = await ports.findMessage({ clientId, role: 'assistant', nativeId: !sameBlock && data.isFinal === true ? nativeId : undefined });
+      const clientId = sameBlock && assistant ? assistant.clientId : recoveredClientId(checkpoint.runId, 'assistant', eventIdentity);
+      const findByNativeId = !sameBlock && (agentMessageId !== undefined || data.isFinal === true);
+      const existing = await ports.findMessage({ clientId, role: 'assistant', nativeId: findByNativeId ? nativeId : undefined });
       const stored = typeof existing?.content === 'string' ? existing.content : '';
       if (sameBlock && !existing) throw new Error('Recovered assistant message is missing');
       const persistId = existing?.clientId ?? clientId;
-      const cursor = { runId: checkpoint.runId, offset };
+      const cursor = { runId: checkpoint.runId, offset, ...(projectionIndex ? { projectionIndex } : {}) };
       const previousCursor = existing?.remoteReadCursor;
-      const replayed = previousCursor?.runId === cursor.runId && previousCursor.offset >= offset;
+      const replayed = previousCursor?.runId === cursor.runId && (previousCursor.offset > offset
+        || (previousCursor.offset === offset && (previousCursor.projectionIndex ?? 0) >= (projectionIndex ?? 0)));
       const text = stripInternalWebCitations(data.text);
       const content = replayed ? stored : data.isFullText === true || (data.isFinal === true && text.startsWith(stored))
         ? text : data.isFinal === true && stored ? stored : stored + text;
@@ -65,15 +69,15 @@ async function replayRemoteReadMessages(
         role: 'assistant',
         clientId: persistId,
         content,
-        agentMeta: { ...agentMeta, ...(typeof data.agentMessageId === 'string' ? { agentMessageId: data.agentMessageId } : {}),
+        agentMeta: { ...agentMeta, ...(agentMessageId ? { agentMessageId } : {}),
           ...(typeof data.phase === 'string' ? { assistantPhase: data.phase } : {}) },
       }, existing, cursor);
-      assistant = event.standaloneText || (!content && !existing) ? undefined
+      assistant = event.standaloneText || isFullAssistantTextBoundary(agentKind, event) || (!content && !existing) ? undefined
         : { clientId: persistId, nativeId: nativeId ?? (sameBlock ? assistant?.nativeId : undefined) };
     } else if (event.type === 'tool_use' && typeof data.toolName === 'string') {
       assistant = undefined;
       const toolUseId = typeof data.toolUseId === 'string' && data.toolUseId ? data.toolUseId : undefined;
-      const clientId = recoveredClientId(checkpoint.runId, 'tool_use', toolUseId ?? offset);
+      const clientId = recoveredClientId(checkpoint.runId, 'tool_use', toolUseId ?? eventIdentity);
       const existing = await ports.findMessage({ role: 'tool_use', clientId, nativeId: toolUseId });
       if (!existing || data.acpInputPatch === true) await ports.writeMessage({
         role: 'tool_use', clientId: existing?.clientId ?? clientId, toolUseId, agentMeta,
@@ -86,7 +90,7 @@ async function replayRemoteReadMessages(
       if (typeof raw !== 'string') continue;
       const toolUseId = typeof data.toolUseId === 'string' && data.toolUseId ? data.toolUseId
         : (Array.isArray(data.toolUseIds) ? data.toolUseIds.find((id): id is string => typeof id === 'string' && !!id) : undefined);
-      const clientId = recoveredClientId(checkpoint.runId, 'tool_result', toolUseId ?? offset);
+      const clientId = recoveredClientId(checkpoint.runId, 'tool_result', toolUseId ?? eventIdentity);
       const existing = await ports.findMessage({ clientId, role: 'tool_result', nativeId: toolUseId });
       const result = full && data.isError === true && !raw.includes('<tool_use_error>') ? `<tool_use_error>${raw}</tool_use_error>` : raw;
       const content = capToolResultTextForPersist(result);
@@ -130,7 +134,7 @@ export async function persistRemoteReadMessages(input: {
       if (!row) return undefined;
       const remoteReadCursor = parseAgentMetaRecord(row.agentMeta)?.remoteReadCursor as Partial<RemoteReadCursor> | undefined;
       const cursor = typeof remoteReadCursor?.runId === 'string' && typeof remoteReadCursor.offset === 'number'
-        ? { runId: remoteReadCursor.runId, offset: remoteReadCursor.offset } : undefined;
+        ? { runId: remoteReadCursor.runId, offset: remoteReadCursor.offset, projectionIndex: remoteReadCursor.projectionIndex } : undefined;
       return { clientId: row.clientId, content: messageToCamel(row).content, remoteReadCursor: cursor };
     },
     async writeMessage(message, existing, cursor) {

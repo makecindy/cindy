@@ -1,4 +1,5 @@
 import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
+import type { RemoteEventProjection } from '../remote-agent/controller/eventProjection';
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import {
@@ -2572,7 +2573,12 @@ const networkRecoveryStore = createNetworkRecoveryStore({
 });
 const savedNetworkRecoveryWaits = new Map<string, { token: number; record: SavedNetworkRecoveryWait }>();
 
-const interruptedRemoteReads = new Map<string, { id: string; scope: string; read: RemoteRunReadCheckpoint }>();
+const interruptedRemoteReads = new Map<string, {
+  id: string;
+  scope: string;
+  read: RemoteRunReadCheckpoint;
+  projection?: RemoteEventProjection;
+}>();
 const endedRemoteRuns = new Map<string, { scope: string; read: RemoteRunReadCheckpoint }>();
 const remoteRunReaders = new WeakMap<SavedNetworkRecoveryWait, ReturnType<typeof createRemoteRunReader>>();
 
@@ -2616,12 +2622,24 @@ export function recordRemoteRunEnded(sessionId: string, read: RemoteRunReadCheck
   return true;
 }
 
-export function recordRemoteReadInterrupted(sessionId: string, read: RemoteRunReadCheckpoint): boolean {
+function interruptedRemoteReadProjection(record: SavedNetworkRecoveryWait): RemoteEventProjection | undefined {
+  const entry = interruptedRemoteReads.get(record.sessionId);
+  return entry?.id === record.id && entry.scope === activeOwnerScopeKey() ? entry.projection : undefined;
+}
+
+function releaseInterruptedRemoteRead(record: SavedNetworkRecoveryWait): void {
+  const entry = interruptedRemoteReads.get(record.sessionId);
+  if (entry?.id === record.id) interruptedRemoteReads.delete(record.sessionId);
+}
+
+export function recordRemoteReadInterrupted(
+  sessionId: string, read: RemoteRunReadCheckpoint, projection?: RemoteEventProjection,
+): boolean {
   const coordinator = agentInputCoordinatorHolder;
   const active = coordinator?.activeTurnRecoveryOwner(sessionId);
   if (!coordinator || !active || isAppSessionBoundaryPending() || !readInterruptedTurnAutoResumeSettings().enabled
       || isSessionSharedTaskActive(sessionId)) return false;
-  const entry = { id: randomUUID(), scope: activeOwnerScopeKey(), read };
+  const entry = { id: randomUUID(), scope: activeOwnerScopeKey(), read, projection };
   interruptedRemoteReads.set(sessionId, entry);
   const isCurrent = () => interruptedRemoteReads.get(sessionId) === entry && entry.scope === activeOwnerScopeKey()
     && !isAppSessionBoundaryPending() && !networkRecoverySuspended
@@ -2630,13 +2648,13 @@ export function recordRemoteReadInterrupted(sessionId: string, read: RemoteRunRe
     const row = await getSessionRowSnapshot(sessionId);
     if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt
         || row.activeTurnStartedAt <= (row.lastTurnEndedAt ?? 0) || remoteRunRecoveryRoute(sessionId, row, read) === 'invalid'
-        || !isCurrent() || !await isStartupInterruptedSessionEligible(sessionId, row, async () => true, true)) return;
+        || !isCurrent() || !await isStartupInterruptedSessionEligible(sessionId, row, async () => true, true)) return false;
     const item = buildStartupContinueQueuedItem(row);
     item.text = item.persistedContent = CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT;
     item.chatMessage = { ...item.chatMessage, content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT };
     item.origin = coordinator.remoteReadSchedulerOrigin(sessionId, active);
     const now = Date.now();
-    await networkRecoveryStore.save({
+    return networkRecoveryStore.save({
       id: entry.id,
       sessionId,
       kind: 'queue-head',
@@ -2653,7 +2671,9 @@ export function recordRemoteReadInterrupted(sessionId: string, read: RemoteRunRe
       route: usageLimitSavedRoute(row),
       startupInterruptedAt: row.activeTurnStartedAt,
     }, isCurrent);
-  })().catch(() => undefined);
+  })().catch(() => false).then(retained => {
+    if (!retained) entry.projection = undefined;
+  });
   pendingNetworkRecoveryQuitSnapshots.add(saved);
   void saved.finally(() => pendingNetworkRecoveryQuitSnapshots.delete(saved));
   return true;
@@ -2759,6 +2779,7 @@ async function stopSavedStartupWaitOrTake(
   record: SavedNetworkRecoveryWait,
 ): Promise<void> {
   if (savedNetworkRecoveryWaits.has(record.sessionId)) return;
+  releaseInterruptedRemoteRead(record);
   const scope = activeOwnerScopeKey();
   const row = await getSessionRowSnapshot(record.sessionId);
   if (
@@ -2782,6 +2803,7 @@ function forgetSavedNetworkRecoveryWait(sessionId: string): void {
   const pending = savedNetworkRecoveryWaits.get(sessionId);
   if (!pending) return;
   savedNetworkRecoveryWaits.delete(sessionId);
+  releaseInterruptedRemoteRead(pending.record);
   void networkRecoveryStore.take(sessionId, pending.record.id).catch((error) =>
     log.warn('could not cancel saved network-recovery wait', { sessionId, error: String(error) }),
   );
@@ -2856,6 +2878,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
     return;
   }
   if (record.autoResumeStoppedAt !== undefined) {
+    releaseInterruptedRemoteRead(record);
     const row = await getSessionRowSnapshot(sessionId);
     if (!isSameStartupInterruptedTurn(record, row)) {
       await networkRecoveryStore.take(sessionId, record.id);
@@ -2867,6 +2890,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
       await stopSavedStartupWaitOrTake(record);
       return;
     }
+    releaseInterruptedRemoteRead(record);
     await networkRecoveryStore.take(sessionId, record.id);
     return;
   }
@@ -2887,8 +2911,12 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
     networkRecoverySuspended ||
     savedNetworkRecoveryWaits.get(sessionId) !== pending
   ) {
-    if (record.remoteRead) coordinator.discardRemoteReadRecovery(sessionId, token, false);
-    else coordinator.cancelNetworkRecoveryWait(sessionId, token);
+    if (record.remoteRead) {
+      releaseInterruptedRemoteRead(record);
+      coordinator.discardRemoteReadRecovery(sessionId, token, false);
+    } else {
+      coordinator.cancelNetworkRecoveryWait(sessionId, token);
+    }
     return;
   }
   if (
@@ -3581,6 +3609,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     if (coordinator?.isEndedRemoteRunWait(sessionId, token)) endedRemoteRuns.delete(sessionId);
     const saved = savedNetworkRecoveryWaits.get(sessionId);
     if (saved?.token === token && saved.record.remoteRead) {
+      releaseInterruptedRemoteRead(saved.record);
       void settleInterruptedRemoteSchedule(saved.record, 'The original remote conversation could not be resumed.').catch(() => undefined);
       coordinator?.discardRemoteReadRecovery(sessionId, token, false);
     } else {
@@ -3630,7 +3659,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     if (saved.record.remoteRead) {
       let reader = remoteRunReaders.get(saved.record);
       if (!reader) {
-        reader = createRemoteRunReader(saved.record.remoteRead);
+        reader = createRemoteRunReader(saved.record.remoteRead, interruptedRemoteReadProjection(saved.record));
         remoteRunReaders.set(saved.record, reader);
       }
       const outcome = await reader(remoteAgentInvoker(saved.record.remoteRead.target, remoteBackgroundInvoke), async (next, events) => {
@@ -3669,6 +3698,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
           return 'capacity-wait';
         }
         if (await networkRecoveryStore.take(sessionId, saved.record.id) && isCurrent()) {
+          releaseInterruptedRemoteRead(saved.record);
           coordinator.discardRemoteReadRecovery(sessionId, token, true);
           savedNetworkRecoveryWaits.delete(sessionId);
         }
@@ -3691,6 +3721,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       return 'superseded';
     }
     savedNetworkRecoveryWaits.delete(sessionId);
+    releaseInterruptedRemoteRead(saved.record);
     if (startupInterrupted) {
       const canDispatch = () => isCurrent() && Date.now() < saved.record.expiresAt;
       const resumed = await resumeStartupScheduledContinuation(sessionId, saved.record.item, canDispatch, async (item) => {
