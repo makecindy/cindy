@@ -244,7 +244,12 @@ if (
   safeStorage.setUsePlainTextEncryption(true);
 }
 
-app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+app.commandLine.appendSwitch(
+  'enable-features',
+  process.platform === 'win32'
+    ? 'SharedArrayBuffer,AllowWgcScreenCapturer'
+    : 'SharedArrayBuffer',
+);
 
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
