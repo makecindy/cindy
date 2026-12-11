@@ -589,6 +589,85 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
   });
 
+  it('shares one live probe across waits on the same fixed share host and resumes each once', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    const pending = Promise.withResolvers<boolean>();
+    const probe = vi.fn(() => pending.promise);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => false,
+      remoteDeviceProbe: { canProbe: () => true, probe },
+    });
+    for (const sessionId of ['first', 'second']) {
+      expect(h.service.restore(sessionId, h.nextToken(), {
+        reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      })).toBe(true);
+    }
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    h.service.notifyNetworkChanged('device-link-connected');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    pending.resolve(true);
+    await h.flushMicrotasks();
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(h.service.waitingCount).toBe(0);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(1, 'first', 1, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(2, 'second', 2, expect.objectContaining({ attempt: 1 }));
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it('rate limits failed share probes without spending an online attempt or probing ordinary devices', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    let ordinaryOnline = false;
+    const probe = vi.fn().mockRejectedValueOnce(new Error('relay unavailable')).mockResolvedValue(true);
+    const h = createHarness({
+      isRemoteDeviceReachable: (target) => target === 'ordinary-device' && ordinaryOnline,
+      remoteDeviceProbe: { canProbe: (id) => id === 'shared', probe },
+    });
+    for (const [sessionId, target] of [['shared', peer], ['ordinary', 'ordinary-device']]) {
+      h.service.restore(sessionId, h.nextToken(), {
+        reason: 'remote-device', agentDeviceId: target, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      });
+    }
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    ordinaryOnline = true;
+    h.service.notifyRemoteDeviceOnline('ordinary-device');
+    await h.advanceBy(500);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.service.hasWaitingSession('shared')).toBe(true);
+    expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('ordinary', 2, expect.objectContaining({ attempt: 1 }));
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(probe.mock.calls).toEqual([[peer], [peer]]);
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('shared', 1, expect.objectContaining({ attempt: 1 }));
+  });
+
+  it('does not reuse a successful probe after the share authorization changes before dispatch', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    let authorized = true;
+    const eligibility = Promise.withResolvers<boolean>();
+    const probe = vi.fn(async () => true);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => false,
+      isEligible: () => eligibility.promise,
+      remoteDeviceProbe: { canProbe: () => authorized, probe },
+    });
+    h.service.restore('shared', h.nextToken(), {
+      reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    authorized = false;
+    eligibility.resolve(true);
+    await h.flushMicrotasks();
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+  });
+
   it('enforces the 24-hour cap across restarts and stops after 3 online failures without progress', async () => {
     const h = createHarness({
       probeConnectivity: vi.fn(async () => true),

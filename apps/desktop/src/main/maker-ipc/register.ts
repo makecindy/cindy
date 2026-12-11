@@ -3497,6 +3497,20 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   isLocallyOffline: isHostLocallyOffline,
   probeConnectivity: probeHostOutboundConnectivity,
   isRemoteDeviceReachable: isDeviceLinkPeerOnline,
+  remoteDeviceProbe: {
+    canProbe: (sessionId, token, peer) => {
+      const saved = savedNetworkRecoveryWaits.get(sessionId);
+      if (saved?.token !== token) return false;
+      const read = saved.record.remoteRead ?? saved.record.endedRemoteRun;
+      if (!read?.shareIdentity || read.target !== peer) return false;
+      const shareId = parseProviderShareAgentDeviceId(read.deviceId);
+      const target = parseProviderSharePeer(peer);
+      if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return false;
+      const share = findReceivedShareForExecution(shareId);
+      return !!share && remoteReadShareIdentity(share) === read.shareIdentity;
+    },
+    probe: async (peer) => (await remoteBackgroundInvoke(peer, 'maker:provider:list', [], { liveProviderMetadata: true })).ok,
+  },
   arm: (sessionId, token, expiresAt, reason) =>
     agentInputCoordinatorHolder?.armNetworkRecoveryWait(sessionId, token, expiresAt, reason) ?? false,
   isCurrent: (sessionId, token) =>
