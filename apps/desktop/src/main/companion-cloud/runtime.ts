@@ -857,7 +857,8 @@ export function startCompanionCloud(input: {
     const link = input.host.homeLink;
     const flush = link?.flush;
     return flushCompanionMergeSource({
-      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId, flushLocal: () => flushLocalCopy(actor),
+      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId,
+      flushLocal: () => mirrors.exclusive(() => uploads.exclusive(() => flushLocalCopy(actor))),
       ...(link && flush ? { remote: {
         version: home => link.version(home), flush: home => flush.call(link, home, actor.externalId),
         failure: error => actionFailure(error, 'OFFLINE'),

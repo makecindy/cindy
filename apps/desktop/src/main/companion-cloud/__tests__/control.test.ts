@@ -77,21 +77,22 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
 }
 
-it('keeps restored cloud memory when an older upload resumes after a failed manual takeover', async () => {
+it.each(['loop', 'merge'] as const)('keeps restored cloud memory when an older %s upload resumes after a failed manual takeover', async upload => {
   const key = 'companion.memory.v1:user_restored.md';
   const memory = { filename: 'user_restored.md', content: 'cloud memory' };
   let cloudMemory: unknown = memory;
   const seeding = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let holdSeed = true;
-  const t = setup({ home: 'desk', readValues: async () => [], handler: async (route, method, data) => {
+  let readLocal = false;
+  const t = setup({ home: 'desk', readValues: async () => { readLocal = true; return []; }, handler: async (route, method, data) => {
     if (route === '/preferences' && method === 'GET') {
-      if (holdSeed) {
+      if (holdSeed && readLocal) {
         holdSeed = false;
         seeding.resolve();
         await release.promise;
       }
-      return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }, { key, value: cloudMemory, revision: 2 }];
+      return [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 }, { key, value: cloudMemory, revision: 2 }];
     }
     if (route === '/preferences' && method === 'POST') {
       const row = data as { key: string; value: unknown };
@@ -102,8 +103,9 @@ it('keeps restored cloud memory when an older upload resumes after a failed manu
     if (method === 'PATCH') return {};
     throw new Error(`unexpected ${method} ${route}`);
   } });
+  if (upload === 'merge') t.actors.push({ id: 'actor-keep', kind: 'bot', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' });
   vi.spyOn(t.local.host, 'ensureCanonicalSession').mockRejectedValue(new Error('SESSION_MODEL_UNAVAILABLE'));
-  const syncing = t.runtime.syncNow();
+  const syncing = upload === 'merge' ? t.runtime.mergeCindy('cindy-default', ['bot_mia']) : t.runtime.syncNow();
   await seeding.promise;
   t.actors[0]!.homeDeviceId = 'laptop';
   t.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
