@@ -2190,6 +2190,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       };
     };
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
+      connectionEpochFor,
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
         forgetMobilePrReadSupportForDevice(deviceId);
@@ -3049,6 +3050,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
 }
 
 type RouteFrameHandlers = {
+  connectionEpochFor?: (deviceId: string) => number;
   currentDataOwnerId?: string | null;
   onAccessRevoked?: (deviceId: string) => void;
   onLinkClosed?: (deviceId: string, reason?: string) => void;
@@ -3223,7 +3225,8 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     historyView?.applyWorkPatch(push.payload as HistoryWorkPatch);
     return;
   }
-  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload);
+  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload,
+    push.channel === 'maker:input:projection' ? handlers.connectionEpochFor?.(env.src) : undefined);
   const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
@@ -3305,7 +3308,7 @@ async function rebuildSessionSnapshot(
       return remoteSessionStore.setInputProjectionIfCurrent(
         sessionId,
         value,
-        projectionEpochAtRequestStart,
+        projectionEpochAtRequestStart, { source: { deviceId, connectionEpoch } },
       );
     }
     return false;

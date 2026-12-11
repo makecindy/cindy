@@ -445,6 +445,7 @@ export interface BuildPendingSendItemsInput {
   outbox: readonly MobileOutboxDisplayItem[];
   hiddenClientIds: ReadonlySet<string>;
   sendingClientIds: ReadonlySet<string>;
+  confirmedQueueClientIds?: ReadonlySet<string>;
   editingClientId: string | null;
   steeringClientIds: ReadonlySet<string>;
   presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
@@ -601,7 +602,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
       ? 'editing'
       : input.steeringClientIds.has(item.clientId)
-        || input.sendingClientIds.has(item.clientId)
+        || (input.sendingClientIds.has(item.clientId) && !input.confirmedQueueClientIds?.has(item.clientId))
         ? 'sending'
         : 'queued';
     pushQueued(item, phase, visibleQueueIndex);
