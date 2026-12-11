@@ -2178,9 +2178,7 @@ it('fails closed when X11 privacyScreen is requested without an active X11 Compo
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'linux' });
   try {
-    h.awayEnabled = false;
-  h.linuxPrivacyAvailable = false;
-  h.wayland = false;
+    h.wayland = false;
     h.hyprland = false;
     h.x11Capture = true;
     h.x11LocalOnly = true;
@@ -2207,9 +2205,7 @@ it('never falls back to desktopCapturer screenshot on Linux X11 while privacy ma
     excluded([]);
   });
   try {
-    h.awayEnabled = false;
-  h.linuxPrivacyAvailable = false;
-  h.wayland = false;
+    h.wayland = false;
     h.hyprland = false;
     h.x11Capture = true;
     h.x11LocalOnly = true;
@@ -2279,9 +2275,7 @@ it('advertises liveDisplaySwitch on X11 native capture and falls back when targe
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'linux' });
   try {
-    h.awayEnabled = false;
-  h.linuxPrivacyAvailable = false;
-  h.wayland = false;
+    h.wayland = false;
     h.hyprland = false;
     h.gnomeSession = false;
     h.gnomeReady = false;
@@ -2367,9 +2361,7 @@ it('reuses layout-keyed X11 RandR capture resolution across consecutive screensh
   const displaysSpy = vi.spyOn(screen, 'getAllDisplays');
   const primarySpy = vi.spyOn(screen, 'getPrimaryDisplay');
   try {
-    h.awayEnabled = false;
-  h.linuxPrivacyAvailable = false;
-  h.wayland = false;
+    h.wayland = false;
     h.hyprland = false;
     h.gnomeSession = false;
     h.gnomeReady = false;

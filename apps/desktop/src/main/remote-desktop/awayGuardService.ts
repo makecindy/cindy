@@ -511,8 +511,15 @@ export function registerAwayGuardIpc(settings: {
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     if (!next) {
-      if (controller?.masked) void controller.lockCover('disabled');
-      else if (process.platform === 'linux') void linuxPrivacyLock?.();
+      if (controller?.masked) {
+        void controller
+          .lockCover('disabled')
+          .catch((error) => log.warn('privacy disable lock failed', error));
+      } else if (process.platform === 'linux') {
+        void linuxPrivacyLock?.().catch((error) =>
+          log.warn('privacy disable lock failed', error),
+        );
+      }
     }
     void controller?.tick();
     shortcut?.sync();
