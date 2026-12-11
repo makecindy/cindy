@@ -2461,6 +2461,8 @@ const inputQueue = createInputQueue({
   onQuietSilentTurnArchive: (
     sessionId: string,
     policy: { startedAtMs: number; priorArchivedAt?: number | null },
+    _turnToken: string,
+    excludeRunId?: string,
   ) => {
     const owner = getCurrentDbClientSnapshot();
     const ownerScope = activeOwnerScopeKey();
@@ -2490,7 +2492,7 @@ const inputQueue = createInputQueue({
           snoozedAt: null, snoozedUntil: null },
       }),
     });
-    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null)
+    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId)
       .catch((error: unknown) => {
         hostLog.warn('host quiet silent-turn archive failed', {
           sessionId,

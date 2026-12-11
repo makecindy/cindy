@@ -550,7 +550,7 @@ export class Scheduler extends EventEmitter {
   private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
-  private readonly manualContinuations = new Set<string>();
+  private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
   private lastGateLogAt: number | null = null;
   private lastGateLogSignature: string | null = null;
@@ -2045,7 +2045,7 @@ export class Scheduler extends EventEmitter {
     if (this.manualContinuations.has(sessionId)) {
       throw new Error('Interrupted scheduled run is already continuing');
     }
-    this.manualContinuations.add(sessionId);
+    this.manualContinuations.set(sessionId, null);
     try {
       const assertFireContext = this.captureFireContext?.();
       const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now());
@@ -2057,6 +2057,7 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
         throw new Error('scheduler stopped while resuming interrupted run');
       }
+      this.manualContinuations.set(sessionId, run.id);
       this.beginInflightAttempt({
         scheduleId: run.scheduleId,
         runId: run.id,
@@ -2976,10 +2977,8 @@ export class Scheduler extends EventEmitter {
   }
 
   hasInflightRunForSession(sessionId: string, excludeRunId?: string): boolean {
-    if (this.manualContinuations.has(sessionId)) {
-      const excluded = excludeRunId ? this.inflightAttempts.get(excludeRunId) : undefined;
-      if (!excluded || excluded.targetSessionId !== sessionId) return true;
-    }
+    const continuationRunId = this.manualContinuations.get(sessionId);
+    if (continuationRunId !== undefined && continuationRunId !== excludeRunId) return true;
     for (const attempt of this.inflightAttempts.values()) {
       if (excludeRunId && attempt.runId === excludeRunId) continue;
       if (attempt.phase === 'finalizing') continue;
