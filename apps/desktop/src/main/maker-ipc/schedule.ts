@@ -37,6 +37,10 @@ import {
 } from '../scheduler-host/cindyGroupDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { desktopScriptGhostResolverRuntime } from '../scheduler-host/script-capability-ghosts.desktop.js';
+import {
+  type ProjectAutomationLoader,
+  type ProjectAutomationModelFields,
+} from '../scheduler-host/project-automation-loader.js';
 import { getActiveOwnerPluginSkillProjection } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 import {
@@ -309,6 +313,7 @@ export function registerScheduleHandlers(
   getMaker?: () => Maker | null,
   getGroupService: GroupServiceGetter = () => null,
   listGroupRooms: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'] = async () => [],
+  automationLoaderHost?: { getProjectAutomationLoader?(): ProjectAutomationLoader | null },
 ): void {
   log.info('registering maker:schedule:* IPC handlers (boot-eager, awaiting readiness)');
 
@@ -334,7 +339,20 @@ export function registerScheduleHandlers(
     },
   };
 
-  const scheduleContext = { withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps };
+  const scheduleContext = {
+    withScheduler,
+    isRemoteInvoke: isDeviceLinkInvoke,
+    hookPathDeps,
+    syncProjectAutomationModelOverride: async (saved: Schedule, modelFields: ProjectAutomationModelFields) => {
+      const workingDir = saved.workingDir?.trim();
+      if (!workingDir || !saved.projectConfigId) return;
+      const getLoader = automationLoaderHost?.getProjectAutomationLoader;
+      if (!getLoader) throw new Error('Project automation loader is not wired');
+      const loader = getLoader();
+      if (!loader) throw new Error('Project automation loader is not ready');
+      await loader.syncScheduleModelOverride(workingDir, saved.projectConfigId, modelFields);
+    },
+  };
   scheduleOperations = createScheduleOperations({ ...scheduleContext, ...operationEvents });
   const moveContext = { ...scheduleContext, captureRequestGuard: captureScheduledOwnerGuard };
   restoreMovedSchedule = (input, move) => createSchedule(moveContext, input, move);

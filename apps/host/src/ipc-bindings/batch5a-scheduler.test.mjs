@@ -126,6 +126,7 @@ async function createBatch5aHarness(t, runPrecheck) {
     hookPathDeps: {},
     broadcast: publish,
     warn: () => {},
+    syncProjectAutomationModelOverride: async () => {},
   });
 
   let held = false;
@@ -348,7 +349,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
       }
       return held ? 'held-by-test' : null;
     },
-    listProviders: async () => [],
+    listProviders: groupPorts.listProviders ?? (async () => []),
     agents: () => [],
     bootstrapSession: unusable,
     quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
@@ -1474,4 +1475,66 @@ test('maker-schedule: delete never clears unread history before its decision is 
   assert.deepEqual(unread(), { readAt: null }, 'a refused delete must not clear the unread badge');
   assert.equal(production.countSchedules(), 1);
   production.setHeld(false);
+});
+
+test('maker-schedule: the Host assembly forwards an explicit project automation model into the project file', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t, {
+    teammateProjects: { readModelChain: async () => [], captureHome: async () => null },
+    listProviders: async () => [{
+      id: 'custom-source', source: 'user', connected: true, agents: ['pi'], auth: { method: 'api-key' },
+      routing: { pi: { upstream: 'https://example.invalid', authStrategy: 'api-key' } },
+      models: { pi: [{ id: 'custom-model', name: 'Custom model', mode: 'chat', contextWindow: 32_000,
+        efforts: [], defaultEffort: null }] },
+    }],
+  });
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-automation-'));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  const automationPath = path.join(projectDir, '.cindy', 'automations', 'schedules.json');
+  fs.mkdirSync(path.dirname(automationPath), { recursive: true });
+  fs.writeFileSync(automationPath, JSON.stringify({ version: 1, schedules: [{
+    id: 'teammate-memory-review', name: 'Memory tidy', prompt: 'Tidy', cronExpr: '0 9 * * *',
+    timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
+    followTeammateModel: true, useWorktree: false, persistentSession: false, silentWhenIdle: false,
+    notify: { desktop: false, feishu: false },
+  }, {
+    id: 'shared-config', name: 'Shared memory tidy', prompt: 'Tidy', cronExpr: '0 10 * * *',
+    timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
+    followTeammateModel: true, useWorktree: false, persistentSession: false, silentWhenIdle: false,
+    notify: { desktop: false, feishu: false },
+  }] }));
+  const storage = production.runtime.getScheduleStorageIfInitialized();
+  const created = await storage.insert({
+    id: 'sched-project-sync', name: 'Memory tidy', prompt: 'Tidy', kind: 'cron',
+    cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false,
+    agentKind: 'claude-code', status: 'active', workspaceKind: 'project',
+    workingDir: projectDir, source: 'project', projectConfigId: 'teammate-memory-review',
+    useWorktree: false, silentWhenIdle: false, notify: { desktop: false, feishu: false },
+    createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  await production.runtime.localOperations['maker:schedule:update'](created.id, {
+    agentKind: 'pi', model: 'custom-model', modelAgentKind: 'pi', providerId: 'custom-source', modelAgentDeviceId: '',
+  });
+  const shared = await storage.insert({
+    id: 'sched-shared-project-sync', name: 'Shared memory tidy', prompt: 'Tidy', kind: 'cron',
+    cronExpr: '0 10 * * *', timezone: 'UTC', recurring: true, manual: false,
+    agentKind: 'claude-code', status: 'active', workspaceKind: 'project',
+    workingDir: projectDir, source: 'project', projectConfigId: 'shared-config',
+    useWorktree: false, silentWhenIdle: false, notify: { desktop: false, feishu: false },
+    createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  await production.runtime.operations['maker:schedule:update'](shared.id, {
+    agentKind: 'pi', model: 'custom-model', modelAgentKind: 'pi', providerId: 'custom-source', modelAgentDeviceId: '',
+  });
+  const file = JSON.parse(fs.readFileSync(automationPath, 'utf8'));
+  const entry = file.schedules.find(item => item.id === 'teammate-memory-review');
+  const sharedEntry = file.schedules.find(item => item.id === 'shared-config');
+  assert.equal(entry.model, 'custom-model');
+  assert.equal(entry.providerId, 'custom-source');
+  assert.equal(entry.modelAgentKind, 'pi');
+  assert.equal(Object.hasOwn(entry, 'followTeammateModel'), false);
+  assert.equal(entry.name, 'Memory tidy', 'non-model fields must stay untouched');
+  assert.equal(entry.cronExpr, '0 9 * * *', 'non-model fields must stay untouched');
+  assert.equal(sharedEntry.model, 'custom-model');
+  assert.equal(Object.hasOwn(sharedEntry, 'followTeammateModel'), false);
+  assert.equal(sharedEntry.name, 'Shared memory tidy', 'non-model fields must stay untouched');
 });

@@ -324,3 +324,89 @@ it('records one redacted outcome for each local edit only', async () => {
     invokeSource.mockReturnValue(true);
   }
 });
+
+describe('schedule_update keeps the project automations file aligned with an explicit model', () => {
+  const projectBase = {
+    id: 'fixture', name: 'Memory tidy', prompt: 'Tidy', agentKind: 'claude-code' as const,
+    cronExpr: '0 9 * * *', recurring: true, manual: false, status: 'active' as const,
+    kind: 'cron' as const, workspaceKind: 'project' as const, useWorktree: false,
+    notify: { desktop: true, feishu: false },
+  };
+  const projectFixture = {
+    ...projectBase, source: 'project' as const, projectConfigId: 'teammate-memory-review',
+    workingDir: '/data/owners/owner/bots/mia/workspace',
+  } as Schedule;
+
+  function readyWith(saved: Schedule, sync = vi.fn(async () => {})) {
+    const updateFromCurrent = vi.fn(async (_id: string, update: (current: Schedule) => Promise<Partial<Schedule>>) => {
+      Object.assign(saved, await update(saved));
+      return saved;
+    });
+    setSchedulerReady({ updateFromCurrent } as never, {} as never);
+    const loader = { syncScheduleModelOverride: sync };
+    registerScheduleHandlers(undefined, undefined, undefined, {
+      getProjectAutomationLoader: () => loader as never,
+    });
+    return { syncScheduleModelOverride: sync, updateFromCurrent };
+  }
+
+  it('writes only the patched model fields into the project automations file', async () => {
+    const saved = { ...projectFixture };
+    const { syncScheduleModelOverride, updateFromCurrent } = readyWith(saved);
+    await handlers.get('maker:schedule:update')!(null, saved.id, {
+      agentKind: 'pi', model: 'custom-model', modelAgentKind: 'pi', providerId: 'custom-source', modelAgentDeviceId: '',
+    });
+    expect(syncScheduleModelOverride).toHaveBeenCalledTimes(1);
+    const [workingDir, configId, modelFields] = syncScheduleModelOverride.mock.calls[0] as unknown as [
+      string, string, Record<string, unknown>,
+    ];
+    expect(workingDir).toBe('/data/owners/owner/bots/mia/workspace');
+    expect(configId).toBe('teammate-memory-review');
+    expect(modelFields).toEqual({ agentKind: 'pi', model: 'custom-model',
+      modelAgentKind: 'pi', providerId: 'custom-source', modelAgentDeviceId: '' });
+    expect(Object.hasOwn(modelFields, 'name')).toBe(false);
+    expect(Object.hasOwn(modelFields, 'prompt')).toBe(false);
+    expect(updateFromCurrent).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the project automations file untouched when the patch sets no model', async () => {
+    const saved = { ...projectFixture };
+    const { syncScheduleModelOverride } = readyWith(saved);
+    await handlers.get('maker:schedule:update')!(null, saved.id, { name: 'Renamed' });
+    expect(syncScheduleModelOverride).not.toHaveBeenCalled();
+  });
+
+  it('keeps the scheduler update resolved when the project file write fails', async () => {
+    const saved = { ...projectFixture };
+    const { syncScheduleModelOverride } = readyWith(saved, vi.fn(async () => { throw new Error('disk full'); }));
+    const result = await handlers.get('maker:schedule:update')!(null, saved.id, { model: 'custom-model' });
+    expect(result).toMatchObject({ model: 'custom-model' });
+    expect(syncScheduleModelOverride).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the file sync for schedules outside the project automations source', async () => {
+    const saved = { ...projectFixture, source: 'user', projectConfigId: undefined } as Schedule;
+    const { syncScheduleModelOverride } = readyWith(saved);
+    await handlers.get('maker:schedule:update')!(null, saved.id, { model: 'custom-model' });
+    expect(syncScheduleModelOverride).not.toHaveBeenCalled();
+  });
+
+  it('never re-applies the saved snapshot through the scheduler while syncing a concurrent edit', async () => {
+    const saved = { ...projectFixture };
+    let releaseSync: (() => void) | undefined;
+    const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
+    const sync = vi.fn(async () => { await syncGate; });
+    const { updateFromCurrent } = readyWith(saved, sync);
+    const pending = handlers.get('maker:schedule:update')!(null, saved.id, { model: 'custom-model' });
+    await vi.waitFor(() => expect(updateFromCurrent).toHaveBeenCalledTimes(1));
+    saved.name = 'Concurrently renamed by another window';
+    saved.cronExpr = '0 12 * * *';
+    releaseSync!();
+    await pending;
+    const [, , modelFields] = sync.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
+    expect(Object.hasOwn(modelFields, 'name')).toBe(false);
+    expect(Object.hasOwn(modelFields, 'cronExpr')).toBe(false);
+    expect(updateFromCurrent).toHaveBeenCalledTimes(1);
+    expect(saved).toMatchObject({ name: 'Concurrently renamed by another window', model: 'custom-model' });
+  });
+});
