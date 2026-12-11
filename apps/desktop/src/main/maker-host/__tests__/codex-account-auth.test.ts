@@ -515,6 +515,38 @@ describe('native Codex account credentials', () => {
     expect(announced.mock.results[0]?.value).toEqual(original);
     if (failedFile === 'invalidated') expect(fs.readFileSync(path.join(home, failedFile), 'utf8')).toBe('independent invalidation');
   });
+  it.each(['auth.json', 'account.json'])('does not undo one half of a superseded login when %s changes', async (changedFile) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const auth = path.join(home, 'auth.json');
+    const changed = path.join(home, changedFile);
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (changedFile === 'auth.json' && target === path.join(home, 'account.json')) {
+        rename(source, target);
+        const replacement = path.join(state.root, 'replacement');
+        fs.writeFileSync(replacement, state.raw);
+        rename(replacement, auth);
+        return;
+      }
+      rename(source, target);
+      if (changedFile === 'account.json' && target === auth) {
+        const replacement = path.join(state.root, 'replacement');
+        fs.writeFileSync(replacement, fs.readFileSync(changed));
+        rename(replacement, changed);
+      }
+    });
+    state.raw = credential('person-b');
+    const statesAtReady = vi.fn(() => codexAccountState('account-a'));
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(statesAtReady);
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow(/publication/);
+    expect(fs.readFileSync(auth, 'utf8')).toBe(state.raw);
+    expect(statesAtReady).toHaveBeenCalledOnce();
+    expect(statesAtReady.mock.results[0]?.value).toMatchObject({ authenticated: true, identity: 'person-b@example.test' });
+    expect(fs.existsSync(cache)).toBe(false);
+  });
   it('keeps a later login of the same account with identical credentials', async () => {
     const stale = await loginCodexAccount('account-a', () => true);
     const latest = await loginCodexAccount('account-a', () => true);

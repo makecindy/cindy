@@ -429,6 +429,16 @@ async function loginCodexAccount(
     };
     const ownsPublication = () => [...published].every(([file, identity]) => credentialFileIdentity(path.join(home, file)) === identity);
     const restorePublication = () => {
+      if (!published.size && !cacheRemoved) return true;
+      const credentialFiles = published.has('config.toml') ? ['auth.json', 'account.json', 'config.toml'] : ['auth.json', 'account.json'];
+      try {
+        for (const file of credentialFiles) {
+          const expected = published.get(file) ?? before.get(file)?.identity ?? null;
+          if (credentialFileIdentity(path.join(home, file)) !== expected) return false;
+        }
+      } catch {
+        return false;
+      }
       let restored = true;
       for (const [file, identity] of [...published].reverse()) {
         const previous = before.get(file);
