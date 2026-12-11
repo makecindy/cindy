@@ -338,6 +338,24 @@
     "you": "あなた",
     "recentActivity": "直近のアクティビティ"
   },
+  "svg": {
+    "viewSource": "ソースを表示",
+    "viewImage": "画像を表示",
+    "copy": "コピー",
+    "copied": "コピー済み",
+    "copyFailed": "コピーできませんでした",
+    "viewOriginal": "元の画像を表示",
+    "lossyHint": "一部の効果は表示されていません。元の画像で確認できます",
+    "unsupported": "画像として表示できません",
+    "background": "背景",
+    "backgroundLight": "ライト",
+    "backgroundDark": "ダーク",
+    "backgroundChecker": "市松模様",
+    "fit": "ウインドウに合わせる",
+    "actualSize": "1:1",
+    "download": "ダウンロード",
+    "downloadFailed": "ダウンロードできませんでした"
+  },
   "actions": {
     "attachmentsPrefix": "添付ファイル：{{names}}",
     "justNow": "たった今",

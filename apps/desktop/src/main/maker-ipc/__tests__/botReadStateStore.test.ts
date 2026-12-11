@@ -118,16 +118,14 @@ it('writes one atomic rename for a mark+seed+prune report', () => {
   }
 });
 
-it('retains an older viewed failure across ordinary position eviction and reload', () => {
-  const newer = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => ['bot-' + i, 1000 + i]));
-  const key = 'thread:failure.group.run.1';
-  const otherFailures = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => ['thread:failure.another.run' + i + '.1', 5000 + i]));
-  markBotReadPositions({ ...newer, ...otherFailures });
-  expect(markBotReadPositions({ [key]: 10 })).toContain(key);
-  markBotReadPositions({ 'bot-last': 9999 });
-  expect(loadBotReadState()['bot-1']).toBeUndefined();
-  expect(loadAcknowledgedBotReadState()[key]).toBe(10);
-  expect(loadAcknowledgedBotReadState()['thread:failure.group.run.2']).toBeUndefined();
+it('drops legacy group failure read keys when reading or normalizing persisted state', () => {
+  fs.writeFileSync(file(), JSON.stringify({
+    positions: { 'bot-1': 500, 'thread:failure.group.run.1': 100 },
+    acknowledgedPositions: { 'bot-1': 500, 'thread:failure.group.run.1': 100 },
+  }, null, '\t'));
+  expect(loadBotReadState()).toEqual({ 'bot-1': 500 });
+  expect(loadAcknowledgedBotReadState()).toEqual({ 'bot-1': 500 });
+  expect(markBotReadPositions({ 'thread:failure.group.run.2': 200 })).toEqual([]);
 });
 
 it('leaves the same inode and no broadcast when an older seed is trimmed by the 2,000-entry bound', () => {

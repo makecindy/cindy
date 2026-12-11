@@ -1585,6 +1585,14 @@ function translateInputCommand(
       throw new Error(`unsupported key event type: ${type}`);
     }
     if (type !== 'char' && !target.dispatchEvent(makeKeyboardEvent('keydown'))) return { ok: true };
+    if (params.editCommand === 'selectAll') {
+      if (deepestActiveElement(document) !== target) {
+        throw new Error('page changed the action target before input was dispatched');
+      }
+      requireTicket(target);
+      runEditCommand(target, 'selectAll');
+      return { ok: true };
+    }
     const text = typeof params.text === 'string' ? params.text : '';
     if (text) {
       if (target.dispatchEvent(makeKeyboardEvent('keypress'))) {
@@ -1790,9 +1798,11 @@ async function dispatchKey(
 ): Promise<void> {
   const platform = options?.platform ?? process.platform;
   const { key, modifiers } = parseKey(rawKey, platform);
+  const selectAll = platform === 'darwin' && modifiers === 4 && key.toLowerCase() === 'a';
+  const explicitPlatform = options?.platform !== undefined;
   const keyCode =
     nativeKeyCode(key) ?? (modifiers !== 0 && key.length === 1 ? key.toUpperCase() : undefined);
-  if (nativeDispatch && keyCode) {
+  if (nativeDispatch && keyCode && (!selectAll || explicitPlatform)) {
     const modifierNames = nativeModifiers(modifiers);
     const macEditCommand =
       platform === 'darwin' ? platformEditCommand(key, modifiers, platform) : undefined;
@@ -1844,13 +1854,15 @@ async function dispatchKey(
   const fallbackEditCommand = platformEditCommand(key, modifiers, platform);
   const fallbackPasteText =
     fallbackEditCommand === 'paste' ? options?.readClipboardText?.() : undefined;
+  const eventKey = selectAll ? { key: 'a', code: 'KeyA' } : { key };
   await dispatchInput(
     'Input.dispatchKeyEvent',
     {
       type: 'keyDown',
-      key,
+      ...eventKey,
+      ...(selectAll ? { editCommand: 'selectAll' } : {}),
       ...(text ? { text } : {}),
-      ...(fallbackEditCommand ? { command: fallbackEditCommand } : {}),
+      ...(fallbackEditCommand && !selectAll ? { command: fallbackEditCommand } : {}),
       ...(typeof fallbackPasteText === 'string' ? { pasteText: fallbackPasteText } : {}),
       modifiers,
     },
@@ -1861,7 +1873,7 @@ async function dispatchKey(
     'Input.dispatchKeyEvent',
     {
       type: 'keyUp',
-      key,
+      ...eventKey,
       modifiers,
     },
     targetTicket,
