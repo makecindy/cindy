@@ -4062,6 +4062,7 @@ async function createCodexProxyHandle(
         const adjusted = ports.withRuntimeModelRequestPolicy(decision, {
           sessionId,
           agentKind: 'codex',
+          independentTurnBudget: isCollabSpawnRequest(ctx.headers),
           providerId: customProviderId ?? context.providerId,
           companionEligible: () => sessionToThread.get(sessionId) === selectedThreadIdFromHeaders(ctx.headers)
             && !hasHostedSessionModelAccess(sessionId) && !guestProviderRouteForSession(sessionId),
@@ -4098,6 +4099,7 @@ async function createCodexProxyHandle(
             {
               sessionId: wsSessionId,
               agentKind: 'codex',
+              independentTurnBudget: isCollabSpawnRequest(ctx.headers),
               providerId: wsCtx.providerId,
               companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
                 && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId),

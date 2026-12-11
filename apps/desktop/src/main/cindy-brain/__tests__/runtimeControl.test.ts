@@ -1213,6 +1213,46 @@ describe('task runtime plugin control', () => {
 
 
 
+  it.each(['A', 'B'])('keeps in-flight originals while overlapping requests use %s', async secondChar => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'concurrent-retained-'));
+    const retention = createToolResultRetention();
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const tokens: string[] = [];
+    const releases: Array<() => void> = [];
+    const screen = vi.fn(async (_point, data) => {
+      const retained = (data as { retained?: Array<{ token: string }> }).retained;
+      if (retained?.length) {
+        tokens.push(retained[0].token);
+        await new Promise<void>(resolve => { releases.push(resolve); });
+      }
+      return { action: 'allow' as const };
+    });
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
+    const runner = createModelRequestPayloadRunner({ control: () => control, readSettings: () => settings,
+      retention, rootDir, readOwnerId: () => 'owner', tokenSecret: 'concurrency-test' });
+    const send = (text: string) => runner.runPayload({ sessionId: 'task', route: { agentKind: 'codex', providerId: 'p', model: 'm' },
+      request: { model: 'm', messages: [{ role: 'user', content: text }] } });
+    try {
+      const first = send('A'.repeat(2_000_000));
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      const second = send(secondChar.repeat(2_000_000));
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      expect(retention.read(tokens[0], 0, 5, 'owner').text).toBe('AAAAA');
+      expect(retention.read(tokens[1], 0, 5, 'owner').text).toBe(secondChar.repeat(5));
+      releases[1]();
+      await second;
+      expect(retention.read(tokens[0], 0, 5, 'owner').text).toBe('AAAAA');
+      releases[0]();
+      await first;
+      await send('short');
+      expect(retention.stats.entries).toBe(0);
+    } finally {
+      for (const release of releases) release();
+      retention.dropSession('task');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
   it('retains each session latest model request, prunes departed tokens, and skips over-cap writes before disk', async () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-latest-req-cap-'));
     const retention = createToolResultRetention({ maxEntries: 2, maxTotalBytes: 3_600_000 });
