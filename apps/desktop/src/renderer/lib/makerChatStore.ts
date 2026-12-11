@@ -36,7 +36,7 @@ import { createPluginSecretPresentation, createPluginConnectionPresentation } fr
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
-import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
@@ -12596,6 +12596,14 @@ type HistoryViewForceFlight = {
 
 const _historyViewForceInFlight = new Map<string, HistoryViewForceFlight>();
 
+function observeHistoryViewRead<T>(sessionId: string, read: 'latest' | 'older', run: Promise<T>): Promise<T> {
+  void run.catch((error) => log.warn('history view read failed', {
+    hostRef: remoteProjectsStore.getSessionDeviceId(sessionId)?.slice(0, 8) ?? 'local',
+    sessionRef: sessionId.slice(0, 8), read, code: historyViewErrorCode(error),
+  }));
+  return run;
+}
+
 function reconcileRemoteMessages(sessionId: string, opts?: {
   force?: boolean;
   repair?: boolean;
@@ -12691,7 +12699,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
         return snapshot.ready;
       });
     };
-    if (!opts?.force) return runHistoryView();
+    if (!opts?.force) return observeHistoryViewRead(sessionId, 'latest', runHistoryView());
     const existing = _historyViewForceInFlight.get(sessionId);
     if (existing) {
       existing.rerun = true;
@@ -13004,7 +13012,7 @@ function loadOlderMessages(
   if (view?.getSnapshot().ready) {
     const before = view.getSnapshot().nextCursor;
     const epoch = _messagesEpoch.get(sessionId) ?? 0;
-    return view.refresh(true).then(() => {
+    return observeHistoryViewRead(sessionId, 'older', view.refresh(true).then(() => {
       if (getRemoteHistoryView(sessionId) !== view) return false;
       if (isHistoryViewUnavailable(view.getSnapshot().error)) {
         releaseRemoteHistoryView(sessionId, view);
@@ -13014,7 +13022,7 @@ function loadOlderMessages(
       const snapshot = view.getSnapshot();
       return getRemoteHistoryView(sessionId) === view && snapshot.ready && view.isActive()
         && (_messagesEpoch.get(sessionId) ?? 0) === epoch && snapshot.nextCursor !== before;
-    });
+    }));
   }
   const state = getOrCreateState(sessionId);
   if (state.isLoadingMore || !state.hasMoreMessages) return Promise.resolve(false);

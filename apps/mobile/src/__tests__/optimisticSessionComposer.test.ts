@@ -269,7 +269,7 @@ describe('mobile optimistic composer while session is not ready', () => {
 
     expect(source).toContain('const recoverCapturedDraftForScopeExit = () => {');
     expect(source).toContain('restoreRecoverableItemsToDraft(sessionId, [capturedDraftRecoveryItem()]);');
-    expect(source).toContain('const hydratedDocumentAtSend = await hydrateComposerMessageReferenceBodies(');
+    expect(source).toContain('? await hydrateComposerMessageReferenceBodies(documentAtSend, resolvePastedSessionLinkLabel)');
     expect(source).toContain('if (!sendScopeStillAlive()) {\n      recoverCapturedDraftForScopeExit();');
     expect(source).toContain('await waitForPastePlaceholdersSettled();\n          if (!sendScopeStillAlive()) {');
     expect(source).toContain('const { failedCount } = independent ? { failedCount: 0 } : await waitForPendingUploads();\n      if (!sendScopeStillAlive()) {');
@@ -289,7 +289,7 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('copies attachment bytes before committing the ownership handoff', () => {
     const source = readSource(SCREEN);
-    const handoffStart = source.indexOf('const handoff = independent ? null : await beginOutboxAttachmentHandoff();');
+    const handoffStart = source.indexOf('const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;');
     expect(handoffStart).toBeGreaterThan(-1);
     const branch = source.slice(handoffStart);
     expect(branch).toContain('const pendingSources = handoff ? await handoff.prepare() : [];');

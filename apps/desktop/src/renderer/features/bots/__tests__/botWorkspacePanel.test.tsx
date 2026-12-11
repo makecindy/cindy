@@ -1039,6 +1039,39 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(h.clearSessionAttention).not.toHaveBeenCalled();
   });
 
+  it('updates detail inbox actions when the selected task changes bucket', () => {
+    const session = makeSession({ id: 'detail-bucket', title: 'Partner task', userSendAt: '2026-12-06T09:40:00Z' });
+    const pane = (row: Session, running: boolean) => {
+      const tasks = classifyBotWorkspaceTasks(
+        [row], new Set(running ? [row.id] : []), new Map(), new Map(), () => null,
+      ).allTasks;
+      return (
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Filo' }}
+          selectedTaskId={row.id}
+          selectedTaskDeviceId={null}
+          taskItem={tasks[0]!}
+          allTasks={tasks}
+          viewVisible
+          onBack={() => {}}
+          onSelectTask={() => {}}
+        />
+      );
+    };
+
+    const view = render(pane(session, true));
+    expect(screen.queryByTestId('bot-glance-task-snooze')).toBeNull();
+    expect(screen.queryByTestId('bot-glance-task-complete')).toBeNull();
+
+    view.rerender(pane(session, false));
+    expect(screen.getByTestId('bot-glance-task-snooze')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-task-complete')).toBeTruthy();
+
+    view.rerender(pane({ ...session, snoozedUntil: '9999-12-31T23:59:59.999Z' }, true));
+    expect(screen.getByTestId('bot-glance-task-snooze')).toBeTruthy();
+  });
+
   it('renders prominent back, snooze, and complete controls in detail header and returns to overview on settle', async () => {
     const activeTask = makeSession({
       id: 't-detail',

@@ -69,7 +69,7 @@ interface ScanSnapshot {
 }
 
 let cached: ScanSnapshot | null = null;
-let inFlight: { scope: string; promise: Promise<ScanSnapshot> } | null = null;
+let inFlight: { scope: string; force: boolean; promise: Promise<ScanSnapshot> } | null = null;
 
 export function invalidateImportScan(): void {
   cached = null;
@@ -306,7 +306,7 @@ export function mergeScannedSessions(params: {
   return { result, sessions, imported };
 }
 
-async function runScan(scopeKey: string): Promise<ScanSnapshot> {
+async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> {
   const startedAt = Date.now();
   const env = classifyEnv();
   const ctx = { homeDir: os.homedir(), cindyUserDataDir: safeUserData() };
@@ -321,7 +321,7 @@ async function runScan(scopeKey: string): Promise<ScanSnapshot> {
     readExistingKeys(scopeKey),
   ]);
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
-  await scanCandidateDirectories(result.candidates, env);
+  await scanCandidateDirectories(result.candidates, env, force);
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
@@ -342,14 +342,21 @@ function safeUserData(): string | null {
 async function snapshot(force: boolean): Promise<ScanSnapshot> {
   const s = scope();
   if (!force && cached && cached.scope === s && cached.expiresAt > Date.now()) return cached;
-  if (inFlight && inFlight.scope === s) return inFlight.promise;
-  const promise = runScan(s).then((snap) => {
+  if (inFlight?.scope === s) {
+    const active = inFlight;
+    const snapshotResult = await active.promise;
+    if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
+      return snapshot(true);
+    }
+    return snapshotResult;
+  }
+  const promise = runScan(s, force).then((snap) => {
     if (scope() === s) cached = snap;
     return snap;
   }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
-  inFlight = { scope: s, promise };
+  inFlight = { scope: s, force, promise };
   return promise;
 }
 
