@@ -10031,7 +10031,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     model: string,
     providerId: string | null,
     unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE',
-    options?: { live?: true; ownFreshness?: true },
+    options?: { live?: true; waitForRefresh?: true },
   ): Promise<DeviceProviderCatalogRead> {
     let catalog: DeviceProviderCatalogRead = { views: [], stale: true };
     const checked = await checkDeviceRoute(
@@ -16272,7 +16272,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (route && agentKind && route.agentDeviceId) {
               const { agentDeviceId, model, providerId } = route;
               const catalog = await admitRemoteSelection(() =>
-                readUsableAgentDeviceCatalog(agentDeviceId, agentKind, model, providerId, undefined, { ownFreshness: true }));
+                readUsableAgentDeviceCatalog(agentDeviceId, agentKind, model, providerId, undefined, { waitForRefresh: true }));
               if (catalog.stale) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
             }
             return await openSession({ assertCurrent: assertOwner, body: {
