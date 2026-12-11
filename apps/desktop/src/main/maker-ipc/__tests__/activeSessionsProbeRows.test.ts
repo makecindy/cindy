@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MAKER_INVOKE } from '../channels.js';
 import { heldSessionProbeRows } from '../../agent-island/silencedRelayHold.js';
+import { safeSessionActionSummary } from '../../agent-island/sessionActivitySnapshot.js';
 
 const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const registerAst = ts.createSourceFile('register.ts', registerSource, ts.ScriptTarget.Latest, true);
@@ -43,6 +44,7 @@ function loadListActive(deps: ProbeDeps): (event: unknown, options?: unknown) =>
     MAKER_INVOKE,
     getAgentIslandService: () => deps.activityService,
     heldSessionProbeRows,
+    safeSessionActionSummary,
     handoffProvisioningHolder: deps.provisioning,
     maker: deps.maker ?? { listActiveSessions: () => [] },
     readDeviceLinkModelSelectionOrigin: () => 'controller',
@@ -73,7 +75,7 @@ describe('maker:list-active 的相位探测', () => {
       },
       activityService: {
         getLocalTaskActivitySnapshots: () => [
-          { sessionId: 'live-1', phase: 'running', attention: false, startedAt: 1, lastActivityAt: 2 },
+          { sessionId: 'live-1', phase: 'running', attention: false, startedAt: 1, lastActivityAt: 2, activityLines: [] },
         ],
         getHeldLocalTaskActivities: () => [heldActivity('held-1')],
       },
@@ -103,7 +105,7 @@ describe('maker:list-active 的相位探测', () => {
       },
       activityService: {
         getLocalTaskActivitySnapshots: () => [
-          { sessionId: 'live-1', phase: 'running', attention: false, startedAt: 1, lastActivityAt: 2 },
+          { sessionId: 'live-1', phase: 'running', attention: false, startedAt: 1, lastActivityAt: 2, activityLines: [] },
         ],
         getHeldLocalTaskActivities: () => [heldActivity('live-1')],
       },
