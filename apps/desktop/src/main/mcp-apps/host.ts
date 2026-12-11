@@ -1167,6 +1167,8 @@ export class McpAppsHost {
         });
         bridge.onreadresource = async (params, extra) => {
           const client = await currentClient(extra.signal);
+          if (remote && config.plugin?.isLocalOnly?.(params.uri))
+            throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
           return currentResult(client.readResource(params, { signal: extra.signal }), extra.signal);
         };
         bridge.onlistresources = async (params, extra) => {

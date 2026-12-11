@@ -6,6 +6,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { sharedPluginConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
 import { McpAppsHost, appServerRevision, type McpAppResourceBinding } from '../../mcp-apps/host.js';
 import { handleMcpAppOperation } from '../../mcp-apps/operations.js';
@@ -322,7 +323,7 @@ it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
   }
 });
 
-it.each([false, true])('gates a local-only resource from every remote open (assets=%s)', async multipleFiles => {
+it.each([false, true])('gates a local-only resource from remote opens and resource reads (assets=%s)', async multipleFiles => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-local-view-'));
   const f = fixture();
   f.ghost.dir = dir;
@@ -385,9 +386,34 @@ it.each([false, true])('gates a local-only resource from every remote open (asse
       expect(document.html).toBe(html);
       expect(document).not.toHaveProperty('viewPackage');
     }
-    await expect(handleMcpAppOperation(host, 'device:phone', 'task', { op: 'open-session' },
-      undefined, async () => ({ ...binding, id: 'summary', resourceUri: 'ui://summary' }), undefined, true))
-      .resolves.toMatchObject({ html: '<p>Summary</p>' });
+    const summaryUri = 'ui://summary';
+    const summaryHtml = '<p>Summary</p>';
+    for (const caller of ['device:phone', 'renderer:1']) {
+      const document = await host.openResource(caller, 'task', { ...binding, id: 'summary', resourceUri: summaryUri }, {});
+      expect(document.html).toBe(summaryHtml);
+      const dispatch = (message: JSONRPCMessage) => host.dispatch(caller, 'task', document.viewId, message);
+      const response = async (id: number) => vi.waitFor(async () => {
+        const events = await host.poll(caller, 'task', document.viewId, 0);
+        const message = events.find(({ message }) => message && 'id' in message && message.id === id)?.message;
+        expect(message).toBeDefined();
+        return message;
+      });
+      await dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+        params: { protocolVersion: '2026-01-26', appInfo: { name: 'Summary', version: '1' }, appCapabilities: {} } });
+      expect(await response(1)).toMatchObject({ result: expect.anything() });
+      await dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      const readsBefore = state.reads;
+      await dispatch({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: resourceUri } });
+      if (caller === 'device:phone') {
+        expect(await response(2)).toMatchObject({ error: { message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } });
+        expect(state.reads).toBe(readsBefore);
+        await dispatch({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: summaryUri } });
+        expect(await response(3)).toMatchObject({ result: { contents: [{ uri: summaryUri, text: summaryHtml }] } });
+      } else {
+        expect(await response(2)).toMatchObject({ result: { contents: [{ uri: resourceUri, text: html }] } });
+      }
+      expect(state.reads).toBe(readsBefore + 1);
+    }
   } finally {
     vi.unstubAllEnvs();
     await host.reset();
