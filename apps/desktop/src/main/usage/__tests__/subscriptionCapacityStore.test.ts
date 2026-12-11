@@ -477,6 +477,52 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(pool()?.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 0 });
   });
 
+  it('keeps a frozen reading open while a booking outlasts the settle window and drops it after a relaunch', async () => {
+    const file = path.join(tmpDir, 'slow-booking.json');
+    const store = new SubscriptionCapacityStore(() => file, 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const at = (seconds: number) => now + seconds * 1_000;
+    vi.useFakeTimers({ now });
+    const sevenDay = (utilization: number) => ({ sevenDay: { utilization, resetsAt: Math.floor((now + 5 * 86_400_000) / 1000) } });
+    const pool = () => store.readPoolRecords('anthropic:work')[0];
+    for (const sessionId of ['booked', 'slow']) accounts.bindings.set(`anthropic|task:${sessionId}`, 'work');
+    observeClaudeCapacityQuota('work', sevenDay(12), at(0), store);
+    markLocalCapacityTurnInFlight('booked', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    vi.setSystemTime(at(100));
+    settleLocalCapacityTurn('booked', 1);
+    const finishBooked = beginLocalCapacityBooking('booked', true, 1);
+    recordSubscriptionCapacityTurn({
+      sessionId: 'booked', agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+      billingRoute: 'subscription', atMs: at(100),
+      money: { amount: 100, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store);
+    finishBooked?.();
+    markLocalCapacityTurnInFlight('slow', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    vi.setSystemTime(at(200));
+    observeClaudeCapacityQuota('work', sevenDay(22), at(200), store);
+    vi.setSystemTime(at(250));
+    settleLocalCapacityTurn('slow', 1);
+    const finishSlow = beginLocalCapacityBooking('slow', true, 1);
+    vi.setSystemTime(at(250 + 3 * 60));
+    observeClaudeCapacityQuota('work', sevenDay(23), at(250 + 3 * 60), store);
+    expect(pool()?.samples).toEqual([]);
+    expect(pool()?.active?.pendingCut).toMatchObject({ usedPercent: 22, segmentUsd: 100 });
+
+    store.flush();
+    // reset-modules: 模拟应用重启，在途对话表随进程重新开始
+    vi.resetModules();
+    const relaunched = await import('../subscriptionCapacityRuntime.js');
+    const { SubscriptionCapacityStore: RelaunchedStore } = await import('../subscriptionCapacityStore.js');
+    const relaunchedStore = new RelaunchedStore(() => file, 0);
+    relaunched.observeClaudeCapacityQuota('work', sevenDay(23), at(500), relaunchedStore);
+    const [afterRelaunch] = relaunchedStore.readPoolRecords('anthropic:work');
+    expect(afterRelaunch?.samples).toEqual([]);
+    expect(afterRelaunch?.active).toMatchObject({ baselineUsedPercent: 22 });
+    expect(afterRelaunch?.active?.pendingCut).toBeUndefined();
+    finishSlow?.();
+  });
+
   it('books a Codex turn to an account placed in another provider while the built-in route is off', () => {
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'placed-codex.json'), 0);
     const now = Date.UTC(2026, 11, 4, 12);

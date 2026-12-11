@@ -97,22 +97,23 @@ describe('subscriptionCapacity', () => {
     const pool = { accountScopeKey: 'anthropic:a', poolKey: CAPACITY_WEEKLY_POOL_KEY };
     const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES, percentPrecision: 'integer' as const };
     const at = (seconds: number) => BASE_MS + seconds * 1_000;
+    const launch = { localTurnTrackerId: 'launch-a' };
     const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 12, atMs: at(0) }).record;
     const firstTurn = recordCapacityTurn(start, { ...pool, usd: 100, tokens: 3_000, atMs: at(100), spanStartMs: at(0) });
     const belowDouble = observeCapacityQuota(firstTurn, {
-      ...quota, usedPercent: 21, atMs: at(190), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+      ...quota, usedPercent: 21, atMs: at(190), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
     });
     expect(belowDouble.record.active).toMatchObject({ baselineUsedPercent: 12, segmentUsd: 100 });
     expect(belowDouble.record.active?.pendingCut).toBeUndefined();
 
     const frozen = observeCapacityQuota(belowDouble.record, {
-      ...quota, usedPercent: 22, atMs: at(200), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+      ...quota, usedPercent: 22, atMs: at(200), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
     });
     expect(frozen.sampleEmitted).toBe(false);
     expect(frozen.record.active).toMatchObject({
       baselineUsedPercent: 22,
       segmentUsd: 0,
-      pendingCut: { baselineUsedPercent: 12, baselineAtMs: at(0), usedPercent: 22, atMs: at(200), segmentUsd: 100 },
+      pendingCut: { baselineUsedPercent: 12, baselineAtMs: at(0), usedPercent: 22, atMs: at(200), segmentUsd: 100, turnTrackerId: 'launch-a' },
     });
     const restored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: frozen.record } }).pools.weekly;
     expect(restored?.active?.pendingCut).toEqual(frozen.record.active?.pendingCut);
@@ -122,25 +123,31 @@ describe('subscriptionCapacity', () => {
 
     const secondTurn = recordCapacityTurn(restored, { ...pool, usd: 160, tokens: 3_000, atMs: at(300), spanStartMs: at(100) });
     const stillRunning = observeCapacityQuota(secondTurn, {
-      ...quota, usedPercent: 27, atMs: at(320), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(150),
+      ...quota, usedPercent: 27, atMs: at(320), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(150),
     });
     expect(stillRunning.sampleEmitted).toBe(false);
     const thirdTurn = recordCapacityTurn(stillRunning.record, { ...pool, usd: 80, tokens: 3_000, atMs: at(350), spanStartMs: at(150) });
     const settled = observeCapacityQuota(thirdTurn, {
-      ...quota, usedPercent: 29, atMs: at(360), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(355),
+      ...quota, usedPercent: 29, atMs: at(360), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(355),
     });
     expect(settled.record.samples).toMatchObject([{ deltaPercent: 10, usd: 200, fullUsd: 2_000, observedAtMs: at(200) }]);
     expect(settled.record.active).toMatchObject({ baselineUsedPercent: 22, segmentUsd: 140 });
     expect(settled.record.active?.pendingCut).toBeUndefined();
 
-    const idle = observeCapacityQuota(settled.record, { ...quota, usedPercent: 29, atMs: at(400) });
+    const idle = observeCapacityQuota(settled.record, { ...quota, ...launch, usedPercent: 29, atMs: at(400) });
     expect(idle.record.samples).toHaveLength(2);
     expect(idle.record.samples[1]).toMatchObject({ deltaPercent: 7, usd: 140 });
     expect(idle.record.samples[1]?.fullUsd).toBeCloseTo(2_000, 6);
     expect(computeCapacityEstimate(idle.record, { nowMs: at(400) }).fullUsd).toBeCloseTo(2_000, 6);
 
+    const relaunched = observeCapacityQuota(restored, { ...quota, localTurnTrackerId: 'launch-b', usedPercent: 23, atMs: at(600) });
+    expect(relaunched.record.samples).toEqual([]);
+    expect(relaunched.record.active).toMatchObject({ baselineUsedPercent: 22, segmentUsd: 0 });
+    expect(relaunched.record.active?.pendingCut).toBeUndefined();
+    expect(relaunched.discardedSegment).toMatchObject({ reason: 'turn-tracking-restarted', turns: 1, usd: 100 });
+
     const reset = observeCapacityQuota(frozen.record, {
-      ...quota, usedPercent: 2, resetsAtMs: RESET_MS + 7 * 86_400_000, atMs: at(500), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+      ...quota, usedPercent: 2, resetsAtMs: RESET_MS + 7 * 86_400_000, atMs: at(500), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
     });
     expect(reset.record.samples).toEqual([]);
     expect(reset.record.active?.pendingCut).toBeUndefined();

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -105,6 +106,7 @@ interface CapacitySessionTurns {
 }
 
 let inFlightTurnsOwner = '';
+let inFlightTurnTrackerId = randomUUID();
 const inFlightTurnBySession = new Map<string, CapacitySessionTurns>();
 
 function capacityTurnFamily(
@@ -156,12 +158,13 @@ function currentInFlightTurns(nowMs = Date.now()): Map<string, CapacitySessionTu
   }
   if (owner !== inFlightTurnsOwner) {
     inFlightTurnsOwner = owner;
+    inFlightTurnTrackerId = randomUUID();
     inFlightTurnBySession.clear();
   }
   for (const [sessionId, turns] of inFlightTurnBySession) {
     for (const turn of turns.held) {
       if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS
-        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs)) {
+        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs && turn.pendingBookings <= 0)) {
         removeCapacityTurn(turns, turn);
       }
     }
@@ -737,6 +740,8 @@ function observeLiveWindows(
   family: string | null = null,
 ): void {
   if (isAppSessionBoundaryPending() || windows.length === 0) return;
+  currentInFlightTurns();
+  const turnTrackerId = inFlightTurnTrackerId;
   const unbookedSinceMs = localCapacityTurnsUnbookedSinceMs(family, accountScopeKey);
   for (const w of windows) {
     store.observeQuota({
@@ -749,6 +754,7 @@ function observeLiveWindows(
       atMs,
       ...(w.quotaSource && { quotaSource: w.quotaSource }),
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
+      localTurnTrackerId: turnTrackerId,
       ...(unbookedSinceMs !== null ? { localTurnInFlight: true, localTurnsUnbookedSinceMs: unbookedSinceMs } : {}),
     });
   }

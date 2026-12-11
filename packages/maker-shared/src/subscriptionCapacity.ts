@@ -32,6 +32,7 @@ export interface SubscriptionCapacityPendingCut extends SubscriptionCapacitySegm
   baselineAtMs: number;
   usedPercent: number;
   atMs: number;
+  turnTrackerId?: string;
 }
 
 export interface SubscriptionCapacityActiveWindow extends SubscriptionCapacitySegmentTotals {
@@ -115,6 +116,7 @@ export interface ObserveCapacityQuotaInput {
   atMs: number;
   localTurnInFlight?: boolean;
   localTurnsUnbookedSinceMs?: number;
+  localTurnTrackerId?: string;
   percentPrecision?: 'integer' | 'decimal';
 }
 
@@ -458,7 +460,7 @@ function capacitySegmentSample(
 }
 
 export interface DiscardedCapacitySegment {
-  reason: 'window-length' | 'quota-source' | 'window-reset';
+  reason: 'window-length' | 'quota-source' | 'window-reset' | 'turn-tracking-restarted';
   turns: number;
   droppedSamples: number;
   usd: number;
@@ -596,10 +598,26 @@ export function observeCapacityQuota(
   const deltaPercent = usedPercent - active.baselineUsedPercent;
   const turnsInFlight = input.localTurnInFlight === true;
   const { pendingCut, ...activeWithoutPending } = active;
+  const pendingUnverifiable = pendingCut !== undefined
+    && input.localTurnTrackerId !== undefined
+    && pendingCut.turnTrackerId !== input.localTurnTrackerId;
   const pendingSettles = pendingCut !== undefined && (
-    !turnsInFlight
+    pendingUnverifiable
+    || !turnsInFlight
     || (typeof input.localTurnsUnbookedSinceMs === 'number' && input.localTurnsUnbookedSinceMs >= pendingCut.atMs)
   );
+  const droppedPending: DiscardedCapacitySegment | undefined = pendingCut && pendingUnverifiable && pendingCut.segmentTurns > 0
+    ? {
+        reason: 'turn-tracking-restarted',
+        turns: pendingCut.segmentTurns,
+        droppedSamples: 0,
+        usd: pendingCut.segmentUsd,
+        baselineUsedPercent: pendingCut.baselineUsedPercent,
+        lastUsedPercent: pendingCut.usedPercent,
+        usedPercent,
+        resetShiftMinutes: null,
+      }
+    : undefined;
   let sampleEmitted = false;
   let nextSamples = existingSamples;
   let nextActive: SubscriptionCapacityActiveWindow = {
@@ -616,7 +634,7 @@ export function observeCapacityQuota(
     sampleEmitted = true;
   };
 
-  if (pendingCut && pendingSettles) {
+  if (pendingCut && pendingSettles && !pendingUnverifiable) {
     keepSample(capacitySegmentSample(
       pendingCut,
       pendingCut.usedPercent - pendingCut.baselineUsedPercent,
@@ -642,6 +660,7 @@ export function observeCapacityQuota(
           baselineAtMs: active.baselineAtMs,
           usedPercent,
           atMs,
+          ...(input.localTurnTrackerId !== undefined ? { turnTrackerId: input.localTurnTrackerId } : {}),
           ...capacitySegmentTotals(active),
         },
       };
@@ -658,6 +677,7 @@ export function observeCapacityQuota(
 
   return {
     sampleEmitted,
+    ...(droppedPending ? { discardedSegment: droppedPending } : {}),
     record: {
       accountScopeKey: input.accountScopeKey,
       poolKey: input.poolKey,
@@ -944,6 +964,7 @@ function parsePendingCut(raw: unknown): { pendingCut?: SubscriptionCapacityPendi
       baselineAtMs: typeof p.baselineAtMs === 'number' && Number.isFinite(p.baselineAtMs) ? p.baselineAtMs : p.atMs,
       usedPercent: clamp(p.usedPercent, 0, 100),
       atMs: p.atMs,
+      ...(typeof p.turnTrackerId === 'string' && p.turnTrackerId ? { turnTrackerId: p.turnTrackerId } : {}),
       ...parseCapacitySegmentTotals(p),
     },
   };
