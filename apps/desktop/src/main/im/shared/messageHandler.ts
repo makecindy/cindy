@@ -1,4 +1,5 @@
 import { createDurableImInbox, durableImBinding, type PrepareDurableImReceipt } from './durableImInbox';
+import { bindingStore } from '../binding';
 import { findImQuestionReply, isExplicitImQuestionReply, isKnownImQuestionQuote, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
@@ -662,6 +663,13 @@ export function createMessageHandler(
       },
       channel, source: `im:${instanceKey}`,
       binding,
+      boundSessionId: event => {
+        // Notification replies and personal guest routes can override the ordinary binding.
+        if (event.speaker?.isOwner === false || (event.replyThread && adapter.resolveNotificationReply)) return;
+        const scopeKey = event.replyThread || threadScoped ? event.scopeKey : undefined;
+        return bindingStore.get({ channel, botContextId: event.contextId, userId: event.senderId,
+          ...(scopeKey ? { scopeKey } : {}) }) ?? undefined;
+      },
       isInteractionReply: async event => isInControl(event.contextId, event.senderId) || isExplicitImQuestionReply(event.text) || Boolean(findImQuestionReply(im, event)) || await isKnownImQuestionQuote(im, event),
       process: async (event, prepare) => {
         event.assertCurrent?.();

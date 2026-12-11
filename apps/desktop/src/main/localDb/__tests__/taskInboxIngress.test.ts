@@ -583,6 +583,51 @@ describe('persistent task inbox ingress', () => {
     } finally { ingress.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
   });
 
+  it('discards already routed and still-blocked owner DMs after a task rebind, including restart', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-task-rebind-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:telegram', binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const message: IMMessageEvent = { channelName: 'telegram', contextId: 'bot', chatId: 'owner', senderId: 'owner',
+      messageId: 'first', text: 'old target', attachments: [], unsupported: [] };
+    let target = 'task-a', blocked = true;
+    const delivered: Array<{ sessionId: string; messageId: string }> = [];
+    const process: Parameters<typeof createDurableImInbox>[0]['process'] = async (event, prepare) => {
+      const receipt = await prepare(target);
+      if (receipt.kind === 'received') { event.delivery!.accept(); return; }
+      if (receipt.kind !== 'ready') throw new Error('expected ready');
+      if (blocked) { event.delivery!.defer(); return; }
+      await receipt.beforeProviderStart();
+      delivered.push({ sessionId: target, messageId: event.messageId });
+    };
+    const create = () => createDurableImInbox({ source, channel: 'telegram', binding: () => binding,
+      boundSessionId: () => target, process, isInteractionReply: () => false });
+    let ingress = create();
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task-a'),('task-b')");
+      await ingress.admit(message);
+      await ingress.restore();
+      await ingress.admit({ ...message, messageId: 'blocked' });
+      await ingress.restore();
+      const first = await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']));
+      const second = await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'blocked']));
+      expect(JSON.parse(first!.payload)).toMatchObject({ sessionId: 'task-a', clientId: expect.any(String) });
+      expect(JSON.parse(second!.payload)).toMatchObject({ sessionId: 'task-a' });
+      expect(JSON.parse(second!.payload).clientId).toBeUndefined();
+      ingress.close(); db.close(); db = connect(file);
+      target = 'task-b'; blocked = false;
+      ingress = create();
+      await ingress.restore();
+      expect(delivered).toEqual([]);
+      for (const row of [first!, second!]) {
+        expect(await getTaskInboxIngress().read(source, row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      }
+      await ingress.admit({ ...message, messageId: 'new', text: 'new target' });
+      await ingress.restore();
+      expect(delivered).toEqual([{ sessionId: 'task-b', messageId: 'new' }]);
+    } finally { ingress.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
   it('invalidates pending IM messages after rebind and retains non-ordinary inputs on the legacy path', async () => {
     const db = connect(':memory:', true);
     const source = 'im:dingtalk';
@@ -807,14 +852,17 @@ describe('persistent task inbox ingress', () => {
       await first.notDispatched!();
       expect(db.sqlite.prepare("SELECT target_session_id,target_client_id FROM agent_input_queue_snapshots WHERE source=? AND message_id=?").get(identity.source, identity.messageId))
         .toEqual({ target_session_id: null, target_client_id: null });
-      const rerouted = await prepareImInputReceipt(identity, 'replacement', () => {});
-      expect(rerouted).toMatchObject({ kind: 'ready', clientId: first.clientId });
+      const retry = await prepareImInputReceipt(identity, 'task', () => {});
+      expect(retry).toMatchObject({ kind: 'ready', clientId: first.clientId });
+      if (retry.kind !== 'ready') throw new Error('expected ready');
+      await retry.beforeProviderStart();
       await expect(first.beforeProviderStart()).rejects.toThrow('reservation no longer current');
-      if (rerouted.kind !== 'ready') throw new Error('expected ready');
-      await rerouted.beforeProviderStart();
       expect(db.sqlite.prepare("SELECT target_session_id,target_client_id FROM agent_input_queue_snapshots WHERE source=? AND message_id=?").get(identity.source, identity.messageId))
-        .toEqual({ target_session_id: 'replacement', target_client_id: first.clientId });
-      expect(await prepareImInputReceipt(identity, 'replacement', () => {})).toEqual({ kind: 'uncertain' });
+        .toEqual({ target_session_id: 'task', target_client_id: first.clientId });
+      await retry.notDispatched!();
+      expect(await prepareImInputReceipt(identity, 'replacement', () => {})).toEqual({ kind: 'received' });
+      expect(await getTaskInboxIngress().read(identity.source, identity.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      await expect(retry.beforeProviderStart()).rejects.toThrow('reservation no longer current');
     } finally { db.close(); }
   });
 

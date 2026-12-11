@@ -1110,7 +1110,7 @@ export function createInputQueue(deps) {
             api.assertOrcaDispatchAllowed();
             assertAdmission();
             return true;
-          }, onQueueOwned, checkNew);
+          }, onQueueOwned, { beforeEnqueue: checkNew });
         });
       },
       cancelUsageLimitWait: id => coordinator.cancelUsageLimitWait(id),

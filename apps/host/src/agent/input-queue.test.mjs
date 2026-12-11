@@ -11290,3 +11290,34 @@ test('maintenance refuses an input prepared before the fence even if admission r
   assert.equal(h.persisted.length, 0);
   assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
 });
+
+test('Orca durable admission keeps its maintenance epoch across queue restoration', { timeout: 10000 }, async t => {
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate, persistQueueSnapshot: async () => {} });
+  t.after(async () => { resume.resolve(); await h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+  const restore = coordinator.ensureQueueRestored.bind(coordinator);
+  let restores = 0;
+  coordinator.ensureQueueRestored = async id => {
+    await restore(id);
+    if (++restores === 2) { reading.resolve(); await resume.promise; }
+  };
+  const id = 'maintenance-orca-report';
+  const item = { clientId: 'report', text: 'report', persistedContent: 'report',
+    chatMessage: { clientId: 'report', role: 'user', content: 'report' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp' } };
+  let owned = false;
+  const late = h.queue.enqueueOrca(id, item, () => { owned = true; }, () => {});
+  await reading.promise;
+  const scope = new AbortController();
+  const fence = gate.prepare(scope.signal);
+  assert.equal(await fence.result, 'drained');
+  scope.abort();
+  resume.resolve();
+  await assert.rejects(late, /MAINTENANCE_RETRY/);
+  assert.equal(owned, false);
+  assert.equal(h.queue.hasQueuedItems(id), false);
+  assert.equal(h.persisted.length, 0);
+});
