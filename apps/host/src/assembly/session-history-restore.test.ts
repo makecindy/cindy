@@ -11,7 +11,7 @@ import { commitGuardedRewind } from '../../../desktop/src/main/maker-orchestrati
 import { listTurnChangeSets } from '../../../desktop/src/main/turn-change-set/store.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { WorkerThreadTransport } from '../../../desktop/src/main/localDb/client/WorkerThreadTransport.js';
-import { tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
+import { readRewindHistoryState, tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
 import { openForkDatabase } from '../test-support/fork-receipt-fixture.js';
 
 function fixture(t: TestContext) {
@@ -136,27 +136,226 @@ test('conversation rewind skips files and refuses a delayed send after lease wit
   }
 });
 
-test('an uncertain SQLite receipt after native rollback survives restart without resending', async t => {
+function rewindHarness(t: TestContext) {
   const root = fixture(t);
-  const fixtureDb = openForkDatabase(root);
-  t.after(() => fixtureDb.close());
-  let sends = 0;
-  let commits = 0;
+  const db = openForkDatabase(root);
+  t.after(() => db.close());
+  db.raw.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+    VALUES ('q2', 'q2', 'source', 'user', '"again"', 3), ('a2', 'reply2', 'source', 'assistant', '"later"', 4)`).run();
+  const counts = { stops: 0, sends: 0, commits: 0, publications: 0 };
+  const faults = { stop: false, send: false, receipt: false, revokeBeforeSend: false, revoked: false };
   const original = {};
-  const run = () => commitGuardedRewind({
-    args, allowFileRestore: false, records: bindHistoryRoot(root), record: 'receipt',
-    authority: { original, current: () => original, clearBoundary: () => null, assertWriter() {}, assertRecipient() {} },
-    effects: { native: { finalDispatchGuard: true, async send(_, check) { check(); sends++; return {}; } },
+  const run = (values = args) => commitGuardedRewind({
+    args: values, allowFileRestore: false, records: bindHistoryRoot(root), record: 'receipt',
+    authority: { original, current: () => original, clearBoundary: () => null, assertRecipient() {},
+      assertWriter() { if (faults.revoked) throw Error('retired writer'); } },
+    effects: {
+      historyState: ({ anchor, clear, requireLatestUser }) => readRewindHistoryState(db.raw, { ...anchor, clear, requireLatestUser }),
+      async stop(_, check) { check(); counts.stops++; if (faults.stop) throw Error('stop failed'); },
+      native: { finalDispatchGuard: true, async send(_, beforeSend) {
+        await Promise.resolve();
+        if (faults.revokeBeforeSend) faults.revoked = true;
+        beforeSend();
+        counts.sends++;
+        if (faults.send) throw Error('native failed');
+        return {};
+      } },
       async commit(values, check) {
-        tx(fixtureDb.raw, { name: 'rewind.commit', args: values }, check);
-        commits++;
-        throw Error('unknown SQL receipt');
-      }, async publish() { assert.fail(); } },
+        const ids = tx(db.raw, { name: 'rewind.commit', args: values }, check) as string[];
+        counts.commits++;
+        if (faults.receipt) throw Error('unknown SQL receipt');
+        return ids;
+      },
+      async publish(_, check) { check(); counts.publications++; },
+    },
   });
-  await assert.rejects(run(), /unknown SQL receipt/);
-  await assert.rejects(run(), /requires reconciliation/);
-  assert.deepEqual([sends, commits], [1, 1]);
-  assert.equal(fixtureDb.raw.prepare('SELECT rewind_at FROM messages WHERE id=?').pluck().get('q'), args.now);
+  const later = { ...args, targetMessageId: 'q2', targetClientId: 'q2', targetCreatedAt: 3, now: 20 };
+  return { db, run, counts, faults, later, visible: (id: string) =>
+    db.raw.prepare('SELECT rewind_at IS NULL FROM messages WHERE id=?').pluck().get(id) === 1 };
+}
+
+test('an uncertain SQLite receipt after native rollback survives restart without resending', async t => {
+  const h = rewindHarness(t);
+  h.faults.receipt = true;
+  await assert.rejects(h.run(), /unknown SQL receipt/);
+  await assert.rejects(h.run(), /already committed/);
+  assert.deepEqual([h.counts.sends, h.counts.commits], [1, 1]);
+  assert.equal(h.db.raw.prepare('SELECT rewind_at FROM messages WHERE id=?').pluck().get('q'), args.now);
+});
+
+test('a landed rewind with an unfinished receipt does not block rewinding another message', async t => {
+  const h = rewindHarness(t);
+  h.faults.receipt = true;
+  await assert.rejects(h.run(h.later), /unknown SQL receipt/);
+  h.faults.receipt = false;
+  await h.run();
+  assert.deepEqual([h.visible('q'), h.visible('q2')], [false, false]);
+  assert.deepEqual([h.counts.sends, h.counts.commits, h.counts.publications], [2, 2, 1]);
+});
+
+test('a rewind that failed before native dispatch can be replaced by any rewind', async t => {
+  const h = rewindHarness(t);
+  h.faults.stop = true;
+  await assert.rejects(h.run(h.later), /stop failed/);
+  h.faults.stop = false;
+  await h.run();
+  assert.equal(h.visible('q'), false);
+  assert.deepEqual([h.counts.sends, h.counts.commits], [1, 1]);
+});
+
+test('a rewind interrupted after native dispatch is reconciled by retrying the same message', async t => {
+  const h = rewindHarness(t);
+  h.faults.send = true;
+  await assert.rejects(h.run(h.later), /native failed/);
+  h.faults.send = false;
+  await assert.rejects(h.run(), /requires reconciliation/);
+  assert.equal(h.counts.sends, 1);
+  await h.run(h.later);
+  await h.run();
+  assert.deepEqual([h.visible('q'), h.visible('q2')], [false, false]);
+  assert.deepEqual([h.counts.sends, h.counts.commits], [3, 2]);
+});
+
+test('retrying a dispatched rewind keeps it unreconciled even when the retry fails before dispatch', async t => {
+  const h = rewindHarness(t);
+  h.faults.send = true;
+  await assert.rejects(h.run(h.later), /native failed/);
+  h.faults.send = false;
+  h.faults.stop = true;
+  await assert.rejects(h.run(h.later), /stop failed/);
+  h.faults.stop = false;
+  await assert.rejects(h.run(), /requires reconciliation/);
+  assert.deepEqual([h.counts.sends, h.counts.commits], [1, 0]);
+});
+
+test('a writer withdrawn at the final send guard leaves no dispatch to reconcile', async t => {
+  const h = rewindHarness(t);
+  h.faults.revokeBeforeSend = true;
+  await assert.rejects(h.run(h.later), /retired writer/);
+  h.faults.revokeBeforeSend = false;
+  h.faults.revoked = false;
+  await h.run();
+  assert.equal(h.visible('q'), false);
+  assert.deepEqual([h.counts.sends, h.counts.commits], [1, 1]);
+});
+
+test('Host refuses native dispatch when history moved its clear boundary past the cached session', async t => {
+  const root = fixture(t);
+  const f = openForkDatabase(root);
+  t.after(() => f.close());
+  f.raw.prepare('UPDATE sessions SET cleared_at = 10').run();
+  const original = {};
+  let sends = 0;
+  const host = bindSessionHistoryRestore(root, { profile: root, assertCurrent() {} }, () => {});
+  await assert.rejects(host.rewind({ args, allowFileRestore: false,
+    authority: { original, current: () => original, clearBoundary: () => null, assertWriter() {}, assertRecipient() {} },
+    effects: { native: { finalDispatchGuard: true, async send(_, beforeSend) { beforeSend(); sends++; return {}; } },
+      async publish() { assert.fail(); } },
+  }, async () => {}), /not eligible: clear_mismatch/);
+  assert.equal(sends, 0);
+  assert.equal(f.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NOT NULL').pluck().get(), 0);
+});
+
+function hostRewind(t: TestContext, clear: number | null) {
+  const root = fixture(t);
+  const f = openForkDatabase(root);
+  t.after(() => f.close());
+  const counts = { stops: 0, sends: 0, publications: 0 };
+  let failPublication = false;
+  let beforeDelivery = () => {};
+  const original = {};
+  const host = bindSessionHistoryRestore(root, { profile: root, assertCurrent() {} }, () => {});
+  const run = (values: Omit<typeof args, 'expectedClearedAt'> & { expectedClearedAt: number | null; requireLatestUser?: boolean }) => host.rewind({ args: values, allowFileRestore: false,
+    authority: { original, current: () => original, clearBoundary: () => clear, assertWriter() {}, assertRecipient() {} },
+    effects: {
+      async stop(_, check) { check(); counts.stops++; },
+      native: { finalDispatchGuard: true, async send(_, beforeSend) { beforeSend(); counts.sends++; return {}; } },
+      async publish(_, check) {
+        await Promise.resolve();
+        beforeDelivery();
+        check();
+        counts.publications++;
+        if (failPublication) throw Error('delivery failed');
+      },
+    },
+  }, async () => {});
+  return { f, counts, run, failPublication(value: boolean) { failPublication = value; },
+    beforeDelivery(value: () => void) { beforeDelivery = value; } };
+}
+
+test('Host refuses to stop or dispatch a rewind that SQLite would reject', async t => {
+  const cleared = hostRewind(t, 10);
+  cleared.f.raw.prepare('UPDATE sessions SET cleared_at = 10').run();
+  await assert.rejects(cleared.run({ ...args, expectedClearedAt: 10 }), /not eligible: clear_mismatch/);
+  assert.deepEqual([cleared.counts.stops, cleared.counts.sends], [0, 0]);
+
+  const latest = hostRewind(t, null);
+  latest.f.raw.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+    VALUES ('q2', 'q2', 'source', 'user', '"again"', 3)`).run();
+  await assert.rejects(latest.run({ ...args, requireLatestUser: true }), /not eligible: not_latest_user/);
+  assert.deepEqual([latest.counts.stops, latest.counts.sends], [0, 0]);
+  assert.equal(latest.f.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NOT NULL').pluck().get(), 0);
+});
+
+test('a committed receipt from an older clear generation is never delivered again', async t => {
+  const h = hostRewind(t, null);
+  h.failPublication(true);
+  await assert.rejects(h.run(args), /delivery failed/);
+  h.failPublication(false);
+  h.f.raw.prepare('UPDATE sessions SET cleared_at = 10').run();
+  await assert.rejects(h.run(args), /not eligible: clear_mismatch/);
+  assert.deepEqual([h.counts.sends, h.counts.publications], [1, 1]);
+});
+
+test('a newer user message during stop or file restore stops the rewind before it acts', async t => {
+  for (const phase of ['stop', 'restore'] as const) {
+    const root = fixture(t);
+    const f = openForkDatabase(root);
+    t.after(() => f.close());
+    const acted = { stops: 0, writes: 0, sends: 0 };
+    const addNewerUser = () => f.raw.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+      VALUES ('q2', 'q2', 'source', 'user', '"again"', 3)`).run();
+    const original = {};
+    const host = bindSessionHistoryRestore(root, { profile: root, assertCurrent() {} }, () => {});
+    await assert.rejects(host.rewind({ args: { ...args, requireLatestUser: true }, allowFileRestore: true,
+      authority: { original, current: () => original, clearBoundary: () => null, assertWriter() {}, assertRecipient() {} },
+      effects: {
+        async stop(_, beforeStop) { await Promise.resolve(); if (phase === 'stop') addNewerUser(); beforeStop(); acted.stops++; },
+        async restoreWorkspace(beforeWrite) { await Promise.resolve(); if (phase === 'restore') addNewerUser(); beforeWrite(); acted.writes++; },
+        native: { finalDispatchGuard: true, async send(_, beforeSend) { beforeSend(); acted.sends++; return {}; } },
+        async publish() { assert.fail(); },
+      },
+    }, async () => {}), /not eligible: not_latest_user/);
+    assert.deepEqual(acted, phase === 'stop' ? { stops: 0, writes: 0, sends: 0 } : { stops: 1, writes: 0, sends: 0 });
+  }
+});
+
+test('a committed receipt is not delivered once history moves while delivery waits', async t => {
+  const changes = {
+    clear: (db: ReturnType<typeof openForkDatabase>['raw']) => db.prepare('UPDATE sessions SET cleared_at = 10').run(),
+    deleted: (db: ReturnType<typeof openForkDatabase>['raw']) => db.prepare('DELETE FROM sessions').run(),
+    revived: (db: ReturnType<typeof openForkDatabase>['raw']) => db.prepare('UPDATE messages SET rewind_at = NULL').run(),
+  };
+  for (const change of Object.values(changes)) {
+    const h = hostRewind(t, null);
+    h.failPublication(true);
+    await assert.rejects(h.run(args), /delivery failed/);
+    h.failPublication(false);
+    h.beforeDelivery(() => change(h.f.raw));
+    await assert.rejects(h.run(args), /no longer matches history/);
+    assert.deepEqual([h.counts.sends, h.counts.publications], [1, 1]);
+  }
+});
+
+test('a repeated rewind returns the committed receipt but reruns once the anchor is restored', async t => {
+  const h = rewindHarness(t);
+  const first = await h.run(h.later);
+  assert.deepEqual(await h.run(h.later), first);
+  assert.deepEqual([h.counts.sends, h.counts.commits], [1, 1]);
+  h.db.raw.prepare('UPDATE messages SET rewind_at = NULL').run();
+  await h.run(h.later);
+  assert.equal(h.visible('q2'), false);
+  assert.deepEqual([h.counts.sends, h.counts.commits, h.counts.publications], [2, 2, 2]);
 });
 
 test('an engine without final dispatch admission cannot stop or stage a rewind', async t => {
@@ -181,6 +380,7 @@ test('delayed stop cannot touch a replacement live session', async t => {
   await assert.rejects(commitGuardedRewind({ args, allowFileRestore: false, records: bindHistoryRoot(root), record: 'receipt',
     authority: { original, current: () => current, clearBoundary: () => null, assertWriter() {}, assertRecipient() {} },
     effects: {
+      historyState: () => 'eligible' as const,
       async stop(session, check) { assert.equal(session, original); current = {}; check(); stopped++; },
       native: { finalDispatchGuard: true, async send() { assert.fail(); } },
       async commit() { assert.fail(); }, async publish() { assert.fail(); },

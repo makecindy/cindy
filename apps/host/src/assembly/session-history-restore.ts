@@ -6,7 +6,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import path from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
-import { tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
+import { readRewindHistoryState, tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
 
 export function bindSessionHistoryRestore(profile: string, lease: DomainAdmissionLease, assertOwner: () => void) {
   const assertLease = captureDomainAdmission(profile, lease);
@@ -25,7 +25,7 @@ export function bindSessionHistoryRestore(profile: string, lease: DomainAdmissio
       return applyTurnChangeSetAction(sessionId, id, action, undefined, undefined, assertWrite);
     },
     rewind<S>(request: Omit<Parameters<typeof runRewindAtHead<S>>[0], 'records' | 'record' | 'effects'> & {
-      effects: Omit<Parameters<typeof runRewindAtHead<S>>[0]['effects'], 'commit'>;
+      effects: Omit<Parameters<typeof runRewindAtHead<S>>[0]['effects'], 'commit' | 'historyState'>;
     }, drain: () => Promise<void>) {
       check();
       const snapshot = getCurrentDbClientSnapshot();
@@ -49,7 +49,9 @@ export function bindSessionHistoryRestore(profile: string, lease: DomainAdmissio
       return runRewindAtHead({
         ...request, records: bindHistoryRoot(profile), record,
         authority: { ...request.authority, assertWriter },
-        effects: { ...request.effects, async commit(args, beforeCommit) {
+        effects: { ...request.effects, historyState: ({ anchor, clear, requireLatestUser }) =>
+          withDatabase(database => readRewindHistoryState(database, { ...anchor, clear, requireLatestUser })),
+        async commit(args, beforeCommit) {
           return withDatabase(database => tx(database, { name: 'rewind.commit', args }, beforeCommit) as string[]);
         } },
       }, drain);

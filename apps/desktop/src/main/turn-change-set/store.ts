@@ -51,6 +51,7 @@ const MAX_SESSION_DETAIL_BYTES = 32 * 1024 * 1024;
 const MAX_STORED_SESSION_DIRS = 32;
 const INDEX_FILE = 'index.json';
 const ACTION_STATE_FILE = 'action-state.json';
+const DETAIL_INTENT_SUFFIX = '.intent';
 
 interface CapturedFile {
   absolutePath: string;
@@ -689,17 +690,17 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
   await enqueueStorageWrite(async () => {
     const dir = sessionDir(value.sessionId);
     await fs.mkdir(dir, { recursive: true });
+    const base = userDataPath();
+    const records = bindHistoryRoot(base);
+    records.pin(path.relative(base, dir));
     const detailContents = `${JSON.stringify(value)}\n`;
     const currentDetailBytes = byteLength(detailContents);
     if (currentDetailBytes > MAX_DETAIL_STORAGE_BYTES) {
       throw new Error('Turn change-set detail exceeds storage limit');
     }
-    const currentDetailPath = detailPath(value.sessionId, value.id);
-    await fs.writeFile(currentDetailPath, detailContents, {
-      encoding: 'utf8',
-      mode: 0o600,
-      flag: 'wx',
-    });
+    const currentDetail = path.relative(base, detailPath(value.sessionId, value.id));
+    if (records.read(currentDetail) !== null) throw new Error('Turn change-set detail already exists');
+    records.publishText(currentDetail, detailContents, () => {});
     let indexPublished = false;
     try {
       const previous = await readIndexState(value.sessionId);
@@ -721,25 +722,30 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
       const nextDetailBytes = Object.fromEntries(
         next.map((entry) => [entry.id, detailBytes[entry.id] ?? 0]),
       );
-      atomicWriteFileSync(
-        path.join(dir, INDEX_FILE),
+      records.publishText(
+        path.relative(base, path.join(dir, INDEX_FILE)),
         `${JSON.stringify({ version: 3, entries: next, detailBytes: nextDetailBytes } satisfies TurnChangeIndexV3)}\n`,
+        () => {},
       );
       indexPublished = true;
-      const storedFiles = await fs.readdir(dir).catch(() => []);
-      await Promise.all(storedFiles.map((name) => {
-        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) {
-          return Promise.resolve();
-        }
-        const id = name.slice(0, -'.json'.length);
-        return retainedIds.has(id)
-          ? Promise.resolve()
-          : fs.rm(path.join(dir, name), { force: true });
-      }));
+      for (const entry of combined) {
+        if (retainedIds.has(entry.id)) continue;
+        const detail = path.relative(base, detailPath(value.sessionId, entry.id));
+        records.remove(detail);
+        records.remove(detail + DETAIL_INTENT_SUFFIX);
+      }
+      const indexedIds = new Set(combined.map((entry) => entry.id));
+      for (const name of await fs.readdir(dir).catch(() => [])) {
+        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) continue;
+        if (indexedIds.has(name.slice(0, -'.json'.length))) continue;
+        records.remove(path.relative(base, path.join(dir, name)));
+      }
       await pruneActionState(value.sessionId, retainedIds);
       await pruneStoredSessionDirs(value.sessionId);
     } catch (error) {
-      if (!indexPublished) await fs.rm(currentDetailPath, { force: true }).catch(() => undefined);
+      if (!indexPublished) {
+        try { records.remove(currentDetail); } catch {}
+      }
       throw error;
     }
   });
@@ -1413,7 +1419,7 @@ export function applyTurnChangeSetAction(
             const latest = records.read(detail);
             if (!latest?.equals(raw!)) throw new TurnChangeSetActionError('conflict', 'Recorded patch changed');
           };
-          const record = detail + '.intent';
+          const record = detail + DETAIL_INTENT_SUFFIX;
           if (currentSummary.workspaceState !== expectedState) {
             const pending = records.read(record);
             const intent = pending && JSON.parse(pending.toString('utf8'));

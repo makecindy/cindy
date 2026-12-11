@@ -67,6 +67,9 @@ export function bindHistoryRoot(trustedRoot: string) {
     } finally { fs.closeSync(fd); }
   }
   function publish(relative: string, data: unknown, beforeWrite: () => void) {
+    publishText(relative, JSON.stringify(data), beforeWrite);
+  }
+  function publishText(relative: string, text: string, beforeWrite: () => void) {
     const filename = leaf(relative);
     const original = read(relative);
     bind(path.dirname(filename));
@@ -77,7 +80,7 @@ export function bindHistoryRoot(trustedRoot: string) {
     const created = fs.fstatSync(fd, { bigint: true });
     try {
       try {
-        fs.writeFileSync(fd, JSON.stringify(data));
+        fs.writeFileSync(fd, text);
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
       const current = read(relative);
@@ -101,6 +104,20 @@ export function bindHistoryRoot(trustedRoot: string) {
       try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
     }
   }
+  function pin(relativeDirectory: string) {
+    bind(leaf(relativeDirectory));
+  }
+  function remove(relative: string) {
+    const filename = leaf(relative);
+    const stat = fs.lstatSync(filename, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isFile() || stat.nlink !== 1n) throw new Error('Unsafe history file');
+    bind(path.dirname(filename));
+    check();
+    const current = fs.lstatSync(filename, { bigint: true });
+    if (identity(current) !== identity(stat) || !current.isFile()) throw new Error('History file changed');
+    fs.unlinkSync(filename);
+  }
   function verifyOperationParents(saved: string[][], paths: { path: string; after: string | null }[]) {
     for (const [relative, expected] of saved) {
       if (relative === undefined || !expected) throw new Error('Invalid history directory record');
@@ -114,7 +131,7 @@ export function bindHistoryRoot(trustedRoot: string) {
       bind(directory);
     }
   }
-  return { key: directories.get(physical)!, check, read, publish, verifyOperationParents,
+  return { key: directories.get(physical)!, check, read, publish, publishText, pin, remove, verifyOperationParents,
     identities: () => [...directories].map(([dir, id]) => [path.relative(physical, dir), id]) };
 }
 

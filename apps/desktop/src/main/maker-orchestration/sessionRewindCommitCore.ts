@@ -2,6 +2,7 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { RewindCommitArgs } from '../localDb/client/tx/types.js';
+import type { RewindHistoryState } from '../localDb/worker/opHandlers/tx.js';
 import type { BoundHistoryRoot } from '../turn-change-set/workspaceHistoryWriteCore.js';
 
 export interface RewindAuthority<S> {
@@ -12,7 +13,21 @@ export interface RewindAuthority<S> {
   assertRecipient(): void;
 }
 
+export interface RewindAnchor {
+  sessionId: string;
+  messageId: string;
+  clientId: string;
+  createdAt: number;
+}
+
+export interface RewindTarget {
+  anchor: RewindAnchor;
+  clear: number | null;
+  requireLatestUser: boolean;
+}
+
 export interface RewindEffects<S> {
+  historyState(target: RewindTarget): RewindHistoryState;
   stop?(session: S, beforeStop: () => void): Promise<void>;
   restoreWorkspace?(beforeWrite: () => void): Promise<void>;
   native?: { finalDispatchGuard: true; send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindCommitArgs, 'sdkSessionId' | 'nativeContextReset' | 'nativeForkAnchorSessionMap'>>> };
@@ -43,33 +58,61 @@ export async function commitGuardedRewind<S>(input: {
   if (!args.targetMessageId || !args.targetClientId || effects.native?.finalDispatchGuard !== true ||
       input.allowFileRestore && !effects.restoreWorkspace)
     throw new Error('Rewind final dispatch guard unavailable');
+  const anchor: RewindAnchor = { sessionId: args.sessionId, messageId: args.targetMessageId,
+    clientId: args.targetClientId, createdAt: args.targetCreatedAt };
+  const target: RewindTarget = { anchor, clear: args.expectedClearedAt ?? null, requireLatestUser: args.requireLatestUser === true };
+  const assertTarget = () => {
+    check();
+    const state = effects.historyState(target);
+    if (state !== 'eligible') throw new Error('Rewind target is not eligible: ' + state);
+    check();
+  };
+  let dispatched = false;
   const saved = records.read(record);
   if (saved) {
     const prior = JSON.parse(saved.toString('utf8'));
-    if (!prior || prior.sessionId !== args.sessionId || !isDeepStrictEqual(prior.directory, records.identities()))
+    if (!prior || prior.sessionId !== args.sessionId || !isDeepStrictEqual(prior.directory, records.identities()) ||
+        !isRewindAnchor(prior.anchor) || !['pending', 'committed'].includes(prior.phase))
       throw new Error('Rewind receipt identity changed');
-    if (prior.phase !== 'committed') throw new Error('Rewind requires reconciliation');
-    if (prior.sessionId === args.sessionId && prior.target === args.targetMessageId &&
-        prior.clear === args.expectedClearedAt) {
+    const repeated = isDeepStrictEqual(prior.anchor, anchor) && (prior.clear ?? null) === target.clear;
+    const priorState = effects.historyState({ anchor: prior.anchor, clear: prior.clear ?? null, requireLatestUser: false });
+    check();
+    const landed = priorState === 'anchor_absent';
+    dispatched = prior.phase === 'pending' && priorState === 'eligible' && prior.dispatched === true;
+    if (dispatched && !repeated)
+      throw new Error('Rewind requires reconciliation');
+    if (prior.phase === 'pending' && landed && repeated) throw new Error('Rewind already committed');
+    if (prior.phase === 'committed' && landed && repeated) {
       if (!Array.isArray(prior.ids) || !prior.ids.every((id: unknown) => typeof id === 'string'))
         throw new Error('Invalid rewind result');
-      authority.assertRecipient();
+      const assertDelivered = () => {
+        authority.assertRecipient();
+        if (effects.historyState({ anchor: prior.anchor, clear: prior.clear ?? null, requireLatestUser: false }) !== 'anchor_absent')
+          throw new Error('Rewind receipt no longer matches history');
+      };
+      assertDelivered();
       if (prior.deliveryPending) {
-        await effects.publish(prior.ids, () => authority.assertRecipient());
+        await effects.publish(prior.ids, assertDelivered);
         publishReceiptIfCurrent({ ...prior, deliveryPending: false });
       }
-      authority.assertRecipient();
+      assertDelivered();
       return prior.ids as string[];
     }
   }
-  const intent = { operation: randomUUID(), sessionId: args.sessionId, target: args.targetMessageId,
-    clear: args.expectedClearedAt, directory: records.identities(), restore: input.allowFileRestore };
-  records.publish(record, { ...intent, phase: 'pending' }, check);
-  await effects.stop?.(authority.original, check);
-  check();
-  if (input.allowFileRestore) await effects.restoreWorkspace!(check);
-  check();
-  const native = await effects.native.send(authority.original, check);
+  assertTarget();
+  const intent = { operation: randomUUID(), sessionId: args.sessionId, anchor,
+    clear: target.clear, directory: records.identities(), restore: input.allowFileRestore };
+  records.publish(record, { ...intent, phase: 'pending', ...(dispatched ? { dispatched } : {}) }, check);
+  await effects.stop?.(authority.original, assertTarget);
+  assertTarget();
+  if (input.allowFileRestore) await effects.restoreWorkspace!(assertTarget);
+  assertTarget();
+  const native = await effects.native.send(authority.original, () => {
+    assertTarget();
+    if (dispatched) return;
+    records.publish(record, { ...intent, phase: 'pending', dispatched: true }, assertTarget);
+    dispatched = true;
+  });
   check();
   const ids = await effects.commit({ ...args, ...native, requireHistoryWriter: true }, check);
   const receipt = { ...intent, phase: 'committed', ids };
@@ -82,6 +125,13 @@ export async function commitGuardedRewind<S>(input: {
   publishReceiptIfCurrent({ ...receipt, deliveryPending: false });
   authority.assertRecipient();
   return ids;
+}
+
+function isRewindAnchor(value: unknown): value is RewindAnchor {
+  if (!value || typeof value !== 'object') return false;
+  const anchor = value as Record<string, unknown>;
+  return Object.keys(anchor).length === 4 && typeof anchor.sessionId === 'string' && typeof anchor.messageId === 'string' &&
+    typeof anchor.clientId === 'string' && typeof anchor.createdAt === 'number';
 }
 
 export async function retryStoppedRewind<T>(run: () => Promise<T>) {
