@@ -8,6 +8,7 @@ import {
 } from '@/session/durableOutbox';
 import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
 import { claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
+import { acknowledgeNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -401,7 +402,9 @@ export function createChatOutboxDelivery(deps: {
                 const upload = pendingUploads[index]!;
                 const onPendingTransfer = async (transfer: DurableUploadPendingTransfer | null) => {
                   await enqueueWrite(async () => {
-                    if (!current(row)) return;
+                    if (!current(row) || !authority.current() || revoking.has(room) || client.personalList.hidden(room)) {
+                      throw new Error('OUTBOX_OWNER_CHANGED');
+                    }
                     updatingRow = true;
                     try {
                       row = await store.update(row, {
@@ -411,7 +414,6 @@ export function createChatOutboxDelivery(deps: {
                             : entry,
                         ),
                       });
-                    } catch {
                     } finally {
                       updatingRow = false;
                     }
@@ -466,6 +468,7 @@ export function createChatOutboxDelivery(deps: {
                   }
                   updatingRow = true;
                   try {
+                    const transferId = row.uploads.find(entry => entry.slot === upload.slot)?.pendingTransfer?.transferId;
                     const nextItem = withDurableUpload(row, upload.slot, uploaded);
                     const nextAttachments = outboxItemAttachments(nextItem);
                     row = await store.update(row, {
@@ -483,6 +486,7 @@ export function createChatOutboxDelivery(deps: {
                         },
                       },
                     });
+                    if (transferId) void acknowledgeNativeBackgroundUpload(transferId);
                   } catch (error) {
                     if (firstFailure === null) firstFailure = error;
                   } finally {

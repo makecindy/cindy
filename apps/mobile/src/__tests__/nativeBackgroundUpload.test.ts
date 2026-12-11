@@ -249,8 +249,8 @@ describe('nativeBackgroundUpload adapter', () => {
       'POST',
       { operationId: `seal:${mediaId}` },
     );
-    expect(mock.acknowledgeUpload).toHaveBeenCalledWith('chat-bg-1');
-    expect(onPendingTransfer).toHaveBeenCalledWith(null);
+    expect(mock.acknowledgeUpload).not.toHaveBeenCalled();
+    expect(onPendingTransfer).not.toHaveBeenCalled();
     expect(result.id).toBe(mediaId);
   });
 });

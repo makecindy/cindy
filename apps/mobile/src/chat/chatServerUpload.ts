@@ -4,7 +4,6 @@ import type { MobileAttachmentUploadCandidate } from '@/session/mobileAttachment
 import {
   acknowledgeNativeBackgroundUpload,
   attachNativeBackgroundUpload,
-  createBackgroundUploadTransferId,
   getNativeBackgroundUploadResult,
   isNativeBackgroundUploadSupported,
 } from '@/session/nativeBackgroundUpload';
@@ -22,6 +21,7 @@ export interface ChatUploadPendingTransfer {
 export interface ChatServerUploadOptions {
   pendingTransfer?: ChatUploadPendingTransfer;
   onPendingTransfer?: (transfer: ChatUploadPendingTransfer | null) => Promise<void> | void;
+  isCurrent?: () => boolean;
 }
 
 export function createChatServerUpload(deps: {
@@ -33,7 +33,8 @@ export function createChatServerUpload(deps: {
     uri: string,
     mimeType: string,
     signal?: AbortSignal,
-    transfer?: { transferId?: string; persistResult?: boolean },
+    onTransferAttempt?: (transferId: string) => Promise<void> | void,
+    assertCurrent?: () => void,
   ): Promise<void>;
 }) {
   return async (
@@ -44,7 +45,7 @@ export function createChatServerUpload(deps: {
     options?: ChatServerUploadOptions,
   ): Promise<RemoteSerializedAttachment> => {
     const check = () => {
-      if (!deps.current()) throw new Error('OWNER_CHANGED');
+      if (!deps.current() || options?.isCurrent?.() === false) throw new Error('OWNER_CHANGED');
       if (signal?.aborted) throw new Error('UPLOAD_CANCELLED');
     };
     check();
@@ -52,6 +53,20 @@ export function createChatServerUpload(deps: {
     if (candidate.size > 100 * 1024 * 1024) throw new Error('ATTACHMENT_TOO_LARGE');
     const room = chatId(roomId);
     const type = effectiveUploadMimeType(candidate.mimeType);
+    const seal = async (id: string): Promise<RemoteSerializedAttachment> => {
+      check();
+      await deps.request(`/conversations/${room}/media/${id}/complete`, 'POST', { operationId: `seal:${id}` });
+      check();
+      return {
+        id,
+        name: candidate.name,
+        category: type.startsWith('image/') ? 'image' : 'file',
+        mimeType: type,
+        size: candidate.size,
+        path: '',
+        ext: extractRemoteFileExt(candidate.name),
+      };
+    };
 
     if (
       options?.pendingTransfer?.kind === 'chat'
@@ -75,76 +90,23 @@ export function createChatServerUpload(deps: {
           recoveredOk = false;
         }
       }
-      await acknowledgeNativeBackgroundUpload(pending.transferId);
+      check();
+      if (recoveredOk) return seal(chatId(pending.mediaId));
       await options.onPendingTransfer?.(null);
-      if (recoveredOk) {
-        check();
-        const id = chatId(pending.mediaId);
-        await deps.request(`/conversations/${room}/media/${id}/complete`, 'POST', { operationId: `seal:${id}` });
-        check();
-        return {
-          id,
-          name: candidate.name,
-          category: type.startsWith('image/') ? 'image' : 'file',
-          mimeType: type,
-          size: candidate.size,
-          path: '',
-          ext: extractRemoteFileExt(candidate.name),
-        };
-      }
+      await acknowledgeNativeBackgroundUpload(pending.transferId);
     }
 
+    check();
     const upload = await deps.request<{ id: string; uploadUrl: string }>(`/conversations/${room}/media`, 'POST', {
       operationId: `media:${deps.operationId()}`, name: candidate.name, type, size: candidate.size,
     });
     check();
     const id = chatId(upload.id);
-    const persistedTransferId = options?.onPendingTransfer && isNativeBackgroundUploadSupported()
-      ? createBackgroundUploadTransferId()
+    const onPendingTransfer = options?.onPendingTransfer;
+    const onTransferAttempt = onPendingTransfer && isNativeBackgroundUploadSupported()
+      ? (transferId: string) => onPendingTransfer({ transferId, kind: 'chat', mediaId: id, roomId: room, mimeType: type })
       : undefined;
-    if (persistedTransferId) {
-      await options?.onPendingTransfer?.({
-        transferId: persistedTransferId,
-        kind: 'chat',
-        mediaId: id,
-        roomId: room,
-        mimeType: type,
-      });
-    }
-    try {
-      if (persistedTransferId) {
-        await deps.put(
-          chatHttpsUrl(upload.uploadUrl),
-          uri,
-          type,
-          signal,
-          { transferId: persistedTransferId, persistResult: true },
-        );
-      } else {
-        await deps.put(chatHttpsUrl(upload.uploadUrl), uri, type, signal);
-      }
-      check();
-      await deps.request(`/conversations/${room}/media/${id}/complete`, 'POST', { operationId: `seal:${id}` });
-      check();
-      if (persistedTransferId) {
-        await acknowledgeNativeBackgroundUpload(persistedTransferId);
-        await options?.onPendingTransfer?.(null);
-      }
-    } catch (error) {
-      if (persistedTransferId) {
-        await acknowledgeNativeBackgroundUpload(persistedTransferId);
-        await options?.onPendingTransfer?.(null);
-      }
-      throw error;
-    }
-    return {
-      id,
-      name: candidate.name,
-      category: type.startsWith('image/') ? 'image' : 'file',
-      mimeType: type,
-      size: candidate.size,
-      path: '',
-      ext: extractRemoteFileExt(candidate.name),
-    };
+    await deps.put(chatHttpsUrl(upload.uploadUrl), uri, type, signal, onTransferAttempt, check);
+    return seal(id);
   };
 }

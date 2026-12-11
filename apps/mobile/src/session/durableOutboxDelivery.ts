@@ -570,7 +570,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
               const upload = pendingUploads[index]!;
               const onPendingTransfer = async (transfer: DurableUploadPendingTransfer | null) => {
                 await enqueueWrite(async () => {
-                  if (!current(record)) return;
+                  if (!current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
                   updatingRecord = true;
                   try {
                     await update({
@@ -580,7 +580,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
                           : entry,
                       ),
                     });
-                  } catch {
                   } finally {
                     updatingRecord = false;
                   }

@@ -55,7 +55,7 @@ export interface MobileLocalAttachmentUploadDeps {
   upload(
     candidate: { name: string; size: number; mimeType?: string; sharedTaskId?: string; deviceId?: string },
     fileUri: string,
-    opts: { token: string; signal?: AbortSignal },
+    opts: { token: string; signal?: AbortSignal; isAdopted?: () => boolean },
   ): Promise<RemoteSerializedAttachment>;
   discard(attachment: RemoteSerializedAttachment, token?: string | null): void;
   onPendingChange(pending: readonly PendingLocalAttachmentUpload[]): void;
@@ -320,7 +320,7 @@ export function createMobileLocalAttachmentUploadController(
       const uploadPromise = deps.upload(
         { name: prepared.name, size, mimeType: prepared.mimeType || undefined, ...(source.sharedTaskId ? { sharedTaskId: source.sharedTaskId } : {}), ...(source.deviceId ? { deviceId: source.deviceId } : {}) },
         prepared.uri,
-        { token, signal },
+        { token, signal, isAdopted: () => task.adopted === true },
       );
       task.uploadPromise = uploadPromise;
       task.uploadToken = token;

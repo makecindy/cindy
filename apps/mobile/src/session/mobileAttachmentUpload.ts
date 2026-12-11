@@ -316,8 +316,6 @@ interface UploadRecoveryOptions {
   mediaRoute?: DirectMediaRouteState;
   onProgress?: (loaded: number, total: number) => void;
   backgroundManaged?: boolean;
-  transferId?: string;
-  persistResult?: boolean;
 }
 
 function primaryUploadCutoffMs(sizeBytes: number | undefined, reportsProgress: boolean): number {
@@ -329,9 +327,10 @@ function primaryUploadCutoffMs(sizeBytes: number | undefined, reportsProgress: b
 
 async function putAttachmentWithRecovery(
   putUrl: string,
-  send: (url: string, signal: AbortSignal, onProgress: (bytesSent: number) => void) => Promise<{ status: number; body?: string }>,
+  send: (url: string, signal: AbortSignal, onProgress: (bytesSent: number) => void, transferId?: string) => Promise<{ status: number; body?: string }>,
   opts: UploadRecoveryOptions = {},
   reportsProgress = false,
+  prepareTransfer?: () => Promise<string>,
 ): Promise<void> {
   let terminalFailure = false;
   let lastError: unknown;
@@ -348,6 +347,11 @@ async function putAttachmentWithRecovery(
     for (let attempt = 0; attempt < plan.length; attempt += 1) {
       if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
       opts.assertCurrent?.();
+      const transferId = prepareTransfer ? await prepareTransfer() : undefined;
+      if (prepareTransfer) {
+        if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
+        opts.assertCurrent?.();
+      }
       const { viaAccelerate, probingPrimary } = plan[attempt]!;
       const url = viaAccelerate ? opts.accelerateUrl! : putUrl;
       const attemptStartedAt = Date.now();
@@ -416,7 +420,7 @@ async function putAttachmentWithRecovery(
       let result: { status: number; body?: string };
       try {
         result = await Promise.race([
-          send(url, controller.signal, onProgress).then((value) => {
+          send(url, controller.signal, onProgress, transferId).then((value) => {
             if (terminalFailure && value.status >= 200 && value.status < 300) opts.onLateSuccess?.();
             return value;
           }),
@@ -496,25 +500,32 @@ export async function putMobileAttachmentUploadFromFile(
   fileUri: string,
   mimeType: string | undefined,
   deps: UploadDeps = {},
-  opts: UploadRecoveryOptions & { signedHeaders?: Readonly<Record<string, string>> } = {},
+  opts: UploadRecoveryOptions & {
+    signedHeaders?: Readonly<Record<string, string>>;
+    onTransferAttempt?: (transferId: string) => Promise<void> | void;
+  } = {},
 ): Promise<void> {
   const uploadFile = deps.uploadFile ?? uploadFileNative;
   const backgroundManaged = opts.backgroundManaged ?? (!deps.uploadFile && isNativeBackgroundUploadSupported());
   const headers = opts.signedHeaders ? { ...opts.signedHeaders } : buildMobileAttachmentUploadHeaders(mimeType);
-  let attemptIndex = 0;
+  let previousTransferId: string | undefined;
+  const onTransferAttempt = opts.onTransferAttempt;
   await putAttachmentWithRecovery(
     putUrl,
-    (url, signal, onProgress) => {
-      const usePersistedId = attemptIndex === 0 && !!opts.transferId;
-      attemptIndex += 1;
-      return uploadFile(url, fileUri, headers, {
-        signal,
-        onProgress,
-        ...(usePersistedId ? { transferId: opts.transferId, persistResult: opts.persistResult } : {}),
-      });
-    },
+    (url, signal, onProgress, transferId) => uploadFile(url, fileUri, headers, {
+      signal,
+      onProgress,
+      ...(transferId ? { transferId, persistResult: true } : {}),
+    }),
     { ...opts, backgroundManaged },
     true,
+    onTransferAttempt ? async () => {
+      const transferId = createBackgroundUploadTransferId();
+      await onTransferAttempt(transferId);
+      if (previousTransferId) await acknowledgeNativeBackgroundUpload(previousTransferId);
+      previousTransferId = transferId;
+      return transferId;
+    } : undefined,
   );
 }
 
@@ -765,19 +776,21 @@ export async function uploadMobileAttachmentFromFile(
         await deleteMobileAttachmentUpload(presigned.key, options).catch(() => undefined);
       }
     };
-    const persistedTransferId = options.onPendingTransfer && !options.deps?.uploadFile && isNativeBackgroundUploadSupported()
-      ? createBackgroundUploadTransferId()
+    let persistedTransferId: string | undefined;
+    const onPendingTransfer = options.onPendingTransfer;
+    const onTransferAttempt = onPendingTransfer && !options.deps?.uploadFile && isNativeBackgroundUploadSupported()
+      ? async (transferId: string) => {
+        await onPendingTransfer({
+          transferId,
+          kind: 'oss',
+          key: presigned.key,
+          sha256,
+          mimeType: effectiveUploadMimeType(candidate.mimeType),
+          expiresAt: presigned.expiresAt,
+        });
+        persistedTransferId = transferId;
+      }
       : undefined;
-    if (persistedTransferId) {
-      await options.onPendingTransfer?.({
-        transferId: persistedTransferId,
-        kind: 'oss',
-        key: presigned.key,
-        sha256,
-        mimeType: effectiveUploadMimeType(candidate.mimeType),
-        expiresAt: presigned.expiresAt,
-      });
-    }
     try {
       await putMobileAttachmentUploadFromFile(
         presigned.putUrl,
@@ -792,7 +805,7 @@ export async function uploadMobileAttachmentFromFile(
           mediaRoute: mobileAgentNetMediaRoute(mediaBase),
           onProgress: options.onProgress,
           onLateSuccess: () => { void discard(); },
-          ...(persistedTransferId ? { transferId: persistedTransferId, persistResult: true } : {}),
+          onTransferAttempt,
         },
       );
       if (persistedTransferId) {

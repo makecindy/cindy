@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
+import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import {
   finishNativeBackgroundUploadEvents,
@@ -30,9 +31,12 @@ export function useChatOutboxDelivery(accountId: string) {
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDueAt = 0;
 
-    const hasPendingSendWork = () => mobileDurableOutbox.getSnapshot().some(
-      row => row.chat && row.accountId === accountId && !row.suspended && row.state !== 'failed'
-        && (!row.chat.messageId || row.chat.shareToMain?.state === 'pending'),
+    const needsSend = (row: DurableOutboxRecord) => row.chat && row.accountId === accountId
+      && !row.suspended && row.state !== 'failed'
+      && (!row.chat.messageId || row.chat.shareToMain?.state === 'pending');
+    const hasPendingSendWork = () => mobileDurableOutbox.getSnapshot().some(needsSend);
+    const hasPendingAttachmentSend = () => mobileDurableOutbox.getSnapshot().some(
+      row => needsSend(row) && row.item.attachmentSlots.length > 0,
     );
 
     const hasPendingNativeUploads = () => isNativeBackgroundUploadSupported()
@@ -57,7 +61,7 @@ export function useChatOutboxDelivery(accountId: string) {
     };
 
     const beginBackgroundContinuation = () => {
-      if (foreground || !current() || !hasPendingSendWork()) return;
+      if (foreground || !current() || !hasPendingAttachmentSend()) return;
       if (backgroundActive) return;
       backgroundActive = true;
       let settled = false;
@@ -126,8 +130,17 @@ export function useChatOutboxDelivery(accountId: string) {
     };
     let delivery = start();
     const run = () => { if (current() && canDeliver()) void delivery.runner.run().catch(() => undefined); };
+    const resume = () => {
+      if (!current() || !hasPendingSendWork()) return;
+      beginBackgroundContinuation();
+      if (delivery.controller.signal.aborted) delivery = start();
+      void delivery.runner.send(true).catch(() => undefined);
+    };
     const snapshot = () => new Map(mobileDurableOutbox.getSnapshot()
-      .filter(row => row.chat).map(row => [row.item, row] as const));
+      .filter(row => row.chat && row.accountId === accountId).map(row => [row.item, row] as const));
+    const hasRestoredTransfer = (row: DurableOutboxRecord) =>
+      !row.suspended && row.state !== 'failed' && !row.chat?.messageId
+      && row.uploads.some(upload => upload.pendingTransfer?.kind === 'chat' && !row.item.attachmentSlots[upload.slot]);
     let previous = snapshot();
     const off = mobileDurableOutbox.subscribe(() => {
       const before = previous;
@@ -138,7 +151,11 @@ export function useChatOutboxDelivery(accountId: string) {
         void finishNativeBackgroundUploadEvents().catch(() => undefined);
         return;
       }
-      if (!canDeliver()) return;
+      if (!canDeliver()) {
+        if (isNativeBackgroundUploadSupported()
+          && [...previous].some(([item, row]) => !before.has(item) && hasRestoredTransfer(row))) resume();
+        return;
+      }
       let send = false, confirm = false;
       for (const [item, row] of previous) {
         const old = before.get(item);
@@ -160,22 +177,13 @@ export function useChatOutboxDelivery(accountId: string) {
     const offInvalidation = subscribeChatInvalidation(roomId => {
       if (current()) void suspendChatOutbox(mobileDurableOutbox, roomId).catch(() => undefined);
     });
-    const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
-      if (!current() || !hasPendingSendWork()) return;
-      if (!foreground) {
-        beginBackgroundContinuation();
-      }
-      if (delivery.controller.signal.aborted) {
-        delivery = start();
-      }
-      void delivery.runner.send(true).catch(() => undefined);
-    });
+    const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(resume);
     const timer = setInterval(run, 5_000);
     const app = AppState.addEventListener('change', state => {
       if (foreground === (state === 'active')) return;
       foreground = state === 'active';
       if (!foreground) {
-        if (current() && hasPendingSendWork()) {
+        if (current() && hasPendingAttachmentSend()) {
           beginBackgroundContinuation();
           return;
         }
@@ -191,7 +199,8 @@ export function useChatOutboxDelivery(accountId: string) {
       }
       run();
     });
-    run();
+    if (!foreground && isNativeBackgroundUploadSupported() && [...previous.values()].some(hasRestoredTransfer)) resume();
+    else run();
     return () => {
       active = false;
       endBackgroundContinuation(false);

@@ -29,8 +29,11 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-file-system', () => ({ Directory: class {} }));
+vi.mock('expo-file-system/legacy', () => ({ documentDirectory: 'file:///fixtures/', deleteAsync: vi.fn(async () => {}) }));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
-vi.mock('react-native', () => ({ AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppRegistry: {}, AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useIsFocused: () => h.focused, useFocusEffect: (fn: any) => useEffect(() => h.focused ? fn() : undefined, [fn, h.focused]) }; });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
@@ -56,6 +59,8 @@ import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
 const room = { id, name: 'Discussion', kind: 'group', state: 'joined', revision: 1, archived: false,
@@ -991,8 +996,80 @@ it.each([
     ...(topic ? { threadRootId: self } : {}),
     content: [...(text ? [{ type: 'text', text }] : []), { type: 'media', mediaId, caption: 'photo.jpg' }] });
   expect(h.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///photo', 'image/jpeg', {},
-    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' } });
+    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' }, assertCurrent: expect.any(Function) });
   expect(h.link.invoke).not.toHaveBeenCalled(); expect(h.link.openLink).not.toHaveBeenCalled();
+});
+
+it.each(['adopted', 'unclaimed', 'signed out'] as const)('handles an in-flight PUT after the group page unmounts (%s)', async disposition => {
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    options.assertCurrent();
+    if (path.endsWith('/media')) return { id: self, uploadUrl: 'https://upload.example.invalid/signed' };
+    if (path.endsWith('/complete')) return {};
+    return original(path, options);
+  });
+  let releasePut!: () => void;
+  h.put.mockImplementation(() => new Promise<void>(resolve => { releasePut = resolve; }));
+  showChat = true; await render();
+  let adopted = false;
+  const upload = chat.uploadAttachment!({ name: 'a.pdf', size: 42 }, 'file:///picked', {
+    token: 'fixture', isAdopted: () => adopted,
+  });
+  await vi.waitFor(() => expect(h.put).toHaveBeenCalledTimes(1));
+  adopted = disposition !== 'unclaimed';
+  await act(async () => { root!.unmount(); root = undefined; });
+  if (disposition === 'signed out') setMobileAuthOwner(null);
+  releasePut();
+  if (disposition === 'adopted') await expect(upload).resolves.toMatchObject({ id: self });
+  else await expect(upload).rejects.toThrow('OWNER_CHANGED');
+  expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/complete')))
+    .toHaveLength(disposition === 'adopted' ? 1 : 0);
+});
+
+it.each(['before mount', 'after mount'] as const)('delivers a restored native receipt while already backgrounded (%s)', async loadTime => {
+  const account = getMobileAuthOwner().accountKey;
+  const attachment = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
+  const transfer = { transferId: 'uploaded-in-background', kind: 'chat' as const, mediaId: id, roomId: id, mimeType: attachment.mimeType };
+  const startUpload = vi.fn();
+  const acknowledgeUpload = vi.fn(async () => {});
+  configureNativeBackgroundUploadRuntime({ platform: 'ios', native: {
+    startUpload, acknowledgeUpload,
+    getUploadResult: async transferId => ({ state: 'completed', transferId, status: 200 }),
+  } });
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const post = vi.fn(async content => ({ id: self, seq: '2', authorId: self, content,
+    author: { kind: 'human', name: 'Me' }, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null }));
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/complete')) return {};
+    if (path.endsWith('/messages') && options.method === 'POST') return post(options.body.content);
+    return original(path, options);
+  });
+  const clientId = 'restored-background-send';
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId, text: '', mentions: { all: false, botIds: [] },
+  }, 0, undefined, undefined, {
+    item: buildOutboxItem({ clientId, sessionId: id, text: '', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [{ localId: 'picked', failed: false, kind: 'image', name: attachment.name }] }),
+    uploads: [{ ...attachment, slot: 0, fileName: 'slot-0.jpg', kind: 'image', pendingTransfer: transfer }],
+  });
+  await mobileDurableOutbox.activate('');
+  const restore = () => mobileDurableOutbox.activate(account);
+  function Delivery() { useChatOutboxDelivery(account); return null; }
+  h.appState = 'background';
+  try {
+    if (loadTime === 'before mount') await restore();
+    await render(Delivery);
+    if (loadTime === 'after mount') await act(restore);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith([
+      { type: 'media', mediaId: id, caption: 'photo.jpg' },
+    ]));
+    expect(acknowledgeUpload).toHaveBeenCalledExactlyOnceWith(transfer.transferId);
+    expect(startUpload).not.toHaveBeenCalled();
+    expect(h.put).not.toHaveBeenCalled();
+  } finally {
+    h.appState = 'active';
+    configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+  }
 });
 
 it('clears a group when the upload prepare rejects its membership', async () => {

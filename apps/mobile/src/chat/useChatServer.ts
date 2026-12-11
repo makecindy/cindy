@@ -253,15 +253,15 @@ export function useChatClient() {
       baseUrl: () => getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), region: BUILD_AUTH_REGION, realm, current,
       apiFetch: (path, options) => deps.current.apiFetch(path, options),
     }), session.identity);
-    const upload = createChatServerUpload({ request, current,
+    const upload = createChatServerUpload({ request: session.request, current: session.current,
       operationId: () => `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      put: async (url, uri, type, signal, transfer) => {
+      put: async (url, uri, type, signal, onTransferAttempt, assertCurrent) => {
         const { putMobileAttachmentUploadFromFile } = await import('@/session/mobileAttachmentUpload');
-        check();
         await putMobileAttachmentUploadFromFile(url, uri, type, {}, {
           signal,
           signedHeaders: { 'Content-Type': type },
-          ...(transfer?.transferId ? { transferId: transfer.transferId, persistResult: transfer.persistResult } : {}),
+          onTransferAttempt,
+          assertCurrent,
         });
       },
     });
@@ -1486,9 +1486,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const generation = accessGeneration.current;
     if (!enabled || !valid() || page.current?.identity !== identity) throw new Error('OWNER_CHANGED');
     try {
-      const attachment = await api.upload(groupId, candidate, uri, options.signal);
-      if (!valid() || generation !== accessGeneration.current) throw new Error('OWNER_CHANGED');
-      return attachment;
+      return await api.upload(groupId, candidate, uri, options.signal, {
+        isCurrent: () => options.isAdopted?.() === true || (valid() && generation === accessGeneration.current),
+      });
     } catch (error) {
       if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
       if (error instanceof Error && error.message === 'ATTACHMENT_TOO_LARGE') {
