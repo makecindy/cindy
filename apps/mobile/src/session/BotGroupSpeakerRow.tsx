@@ -43,7 +43,8 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { invoke, subscribe, unsubscribe } = useDeviceLink();
-  const lane = revealWaiting && executionStatus !== 'queued' ? sessionId ?? '' : '';
+  const isStopping = stopping || executionStatus === 'stopping';
+  const lane = revealWaiting && executionStatus !== 'queued' && !isStopping ? sessionId ?? '' : '';
   useFocusEffect(useCallback(() => {
     if (!lane || !online) return;
     let cancelled = false;
@@ -55,7 +56,6 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
   }, [deviceId, invoke, lane, online, subscribe, unsubscribe]));
   const pending = useSessionPendingInteractions(lane);
   const live = useSyncExternalStore(remoteSessionStore.subscribe, () => lane ? remoteSessionStore.getSessionLiveActivity(lane, deviceId) : null);
-  const isStopping = stopping || executionStatus === 'stopping';
   const waiting = !isStopping && (pending.length > 0 || live?.phase === 'needs-interaction' || executionStatus === 'needs_input');
   const elapsedTitle = useTeammateElapsedTitle(true, executionStatus !== 'queued' && startedAt !== undefined && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : undefined);
   const label = isStopping ? t('groupChat.speaking.stopping')

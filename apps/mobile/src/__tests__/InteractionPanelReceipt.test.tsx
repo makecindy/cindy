@@ -25,6 +25,8 @@ import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
 import { i18n } from '@/i18n';
 import { AskCardAuthContext } from '@/session/askCardAuth';
 import { darkColors, lightColors } from '@/theme/tokens';
+import { BotGroupWorkArea } from '@/session/BotGroupWorkArea';
+import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 
 vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 
@@ -41,6 +43,18 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 
 const { resolveInteraction, invoke, push } = vi.hoisted(() => ({ resolveInteraction: vi.fn(), invoke: vi.fn(), push: vi.fn() }));
+const work = vi.hoisted(() => ({
+  group: null as BotGroupRemoteChatData | null,
+  openLink: vi.fn(), readDeviceList: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(),
+  availability: () => true, resourceChanged: () => () => {}, transport: vi.fn(),
+}));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: async () => null }));
+vi.mock('@/session/botGroupRemote', () => ({ BOT_GROUP_CLIENT_PRIMITIVES: [], botGroupResourceRef: (id: string) => ({ id }), botGroupChatDataFromResource: () => work.group }));
+vi.mock('@/session/BotGroupAuthorAvatar', () => ({ BotGroupAuthorAvatar: () => null }));
+vi.mock('@/session/BotGroupAvatars', () => ({ BotGroupAvatar: () => null, BOT_GROUP_MESSAGE_AVATAR_SIZE: 28, BOT_GROUP_INLINE_AVATAR_SIZE: 20 }));
+vi.mock('@/session/BotGroupProcess', () => ({ BotGroupProcessEntries: () => null }));
+vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => '', TeammateProcess: ({ children }: { children: ReactNode }) => children }));
 const asyncReply = vi.hoisted(() => ({
   getSession: vi.fn(), aroundMessagesByClientId: vi.fn(),
   input: { steer: vi.fn(), enqueue: vi.fn(), resume: vi.fn() },
@@ -51,11 +65,13 @@ vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
   return { useLocalSearchParams: () => routeParams, useRouter: () => ({ push }),
     useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }),
-    useFocusEffect: useEffect };
+    useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]) };
 });
-vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke }) }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke, openLink: work.openLink,
+  readDeviceList: work.readDeviceList, subscribe: work.subscribe, unsubscribe: work.unsubscribe,
+  getPresenceAvailability: work.availability, onRemoteResourceChanged: work.resourceChanged }) }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({
-  useMobileMakerTransport: () => ({ resolveInteraction, ...asyncReply }),
+  useMobileMakerTransport: (deviceId: string) => { work.transport(deviceId); return { resolveInteraction, ...asyncReply }; },
 }));
 vi.mock('@/inputHandoff/InputHandoffCard', () => ({ InputHandoffCard: () => null }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
@@ -778,6 +794,38 @@ it('cancels mobile feedback without requiring public-content approval', async ()
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await click('interaction.issue.cancel');
   expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, { kind: 'issue_confirm', confirmed: false });
+});
+it.each([null, 'advertised-session'])('cancels the same public-assistant confirmation on its verified execution computer (%s)', async sessionId => {
+  work.subscribe.mockResolvedValue(undefined);
+  work.unsubscribe.mockResolvedValue(undefined);
+  work.openLink.mockResolvedValue(undefined);
+  const group = { id: 'public-group', serverBacked: true,
+    members: [{ botId: 'public-cindy', name: 'Cindy', assistant: true, isOwned: false }],
+    round: { status: 'running', speakers: [{ botId: 'public-cindy', executionId: 'public-execution',
+      isSelfRequested: true, sessionId, executionStatus: 'needs_input', activity: 'reply' }] } } as BotGroupRemoteChatData;
+  work.group = { ...group, round: { ...group.round, speakers: [{ ...group.round.speakers[0], sessionId: 'execution-session' }] } };
+  work.readDeviceList.mockResolvedValue({ devices: [{ deviceId: 'execution-computer', online: true, remoteControlEnabled: true, platform: 'win32' }] });
+  const pending = [{ request: { kind: 'issue_confirm' as const, requestId: 'public-confirmation', remoteConfirmSupported: true,
+    draft: { title: 'Synthetic feedback', body: 'Cancel this request', type: 'bug' as const },
+    env: {}, submissionIdentity: { kind: 'platform' as const, login: 'bot' } } }];
+  invoke.mockImplementation(async (deviceId, channel, args) => {
+    if (channel === 'maker:get-pending-interactions') {
+      expect([deviceId, args]).toEqual(['execution-computer', ['execution-session']]);
+      return pending;
+    }
+    return [];
+  });
+  await act(async () => root.render(<BotGroupWorkArea group={group} deviceId="group-view-computer" online
+    identityFor={(botId, name) => ({ botId, name })} onError={onError} />));
+  expect(host.textContent).toContain('Synthetic feedback');
+  expect(work.transport).toHaveBeenCalledWith('execution-computer');
+  resolveInteraction.mockImplementationOnce(async (id, decision) => {
+    expect([id, decision]).toEqual(['public-confirmation', { kind: 'issue_confirm', confirmed: false }]);
+    return { accepted: true };
+  });
+  await click('interaction.issue.cancel');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith('public-confirmation', { kind: 'issue_confirm', confirmed: false });
+  expect(host.querySelector('[data-testid="interaction.issue.cancel"]')).toBeNull();
 });
 
 it('collapses through the supplied intent, restores that intent after queue churn, and expands again', async () => {
