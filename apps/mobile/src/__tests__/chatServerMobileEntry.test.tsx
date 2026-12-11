@@ -37,7 +37,10 @@ vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/config/env', () => ({ BUILD_AUTH_REGION: 'global', getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: () => 'https://chat.example.invalid', loadMobileEndpointsForRealm: vi.fn() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set() }));
+vi.mock('@/device-link/revokedDevicesStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/device-link/revokedDevicesStore')>(),
+  useRevokedDevices: () => new Set(),
+}));
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.legacy }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
@@ -920,13 +923,15 @@ it.each([
   await submit('directed-reply', [personal]);
   if (chatMode === 'topic') {
     await submit('quoted-reply', [], replyId);
-    await submit('quoted-and-mentioned', [author], self);
+    await submit('quoted-reply-and-mentioned', [author], replyId);
+    await submit('quoted-root-and-mentioned', [personal], self);
   }
   const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
   expect(posts.map(([, { body }]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
     ['plain-reply', self, chatMode === 'topic' ? [] : [author]],
     ['directed-reply', self, [personal]],
-    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-and-mentioned', self, [author]]] : []),
+    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
+      ['quoted-root-and-mentioned', self, [personal]]] : []),
   ]);
 });
 

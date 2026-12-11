@@ -81,7 +81,7 @@
       "connect": "Connect Bailian",
       "disconnect": "Disconnect Bailian",
       "cliMissing": "Install the official Bailian CLI (bl) to connect.",
-      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session.",
+      "note": "Shows the quota of the Bailian account you authorize for this connection. Cindy does not verify which account owns the model key. Authorize again after quitting the app.",
       "error": {
         "no-credentials": "Connect a Bailian account to see its quota.",
         "auth": "Bailian could not authorize the official CLI session. Connect again.",
@@ -4038,6 +4038,7 @@
         "imported": "Already imported",
         "sourceError": "Couldn’t read {{name}} history"
       },
+      "directoryUnconfirmed": "Folder status unconfirmed",
       "missingDir": "Folder missing",
       "groupTasks_one": "1 session",
       "groupTasks_other": "{{count}} sessions",
@@ -14951,6 +14952,7 @@
         "description": "When this buddy reaches a sign-in, password or code it can't type itself, it may ask you to type it on any of your devices. Your values are never shared with it."
       },
       "intro": "Choose which skills, tools and MCP servers this buddy can use. Changes apply from the next message.",
+      "projectIntro": "This buddy inherits local plugin skills from its project.",
       "alwaysOn": "Always on",
       "core": {
         "group": "Core skill",
@@ -15181,6 +15183,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
       "shadowTitle": "This buddy now runs on “{{device}}”",
       "shadowHint": "This computer keeps a read-only copy of its conversation. Open the main computer to see later messages.",
+      "localRestorePendingTitle": "This buddy hasn’t finished restoring on this computer",
+      "localRestorePendingHint": "This computer keeps a read-only copy of its conversation. Retry restoring here to resume.",
       "openOnHome": "Open on “{{device}}”",
       "runsOn": "Runs on “{{device}}”",
       "runsHere": "Runs on this computer",
@@ -16354,6 +16358,7 @@
           "awaitingPlan": "Waiting for review · needs you to confirm the plan",
           "awaitingFallback": "Waiting for your confirmation",
           "cancelledBeforeRun": "The session was stopped by the user, so this message was not run.",
+          "sessionBusyUndelivered": "This session stayed busy with other work, so this message wasn't sent. Send it again in a moment.",
           "liveSessionDirUnmapped": "This session is running in a directory that no longer belongs to any project, so this message was not run. Add that directory as a project in the sidebar, or close this session in the desktop app and resend.",
           "interactionExpired": "The session has ended, so this interaction is no longer valid.",
           "telegramOfficialBot": "Telegram official bot"
@@ -18620,6 +18625,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
@@ -20561,7 +20567,6 @@
         "dirtyWorktreeWarning": "This session has uncommitted file changes. Archiving saves them by default so you can restore them from the session later.",
         "unmergedWorktreeWarning": "This session has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
         "gitOperationWorktreeWarning": "This session has an in-progress Git operation or unresolved conflicts. Archiving saves this state by default so you can restore it from the session later.",
-        "timedOutWorktreeWarning": "Could not check this session’s worktree status in time. Archiving keeps the worktree safe by default so you can restore it later.",
         "unknownWorktreeWarning": "Could not verify this session’s worktree status. Archiving keeps the worktree safe by default so you can restore it later.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
@@ -21560,6 +21565,8 @@
       "tipProjectTotal": "In-use worktrees: {{size}} ({{count}})",
       "tipReclaimable": "Reclaimable: {{size}} ({{count}})",
       "tipDiskLow": "Disk free: {{free}} ({{percent}}%)",
+      "footerReclaimable": "Reclaimable: {{size}}",
+      "footerDiskLow": "Disk free: {{free}}",
       "riskLinkedTask": "Linked to session {{title}}",
       "lockClickForceHint": "Click to force delete",
       "forceConfirmTitle": "Force delete · {{name}}",
@@ -24095,6 +24102,18 @@
       "team": "Team",
       "newHint": "New: plan multiple members across computers"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Write to Lead",
+      "createTogether": "Sending the first message creates the session and team together",
+      "members": "Team members: {{names}}",
+      "sendAndEnable": "Send and start collaboration",
+      "firstMessageSent": "First message sent to Lead",
+      "recheckTeam": "Review your team settings before sending on the new computer.",
+      "recheckMember": "Check this member’s settings for the new computer.",
+      "teamCount_one": "Team · {{count}} member",
+      "teamCount_other": "Team · {{count}} members"
+    },
     "teamProgress": {
       "title": "Team setup progress",
       "summary": "{{created}} of {{total}} members created",
@@ -24148,6 +24167,38 @@
       "retryFailed": "Retry failed members"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favorites",
+        "navigation": "Favorites and templates",
+        "new": "New favorite",
+        "empty": "No favorites yet.",
+        "unavailable": "This computer can’t save team favorites.",
+        "customized": "Customized",
+        "save": "Save team as a favorite",
+        "saved": "Saved to favorites",
+        "remove": "Remove team from favorites",
+        "removeNamed": "Remove {{name}} from favorites",
+        "rename": "Rename",
+        "renameNamed": "Rename {{name}}",
+        "name": "Favorite name",
+        "limit": "You can save up to 50 favorites. Remove one to save another.",
+        "invalid": "Some settings need attention.",
+        "writeFailed": "Could not save favorite changes.",
+        "fix": {
+          "executionDevice": "Check the computer that runs this member.",
+          "companion": "Check this member’s buddy.",
+          "model": "Check the model and permissions.",
+          "project": "Choose an available project directory.",
+          "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
+          "worktree": "Choose an available worktree branch."
+        },
+        "blank": "Blank setup",
+        "modified": "Modified",
+        "saveChanges": "Save changes",
+        "restore": "Restore saved version",
+        "removeModifiedWarning": "This favorite has unsaved changes. Removing it will discard those changes.",
+        "keepFavorite": "Keep it"
+      },
       "templates": "Templates",
       "developmentReview": "Develop + review",
       "developmentTest": "Develop + test",
@@ -27338,6 +27389,8 @@
       "only": "The only one available now",
       "soonest": "Every source is out of quota; this one recovers first",
       "soonestUntil": "Every source is out of quota; this one recovers first ({{reset}})",
+      "creditsFallback": "All subscription quota is used up; continuing on credits",
+      "creditsFallbackSource": "All subscription quota is used up; continuing on {{source}}'s credits",
       "standby": "Not picked this time",
       "standbyQuota": "{{left}}% of its quota is left and does not reset until {{reset}}, so it is kept for later",
       "off": "Off in this route",
@@ -27565,6 +27618,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
+      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },

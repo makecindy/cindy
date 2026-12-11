@@ -86,7 +86,7 @@ import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
@@ -253,7 +253,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
   sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
     const columns = Object.values(getTableColumns(table)).map(column => {
       const required = table === schedules && column.name === 'prompt' && column.notNull;
       return `"${column.name}" ${column.getSQLType()}${required ? ' NOT NULL' : ''}`;
@@ -1207,6 +1207,24 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  });
+  await t.test('a paired controller receives redacted buddy delegation history only while the session is visible', async t => {
+    const id = 'remote-delegation-parent';
+    await db.drizzle.insert(sessions).values({ id, title: 'Delegation parent', source: 'bot', status: 'active', createdAt: 1, updatedAt: 1 }).run();
+    await db.drizzle.insert(botSessionLinks).values({ id, sessionId: id, botId: 'home-bot', role: 'canonical', createdAt: 1 }).run();
+    await db.drizzle.insert(botDelegations).values({ id, requestingBotId: 'home-bot', parentSessionId: id,
+      objective: 'Read the report', permissionSnapshotJson: '{"detail":"private-canary"}',
+      outputArtifactsJson: '[{"path":"report.md","absolutePath":"/private-canary/report.md","status":"added"}]', createdAt: 1, updatedAt: 1 }).run();
+    t.after(() => {
+      for (const table of [botDelegations, botSessionLinks, sessions]) sqlite.prepare('DELETE FROM ' + getTableName(table) + ' WHERE id=?').run(id);
+    });
+    const list = () => clients[2].invoke('host', { channel: 'maker:bot-delegations:list', args: [id] });
+    const visible = await list();
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.deepEqual(visible.result.delegations[0].artifacts, [{ path: 'report.md', status: 'added' }]);
+    assert.ok(!JSON.stringify(visible).includes('private-canary'));
+    await db.drizzle.update(sessions).set({ hiddenAt: 1 }).where(eq(sessions.id, id)).run();
+    assert.equal((await list()).ok, false);
   });
   await t.test('Host Pi kernel resource exposes status and explicit install through Device Link', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale: 'en' };
@@ -2805,6 +2823,37 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
     } finally { off(); }
   });
+  await t.test('serves message windows and buddy threads over an authorized device link', async () => {
+    const mobile = clients[0];
+    const windowChannel = 'local-db:messages:around';
+    const threadChannel = 'maker:bot-direct-message-thread:get';
+    const invoke = (channel, ...args) => mobile.invoke('host', { channel, args });
+    sqlite.prepare('INSERT INTO sessions(id, source, status, created_at, updated_at, cleared_at) VALUES (?,?,?,?,?,?)')
+      .run('window-task', 'desktop', 'active', 1, 1, 20);
+    insertMessage.run('window-cleared', 'window-task', 'window-c0', 'user', 'old', 10);
+    insertMessage.run('window-anchor', 'window-task', 'window-c1', 'user', 'first', 30);
+    insertMessage.run('window-after', 'window-task', 'window-c2', 'assistant', 'second', 40);
+    const window = await invoke(windowChannel, 'window-task', 'window-anchor', { radius: 1 });
+    assert.equal(window.ok, true, JSON.stringify(window));
+    assert.deepEqual(window.result.map(message => message.id), ['window-anchor', 'window-after']);
+    const cleared = await invoke(windowChannel, 'window-task', 'window-cleared');
+    assert.equal(cleared.ok, false);
+    assert.match(cleared.error.message, /^\[NOT_FOUND\]/);
+
+    const now = Date.now();
+    await db.drizzle.insert(botDirectMessageThreads).values({ id: 'device-thread', botAId: 'home-bot', botBId: 'away-bot',
+      status: 'active', messageCount: 1, maxMessages: 20, expiresAt: now + 60_000, createdAt: now, updatedAt: now });
+    await db.drizzle.insert(botDirectMessages).values({ id: 'device-message', threadId: 'device-thread', sequence: 1,
+      senderBotId: 'home-bot', recipientBotId: 'away-bot', senderName: 'Local label', recipientName: 'Away copy',
+      deliveryStatus: 'delivered', content: 'hello', createdAt: now });
+    const buddy = await invoke(threadChannel, 'device-thread', 'home-bot');
+    assert.equal(buddy.ok, true, JSON.stringify(buddy));
+    assert.equal(buddy.result.ok, true, JSON.stringify(buddy.result));
+    assert.deepEqual(buddy.result.thread.messages.map(message => message.content), ['hello']);
+    const nonParticipant = await invoke(threadChannel, 'device-thread', 'unclaimed-bot');
+    assert.equal(nonParticipant.ok, true, JSON.stringify(nonParticipant));
+    assert.equal(nonParticipant.result.errorCode, 'NOT_FOUND');
+  });
   await t.test('confirms an already committed mobile input and sends the next exactly once', async t => {
     const { createDurableOutbox, createDurableOutboxDelivery, readLegacyOutboxHistory,
       invokeWithHistoryViewCapability } = loadMobileOutbox();
@@ -3284,7 +3333,8 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.match(remoteDesktop.error.message, /^\[NOT_SUPPORTED\] requestRemoteDesktop /);
 
   for (const channel of [REMOTE_AGENT_CHANNEL, MACHINE_STATUS_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL,
-    'local-db:messages:around-client-id', 'local-db:sessions:list', 'maker:schedule:list',
+    'local-db:messages:around', 'local-db:messages:around-client-id', 'maker:bot-direct-message-thread:get',
+    'local-db:sessions:list', 'maker:schedule:list',
     'model-groups:get', 'model-groups:resolve', SESSION_DELETE_STATUS_CHANNEL, 'host:execute-arbitrary']) {
     const reply = await guest.invoke(hostKey, { channel, args: [] });
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);

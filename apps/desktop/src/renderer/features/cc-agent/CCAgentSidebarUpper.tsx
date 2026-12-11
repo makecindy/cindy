@@ -166,11 +166,13 @@ import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
+import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
 import {
+  attachArchivedWorkerSearchSessionIds,
   deviceLinkProjectKey,
   buildPersistentLocalProjects,
   filterPersistentLocalProjectsByLastActivity,
@@ -178,6 +180,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
   withProjectSessions,
@@ -715,8 +718,13 @@ export function CCAgentSidebarUpper() {
     ],
   );
   const visibleSearchProjects = useMemo(
-    () => visibleSidebarProjects(searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope),
-    [searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope],
+    () =>
+      attachArchivedWorkerSearchSessionIds(
+        visibleSidebarProjects(searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope),
+        allSessionsForAttention,
+        localPlatform,
+      ),
+    [searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope, allSessionsForAttention, localPlatform],
   );
   const visibleSearchSessionIds = useMemo(
     () =>
@@ -1093,10 +1101,15 @@ function ExpandedView({
   const onScheduleMatch = useMatch('/cc-agent/scheduled');
   const onNewMakerMatch = useMatch('/cc-agent/new');
   const handleOpenConversationSearch = useStableCallback((project: ProjectNode) => {
+    const searchableProject = attachArchivedWorkerSearchSessionIds(
+      [project],
+      allSessionsForAttention,
+      localPlatform,
+    )[0]!;
     requestConversationSearch({
       projectKey: project.projectKey,
       projectName: projectDisplayLabelWithMachine(project),
-      sessionIds: project.sessions.map((session) => session.id),
+      sessionIds: projectSearchSessionIds(searchableProject),
       workingDir: project.workingDir,
       deviceLinkDeviceId: project.deviceLinkDeviceId,
     });
@@ -2341,6 +2354,7 @@ function ExpandedView({
   const searchActive = Boolean(search.trimmed);
   const searchActiveRef = useRef(searchActive);
   searchActiveRef.current = searchActive;
+  const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: searchActive });
   const lastListScrollTopRef = useRef(0);
   const freezeListScrollOnOpenRef = useRef(false);
   const lastOpenSignalRef = useRef(openSignal);
@@ -3349,7 +3363,7 @@ function ExpandedView({
       return;
     }
 
-    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates, 'delete');
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
@@ -3710,6 +3724,7 @@ function ExpandedView({
             } as React.CSSProperties
           }
         >
+          <SidebarScrollAnchorProbe tracker={sidebarScrollAnchor} />
           <SidebarTopNav section="scrollable" />
           {searchActive ? (
             <div
@@ -3731,8 +3746,8 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
-            <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
+            <TeammatesSection scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
+            <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
@@ -3818,6 +3833,7 @@ function ExpandedView({
                   />
                 )}
                 <PinnedSection
+                  scrollAnchor={sidebarScrollAnchor}
                   projectKeyScope={projectKeyScope}
                   inboxMode={taskListMode === 'inbox'}
                   sortBy={filter.pinnedSortBy}
@@ -3884,6 +3900,7 @@ function ExpandedView({
                   onReorder={handlePinnedReorder}
                 />
                 <ProjectsSection
+                  scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}

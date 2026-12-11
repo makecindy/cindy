@@ -32,6 +32,10 @@ interface TeamEnableRun {
 }
 
 type TeamChatCard = { leadSessionId: string; clientId: string; createdAt: string };
+type CreatedMember = Extract<OrcaMemberCreationResult, { status: 'created' }>;
+type AssignmentReceipt = 'queued' | 'accepted';
+type AppendedAssignmentReceipts = ReadonlyMap<string, AssignmentReceipt>;
+const emptyAssignmentReceipts: AppendedAssignmentReceipts = new Map();
 
 let snapshot: {
   runs: readonly TeamEnableRun[];
@@ -44,6 +48,13 @@ const runState = new Map<TeamEnableRun, {
   teamEnded: boolean;
   released: boolean;
   card: TeamChatCard | null;
+  newTask: boolean;
+  pendingNewTaskView: boolean;
+  leadInputSent: boolean;
+  firstAssignmentReceipt: AssignmentReceipt | undefined;
+  appendedAssignmentReceipts: AppendedAssignmentReceipts;
+  onLeadInputSent?: () => void;
+  onLeadInputRejected?: () => void;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
 }>();
@@ -122,10 +133,16 @@ export const orcaTeamEnableRuns = {
     return snapshot.runs.find(run => run.id === runId && runState.get(run)?.card?.leadSessionId === sessionId);
   },
   start(input: EnableTeamInput, draft: WorkerTeamDraft, onFirstCreated: (
-    result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
+    result: CreatedMember,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { viewId, createsCompanionLead = false }: { viewId: string; createsCompanionLead?: boolean }): TeamEnableRun | null {
+  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent, onLeadInputRejected, onAppendedCreated }: {
+    viewId?: string;
+    createsCompanionLead?: boolean;
+    onLeadInputSent?: () => void;
+    onLeadInputRejected?: () => void;
+    onAppendedCreated?: (result: CreatedMember, form: CreateWorkerForm) => void;
+  }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
     const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
     if (previousRuns.some(isTeamEnableRunBlocking)) return null;
@@ -147,6 +164,13 @@ export const orcaTeamEnableRuns = {
       teamEnded: false,
       released: false,
       card: null as TeamChatCard | null,
+      newTask: viewId === undefined,
+      pendingNewTaskView: viewId === undefined,
+      leadInputSent: false,
+      firstAssignmentReceipt: undefined as AssignmentReceipt | undefined,
+      appendedAssignmentReceipts: emptyAssignmentReceipts,
+      onLeadInputSent,
+      onLeadInputRejected,
       noteTeamEnd,
       deviceId,
     };
@@ -178,7 +202,8 @@ export const orcaTeamEnableRuns = {
     function onQueueChange() {
       if (!isDataOwnerGenerationCurrent(owner) || !snapshot.runs.includes(run)) return;
       const current = queue.getSnapshot();
-      const changed = current.leadSessionId !== observed.leadSessionId || current.status !== observed.status;
+      const previous = observed;
+      const changed = current.leadSessionId !== previous.leadSessionId || current.status !== previous.status;
       observed = current;
       const first = current.members[0]?.progress;
       if ((first?.status === 'created' || first?.status === 'uncertain') && first.leadSessionId
@@ -186,19 +211,89 @@ export const orcaTeamEnableRuns = {
       if (createsCompanionLead && first?.status === 'created' && current.leadSessionId === first.leadSessionId
         && first.leadSessionId !== input.leadSessionId) insertChatCard(first.leadSessionId);
       if (changed) publish({ ...snapshot });
+      if (onAppendedCreated) {
+        for (let index = 1; index < current.members.length; index++) {
+          const { progress } = current.members[index];
+          if (progress.status === 'created' && previous.members[index].progress.status !== 'created'
+            && current.leadSessionId === progress.leadSessionId) {
+            onAppendedCreated(progress, input.members[index].form);
+          }
+        }
+      }
       if (notifiedFirstCreated || first?.status !== 'created' || current.leadSessionId !== first.leadSessionId) return;
       notifiedFirstCreated = true;
       queueMicrotask(() => {
         if (isDataOwnerGenerationCurrent(owner)) {
-          onFirstCreated(first, input.members[0].form, !state.backgrounded && !state.teamEnded && isViewing(run, viewId));
+          onFirstCreated(first, input.members[0].form, !!viewId && !state.backgrounded && !state.teamEnded && isViewing(run, viewId));
         }
       });
     }
     runState.set(run, state);
-    publish({ runs: [...snapshot.runs, run], viewing: { run, viewId } });
+    publish({ runs: [...snapshot.runs, run], viewing: viewId ? { run, viewId } : snapshot.viewing });
     if (!createsCompanionLead) insertChatCard(input.leadSessionId);
     void queue.start();
     return run;
+  },
+  presentNewTaskRun(leadSessionId: string, viewId: string) {
+    if (!isOrcaTeamModeEnabled()) return;
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.pendingNewTaskView);
+    const state = run && runState.get(run);
+    if (!run || !state) return;
+    state.pendingNewTaskView = false;
+    publish({ ...snapshot, viewing: { run, viewId } });
+  },
+  captureLeadInputAcceptance(leadSessionId: string): (() => void) | undefined {
+    const owner = getDataOwnerGeneration();
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask);
+    const state = run && runState.get(run);
+    if (!run || !state) return;
+    return () => {
+      if (state.leadInputSent || !isDataOwnerGenerationCurrent(owner)) return;
+      state.leadInputSent = true;
+      state.onLeadInputSent?.();
+      if (runState.get(run) === state) publish({ ...snapshot });
+    };
+  },
+  captureLeadInputRejection(leadSessionId: string): (() => void) | undefined {
+    const owner = getDataOwnerGeneration();
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask);
+    const state = run && runState.get(run);
+    if (!state?.onLeadInputRejected) return;
+    return () => {
+      if (!state.leadInputSent && isDataOwnerGenerationCurrent(owner)) state.onLeadInputRejected?.();
+    };
+  },
+  hasSentLeadInput(run: TeamEnableRun) {
+    return runState.get(run)?.leadInputSent === true;
+  },
+  confirmFirstAssignment(leadSessionId: string, workerSessionId: string, queued: boolean) {
+    const run = snapshot.runs.find(item => {
+      const first = item.queue.getSnapshot().members[0]?.progress;
+      return item.sourceSessionId === leadSessionId && runState.get(item)?.newTask
+        && first?.status === 'created' && first.workerSessionId === workerSessionId;
+    });
+    const state = run && runState.get(run);
+    if (!state || state.firstAssignmentReceipt) return;
+    state.firstAssignmentReceipt = queued ? 'queued' : 'accepted';
+    publish({ ...snapshot });
+  },
+  hasConfirmedFirstAssignment(run: TeamEnableRun) {
+    return runState.get(run)?.firstAssignmentReceipt !== undefined;
+  },
+  getFirstAssignmentReceipt(run: TeamEnableRun) {
+    return runState.get(run)?.firstAssignmentReceipt;
+  },
+  confirmAppendedAssignment(leadSessionId: string, workerSessionId: string, queued: boolean) {
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask
+      && item.queue.getSnapshot().members.slice(1).some(({ progress }) =>
+        progress.status === 'created' && progress.workerSessionId === workerSessionId));
+    const state = run && runState.get(run);
+    if (!state || state.appendedAssignmentReceipts.has(workerSessionId)) return;
+    state.appendedAssignmentReceipts = new Map(state.appendedAssignmentReceipts).set(workerSessionId, queued ? 'queued' : 'accepted');
+    publish({ ...snapshot });
+  },
+  getAppendedAssignmentReceipts(run: TeamEnableRun): AppendedAssignmentReceipts {
+    return runState.get(run)?.appendedAssignmentReceipts ?? emptyAssignmentReceipts;
   },
   view(run: TeamEnableRun, viewId: string) {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });

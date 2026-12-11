@@ -1,6 +1,7 @@
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
+import { deliverCloudDirectoryRead, isCloudDirectoryRead } from './cloud-settings-client/directoryDelivery.js';
 import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
@@ -675,6 +676,7 @@ import {
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
+import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
@@ -851,6 +853,7 @@ import {
   revokeFromRemoteDesktop,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
 import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
@@ -939,6 +942,7 @@ import { registerLocalThemesIpc } from './local-themes/register';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
   registerRemoteSshIpc,
+  registerRemoteSshInstallCommandIpc,
   probeRemoteWorkingDirectory,
   disposeRemoteSshPool,
   startAutoConnectHostsBackground,
@@ -1837,13 +1841,32 @@ function installHostClientMode(): boolean {
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
       }
+      if (isCloudDirectoryRead(entry.channel)) {
+        return deliverCloudDirectoryRead(document.signal, readMemberOwner, () => authManager.getActiveAuthRealm(),
+          () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:orca:execution-devices') {
+        return deliverOrcaMemberRead(readMemberOwner, document.signal, async () => {
+          const revision = getPeerAccessRevision();
+          const self = getSelfDeviceId();
+          const result = await ipcProxy.invoke(entry, args, document) as { devices: import('@cindy/device-link').OrcaExecutionDeviceView[] };
+          if (revision !== getPeerAccessRevision() || self !== getSelfDeviceId())
+            throwIpcError('PRECONDITION_FAILED', 'Device directory changed');
+          const disabled = readDeviceLinkSettings().disabledControlDeviceIds;
+          return { devices: result.devices.filter(({ deviceId }) => {
+            const state = getPeerControlState(deviceId);
+            return deviceId !== self && !disabled.includes(deviceId) && !isAccessRevokedByPeer(deviceId)
+              && !state.disabled && (state.online !== false || hasOfflineDirectPath(deviceId)) && state.available !== false;
+          }) };
+        });
+      }
       if (entry.channel === 'maker:review:start') {
         const peer = platformClient?.id;
         if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
         return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
       }
-      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:switch-focus'
-        || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
+      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:project-label'
+        || entry.channel === 'maker:worker:switch-focus' || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
         const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
         const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
           ? pick.root : undefined;
@@ -3352,8 +3375,6 @@ try {
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
 }
-
-initStartupDiagnostics();
 
 if (!app.isPackaged) {
   const cdpPortOverride = process.env.XDT_CDP_PORT;
@@ -5039,75 +5060,81 @@ app.on('open-file', (event, filePath) => {
   handleIncomingOpenFolder(filePath, 'open-file');
 });
 
-let singleInstanceRejected = false;
 const deepLinkHandoffLog = createLogger('deepLink:handoff');
-if (
+const shouldRequestLockForInstance =
   getCindyVersionLockScope() !== null ||
   shouldRequestSingleInstanceLock({
     isPackaged: app.isPackaged,
     schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
-  })
-) {
-  const realUserDataDir = app.getPath('userData');
-  const lockScopeDir =
-    getCindyVersionLockScope() === 'profile'
-      ? realUserDataDir
-      : getCindyVersionLockScope() === 'dev'
-        ? path.join(realUserDataDir, 'dev-single-instance-lock')
-        : resolveSingleInstanceLockUserDataDir({
-            isPackaged: app.isPackaged,
-            userDataDir: realUserDataDir,
-          });
-  const startupUrl = process.platform === 'win32' ? findDeepLinkInArgv(process.argv) : null;
-  const startupRequest = startupUrl ? deepLinkRequestData() : undefined;
-  let windowsHandoff: ReturnType<typeof createWindowsDeepLinkHandoff> | undefined;
-  if (process.platform === 'win32' && app.isPackaged) {
-    try {
-      const native = loadPackagedWindowsShellNative();
-      if (native) {
-        windowsHandoff = createWindowsDeepLinkHandoff({
-          lockScopeDir,
-          native,
-          isDeepLink: (url) => findDeepLinkInArgv([url]) !== null,
-          dispatch: (url, source) => {
-            handleIncomingDeepLink(url, source);
-            if (source === 'windows-handoff' && startupWindowCreationAllowed && !focusMainWindow()) {
-              createWindow();
-            }
-          },
-          onFailure: (stage) => deepLinkHandoffLog.warn('Windows handoff failed', { stage }),
+  });
+const realUserDataDirForLock = app.getPath('userData');
+const lockScopeDirForLock =
+  getCindyVersionLockScope() === 'profile'
+    ? realUserDataDirForLock
+    : getCindyVersionLockScope() === 'dev'
+      ? path.join(realUserDataDirForLock, 'dev-single-instance-lock')
+      : resolveSingleInstanceLockUserDataDir({
+          isPackaged: app.isPackaged,
+          userDataDir: realUserDataDirForLock,
         });
-      }
-    } catch {
-      deepLinkHandoffLog.warn('Windows handoff unavailable');
+const startupUrlForLock =
+  !started && shouldRequestLockForInstance && process.platform === 'win32'
+    ? findDeepLinkInArgv(process.argv)
+    : null;
+const startupRequestForLock = startupUrlForLock ? deepLinkRequestData() : undefined;
+let windowsHandoff: ReturnType<typeof createWindowsDeepLinkHandoff> | undefined;
+if (!started && shouldRequestLockForInstance && process.platform === 'win32' && app.isPackaged) {
+  try {
+    const native = loadPackagedWindowsShellNative();
+    if (native) {
+      windowsHandoff = createWindowsDeepLinkHandoff({
+        lockScopeDir: lockScopeDirForLock,
+        native,
+        isDeepLink: (url) => findDeepLinkInArgv([url]) !== null,
+        dispatch: (url, source) => {
+          handleIncomingDeepLink(url, source);
+          if (source === 'windows-handoff' && startupWindowCreationAllowed && !focusMainWindow()) {
+            createWindow();
+          }
+        },
+        onFailure: (stage) => deepLinkHandoffLog.warn('Windows handoff failed', { stage }),
+      });
     }
+  } catch {
+    deepLinkHandoffLog.warn('Windows handoff unavailable');
   }
-  let gotTheLock: boolean;
-  if (lockScopeDir === realUserDataDir) {
-    gotTheLock = app.requestSingleInstanceLock(startupRequest);
-  } else {
-    fs.mkdirSync(lockScopeDir, { recursive: true });
-    app.setPath('userData', lockScopeDir);
+}
+
+const startupGate = runSingleInstanceStartupGate({
+  shouldRequestLock: shouldRequestLockForInstance,
+  isPackaged: app.isPackaged,
+  squirrelStartup: started,
+  acquireLock: () => {
+    if (lockScopeDirForLock === realUserDataDirForLock) {
+      return app.requestSingleInstanceLock(startupRequestForLock);
+    }
+    fs.mkdirSync(lockScopeDirForLock, { recursive: true });
+    app.setPath('userData', lockScopeDirForLock);
     try {
-      gotTheLock = app.requestSingleInstanceLock(startupRequest);
+      return app.requestSingleInstanceLock(startupRequestForLock);
     } finally {
-      app.setPath('userData', realUserDataDir);
+      app.setPath('userData', realUserDataDirForLock);
     }
-  }
-  if (!gotTheLock) {
-    singleInstanceRejected = true;
-    if (startupUrl && windowsHandoff) {
-      const queued = windowsHandoff.forward(startupUrl, startupRequest);
+  },
+  onLockRejected: () => {
+    if (startupUrlForLock && windowsHandoff) {
+      const queued = windowsHandoff.forward(startupUrlForLock, startupRequestForLock);
       if (queued) deepLinkHandoffLog.info('queued Windows handoff');
     }
-    if (startupUrl) redactConsumedDeepLinkInArgv(process.argv, startupUrl);
+    if (startupUrlForLock) redactConsumedDeepLinkInArgv(process.argv, startupUrlForLock);
     markDesktopDevStartupFailed(
       'SINGLE_INSTANCE_OWNED',
       'Another Cindy instance already owns this single-instance lock scope.',
-      { userDataDir: realUserDataDir, lockScopeDir },
+      { userDataDir: realUserDataDirForLock, lockScopeDir: lockScopeDirForLock },
     );
     app.quit();
-  } else {
+  },
+  onLockAcquired: () => {
     windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
     finishCindyVersionStartup();
@@ -5129,39 +5156,37 @@ if (
         createWindow();
       }
     });
-  }
-}
-
-if (
-  app.hasSingleInstanceLock() ||
-  (getCindyVersionLockScope() === null &&
-    !shouldRequestSingleInstanceLock({
-      isPackaged: app.isPackaged,
-      schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
-    }))
-)
-  deliverCindyVersionOpenEvents();
-
-if (!singleInstanceRejected && process.platform !== 'darwin') {
-  const coldStartAction = resolveDesktopLaunchAction(process.argv);
-  if (coldStartAction?.type === 'deep-link') {
-    const coldStartUrl = coldStartAction.url;
-    redactConsumedDeepLinkInArgv(process.argv, coldStartUrl);
-    handleIncomingDeepLink(coldStartUrl, 'cold-start-argv');
-  } else if (coldStartAction?.type === 'open-folder') {
-    handleIncomingOpenFolder(coldStartAction.workingDir, 'cold-start-argv');
-  } else if (coldStartAction?.type === 'share-file') {
-    handleIncomingShareFile(coldStartAction.filePath, 'cold-start-argv');
-  } else if (coldStartAction?.type === 'cindy-file') {
-    openCindyFileFromOs(coldStartAction.filePath, 'cold-start-argv');
-  }
-}
-
-if (app.isPackaged) {
-  void registerFolderContextMenu();
-  registerCindyFileAssociation();
-  void healWindowsShortcuts();
-}
+  },
+  initStartupDiagnostics,
+  shouldDeliverVersionOpenEvents: () =>
+    app.hasSingleInstanceLock() ||
+    (getCindyVersionLockScope() === null &&
+      !shouldRequestSingleInstanceLock({
+        isPackaged: app.isPackaged,
+        schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
+      })),
+  deliverVersionOpenEvents: deliverCindyVersionOpenEvents,
+  runColdStartLaunchAction: () => {
+    if (process.platform === 'darwin') return;
+    const coldStartAction = resolveDesktopLaunchAction(process.argv);
+    if (coldStartAction?.type === 'deep-link') {
+      const coldStartUrl = coldStartAction.url;
+      redactConsumedDeepLinkInArgv(process.argv, coldStartUrl);
+      handleIncomingDeepLink(coldStartUrl, 'cold-start-argv');
+    } else if (coldStartAction?.type === 'open-folder') {
+      handleIncomingOpenFolder(coldStartAction.workingDir, 'cold-start-argv');
+    } else if (coldStartAction?.type === 'share-file') {
+      handleIncomingShareFile(coldStartAction.filePath, 'cold-start-argv');
+    } else if (coldStartAction?.type === 'cindy-file') {
+      openCindyFileFromOs(coldStartAction.filePath, 'cold-start-argv');
+    }
+  },
+  registerPackagedOsIntegrations: () => {
+    void registerFolderContextMenu();
+    registerCindyFileAssociation();
+    void healWindowsShortcuts();
+  },
+});
 
 const createWindow = () => {
   let resourceUsagePrewarmTimer: ReturnType<typeof setTimeout> | null = null;
@@ -7624,6 +7649,7 @@ const registerIpcHandlers = () => {
       } catch (err) {
         console.error('[bootstrap-electron] failed to register file-browser IPC', err);
       }
+      registerRemoteSshInstallCommandIpc();
       return;
     }
     setBotConversationConnectionsReader(async (botId) => {
@@ -7737,6 +7763,7 @@ const registerIpcHandlers = () => {
       registerFileBrowserDeviceOp();
       configureProjectDirectoryProbe((...args) => probeRemoteWorkingDirectory(...args));
       registerRemoteSshIpc();
+      registerRemoteSshInstallCommandIpc();
       void startAutoConnectHostsBackground().catch((err) => {
         createLogger('remote-ssh:auto-connect').warn('startAutoConnectHostsBackground threw', {
           error: String(err),
@@ -10241,6 +10268,9 @@ function cleanupLegacyDevShortcut(): Promise<void> {
 }
 
 app.on('ready', async () => {
+  if (!startupGate.shouldRunAppReady()) {
+    return;
+  }
 
   const smoke = parseSmokeArgs();
   if (smoke.enabled) {
@@ -11361,11 +11391,13 @@ onQuit('db-client', async () => {
 }, 'post-async');
 onQuit('local-db-close', () => localDbCloseDb(), 'post-async');
 
-installQuitHandler(16000);
-if (!app.isPackaged && process.platform === 'win32') {
-  const stopQuitRequests = enableDesktopDevQuitRequests(() => app.quit());
-  onQuit('dev-quit-requests', stopQuitRequests);
-  process.once('exit', stopQuitRequests);
+if (startupGate.canRunPrimaryLifecycle) {
+  installQuitHandler(16000);
+  if (!app.isPackaged && process.platform === 'win32') {
+    const stopQuitRequests = enableDesktopDevQuitRequests(() => app.quit());
+    onQuit('dev-quit-requests', stopQuitRequests);
+    process.once('exit', stopQuitRequests);
+  }
 }
 
 app.on('window-all-closed', () => {
@@ -11375,6 +11407,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
+  if (!startupGate.canRunPrimaryLifecycle) return;
   if (isGlobalVoiceInputOverlayVisible()) return;
   if (startupWindowCreationAllowed && !focusMainWindow()) {
     createWindow();

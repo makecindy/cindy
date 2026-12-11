@@ -81,7 +81,7 @@
       "connect": "Conectar Bailian",
       "disconnect": "Desconectar Bailian",
       "cliMissing": "Instale a CLI oficial do Bailian (bl) para se conectar.",
-      "note": "Mostra a cota da conta do Bailian conectada. A correspondência com a chave do modelo não é verificada. A autorização vale apenas nesta sessão.",
+      "note": "Mostra a cota da conta do Bailian autorizada para esta conexão. A correspondência com a chave do modelo não é verificada. Autorize novamente após fechar o aplicativo.",
       "error": {
         "no-credentials": "Conecte uma conta do Bailian para ver sua cota.",
         "auth": "Não foi possível autorizar a sessão da CLI oficial do Bailian. Conecte a conta novamente.",
@@ -4086,6 +4086,7 @@
         "imported": "Já importadas",
         "sourceError": "Não foi possível ler o histórico de {{name}}"
       },
+      "directoryUnconfirmed": "Estado da pasta ainda não confirmado",
       "missingDir": "Pasta não encontrada",
       "groupTasks_one": "{{count}} tarefa",
       "groupTasks_other": "{{count}} tarefas",
@@ -15086,6 +15087,7 @@
         "description": "Quando este amigo encontrar um login, senha ou código que não consegue digitar, ele poderá pedir que você o digite em qualquer um dos seus dispositivos. Os valores digitados nunca são compartilhados com ele."
       },
       "intro": "Escolha quais Skills, ferramentas e servidores MCP este amigo pode usar. As mudanças valem a partir da próxima mensagem.",
+      "projectIntro": "Este amigo herda do projeto as Skills dos plugins locais.",
       "alwaysOn": "Sempre ativa",
       "core": {
         "group": "Skill principal",
@@ -15317,6 +15319,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” não pode receber o Skill “{{slug}}”. O conteúdo tem {{bodyBytes, number}} bytes e ultrapassa o limite de 64 KB. {{name}} continua funcionando no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo agora funciona em “{{device}}”",
       "shadowHint": "Este computador mantém sua conversa somente para leitura. Abra a conversa no computador principal para ver as mensagens seguintes.",
+      "localRestorePendingTitle": "A restauração deste amigo neste computador ainda não terminou",
+      "localRestorePendingHint": "Este computador mantém sua conversa somente para leitura. Tente concluir a restauração aqui para continuar.",
       "openOnHome": "Abrir em “{{device}}”",
       "runsOn": "Executado em “{{device}}”",
       "runsHere": "Funciona neste computador",
@@ -16512,6 +16516,7 @@
           "awaitingPlan": "Aguardando revisão · você precisa confirmar o plano",
           "awaitingFallback": "Aguardando sua confirmação",
           "cancelledBeforeRun": "A tarefa foi interrompida pelo usuário, então esta mensagem não foi executada.",
+          "sessionBusyUndelivered": "A tarefa continuou ocupada com outro trabalho, então esta mensagem não foi enviada. Envie de novo daqui a pouco.",
           "liveSessionDirUnmapped": "Esta tarefa está sendo executada em um diretório que não pertence mais a nenhum projeto, então esta mensagem não foi executada. Adicione esse diretório como projeto na barra lateral, ou feche esta tarefa no app para desktop e reenvie.",
           "interactionExpired": "A tarefa terminou, então esta interação não é mais válida.",
           "telegramOfficialBot": "bot oficial do Telegram"
@@ -18772,6 +18777,7 @@
       "acpImagePromptTooLarge": "Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
+      "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível.",
       "upstreamServerError": "O serviço do provedor de modelos retornou um erro (server_error). Esta resposta não foi concluída.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
       "messageNotSent": "A mensagem não foi enviada.",
@@ -20782,7 +20788,6 @@
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em arquivos que ainda não foram incluídas em um commit. Por padrão, elas são salvas ao arquivar a tarefa e podem ser restauradas depois na própria tarefa.",
         "unmergedWorktreeWarning": "Esta tarefa tem conflitos de mesclagem do Git não resolvidos. O arquivamento preserva o diretório do worktree para você resolvê-los, ou marque abaixo para descartar as alterações não confirmadas.",
         "gitOperationWorktreeWarning": "Esta tarefa tem uma operação do Git em andamento ou conflitos não resolvidos. O arquivamento salva esse estado por padrão para que você possa restaurá-lo depois na tarefa.",
-        "timedOutWorktreeWarning": "Não foi possível verificar o status do Worktree desta tarefa a tempo. O arquivamento mantém o Worktree protegido por padrão para que você possa restaurá-lo depois.",
         "unknownWorktreeWarning": "Não foi possível verificar o status do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por padrão para que você possa restaurá-lo depois.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os arquivos novos serão perdidos.",
@@ -21819,6 +21824,8 @@
       "tipProjectTotal": "Worktrees em uso: {{size}} ({{count}})",
       "tipReclaimable": "Limpável: {{size}} ({{count}})",
       "tipDiskLow": "Disco livre: {{free}} ({{percent}}%)",
+      "footerReclaimable": "Limpável: {{size}}",
+      "footerDiskLow": "Disco livre: {{free}}",
       "riskLinkedTask": "Vinculado à tarefa {{title}}",
       "lockClickForceHint": "Clique para forçar a exclusão",
       "forceConfirmTitle": "Forçar exclusão · {{name}}",
@@ -24372,6 +24379,19 @@
       "team": "Equipe",
       "newHint": "Novo: organize vários membros em computadores diferentes"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Escrever para o Lead",
+      "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
+      "members": "Membros da equipe: {{names}}",
+      "sendAndEnable": "Enviar e iniciar colaboração",
+      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "recheckTeam": "Revise as configurações da equipe antes de enviar pelo novo computador.",
+      "recheckMember": "Confira as configurações deste membro no novo computador.",
+      "teamCount_one": "Equipe · {{count}} membro",
+      "teamCount_many": "Equipe · {{count}} membros",
+      "teamCount_other": "Equipe · {{count}} membros"
+    },
     "teamProgress": {
       "title": "Progresso da criação da equipe",
       "summary": "{{created}} de {{total}} membros criados",
@@ -24425,6 +24445,38 @@
       "retryFailed": "Tentar criar novamente os membros que falharam"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favoritos",
+        "navigation": "Favoritos e modelos",
+        "new": "Novo favorito",
+        "empty": "Ainda não há favoritos.",
+        "unavailable": "Este computador não pode salvar favoritos de equipe.",
+        "customized": "Personalizado",
+        "save": "Salvar equipe nos favoritos",
+        "saved": "Salvo nos favoritos",
+        "remove": "Remover equipe dos favoritos",
+        "removeNamed": "Remover {{name}} dos favoritos",
+        "rename": "Renomear",
+        "renameNamed": "Renomear {{name}}",
+        "name": "Nome do favorito",
+        "limit": "Você pode salvar até 50 favoritos. Remova um para salvar outro.",
+        "invalid": "Algumas configurações precisam de atenção.",
+        "writeFailed": "Não foi possível salvar as alterações nos favoritos.",
+        "fix": {
+          "executionDevice": "Verifique o computador em que este membro é executado.",
+          "companion": "Verifique o amigo selecionado.",
+          "model": "Verifique o modelo e as permissões.",
+          "project": "Escolha uma pasta de projeto disponível.",
+          "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique o favorito novamente quando o computador estiver online.",
+          "worktree": "Escolha uma branch de worktree disponível."
+        },
+        "blank": "Configuração em branco",
+        "modified": "Modificado",
+        "saveChanges": "Salvar alterações",
+        "restore": "Restaurar versão salva",
+        "removeModifiedWarning": "Este favorito tem alterações não salvas. Removê-lo também descartará as alterações.",
+        "keepFavorite": "Manter"
+      },
       "templates": "Modelos de equipe",
       "developmentReview": "Desenvolvimento + revisão",
       "developmentTest": "Desenvolvimento + testes",
@@ -27663,6 +27715,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes estão sem cota; esta se recupera primeiro",
       "soonestUntil": "Todas as fontes estão sem cota; esta se recupera primeiro ({{reset}})",
+      "creditsFallback": "A cota de todas as assinaturas acabou; continuando com créditos",
+      "creditsFallbackSource": "A cota de todas as assinaturas acabou; continuando com os créditos de {{source}}",
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da cota, que só é redefinida {{reset}}, por isso fica reservada para depois",
       "off": "Desativada nesta rota",
@@ -27896,6 +27950,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
+      "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     },

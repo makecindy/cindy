@@ -132,6 +132,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import { resolveCollapsedProjectAttentionTone } from '../projectCollapsedAttention';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 
 const CindyMakeCreateDialog = lazy(() =>
   import('@/components/cindy-make/CindyMakeCreateDialog').then((module) => ({
@@ -176,6 +177,7 @@ function ShowAllEntriesButton({ count, onClick }: { count: number; onClick: () =
 }
 
 export interface ProjectsSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   unclassified: Session[];
   inboxSessions?: readonly Session[];
   inboxNow?: number;
@@ -234,6 +236,7 @@ export interface ProjectsSectionProps {
 }
 
 export function ProjectsSection({
+  scrollAnchor,
   unclassified,
   inboxSessions,
   inboxNow,
@@ -1092,6 +1095,7 @@ export function ProjectsSection({
 
   return (
     <div className="flex flex-col gap-0.5 w-full">
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       {makeCreateOpen && (
         <Suspense fallback={null}>
           <CindyMakeCreateDialog onOpenChange={setMakeCreateOpen} />

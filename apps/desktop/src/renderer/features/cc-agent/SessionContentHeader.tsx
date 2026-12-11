@@ -18,6 +18,7 @@ import * as sessionService from '@/lib/sessionService';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import {
+  archivesWithoutWorktreeNotice,
   deleteWorktreeWarningKey,
   prefetchDirtyWorktreeForRemoval,
   resolveWorktreeRemovalPreflight,
@@ -449,7 +450,7 @@ export function SessionContentHeader({
         if (isAttached) return false;
         const preflight = await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId);
         if (!isCurrent()) return false;
-        return preflight === 'clean' && boundSchedules.length === 0
+        return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
           : confirmTaskArchive(preflight, boundSchedules);
       },

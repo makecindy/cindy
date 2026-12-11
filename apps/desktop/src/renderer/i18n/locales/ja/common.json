@@ -81,7 +81,7 @@
       "connect": "百煉に接続",
       "disconnect": "百煉との接続を解除",
       "cliMissing": "接続するには公式の百煉 CLI（bl）をインストールしてください。",
-      "note": "ログインした百煉アカウントの使用枠です。モデルキーとの一致は確認していません。認証は今回のアプリセッションに限られます。",
+      "note": "この接続で認証した百煉アカウントの使用枠が表示されます。モデルキーとの一致は確認しません。アプリを終了すると再認証が必要です。",
       "error": {
         "no-credentials": "使用枠を確認するには、百煉アカウントに接続してください。",
         "auth": "公式 CLI セッションを認証できませんでした。百煉アカウントに再接続してください。",
@@ -3999,6 +3999,7 @@
         "imported": "インポート済み",
         "sourceError": "{{name}} の記録を読み取れません"
       },
+      "directoryUnconfirmed": "フォルダーの状態は未確認です",
       "missingDir": "元のフォルダなし",
       "groupTasks_other": "{{count}} 件",
       "dialogue": "会話",
@@ -14883,6 +14884,7 @@
         "description": "サインイン情報、パスワード、確認コードなど本人の入力が必要なとき、この仲間がいずれかのデバイスでの入力を依頼できます。入力した内容が仲間に渡ることはありません。"
       },
       "intro": "この仲間が使えるスキル、ツール、MCP を選びます。次のメッセージから反映されます。",
+      "projectIntro": "この仲間は、所属するプロジェクトからローカルプラグインのスキルを引き継ぎます。",
       "alwaysOn": "常にオン",
       "core": {
         "group": "コアスキル",
@@ -15112,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
       "shadowTitle": "この仲間は「{{device}}」で動作しています",
       "shadowHint": "このコンピュータには読み取り専用の会話履歴が残ります。以降のメッセージはメインのコンピュータで確認できます。",
+      "localRestorePendingTitle": "この仲間のこのコンピュータへの復元が未完了です",
+      "localRestorePendingHint": "このコンピュータには読み取り専用の会話履歴が残ります。右側のボタンから復元を再試行してください。",
       "openOnHome": "「{{device}}」で開く",
       "runsOn": "「{{device}}」で実行中",
       "runsHere": "このパソコンで実行中",
@@ -16270,6 +16274,7 @@
           "awaitingPlan": "レビュー待ち · 計画の確認が必要です",
           "awaitingFallback": "確認待ちです",
           "cancelledBeforeRun": "タスクはユーザーによって停止されたため、このメッセージは実行されませんでした。",
+          "sessionBusyUndelivered": "このタスクは別の処理で取り込み中だったため、このメッセージは送信されませんでした。少し時間をおいてもう一度送ってください。",
           "liveSessionDirUnmapped": "このタスクは、どのプロジェクトにも属さなくなったディレクトリで実行中のため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加するか、デスクトップ版でこのタスクを閉じてから再送してください。",
           "interactionExpired": "タスクが終了したため、この操作は無効になりました",
           "telegramOfficialBot": "Telegram 公式 bot"
@@ -18520,6 +18525,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
@@ -20452,7 +20458,6 @@
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
         "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
         "gitOperationWorktreeWarning": "このタスクには進行中の Git 操作または未解決の競合があります。アーカイブ時は既定でこの状態を保存し、後からタスク内で復元できます。",
-        "timedOutWorktreeWarning": "このタスクの worktree 状態を時間内に確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
         "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
@@ -21426,6 +21431,8 @@
       "tipProjectTotal": "使用中の worktree {{size}}（{{count}} 件）",
       "tipReclaimable": "整理可能: {{size}}（{{count}} 件）",
       "tipDiskLow": "ディスク残り {{free}}（{{percent}}%）",
+      "footerReclaimable": "整理可能: {{size}}",
+      "footerDiskLow": "ディスク残り {{free}}",
       "riskLinkedTask": "タスク「{{title}}」に紐づき中",
       "lockClickForceHint": "クリックで強制削除",
       "forceConfirmTitle": "強制削除 · {{name}}",
@@ -23959,6 +23966,17 @@
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Lead にメッセージを書く",
+      "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
+      "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
+      "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
+      "teamCount_other": "チーム · {{count}} 人",
+      "members": "チームメンバー：{{names}}",
+      "sendAndEnable": "送信してコラボレーションを開始",
+      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+    },
     "teamProgress": {
       "title": "チーム作成の進行状況",
       "summary": "{{total}} 人中 {{created}} 人を作成しました",
@@ -24012,6 +24030,38 @@
       "retryFailed": "作成できなかったメンバーを再試行"
     },
     "teamView": {
+      "favorites": {
+        "title": "お気に入り",
+        "navigation": "お気に入りとテンプレート",
+        "new": "新しいお気に入り",
+        "empty": "お気に入りはまだありません。",
+        "unavailable": "このコンピューターではチームのお気に入りを保存できません。",
+        "customized": "カスタマイズ済み",
+        "save": "チームをお気に入りに保存",
+        "saved": "お気に入りに保存済み",
+        "remove": "チームをお気に入りから削除",
+        "removeNamed": "{{name}}をお気に入りから削除",
+        "rename": "名前を変更",
+        "renameNamed": "{{name}}の名前を変更",
+        "name": "お気に入りの名前",
+        "limit": "お気に入りは50件まで保存できます。新しく保存するには1件削除してください。",
+        "invalid": "確認が必要な設定があります。",
+        "writeFailed": "お気に入りの変更を保存できませんでした。",
+        "fix": {
+          "executionDevice": "このメンバーを実行するコンピューターを確認してください。",
+          "companion": "選択した仲間を確認してください。",
+          "model": "モデルと権限を確認してください。",
+          "project": "利用できるプロジェクトのディレクトリを選択してください。",
+          "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、もう一度お気に入りを適用してください。",
+          "worktree": "利用できるワークツリーのブランチを選択してください。"
+        },
+        "blank": "空の編成",
+        "modified": "変更済み",
+        "saveChanges": "変更を保存",
+        "restore": "お気に入りの内容に戻す",
+        "removeModifiedWarning": "このお気に入りには未保存の変更があります。お気に入りから外すと、その変更も失われます。",
+        "keepFavorite": "そのままにする"
+      },
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
@@ -27184,6 +27234,8 @@
       "only": "今使えるのはこれだけ",
       "soonest": "すべてのソースのクォータを使い切りました。これが最も早く回復します",
       "soonestUntil": "すべてのソースのクォータを使い切りました。これが最も早く回復します（{{reset}}）",
+      "creditsFallback": "サブスクリプションの枠をすべて使い切ったため、credits で続けます",
+      "creditsFallbackSource": "サブスクリプションの枠をすべて使い切ったため、{{source}} の credits で続けます",
       "standby": "今回は選ばれませんでした",
       "standbyQuota": "残り {{left}}%、リセットは {{reset}} のため温存",
       "off": "このルートではオフ",
@@ -27409,6 +27461,7 @@
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
+      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },
