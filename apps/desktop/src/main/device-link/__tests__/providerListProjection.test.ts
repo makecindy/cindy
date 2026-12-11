@@ -662,14 +662,14 @@ describe('active runtime summary projection', () => {
   it('keeps only the canonical activity flags needed to clear stale mobile dots', () => {
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:list-active', [{
-        ...rows[0], activityPhase: 'running', activityAttention: false,
+        ...rows[0], activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '  正在运行工具  ',
       }, {
         ...rows[1], activityPhase: 'idle', activityAttention: false,
       }], false, [{ summary: true }],
     );
     expect(projected).toEqual([{
       sessionId: 'session-0', isTurnRunning: true,
-      activityPhase: 'running', activityAttention: false,
+      activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '正在运行工具',
     }, {
       sessionId: 'session-1', isTurnRunning: false,
       activityPhase: 'idle', activityAttention: false,
