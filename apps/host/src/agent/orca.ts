@@ -580,10 +580,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     adoptQueuedReport: team.adoptWorkerQueuedReport,
     log,
   });
-  async function discardWorkerWorktree(id: string) {
+  async function discardWorkerWorktree(id: string, check?: () => void) {
     const meta = getWorkerOwnedWorktree(id);
     if (!meta || !ownerDbIsCurrent()) return;
     await cancelPrecreatedWorktree(id, { path: meta.path }, {
+      assertWriteAllowed: () => { assertRollbackStorage(); check?.(); },
       canRemove: async () => {
         if (!ownerDbIsCurrent() || ports.getMaker()?.getSession(id)) return false;
         const row = await getSessionRowSnapshotStrict(id);
@@ -598,9 +599,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       permissionMode: row.permissionMode ?? '', planModeEnabled: row.planModeEnabled === true };
   }
 
-  async function archiveFailedWorker(id: string) {
+  async function archiveFailedWorker(id: string, beforeMutation?: () => Promise<void>) {
     assertRollbackStorage();
-    await store.archiveSingleWorkerSession(id, async () => { assertRollbackStorage(); });
+    await store.archiveSingleWorkerSession(id, async () => {
+      assertRollbackStorage();
+      await beforeMutation?.();
+      assertRollbackStorage();
+    });
   }
 
   const creation = createOrcaWorkerCreationService({
@@ -655,10 +660,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
       await ports.selection.admitLocalRoute(opts);
       assertCurrent();
       const taskMaker = maker();
+      let created: Awaited<ReturnType<typeof taskMaker.createSession>> | undefined;
       try {
         const session = await controllerAuthority.exit(() => taskMaker.createSession(
           opts, ports.input.profileRouteStartupSignal(), { assertStartCurrent: assertCurrent },
         ));
+        created = session;
         assertCurrent();
         const worktree = getWorkerOwnedWorktree(id);
         if (worktree) {
@@ -677,9 +684,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
           },
         };
       } catch (error) {
-        const live = taskMaker.getSession(id);
-        if (live) await taskMaker.closeSessionIfCurrent(live).catch(() => {});
-        await archiveFailedWorker(id).catch(() => {});
+        try {
+          assertCurrent();
+        } catch (leaseError) {
+          if (created) await taskMaker.closeSessionIfCurrent(created).catch(() => {});
+          throw leaseError;
+        }
+        if (created) await taskMaker.closeSessionIfCurrent(created).catch(() => {});
+        await archiveFailedWorker(id, async () => { assertCurrent(); }).catch(() => {});
         throw error;
       }
     },
@@ -769,7 +781,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       forgetKnownOrcaWorkerSession(id);
       await store.removeWorker(workerId);
       check?.();
-      await discardWorkerWorktree(id);
+      await discardWorkerWorktree(id, check);
     },
     broadcastSessionCreated: publishCreated,
     broadcastOrcaWorkerChanged: publishWorkerChanged,

@@ -268,23 +268,28 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceId: string;
     remoteSessionId: string;
     remoteStopConfirmedAt?: number | null;
-  }): Promise<void> {
+  }, check?: () => void): Promise<void> {
     const existing = releases.get(row.workerId);
     if (existing) return existing;
     const owner = ownerToken();
+    const allowed = () => {
+      if (owner !== ownerToken()) return false;
+      check?.();
+      return true;
+    };
     const operation = (async () => {
-      if (!ownerCurrent()) return;
+      if (!ownerCurrent() || !allowed()) return;
       const phase = await getWorkerRemoteReleaseState(row.workerId);
-      if (!phase || phase.remoteReleasedAt || owner !== ownerToken()) return;
+      if (!phase || phase.remoteReleasedAt || !allowed()) return;
       if (!phase.remoteStopConfirmedAt) {
-        if (!(await runtime.abortRemote(row)) || owner !== ownerToken()) return;
+        if (!(await runtime.abortRemote(row)) || !allowed()) return;
         await markWorkerRemoteStopConfirmed(row.workerId);
       }
-      if (owner !== ownerToken()) return;
+      if (!allowed()) return;
       if (await runtime.release(row)) {
-        if (owner === ownerToken()) {
+        if (allowed()) {
           await markWorkerRemoteReleased(row.workerId);
-          if (phase.removeAfterRelease && owner === ownerToken()) await removeWorker(row.workerId);
+          if (phase.removeAfterRelease && allowed()) await removeWorker(row.workerId);
         }
       }
     })();
@@ -704,7 +709,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       assertOwner(owner);
       check?.();
       runtime.untrack(proxySessionId);
-      await releaseAndMark(row);
+      await releaseAndMark(row, check);
       return true;
     },
 

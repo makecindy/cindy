@@ -19405,14 +19405,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   };
 
-  async function discardWorkerWorktree(sessionId: string): Promise<void> {
+  async function discardWorkerWorktree(sessionId: string, assertLease?: () => void): Promise<void> {
     await withSendToSessionLock(sessionId, async () => {
+      assertLease?.();
       await worktreeManager.awaitBackgroundCheckout(sessionId);
       const meta = worktreeManager.getForSession(sessionId);
       const result = await worktreeManager.cancelPrecreatedWorktree(
         sessionId,
         { path: meta?.path },
         {
+          assertWriteAllowed: assertLease,
           canRemove: async () => {
             if (maker.getSession(sessionId)) return false;
             const [row] = await getDbClient()

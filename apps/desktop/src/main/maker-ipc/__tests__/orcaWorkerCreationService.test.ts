@@ -796,6 +796,81 @@ describe('Worker creation lease at local write boundaries', () => {
   );
 });
 
+describe('Worker creation rollback after bootstrap', () => {
+  function rollbackFixture(stage: 'reservation renewal' | 'worker record' | 'role', options: { loseLease: boolean; loseLeaseOnRelease?: boolean }) {
+    let revoked = false;
+    const check = () => { if (revoked) throw new Error('creation lease revoked'); };
+    const failAt = (point: typeof stage) => {
+      if (point !== stage) return;
+      if (options.loseLease) revoked = true;
+      throw new Error(`${point} failed`);
+    };
+    const fixture = createDeps({
+      bootstrapSession: async opts => ({
+        session: { id: opts.id!, agentKind: 'codex' },
+        didInjectOrcaInstructions: true,
+        didInjectProjectContext: false,
+        releaseIfCurrent: async () => {
+          fixture.calls.push(`releaseIfCurrent:${opts.id}`);
+          if (options.loseLeaseOnRelease) revoked = true;
+        },
+      }),
+      renewWorkerCreationReservation: async () => {
+        if (stage !== 'reservation renewal') return true;
+        if (options.loseLease) revoked = true;
+        return false;
+      },
+      addOrUpdateWorker: async worker => { fixture.calls.push(`addOrUpdateWorker:${worker.id}`); failAt('worker record'); },
+      markOrcaRoleIfNeeded: async () => { failAt('role'); },
+    });
+    fixture.deps.archiveWorkerSession = vi.fn(async (sessionId, beforeMutation) => {
+      await beforeMutation?.();
+      fixture.calls.push(`archiveWorkerSession:${sessionId}`);
+    });
+    const create = () => fixture.service.createWorkerInTeam({
+      teamId: 'team-1', leadSessionId: 'lead-1', label: 'tail', role: 'reviewer', agent: 'codex', assertLease: check,
+    });
+    return { ...fixture, create };
+  }
+
+  it.each(['reservation renewal', 'worker record', 'role'] as const)(
+    'releases only the session it created after the lease is lost at %s', async stage => {
+      const { calls, deps, create } = rollbackFixture(stage, { loseLease: true });
+      const result = await create();
+      expect(result).toMatchObject({ ok: false, message: 'creation lease revoked' });
+      expect(calls.filter(call => !call.startsWith('addOrUpdateWorker'))).toEqual([`releaseIfCurrent:${WORKER_SESSION_ID}`]);
+      expect(deps.closeWorkerSession).not.toHaveBeenCalled();
+      expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
+      expect(deps.forgetWorkerSession).not.toHaveBeenCalled();
+      expect(deps.removeWorker).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['reservation renewal', 'worker record', 'role'] as const)(
+    'rolls back through its own session handle while the lease holds at %s', async stage => {
+      const { calls, deps, create } = rollbackFixture(stage, { loseLease: false });
+      const result = await create();
+      expect(result.ok).toBe(false);
+      expect(calls.filter(call => !call.startsWith('addOrUpdateWorker'))).toEqual([
+        `releaseIfCurrent:${WORKER_SESSION_ID}`,
+        `forgetWorkerSession:${WORKER_SESSION_ID}`,
+        `archiveWorkerSession:${WORKER_SESSION_ID}`,
+        ...(stage === 'role' ? ['removeWorker:worker-1'] : []),
+      ]);
+      expect(deps.closeWorkerSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops the shared rollback once the lease is lost while releasing the session', async () => {
+    const { calls, deps, create } = rollbackFixture('role', { loseLease: false, loseLeaseOnRelease: true });
+    const result = await create();
+    expect(result).toMatchObject({ ok: false, message: 'creation lease revoked' });
+    expect(calls.filter(call => !call.startsWith('addOrUpdateWorker'))).toEqual([`releaseIfCurrent:${WORKER_SESSION_ID}`]);
+    expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
+    expect(deps.removeWorker).not.toHaveBeenCalled();
+  });
+});
+
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
   const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
