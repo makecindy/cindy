@@ -114,7 +114,7 @@ export class PluginRetirement {
         stopCurrent = current;
         expired.reject(error);
       },
-      canFinish: () => !stopCurrent || (performance.now() < deadline && eligible()),
+      canFinish: () => run.accountBoundary || !stopCurrent || (performance.now() < deadline && eligible()),
       waitForRelease: () => stopCurrent ? released : undefined,
     });
     run.supersedeUpdate = () => { superseded = true; };

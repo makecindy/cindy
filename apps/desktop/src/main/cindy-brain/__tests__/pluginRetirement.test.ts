@@ -211,6 +211,37 @@ describe('instance retirement', () => {
     expect(failed.gate.admit('B')).not.toBeNull();
   });
 
+  it('completes account teardown after a timed-out local update without resuming it', async () => {
+    vi.useFakeTimers();
+    const exit = deferred();
+    const updateReleased = deferred();
+    const resume = vi.fn();
+    const stopTimeout = new Error('process stop timed out');
+    const gate = new PluginRetirement({
+      identity: () => ({ owner: 'account-A', revision: 'r1' }),
+      invalidate() {},
+      revoke: (_id, _reason, wait) => {
+        setTimeout(() => wait!.onTimeout(stopTimeout, () => true), 3_000);
+        return exit.promise;
+      },
+    });
+    const id = 'anonymous';
+    expect(gate.admit(id)).toBeNull();
+    const operation = gate.begin(id);
+    const update = gate.retireForLocalUpdate(id, () => true, updateReleased.promise, resume);
+    const rejected = expect(update).rejects.toBe(stopTimeout);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await rejected;
+
+    const boundary = gate.retireAllForAccountBoundary();
+    updateReleased.resolve();
+    exit.resolve();
+    operation.release();
+    await expect(boundary).resolves.toBeUndefined();
+    expect(resume).not.toHaveBeenCalled();
+    expect(gate.admit(id)).toBeNull();
+  });
+
   it('account teardown waits for every run even when one revoke fails', async () => {
     const writeDone = deferred();
     const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {},
