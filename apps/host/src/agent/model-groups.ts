@@ -23,7 +23,10 @@ import {
   type SessionRuntimeProfile,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import type { ModelGroupRecovery } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.js';
-import type { RunModelGroupBeforeSendSessionRow } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
+import {
+  describeModelGroupTurnSwitchCause,
+  type RunModelGroupBeforeSendSessionRow,
+} from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import {
   createAutoUsageProfileStore,
   readLocalAutoUsageSamples,
@@ -48,7 +51,10 @@ import {
   isModelGroupRecoverySource,
   type ModelGroupSwitchOfferSessionRow,
 } from '../../../desktop/src/main/model-groups/switchOffer.js';
-import type { ModelGroupTurnDecisionSwitch } from '../../../desktop/src/main/model-groups/turnRouting.js';
+import type {
+  ModelGroupTurnDecisionSwitch,
+  ModelGroupTurnSwitchNoteDetail,
+} from '../../../desktop/src/main/model-groups/turnRouting.js';
 import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-model/auxiliaryRouteRefsCore.js';
 
 const log = createLogger('host-model-groups');
@@ -371,10 +377,16 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     };
   }
 
-  function describeTurnSwitchCause(cause: ModelGroupTurnDecisionSwitch['cause']): string {
-    if (cause === 'preflight-unavailable') return i18n.t('modelGroups.turnSwitch.preflightUnavailable' as never) as string;
-    if (cause === 'image-input') return i18n.t('modelGroups.turnSwitch.imageInput' as never) as string;
-    return i18n.t('modelGroups.turnSwitch.cacheExpired' as never) as string;
+  function describeTurnSwitchCause(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string {
+    return describeModelGroupTurnSwitchCause(
+      (key) => i18n.t(key as never) as string,
+      cause,
+      detail,
+    );
+  }
+
+  function commitTurnRoutePick(decisionId: string): void {
+    runtime.resolver.commit(decisionId);
   }
 
   return {
@@ -388,6 +400,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     evaluateTurnRouting: runtime.evaluateTurnRouting,
     pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
+    commitTurnRoutePick,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>
       auxRefs.localRouteCandidatesInPickOrder(routeId)

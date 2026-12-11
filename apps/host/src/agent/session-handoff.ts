@@ -27,7 +27,11 @@ import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendT
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { hostHandoffSourceResolvers } from './handoff-source-resolvers.js';
-import { isTaskActionRevoked } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import {
+  copyLocalTaskActionDeliveryBaseline,
+  isTaskActionRevoked,
+  type TaskActionDeliveryGuard,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { uiText } from '../../../desktop/src/main/uiText.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -40,6 +44,7 @@ import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
 
 export function createHostSessionHandoff(ports: {
+  assertNewWork?(): void;
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
@@ -150,17 +155,19 @@ export function createHostSessionHandoff(ports: {
           if (assertCurrent) companion = { id: buddyId, assertCurrent };
         }
       }
+      const deliveryGuard: TaskActionDeliveryGuard = Object.assign(async () => {
+        assertOwner();
+        await guard();
+        assertOwner();
+        companion?.assertCurrent();
+      }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
+      if (companion === null) copyLocalTaskActionDeliveryBaseline(deliveryGuard, guard);
       return await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
         validateTarget: () => validateSendTarget(id, assertOwner, companion),
-        taskActionDeliveryGuard: Object.assign(async () => {
-          assertOwner();
-          await guard();
-          assertOwner();
-          companion?.assertCurrent();
-        }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected }),
+        taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
     } catch (error) {
@@ -296,6 +303,7 @@ export function createHostSessionHandoff(ports: {
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
+      ports.assertNewWork?.();
       await db.drizzle.insert(sessions).values(row).run();
     },
     broadcastCreated: ports.broadcastCreated,

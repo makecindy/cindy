@@ -604,4 +604,73 @@ describe('invoke result delta', () => {
       expect(prep.decode(wire)).toEqual({ ok: true, result: updated });
     }
   });
+
+  it('reuses notModified and row-level deltas for ghosts:composer-list across working directories while separating icon modes', () => {
+    const bases = new InvokeDeltaBases();
+    const inbound = new InboundInvokeTransferOptions();
+    const cache = new InvokeResultCache(codec);
+    const deterministicText = (seed: number, length: number) => {
+      let state = (0x9e3779b9 ^ seed) >>> 0;
+      let out = '';
+      while (out.length < length) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        out += state.toString(36).padStart(7, '0');
+      }
+      return out.slice(0, length);
+    };
+    const makeEntries = (disabledIndex: number, includeIcons = false) =>
+      Array.from({ length: 16 }, (_, index) => ({
+        id: `plugin-${index}`,
+        disabled: index === disabledIndex,
+        iconRef: `${index.toString(16).padStart(32, 'a')}`,
+        ...(includeIcons ? { iconDataUrl: `data:image/png;base64,${deterministicText(index + 100, 2400)}` } : {}),
+        manifest: {
+          name: `Plugin ${index}`,
+          description: deterministicText(index + 1, 240),
+          tools: Array.from({ length: 6 }, (_, toolIndex) => ({
+            name: `tool_${index}_${toolIndex}`,
+            description: deterministicText((index + 1) * 31 + toolIndex, 180),
+            inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+          })),
+        },
+      }));
+
+    let seq = 0;
+    const roundTrip = (args: unknown[], result: unknown) => {
+      const prepared = cache.prepare('desktop', { channel: 'ghosts:composer-list', args });
+      const id = `composer-${++seq}`;
+      inbound.record('laptop', id, prepared.payload);
+      const sent = encodeInvokeResultTransfer(inbound.get('laptop', id)!, { ok: true, result }, codec, { src: 'laptop', bases });
+      return { prepared, sent, decoded: prepared.decode(sent) };
+    };
+
+    const baseEntries = makeEntries(-1);
+    const first = roundTrip(['/repo-a', { iconRefs: 1, knownIcons: ['a'.repeat(32)] }], baseEntries);
+    expect(first.prepared.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    expect(first.decoded).toEqual({ ok: true, result: baseEntries });
+    const fullWireBytes = Buffer.byteLength(JSON.stringify(first.sent));
+
+    const otherWorkdirSame = roundTrip(['/repo-b', { iconRefs: 1, knownIcons: ['b'.repeat(32), 'a'.repeat(32)] }], baseEntries);
+    expect(otherWorkdirSame.sent).toEqual({
+      ok: true,
+      result: null,
+      transfer: { tag: first.sent.ok ? first.sent.transfer?.tag : undefined, notModified: true },
+    });
+    expect(otherWorkdirSame.decoded).toEqual({ ok: true, result: baseEntries });
+
+    const otherWorkdirDisabled = makeEntries(4);
+    const deltaRun = roundTrip(['/repo-c', { iconRefs: 1, knownIcons: ['a'.repeat(32)] }], otherWorkdirDisabled);
+    expect(deltaRun.sent.ok && deltaRun.sent.transfer?.delta).toBeDefined();
+    expect(deltaRun.sent.ok && deltaRun.sent.transfer?.gzipBase64).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(deltaRun.sent))).toBeLessThan(fullWireBytes * 0.4);
+    expect(deltaRun.decoded).toEqual({ ok: true, result: otherWorkdirDisabled });
+
+    const omitIconsFirst = roundTrip(['/repo-c', { iconRefs: 1, omitIcons: true }], baseEntries);
+    expect(omitIconsFirst.prepared.payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(omitIconsFirst.decoded).toEqual({ ok: true, result: baseEntries });
+
+    const legacyFirst = roundTrip(['/repo-c'], makeEntries(-1, true));
+    expect(legacyFirst.prepared.payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(legacyFirst.decoded).toEqual({ ok: true, result: makeEntries(-1, true) });
+  });
 });

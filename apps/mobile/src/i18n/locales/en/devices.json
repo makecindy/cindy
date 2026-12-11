@@ -635,6 +635,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Adjust or reset Filters in Display settings.",
       "filterTeammatesHeading": "Buddies",
+      "showTeammateTasks": "Show buddy sessions",
       "filterAnySource": "All",
       "filterHideAutomations": "Hide automation sessions",
       "filterHideAllTeammates": "Hide all",

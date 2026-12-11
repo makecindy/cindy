@@ -19,11 +19,14 @@ import {
 } from '@cindy/device-link';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
+import { createLogger } from '../logger.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
+
+const log = createLogger('orca-remote-worker');
 
 export type RemoteCompanionWorkerSpecResult =
   | {
@@ -241,7 +244,7 @@ export interface OrcaRemoteWorkerHostDeps {
   localRuntimeInstanceId?(sessionId: string): string | null;
   previousProviderReceipt?(deviceId: string, sessionId: string): Promise<unknown>;
   providerArchive?(deviceId: string, sessionId: string, runId?: string): Promise<unknown>;
-  closeRuntime?(sessionId: string, providerRun?: string): Promise<void>;
+  closeRuntime?(sessionId: string, origin: 'orca-archive', providerRun?: string): Promise<void>;
   captureOwner?(): () => void;
   writeRemoteLead(sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }): Promise<void>;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
@@ -415,17 +418,18 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
             || !(('runtimeClosed' in receipt && receipt.runtimeClosed === true) || ('startupEnded' in receipt && receipt.startupEnded === true))) {
             fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
           }
-          await deps.closeRuntime(sessionId, target.runId);
+          await deps.closeRuntime(sessionId, 'orca-archive', target.runId);
         } else {
           if (target && target.runId !== deps.localRuntimeInstanceId?.(sessionId)) {
             fail('WORKER_STATE_CHANGED', 'Worker runtime changed');
           }
           deps.onMutationStarted?.();
-          await deps.closeRuntime(sessionId);
+          await deps.closeRuntime(sessionId, 'orca-archive');
         }
         assertOwner?.();
         await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now(), runtimeClosed: true },
           session.rawRemoteLead === undefined ? undefined : { origin: session.rawRemoteLead, deviceId: session.agentDeviceId ?? null });
+        log.info('Worker archive receipt recorded', { sessionId, origin: 'orca-archive', runtimeClosed: true });
         return { runtimeClosed: true };
       });
     },

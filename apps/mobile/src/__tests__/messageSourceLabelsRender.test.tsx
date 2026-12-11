@@ -238,10 +238,9 @@ vi.mock("lucide-react-native", () => ({
   Undo2: () => null,
   X: () => null,
 }));
-vi.mock("react-native-svg", () => ({
-  default: () => null,
-  Circle: () => null,
-}));
+vi.mock("react-native-svg", () => Object.fromEntries(
+  ["default", "Path", "Rect", "Ellipse", "Polygon", "Polyline", "Line", "Circle", "Text", "TSpan"].map(name => [name, () => null]),
+));
 vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
@@ -1180,6 +1179,21 @@ it('uses group link labels around and inside real rich answers, including image 
     act(() => root.render(<BotGroupMarkdownText content={content} authorKind="bot" />));
     expect(host.textContent).toContain(`${repo}/pull/1`);
   } finally { act(() => root.unmount()); }
+});
+
+describe("svg in assistant replies", () => {
+  const picture = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="8" height="8" fill="#1976d2"/></svg>';
+  const codeNode = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "c", kind: "code", props: { language: "svg", text: picture } }) + "\n```";
+
+  it("previews only the reply's own svg fence and keeps a cindy-ui svg code node as a code block", () => {
+    const h = mount([{ ...msg("svg-split", ["```svg", picture, "```", "", codeNode].join("\n"), { turnCompleted: true }), role: "assistant" }]);
+    try {
+      expect(h.host.querySelectorAll('[data-testid="message.svgBlock"]')).toHaveLength(1);
+      expect(h.host.querySelectorAll('[data-testid="message.svgDrawing"]')).toHaveLength(1);
+      expect(h.host.textContent?.split(picture)).toHaveLength(2);
+      expect(h.host.querySelectorAll('[data-testid="message.markdownCodeCopyButton"]')).toHaveLength(1);
+    } finally { h.unmount(); }
+  });
 });
 
 describe("message body selection actions", () => {

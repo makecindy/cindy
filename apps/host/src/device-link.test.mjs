@@ -310,6 +310,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     readBoundWorkingDir: async () => [],
     listActiveSessions: () => [],
     isProfileHeld: () => held !== null,
+    restoreManagedWorktree: async () => 'ready',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   const scheduleRuntime = createHostScheduler({
@@ -328,6 +330,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
     agentHandoffPending: { peek: cannotRun, consume: cannotRun },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;
@@ -805,7 +808,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           ('status-hidden','desktop','active','dialogue',1), ('status-error','desktop','active','dialogue',NULL),
           ('status-done','scheduler','active','dialogue',NULL), ('status-live','desktop','active','dialogue',NULL),
           ('status-file-cold','desktop','active','dialogue',NULL), ('status-setup-cold','desktop','active','dialogue',NULL);
-        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',10);
+        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',${Date.now()});
         INSERT INTO schedules(id,source,prompt) VALUES ('user-schedule','user','Test only');
         -- The latest mapped success recovers the older failure. Its legacy zero timestamp counts as unread.
         INSERT INTO schedule_runs(id,schedule_id,session_id,fired_at,status,read_at) VALUES

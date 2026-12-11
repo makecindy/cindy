@@ -29,6 +29,7 @@ import {
 } from '@cindy/maker-core';
 import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import { createLogger } from '../../logger.js';
+import { createSleepTimeoutGate, isLocalSleepExecution } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
@@ -36,7 +37,7 @@ import type { SharedProviderCredentialTrustInfo } from '../../../shared/provider
 import { findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch,
   onProviderShareReceivedChanged } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
-import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { credentialGrantFor } from '../executor/credentialGrants';
 import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/executor';
@@ -124,6 +125,7 @@ function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
 }
 
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
+const remoteReadSleepGate = createSleepTimeoutGate('remote-agent-stream');
 
 export interface DirectGuestRecovery {
   ownerRoute: string;
@@ -178,6 +180,8 @@ export function remoteAgentPollerFor(
       (listener) => onPeerRestartRecovered(deviceId, listener),
       () => notePeerRestartAuthorized(deviceId),
       () => notePeerRestartAuthorized(deviceId),
+      isLocalSleepExecution({ createOpts: { agentDeviceId: deviceId } }, getSelfDeviceId())
+        ? undefined : remoteReadSleepGate,
     );
     byDevice.set(deviceId, poller);
   }
@@ -1292,6 +1296,17 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           : RENEWAL_TICK_MS;
         renewTimer = setTimeout(tick, Math.max(1, phase));
         renewTimer.unref?.();
+      }
+      if (handle.requiresModelSwitchRebuild) {
+        const requiresModelSwitchRebuild = handle.requiresModelSwitchRebuild.bind(handle);
+        handle.requiresModelSwitchRebuild = (model, options) => serializeAuthorization(async () => {
+          assertLeaseAlive();
+          if (stopped || !permissionCurrent()) {
+            throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task authorization has ended');
+          }
+          if (model !== authorizedModel) return true;
+          return requiresModelSwitchRebuild(model, options);
+        });
       }
       if (handle.setModel) {
         const setModel = handle.setModel.bind(handle);

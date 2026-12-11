@@ -6,7 +6,7 @@ import {
   type MessageOpResultPayload,
   type TaskAttachment,
 } from '@cindy/slack-hook-protocol';
-import type { StreamingProcessRecord } from '@cindy/im';
+import type { StreamingProcessRecord, StreamingReplaceOptions } from '@cindy/im';
 import {
   appendTelegramGroupMarkdownSignature,
   appendTelegramGroupPlainSignature,
@@ -73,7 +73,7 @@ export interface OfficialTelegramTurnCarrierDeps {
 }
 
 export interface OfficialTelegramTurnCarrier {
-  update(markdown: string): void;
+  update(markdown: string, options?: StreamingReplaceOptions): void;
   finish(): void;
   publishFinal(input: ClientFinalInput): Promise<boolean>;
   close(): void;
