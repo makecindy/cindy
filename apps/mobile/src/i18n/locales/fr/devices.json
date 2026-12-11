@@ -1255,7 +1255,7 @@
     "switchFailed": "Impossible de changer l'ordinateur principal pour le moment. Réessayez plus tard.",
     "skillTargetOutdated": "« {{device}} » ne peut pas recevoir de skills dont le contenu dépasse 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Choisissez un autre ordinateur.",
     "skillTargetOutdated_skill": "« {{device}} » ne peut pas recevoir le skill « {{slug}} ». Son contenu fait {{bodyBytes, number}} octets et dépasse la limite de 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Choisissez un autre ordinateur.",
-    "unknownDevice": "un autre ordinateur",
+    "unknownDevice": "Ordinateur sans nom",
     "runsOn": "S'exécute sur « {{device}} »",
     "homeTitle": "Ordinateur principal",
     "moveTo": "Déplacer vers « {{device}} »",

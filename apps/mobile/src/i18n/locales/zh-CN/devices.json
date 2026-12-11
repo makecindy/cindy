@@ -1245,7 +1245,7 @@
     "switchFailed": "暂时无法更换主力电脑，请稍后再试。",
     "skillTargetOutdated": "「{{device}}」无法接收正文超过 64 KB 的技能。「{{name}}」仍在原电脑上运行。请选择另一台电脑。",
     "skillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请选择另一台电脑。",
-    "unknownDevice": "另一台电脑",
+    "unknownDevice": "未命名电脑",
     "runsOn": "在「{{device}}」上运行",
     "homeTitle": "主力电脑",
     "moveTo": "换到「{{device}}」",

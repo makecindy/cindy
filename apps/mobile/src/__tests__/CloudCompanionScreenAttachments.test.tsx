@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   readNativeForegroundState: vi.fn<() => Promise<NativeForegroundState | null>>(),
   readDeviceList: vi.fn<(options?: { fresh?: boolean }) => Promise<{ devices: DeviceView[] }>>(),
   setHome: vi.fn(),
+  t: vi.fn((key: string, _opts?: Record<string, unknown>) => key),
   availabilityVersion: 0,
   revoked: new Set<string>(),
 }));
@@ -58,7 +59,7 @@ vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
   ? { getForegroundState: h.readNativeForegroundState } : null }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
@@ -488,3 +489,20 @@ it.each(['drag end', 'momentum end', 'native scroll'] as const)(
     expect(h.scrollToEnd).not.toHaveBeenCalled();
   },
 );
+
+it('resolves the real main computer name from remote device directory when route deviceName is missing or a legacy placeholder', async () => {
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceDirectory([
+    { deviceId: 'mac', name: 'Company Mac Studio', online: false, isSelf: false },
+  ], true);
+  try {
+    h.t.mockClear();
+    await act(async () => root.render(createElement(CloudCompanionScreen, {
+      actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: '另一台电脑', title: 'Mia',
+    })));
+    expect(h.t).toHaveBeenCalledWith('devices.cloudCompanion.homeOffline', { device: 'Company Mac Studio' });
+  } finally {
+    act(() => { remoteSessionStore.clear(); });
+  }
+});

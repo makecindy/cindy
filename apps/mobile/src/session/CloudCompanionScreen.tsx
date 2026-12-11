@@ -19,9 +19,11 @@ import {
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { toDeviceListItems } from '@/device-link/devices';
 import { cachedBotItem } from '@/device-link/remoteResourceCache';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { useRemoteDeviceDirectory, useRemoteDeviceIdentity } from './remoteSessionStore';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
@@ -96,9 +98,22 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     try { return actor?.avatar ? chatHttpsUrl(actor.avatar) : null; } catch { return null; }
   }, [actor?.avatar]);
 
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map([[deviceId, deviceName]]));
-  const deviceLabel = (id: string | null) => (id && names.get(id)) || t('devices.cloudCompanion.unknownDevice');
-  const homeName = currentHome === deviceId ? deviceName || deviceLabel(currentHome) : deviceLabel(currentHome);
+  const directorySnapshot = useRemoteDeviceDirectory();
+  const identityDevices = useRemoteDeviceIdentity();
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(() => {
+    const initial = knownMobileDeviceName(deviceId, deviceName);
+    return initial ? new Map([[deviceId, initial]]) : new Map();
+  });
+  const deviceLabel = (id: string | null) => {
+    if (!id) return t('devices.cloudCompanion.unknownDevice');
+    const resolved = knownMobileDeviceName(id, names.get(id))
+      ?? knownMobileDeviceName(id, home.deviceNames?.get(id))
+      ?? knownMobileDeviceName(id, undefined, directorySnapshot?.devices)
+      ?? knownMobileDeviceName(id, undefined, identityDevices)
+      ?? (id === deviceId ? knownMobileDeviceName(deviceId, deviceName) : undefined);
+    return resolved || t('devices.cloudCompanion.unknownDevice');
+  };
+  const homeName = deviceLabel(currentHome);
   const homeOffline = t('devices.cloudCompanion.homeOffline', { device: homeName });
 
   const [candidates, setCandidates] = useState<CloudSwitchCandidate[]>([]);
@@ -117,7 +132,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     pendingChoice.current = null;
     setCandidates([]);
     setPickerRosterVersion(null);
-    setNames(new Map([[deviceId, deviceName]]));
+    const initial = knownMobileDeviceName(deviceId, deviceName);
+    setNames(initial ? new Map([[deviceId, initial]]) : new Map());
   }, [deviceId, deviceName, rosterVersion]);
 
   const openPicker = () => {
@@ -138,8 +154,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         const response = await readDeviceList({ fresh });
         if (run !== request) return;
         const rows = toDeviceListItems(response.devices, Date.now(), revoked);
-        const names = new Map([[deviceId, deviceName], ...rows.map(row => [row.device.deviceId, row.device.name] as const)]);
-        setNames(previous => previous.size === names.size && [...names].every(([id, name]) => previous.get(id) === name) ? previous : names);
+        const nextNames = new Map<string, string>();
+        const initial = knownMobileDeviceName(deviceId, deviceName);
+        if (initial) nextNames.set(deviceId, initial);
+        for (const row of rows) {
+          const known = knownMobileDeviceName(row.device.deviceId, row.device.name);
+          if (known) nextNames.set(row.device.deviceId, known);
+        }
+        setNames(previous => previous.size === nextNames.size && [...nextNames].every(([id, value]) => previous.get(id) === value) ? previous : nextNames);
         const next = cloudSwitchCandidates(rows, currentHome);
         setCandidates(previous => reuseJsonSnapshot(previous, next));
         setPickerStatus(next.length ? 'ready' : 'noTargets');
