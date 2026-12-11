@@ -658,7 +658,7 @@ export class GhostOauthAccountManager {
     return accounts;
   }
 
-  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference): Promise<GhostOauthConnectResult> {
+  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference, assertCurrent?: () => void): Promise<GhostOauthConnectResult> {
     const source = this.resolveReusableAccount(instanceKey, secretKey, decl, ref);
     if (!source) return { ok: false, error: 'INVALID_CONFIG' };
     const target = this.captureConnectTarget(instanceKey);
@@ -677,6 +677,7 @@ export class GhostOauthAccountManager {
       const row: AccountRow = existing ?? { id: randomUUID(), label: source.row.label, displayLabel: source.row.displayLabel,
         status: 'connected', createdAt: Date.now(), authScopes: [...source.scopes], authFace: 'subset', reused: { ...ref } };
       const next = { ...manifest, accounts: existing ? manifest.accounts : [...manifest.accounts, row], defaultAccountId: row.id };
+      assertCurrent?.();
       if (!this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(next))) return { ok: false as const, error: 'VAULT_WRITE_FAILED' as const };
       this.notifyConnected(instanceKey, secretKey, row.displayLabel ?? row.label);
       return { ok: true as const, account: toView(row, row.id, this.readAvatar(ref.instanceKey, ref.secretKey, ref.accountId), decl.scopes) };
