@@ -47,7 +47,7 @@ export interface InboxWaitWake {
 
 export const WAIT_WAKE_SOURCE = 'task-inbox:wait';
 export const EXECUTION_TERMINAL_EVENT_TYPE = 'execution:terminal';
-const EXECUTION_TERMINAL_OUTCOMES = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit'] as const;
+const EXECUTION_TERMINAL_OUTCOMES = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit', 'observation-lost'] as const;
 export type InboxExecutionTerminalOutcome = typeof EXECUTION_TERMINAL_OUTCOMES[number];
 
 export type InboxExecutionWaitCondition = Omit<InboxWaitCondition, 'eventType'>;
@@ -57,6 +57,8 @@ export interface InboxExecutionTerminal extends InboxExecutionWaitCondition {
   outcome: InboxExecutionTerminalOutcome;
   result: string;
 }
+
+export type InboxExecutionTerminalFact = Omit<InboxExecutionTerminal, 'waitId'>;
 
 type ExecutionTerminalResult = Pick<InboxExecutionTerminal, 'outcome' | 'result'>;
 
@@ -103,8 +105,37 @@ export class TaskInboxIngress {
     if (getCurrentDbClientSnapshot()?.clientEpoch !== this.owner.clientEpoch) throw new Error('Task inbox owner changed');
   };
 
-  declareExecutionWait(condition: InboxExecutionWaitCondition): Promise<InboxWaitRecord | undefined> {
-    return this.declareWait({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE });
+  declareExecutionWait(condition: InboxExecutionWaitCondition, assertAuthorized?: () => void): Promise<InboxWaitRecord | undefined> {
+    return this.declareWait({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE }, assertAuthorized);
+  }
+
+  async hasExecutionTerminal(sessionId: string, executorId: string, clearedAt: number | null): Promise<boolean> {
+    this.assertCurrent();
+    const row = await this.owner.client.queryOne<{ found: number }>(
+      'SELECT 1 AS found FROM task_inbox_execution_terminals WHERE session_id = ? AND executor_id = ? AND cleared_at IS ? LIMIT 1',
+      [sessionId, executorId, clearedAt]);
+    this.assertCurrent();
+    return !!row;
+  }
+
+  async recordExecutionTerminalFact(fact: InboxExecutionTerminalFact): Promise<boolean> {
+    const { sessionId, executorId, eventId, clearedAt, outcome, result } = fact;
+    if (!sessionId || !executorId || !eventId || (clearedAt !== null && !Number.isSafeInteger(clearedAt))
+      || !EXECUTION_TERMINAL_OUTCOMES.includes(outcome) || typeof result !== 'string'
+      || Buffer.byteLength(result) > MAX_PENDING_BYTES) throw new Error('Invalid execution terminal fact');
+    const body = JSON.stringify({ outcome, result });
+    this.assertCurrent();
+    await this.owner.client.exec(`INSERT INTO task_inbox_execution_terminals
+      (session_id, executor_id, event_id, cleared_at, result, received_at)
+      SELECT ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status <> 'deleted'
+      ON CONFLICT(session_id, executor_id, event_id) DO NOTHING`,
+    [sessionId, executorId, eventId, clearedAt, body, Date.now(), sessionId, clearedAt], this.assertCurrent);
+    const row = await this.owner.client.queryOne<{ clearedAt: number | null; result: string }>(
+      `SELECT cleared_at AS clearedAt, result FROM task_inbox_execution_terminals
+       WHERE session_id = ? AND executor_id = ? AND event_id = ?`, [sessionId, executorId, eventId]);
+    this.assertCurrent();
+    if (row && (row.clearedAt !== clearedAt || row.result !== body)) throw new Error('Execution terminal ID already bound to another event');
+    return !!row;
   }
 
   async recordExecutionTerminal(terminal: InboxExecutionTerminal): Promise<InboxExecutionTerminal | undefined> {
@@ -119,15 +150,17 @@ export class TaskInboxIngress {
     return observation && executionTerminal(observation);
   }
 
-  async declareWait(condition: InboxWaitCondition): Promise<InboxWaitRecord | undefined> {
+  async declareWait(condition: InboxWaitCondition, assertAuthorized?: () => void): Promise<InboxWaitRecord | undefined> {
     validateWaitCondition(condition);
-    this.assertCurrent();
+    const check = () => { this.assertCurrent(); assertAuthorized?.(); };
+    check();
     await this.owner.client.exec(`INSERT INTO task_inbox_waits
       (session_id, wait_id, cleared_at, executor_id, event_type, state, created_at)
       SELECT ?, ?, ?, ?, ?, 'waiting', ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status = 'active'
       ON CONFLICT(session_id, wait_id) DO NOTHING`,
-    [...waitConditionArgs(condition), Date.now(), condition.sessionId, condition.clearedAt], this.assertCurrent);
+    [...waitConditionArgs(condition), Date.now(), condition.sessionId, condition.clearedAt], check);
     const row = await this.readWait(condition);
+    check();
     if (row && (row.executorId !== condition.executorId || row.eventType !== condition.eventType)) {
       throw new Error('Task inbox wait ID already bound to another condition');
     }
@@ -217,9 +250,9 @@ export class TaskInboxIngress {
     return row;
   }
 
-  async backgroundReportTarget(sessionId: string, scheduleId: string): Promise<{ status: string; clientId?: string } | undefined> {
+  async backgroundReportTarget(sessionId: string, scheduleId: string): Promise<{ status: string; clearedAt: number | null; clientId?: string } | undefined> {
     this.assertCurrent();
-    const row = await this.owner.client.queryOne<{ status: string; clientId?: string }>(`SELECT status,
+    const row = await this.owner.client.queryOne<{ status: string; clearedAt: number | null; clientId?: string }>(`SELECT status, cleared_at AS clearedAt,
       (SELECT client_id FROM messages WHERE session_id = sessions.id AND role IN ('user', 'message_tombstone') AND client_id IS NOT NULL
         AND json_extract(CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, '$.origin.kind') = 'scheduler'
         AND json_extract(CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, '$.origin.scheduleId') = ? LIMIT 1) AS clientId

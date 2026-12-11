@@ -1654,6 +1654,15 @@ export const agentInputQueueSnapshots = sqliteTable('agent_input_queue_snapshots
   )`),
 }));
 
+export const taskInboxExecutionTerminals = sqliteTable('task_inbox_execution_terminals', {
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  executorId: text('executor_id').notNull(),
+  eventId: text('event_id').notNull(),
+  clearedAt: integer('cleared_at'),
+  result: text('result').notNull(),
+  receivedAt: integer('received_at').notNull(),
+}, t => ({ pk: primaryKey({ columns: [t.sessionId, t.executorId, t.eventId] }) }));
+
 export const taskInboxWaits = sqliteTable('task_inbox_waits', {
   sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
   waitId: text('wait_id').notNull(),

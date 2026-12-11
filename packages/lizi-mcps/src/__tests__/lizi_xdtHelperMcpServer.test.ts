@@ -546,6 +546,24 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
+  it('declares a background execution wait for the current local task', async () => {
+    const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-1', logPath: '/tmp/bg.log', pid: 1 }));
+    const wait = vi.fn(async () => ({ ok: true as const, waitId: 'wait-1', state: 'waiting' as const }));
+    let context: Record<string, unknown> = { agentKind: 'pi', workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance' };
+    const server = createXdtHelperMcpServer({ backgroundCommands: start, waitForExecution: wait }, {
+      agentKind: 'pi', workingDir: '/repo', sessionId: 'task', getSessionContext: () => context as never,
+    });
+    try {
+      expect(parsePayload(await server.hostTools.call('wait_for_execution', { executor_id: 'bg-1', wait_id: 'wait-1' })))
+        .toMatchObject({ ok: true, wait_id: 'wait-1', state: 'waiting' });
+      expect(wait).toHaveBeenCalledWith({ sessionId: 'task', sessionInstanceId: 'instance', executorId: 'bg-1', waitId: 'wait-1' });
+      context = { agentKind: 'pi', workingDir: '/remote', sessionId: 'task', remoteHostId: 'host' };
+      expect(parsePayload(await server.hostTools.call('wait_for_execution', { executor_id: 'bg-1' })))
+        .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(wait).toHaveBeenCalledTimes(1);
+    } finally { await server.close(); }
+  });
+
   it('runs a background command for a local task and rejects remote or unbound callers', async () => {
     const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-1', logPath: '/tmp/bg-1.log', pid: 4321 }));
     let context: Record<string, unknown> | undefined = {

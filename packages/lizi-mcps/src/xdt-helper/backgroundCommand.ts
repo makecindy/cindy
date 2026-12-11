@@ -36,6 +36,10 @@ export interface BackgroundCommandToolDeps {
       }
     | { ok: false; errorCode: string; message: string }
   >;
+  wait?: (request: { sessionId: string; sessionInstanceId?: string; executorId: string; waitId?: string }) => Promise<
+    | { ok: true; waitId: string; state: 'waiting' | 'completed' | 'removed'; outcome?: string; result?: string }
+    | { ok: false; errorCode: string; message: string }
+  >;
 }
 
 const DESCRIPTION =
@@ -51,6 +55,29 @@ export function registerBackgroundCommandTool(
   registry: XdtHelperToolRegistry,
   deps: BackgroundCommandToolDeps,
 ): void {
+  if (deps.wait) registry.register({
+    name: 'wait_for_execution',
+    category: 'control',
+    description: '声明等待本任务的后台命令结束。登记后自然结束本轮；宿主会在命令完成时交付报告。用户消息和其他订阅仍可独立到达。',
+    inputShape: {
+      executor_id: z.string().min(1).max(128).describe('run_command_background 返回的 run_id'),
+      wait_id: z.string().min(1).max(128).optional().describe('可选的本次等待幂等标识'),
+    },
+    handler: async args => {
+      const context = deps.getSessionContext();
+      if (!context?.sessionId || context.remoteHostId || context.hostCaller?.kind === 'plugin') {
+        return errorPayload('UNSUPPORTED_CAPABILITY', '等待需要绑定本机任务。');
+      }
+      const response = await deps.wait!({ sessionId: context.sessionId, executorId: args.executor_id,
+        ...(context.sessionInstanceId ? { sessionInstanceId: context.sessionInstanceId } : {}),
+        ...(args.wait_id ? { waitId: args.wait_id } : {}) });
+      if (!response.ok) return errorPayload(response.errorCode, response.message);
+      return okPayload({ wait_id: response.waitId, state: response.state,
+        ...(response.outcome ? { outcome: response.outcome } : {}),
+        ...(response.result !== undefined ? { result: response.result } : {}),
+        note: response.state === 'waiting' ? '等待已登记；请自然结束本轮，完成报告会恢复任务。' : '该等待已有结果。' });
+    },
+  });
   registry.register({
     name: "run_command_background",
     category: "control",

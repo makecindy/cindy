@@ -42,6 +42,7 @@ export const BACKGROUND_COMMAND_START_GRACE_MS = 3_000;
 
 export interface BackgroundCommandStartInput {
   sessionId: string;
+  sessionClearedAt?: number | null;
   sessionInstanceId?: string;
   command: string;
   shell?: BackgroundCommandShell;
@@ -144,10 +145,10 @@ type CommandExit = {
 type ObservedExit = CommandExit & { outputCapped: boolean };
 type CompletedCommand = ObservedExit & { tail: string; treeUnconfirmed: boolean; hostKilled: boolean };
 type CommandReport = { text: string; persistedContent: string; terminalOutcome?: InboxExecutionTerminalOutcome };
-type CommandIdentity = { sessionId: string; runId: string; command: string };
+type CommandIdentity = { sessionId: string; runId: string; command: string; sessionClearedAt?: number | null };
 
 function isTerminalOutcome(value: unknown): value is InboxExecutionTerminalOutcome {
-  return value === 'completed' || value === 'failed' || value === 'timeout' || value === 'cancelled' || value === 'abnormal-exit';
+  return value === 'completed' || value === 'failed' || value === 'timeout' || value === 'cancelled' || value === 'abnormal-exit' || value === 'observation-lost';
 }
 
 export type BackgroundCommandStartResult =
@@ -168,6 +169,7 @@ export type BackgroundCommandReportRequest = SchedulerQueuedPromptRequest & {
   onSnapshotPersisted?: () => void;
   commandPreview?: string;
   terminalOutcome?: InboxExecutionTerminalOutcome;
+  sessionClearedAt?: number | null;
 };
 
 export interface BackgroundCommandServiceDeps {
@@ -193,6 +195,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     runId: string;
     sessionId: string;
     command: string;
+    sessionClearedAt?: number | null;
     startedAt: number;
     logPath: string;
     metaPath: string | null;
@@ -317,8 +320,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         : '') +
       `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
     const observedExit = input.exit.code !== null || input.exit.signal !== null || input.exit.spawnError !== undefined;
-    const terminalOutcome: InboxExecutionTerminalOutcome | undefined = input.exit.hostTerminated || !observedExit
-      ? undefined
+    const terminalOutcome: InboxExecutionTerminalOutcome = input.exit.hostTerminated || !observedExit
+      ? 'observation-lost'
       : input.exit.hostKilled ? 'cancelled'
         : input.exit.timedOut ? 'timeout'
           : input.exit.spawnError || input.logTruncated ? 'failed'
@@ -343,6 +346,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     return deps.enqueueReport({
       sessionId: identity.sessionId,
       ...report,
+      ...(identity.sessionClearedAt !== undefined ? { sessionClearedAt: identity.sessionClearedAt } : {}),
       commandPreview: identity.command.length > 120 ? `${identity.command.slice(0, 120)}…` : identity.command,
       inheritTargetPlanMode: true,
       origin: { kind: 'scheduler', scheduleId: `bgcmd:${identity.runId}`, scheduleName: '后台命令' },
@@ -539,6 +543,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       runId?: string;
       logPath?: string;
       startedAt?: number;
+      sessionClearedAt?: number | null;
       state?: string;
       report?: { text?: string; persistedContent?: string; terminalOutcome?: InboxExecutionTerminalOutcome };
     };
@@ -570,6 +575,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           runId: meta.runId,
           logPath: meta.logPath,
           startedAt: meta.startedAt ?? now,
+          ...(meta.sessionClearedAt === null || Number.isSafeInteger(meta.sessionClearedAt) ? { sessionClearedAt: meta.sessionClearedAt } : {}),
           state: 'settled',
           report: observationReport,
         }),
@@ -583,6 +589,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       sessionId: meta.sessionId,
       runId: meta.runId,
       command: meta.command,
+      ...(meta.sessionClearedAt === null || Number.isSafeInteger(meta.sessionClearedAt) ? { sessionClearedAt: meta.sessionClearedAt } : {}),
       report: observationReport,
       metaPath: full,
       snapshotBackfilled: true,
@@ -673,7 +680,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         }
       };
 
-      const identity = { sessionId: input.sessionId, runId, command };
+      const identity = { sessionId: input.sessionId, runId, command, ...(input.sessionClearedAt !== undefined ? { sessionClearedAt: input.sessionClearedAt } : {}) };
       const record = { ...identity, logPath, startedAt };
       const metaPath = logPath + '.meta.json';
       try {
@@ -950,6 +957,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 
     ownedCount(): number {
       return running.size;
+    },
+
+    async ownsExecution(sessionId: string, runId: string, clearedAt: number | null): Promise<boolean> {
+      const entry = running.get(runId);
+      if (entry) return entry.sessionId === sessionId && entry.sessionClearedAt === clearedAt;
+      if (!/^bg-[a-z0-9]+-[a-f0-9]{8}$/.test(runId)) return false;
+      try {
+        const meta = JSON.parse(await readFile(path.join(deps.resolveLogDir(), `${runId}.log.meta.json`), 'utf8'));
+        return meta.runId === runId && meta.sessionId === sessionId && meta.sessionClearedAt === clearedAt
+          && (meta.state === 'running' || meta.state === 'settled');
+      } catch {
+        return false;
+      }
     },
 
     whenReleased(): Promise<void> {

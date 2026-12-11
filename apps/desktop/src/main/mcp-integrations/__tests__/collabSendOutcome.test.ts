@@ -234,14 +234,17 @@ it('runs background commands only from the current local task through Desktop pr
   const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
   const client = new Client({ name: 'background-provider', version: '1' });
   let server: McpServer | undefined;
+  let restoreBoundary: (() => void) | undefined;
   try {
     commitVolatileAppSession('local');
     setCurrentDbClient(db, 'local');
     await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
     await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
-    for (const sql of fs.readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8').split('--> statement-breakpoint')) {
-      if (sql.trim()) await db.exec(sql);
+    for (const migration of ['0178_task_inbox_ingress.sql', '0180_task_inbox_wait.sql', '0181_task_inbox_execution_terminals.sql']) {
+      for (const sql of fs.readFileSync(new URL(`../../../../drizzle/${migration}`, import.meta.url), 'utf8').split('--> statement-breakpoint')) {
+        if (sql.trim()) await db.exec(sql);
+      }
     }
     await db.exec("INSERT INTO sessions(id) VALUES ('task')");
     let current = false;
@@ -250,7 +253,9 @@ it('runs background commands only from the current local task through Desktop pr
       isCurrentLocalSessionInstance: (id, instance) => current && id === 'task' && instance === 'instance',
     });
     const deps = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
-    server = createXdtHelperMcpServer({ backgroundCommands: deps.backgroundCommands }, {
+    const { setSessionInputBoundaryCapture } = await import('../../maker-ipc/sessionInputBoundary.js');
+    restoreBoundary = setSessionInputBoundaryCapture(() => () => {});
+    server = createXdtHelperMcpServer({ backgroundCommands: deps.backgroundCommands, waitForExecution: deps.waitForExecution }, {
       agentKind: 'pi', workingDir: root, sessionId: 'task',
       getSessionContext: () => ({ agentKind: 'pi', workingDir: root, sessionId: 'task', sessionInstanceId: 'instance' }),
     });
@@ -270,11 +275,23 @@ it('runs background commands only from the current local task through Desktop pr
     const started = await client.callTool({ name: 'call_tool', arguments: { name: 'run_command_background',
       args: { command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => console.log('background-report-ok'), 4100)"` } } });
     expect(JSON.stringify(started)).toContain('run_id');
+    const payload = JSON.parse((started.content as Array<{ text: string }>)[0].text) as { run_id: string };
+    const waited = await client.callTool({ name: 'call_tool', arguments: { name: 'wait_for_execution',
+      args: { executor_id: payload.run_id, wait_id: 'wait-1' } } });
+    expect(JSON.stringify(waited)).toContain('waiting');
     await vi.waitFor(() => expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'task', text: expect.stringContaining('background-report-ok'),
     })), { timeout: 8_000 });
     await vi.waitFor(async () => expect(await db.queryOne("SELECT phase FROM agent_input_queue_snapshots WHERE source = 'background-command'")).toEqual({ phase: 'settled' }));
+    expect(await db.queryOne("SELECT state FROM task_inbox_waits WHERE wait_id = 'wait-1'")).toEqual({ state: 'matched' });
+    expect(await db.queryOne("SELECT phase FROM agent_input_queue_snapshots WHERE source = 'task-inbox:wait'")).toEqual({ phase: 'settled' });
+    const late = await client.callTool({ name: 'call_tool', arguments: { name: 'wait_for_execution',
+      args: { executor_id: payload.run_id, wait_id: 'wait-late' } } });
+    expect(JSON.stringify(late)).toContain('completed');
+    expect(JSON.stringify(late)).toContain('background-report-ok');
+    expect(vi.mocked(enqueueSchedulerPrompt)).toHaveBeenCalledTimes(1);
   } finally {
+    restoreBoundary?.();
     await client.close();
     await server?.close();
     resetBackgroundCommandService();

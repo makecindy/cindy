@@ -60,6 +60,7 @@ function firstReport(capture: ReturnType<typeof vi.fn>) {
     origin: { kind: string; scheduleId: string; scheduleName: string };
     inheritTargetPlanMode?: boolean;
     terminalOutcome?: string;
+    sessionClearedAt?: number | null;
   };
 }
 
@@ -68,6 +69,7 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-1',
+    sessionClearedAt: 123,
     command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('gate-output-line'); console.log('\\u001b[32mgate-tail-line\\u001b[0m'); process.exit(3) }, 500)"`,
     cwd: logDir,
   });
@@ -78,6 +80,7 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   const report = firstReport(capture);
   expect(report.sessionId).toBe('sess-1');
+  expect(report.sessionClearedAt).toBe(123);
   expect(report.terminalOutcome).toBe('failed');
   expect(report.text).toContain('状态：exit 3');
   expect(report.text).toContain('gate-output-line');
@@ -92,6 +95,27 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   const logText = await readFile((result as { ok: true; logPath: string }).logPath, 'utf8');
   expect(logText).toContain('gate-output-line');
   expect(service.runningCount()).toBe(0);
+});
+
+it('keeps the execution identity after process release until durable report handoff', async () => {
+  let acknowledge: (() => void) | undefined;
+  const capture = vi.fn(async (request: { onSnapshotPersisted?: () => void }) => {
+    acknowledge = request.onSnapshotPersisted;
+    return { clientId: 'c1' };
+  });
+  const service = buildService(capture, logDir);
+  try {
+    const started = await service.start({ sessionId: 'task', sessionClearedAt: 42, cwd: logDir,
+      command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => console.log('done'), 500)"` });
+    if (!started.ok || started.completed) throw new Error('expected asynchronous execution');
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(service.ownedCount()).toBe(0);
+    expect(await service.ownsExecution('task', started.runId, 42)).toBe(true);
+    expect(await service.ownsExecution('other', started.runId, 42)).toBe(false);
+    expect(await service.ownsExecution('task', started.runId, 43)).toBe(false);
+    acknowledge?.();
+    await vi.waitFor(async () => expect(await service.ownsExecution('task', started.runId, 42)).toBe(false));
+  } finally { await service.dispose(); }
 });
 
 it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，持久队列跨重启可达；dispose 纯杀树不重复投', async () => {
@@ -112,7 +136,7 @@ it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，�
     terminalOutcome?: string;
   };
   expect(report.sessionId).toBe('sess-flush');
-  expect(report.terminalOutcome).toBeUndefined();
+  expect(report.terminalOutcome).toBe('observation-lost');
   expect(report.text).toContain('观察中断');
   expect(report.persistedContent).toContain('后台命令观察中断');
   await service.dispose();
@@ -174,9 +198,9 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   await expect(access(metaPath)).resolves.toBeUndefined();
   accepting = true;
   const capture2 = vi.fn();
-  const revived = buildService(capture2, logDir);
   const longAgo = new Date(Date.now() - 60_000);
   await utimes(metaPath, longAgo, longAgo);
+  const revived = buildService(capture2, logDir);
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
@@ -239,6 +263,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   const service = buildService(capture, logDir, {
     reportRetryDelayMs: 800,
     reportRetryMaxDelayMs: 800,
+    startGraceMs: 0,
   });
   const started = await service.start({
     sessionId: 'sess-ledger',
@@ -246,6 +271,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
+  expect(started.completed).toBeUndefined();
   const metaPath = `${started.logPath}.meta.json`;
   try {
     await vi.waitFor(async () => {
@@ -271,6 +297,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     crashMeta,
     JSON.stringify({
       sessionId: 'sess-ledger',
+      sessionClearedAt: 42,
       command: 'crash-window-cmd',
       runId: 'crashwindow1',
       logPath: crashLog,
@@ -294,8 +321,10 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     text?: string;
     persistedContent?: string;
     terminalOutcome?: string;
+    sessionClearedAt?: number | null;
   };
   expect(report.sessionId).toBe('sess-ledger');
+  expect(report.sessionClearedAt).toBe(42);
   expect(report.text).toContain('崩溃窗口定格');
   expect(report.text).toContain('crash-tail-line');
   expect(report.text).not.toContain('观察中断');

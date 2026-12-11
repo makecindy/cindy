@@ -526,6 +526,7 @@ export interface XdtHelperMcpDeps {
   hibernateTaskWorktree?: HibernateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
   backgroundCommands?: BackgroundCommandToolDeps['start'];
+  waitForExecution?: BackgroundCommandToolDeps['wait'];
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
   botProfiles?: CreateTeammateCallbacks;
@@ -649,6 +650,7 @@ function createXdtHelperCore(
     registerBackgroundCommandTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       start: deps.backgroundCommands,
+      wait: deps.waitForExecution,
     });
   }
   if (deps.sessionTags)

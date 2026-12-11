@@ -1,4 +1,6 @@
 import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { captureSessionInputBoundary, onSessionInputBoundaryReady } from '../maker-ipc/sessionInputBoundary.js';
+import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../localDb/taskInboxIngress.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -351,6 +353,8 @@ function getBackgroundCommandService(): BackgroundCommandService {
     const reportInbox = createBackgroundCommandInbox({
       authority: getActiveDataOwnerPushStamp().dataOwnerId ?? owner,
       assertCurrent,
+      captureBoundary: captureSessionInputBoundary,
+      subscribeBoundaryReady: onSessionInputBoundaryReady,
       enqueue: enqueueSchedulerPrompt,
       persist: awaitSchedulerQueueSnapshotPersistence,
       restoreArchived: (sessionId, beforeWrite) => restoreArchivedSessionForSend(sessionId, { beforeWrite }),
@@ -1427,11 +1431,74 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       },
       backgroundCommands: async (request) => {
-        if (backgroundCommandQuitting || isAppSessionBoundaryPending() || !tryGetDbClient() ||
+        const db = tryGetDbClient();
+        if (backgroundCommandQuitting || isAppSessionBoundaryPending() || !db ||
           !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
           return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
         }
-        return getBackgroundCommandService().start(request);
+        let snapshot: { status: string; clearedAt: number | null } | undefined;
+        try {
+          const boundary = captureSessionInputBoundary(request.sessionId);
+          snapshot = await db.queryOne<{ status: string; clearedAt: number | null }>(
+            'SELECT status, cleared_at AS clearedAt FROM sessions WHERE id = ?', [request.sessionId]);
+          boundary();
+        } catch {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        if (!snapshot || snapshot.status !== 'active' || backgroundCommandQuitting || isAppSessionBoundaryPending() ||
+          db !== tryGetDbClient() || !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        return getBackgroundCommandService().start({ ...request, sessionClearedAt: snapshot.clearedAt ?? null });
+      },
+      waitForExecution: async (request) => {
+        const stale = () => ({ ok: false as const, errorCode: 'STALE_CALLER', message: '任务已清除或不再属于当前会话。' });
+        const db = tryGetDbClient();
+        if (!db || backgroundCommandQuitting || isAppSessionBoundaryPending() ||
+          !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) return stale();
+        try {
+          const boundary = captureSessionInputBoundary(request.sessionId);
+          const assertCurrent = () => {
+            boundary();
+            if (db !== tryGetDbClient() || backgroundCommandQuitting || isAppSessionBoundaryPending() ||
+              !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) throw new Error('Stale caller');
+          };
+          const snapshot = await db.queryOne<{ status: string; clearedAt: number | null }>(
+            'SELECT status, cleared_at AS clearedAt FROM sessions WHERE id = ?', [request.sessionId]);
+          assertCurrent();
+          if (!snapshot || snapshot.status !== 'active') return stale();
+          const inbox = getTaskInboxIngress();
+          const waitId = request.waitId ?? `execution:${request.executorId}`;
+          const scope = { sessionId: request.sessionId, waitId, clearedAt: snapshot.clearedAt ?? null };
+          const ownsExecution = await getBackgroundCommandService().ownsExecution(request.sessionId, request.executorId, scope.clearedAt);
+          const terminalExists = await inbox.hasExecutionTerminal(request.sessionId, request.executorId, scope.clearedAt);
+          const report = terminalExists ? await inbox.read('background-command', `bgcmd:${request.executorId}`) : undefined;
+          assertCurrent();
+          if (!(terminalExists && report) && !ownsExecution)
+            return { ok: false as const, errorCode: 'EXECUTION_NOT_FOUND', message: '未找到属于当前任务的后台命令。' };
+          const wait = await inbox.declareExecutionWait({ ...scope, executorId: request.executorId }, assertCurrent);
+          assertCurrent();
+          if (!wait) return stale();
+          if (wait.state === 'cancelled') return { ok: true as const, waitId, state: 'removed' as const };
+          if (wait.state === 'matched' && wait.matchedEventId) {
+            const terminal = await inbox.readExecutionTerminal(scope, wait.matchedEventId);
+            let receipt = await readInboxDeliveryReceipt(request.sessionId, `bgcmd:${request.executorId}`);
+            if (receipt === 'unknown') {
+              const target = await inbox.backgroundReportTarget(request.sessionId, `bgcmd:${request.executorId}`);
+              if (target?.clientId) receipt = await readInboxDeliveryReceipt(request.sessionId, target.clientId);
+              if (receipt === 'unknown' && (await inbox.read('background-command', `bgcmd:${request.executorId}`))?.phase === 'settled') receipt = 'removed';
+            }
+            assertCurrent();
+            if (receipt === 'accepted' || receipt === 'removed') return { ok: true as const, waitId,
+              state: receipt === 'removed' ? 'removed' as const : 'completed' as const,
+              ...(receipt === 'accepted' && terminal ? { outcome: terminal.outcome, result: terminal.result } : {}) };
+          }
+          return { ok: true as const, waitId, state: 'waiting' as const };
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('already bound'))
+            return { ok: false as const, errorCode: 'WAIT_ID_CONFLICT', message: '该等待标识已用于其他条件。' };
+          return { ok: false as const, errorCode: 'WAIT_UNAVAILABLE', message: '暂时无法登记等待，请重试。' };
+        }
       },
       sessionTags: async (callerSessionId, request) => {
         const plugin = getPluginHostToolCaller();

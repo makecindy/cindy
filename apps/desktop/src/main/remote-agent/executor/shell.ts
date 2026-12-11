@@ -477,7 +477,13 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'a');
+    let out: number;
+    try {
+      out = fs.openSync(outputPath, 'wx');
+    } catch (error) {
+      void file.cleanup();
+      return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
+    }
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {

@@ -1602,6 +1602,8 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     try {
       const sched = await scheduler.create({
         name: 'silent-real-test',
+        kind: 'cron',
+        useWorktree: false,
         prompt: 'check',
         cronExpr: '*/5 * * * *',
         timezone: 'Asia/Shanghai',

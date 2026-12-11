@@ -4,12 +4,14 @@ import type { BackgroundCommandPendingReport, BackgroundCommandReportRequest } f
 import type { SchedulerEnqueueResult, SchedulerQueuedPromptRequest } from './schedulerQueueBridge.js';
 
 const source = 'background-command';
-type Report = Pick<SchedulerQueuedPromptRequest, 'sessionId' | 'text' | 'persistedContent' | 'origin' | 'inheritTargetPlanMode'> & Pick<BackgroundCommandReportRequest, 'commandPreview' | 'terminalOutcome'>;
+type Report = Pick<SchedulerQueuedPromptRequest, 'sessionId' | 'text' | 'persistedContent' | 'origin' | 'inheritTargetPlanMode'> & Pick<BackgroundCommandReportRequest, 'commandPreview' | 'terminalOutcome' | 'sessionClearedAt'>;
 type ReportWake = TaskEvent & { status: BackgroundCommandPendingReport };
 
 export function createBackgroundCommandInbox(options: {
   authority: string;
   assertCurrent(): void;
+  captureBoundary?(sessionId: string): () => void;
+  subscribeBoundaryReady?(listener: () => void): () => void;
   enqueue(req: SchedulerQueuedPromptRequest): Promise<SchedulerEnqueueResult>;
   persist(sessionId: string): Promise<void>;
   restoreArchived(sessionId: string, beforeWrite: () => void): Promise<void>;
@@ -43,21 +45,26 @@ export function createBackgroundCommandInbox(options: {
           let row = await inbox.read(source, event.clientId);
           if (!row || row.phase === 'settled' || row.authority !== options.authority) return { ok: true };
           const report = JSON.parse(row.payload) as Report;
+          const boundary = options.captureBoundary?.(report.sessionId);
+          const assertDelivery = () => { check(); boundary?.(); };
+          assertDelivery();
           const target = { sessionId: report.sessionId, clientId: row.messageId };
           const targetRow = await inbox.backgroundReportTarget(target.sessionId, row.messageId);
-          if (!targetRow || targetRow.status === 'deleted') {
-            await inbox.settleRecord(row, check);
+          assertDelivery();
+          if (!targetRow || targetRow.status === 'deleted' ||
+              (report.sessionClearedAt !== undefined && report.sessionClearedAt !== targetRow.clearedAt)) {
+            await inbox.settleRecord(row, assertDelivery);
             return { ok: true };
           }
           if (row.phase === 'pending') {
-            if (!await inbox.claim(row, check, row.payload, target)) throw new Error('Background report claim changed');
+            if (!await inbox.claim(row, assertDelivery, row.payload, target)) throw new Error('Background report claim changed');
             row = { ...row, phase: 'claimed' };
           }
-          if (await inbox.settleIfDelivered(row, target, check) ||
-              (targetRow.clientId && await inbox.settleIfDelivered(row, { ...target, clientId: targetRow.clientId }, check))) return { ok: true };
-          if (targetRow.status === 'archived') await options.restoreArchived(target.sessionId, check);
-          check();
-          const result = await options.enqueue({ ...report, clientId: target.clientId, onAccepted: () => {}, assertDispatchCurrent: check,
+          if (await inbox.settleIfDelivered(row, target, assertDelivery) ||
+              (targetRow.clientId && await inbox.settleIfDelivered(row, { ...target, clientId: targetRow.clientId }, assertDelivery))) return { ok: true };
+          if (targetRow.status === 'archived') await options.restoreArchived(target.sessionId, assertDelivery);
+          assertDelivery();
+          const result = await options.enqueue({ ...report, clientId: target.clientId, onAccepted: () => {}, assertDispatchCurrent: assertDelivery,
             findDeliveredClientId: async () => (await inbox.backgroundReportTarget(target.sessionId, target.clientId))?.clientId });
           if ('retry' in result) {
             if (event.status.attempts === 1) options.log.warn('Background command report waiting for input queue', { clientId: event.clientId });
@@ -67,7 +74,7 @@ export function createBackgroundCommandInbox(options: {
           await options.persist(target.sessionId);
           const receiptClientId = 'duplicate' in result ? result.duplicateClientId ?? target.clientId : result.clientId;
           if ((await inbox.read(source, row.messageId))?.phase !== 'settled' &&
-              !await inbox.settleIfDelivered(row, { ...target, clientId: receiptClientId }, check)) {
+              !await inbox.settleIfDelivered(row, { ...target, clientId: receiptClientId }, assertDelivery)) {
             throw new Error('Background report receipt unavailable');
           }
         } catch {
@@ -80,6 +87,9 @@ export function createBackgroundCommandInbox(options: {
         return { ok: true };
       },
     },
+  });
+  const unsubscribeBoundary = options.subscribeBoundaryReady?.(() => {
+    for (const event of wake.pendingEvents()) wake.notifyAvailability(event.sessionId);
   });
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
   let restoreAttempts = 0;
@@ -105,15 +115,15 @@ export function createBackgroundCommandInbox(options: {
     async retain(req: BackgroundCommandReportRequest): Promise<SchedulerEnqueueResult> {
       check();
       req.assertDispatchCurrent?.();
-      const { sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview, terminalOutcome } = req;
+      const { sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview, terminalOutcome, sessionClearedAt } = req;
       const row = await inbox.retain(source, origin.scheduleId, options.authority,
-        JSON.stringify({ sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview, terminalOutcome } satisfies Report));
+        JSON.stringify({ sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview, terminalOutcome, sessionClearedAt } satisfies Report));
       check();
       req.onSnapshotPersisted?.();
       schedule(row);
       return { clientId: row.messageId };
     },
     status: () => wake.pendingEvents().map(event => ({ ...event.status })),
-    close() { closed = true; clearTimeout(restoreTimer); wake.clear(); },
+    close() { closed = true; clearTimeout(restoreTimer); unsubscribeBoundary?.(); wake.clear(); },
   };
 }

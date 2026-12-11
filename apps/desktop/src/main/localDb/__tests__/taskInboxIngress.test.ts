@@ -19,7 +19,8 @@ import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js
 
 const ingressMigration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8');
 const waitMigration = readFileSync(new URL('../../../../drizzle/0180_task_inbox_wait.sql', import.meta.url), 'utf8');
-const migration = [ingressMigration, waitMigration].join('\n');
+const terminalMigration = readFileSync(new URL('../../../../drizzle/0181_task_inbox_execution_terminals.sql', import.meta.url), 'utf8');
+const migration = [ingressMigration, waitMigration, terminalMigration].join('\n');
 function connect(file: string, initialize = false) {
   const sqlite = new Database(file);
   if (initialize) {
@@ -48,8 +49,11 @@ it('upgrades an existing inbox and preserves its queued inputs when wait tables 
     db.exec("INSERT INTO sessions (id) VALUES ('existing'); INSERT INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES ('existing', '[]', 1);");
     db.exec(waitMigration);
     db.exec(waitMigration);
+    db.exec(terminalMigration);
+    db.exec(terminalMigration);
     expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'existing'").get()).toEqual({ payload: '[]' });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_inbox_waits'").get()).toEqual({ name: 'task_inbox_waits' });
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_inbox_execution_terminals'").get()).toEqual({ name: 'task_inbox_execution_terminals' });
   } finally { db.close(); }
 });
 
@@ -262,6 +266,70 @@ describe('execution terminal waits', () => {
   const condition = { sessionId: 'task', waitId: 'execution-result', clearedAt: null, executorId: 'build' };
   const outcomes: InboxExecutionTerminalOutcome[] = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit'];
 
+  it('matches an early durable terminal to independent waits and rejects conflicting duplicates', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      const fact = { sessionId: 'task', executorId: 'build', eventId: 'exit', clearedAt: null, outcome: 'completed' as const, result: 'done' };
+      expect(await inbox.recordExecutionTerminalFact(fact)).toBe(true);
+      expect(await inbox.recordExecutionTerminalFact(fact)).toBe(true);
+      await expect(inbox.recordExecutionTerminalFact({ ...fact, result: 'different' })).rejects.toThrow();
+      expect(await inbox.declareExecutionWait(condition)).toMatchObject({ state: 'matched', matchedEventId: 'exit' });
+      expect(await inbox.declareExecutionWait({ ...condition, waitId: 'independent' })).toMatchObject({ state: 'matched' });
+      expect(await inbox.pendingWaitWakes()).toHaveLength(2);
+      db.sqlite.exec("UPDATE sessions SET cleared_at = 123 WHERE id = 'task'");
+      expect(await inbox.pendingWaitWakes()).toHaveLength(0);
+      expect(await inbox.recordExecutionTerminalFact(fact)).toBe(false);
+    } finally { db.close(); }
+  });
+
+  it('matches a terminal arriving after the declaration only to the matching executor', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      await inbox.declareExecutionWait(condition);
+      await inbox.declareExecutionWait({ ...condition, waitId: 'other', executorId: 'other-build' });
+      const fact = { sessionId: 'task', executorId: 'build', eventId: 'exit', clearedAt: null, outcome: 'failed' as const, result: 'failed' };
+      await inbox.recordExecutionTerminalFact(fact);
+      await inbox.recordExecutionTerminalFact(fact);
+      expect((await inbox.pendingWaitWakes()).map(wake => wake.observation.waitId)).toEqual([condition.waitId]);
+      expect(await inbox.readWait({ ...condition, waitId: 'other' })).toMatchObject({ state: 'waiting' });
+    } finally { db.close(); }
+  });
+
+  it('retains an early execution terminal across database restart', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-terminal-'));
+    const file = path.join(folder, 'inbox.sqlite');
+    let db = connect(file, true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await getTaskInboxIngress().recordExecutionTerminalFact({ sessionId: 'task', executorId: 'build', eventId: 'exit', clearedAt: null, outcome: 'completed', result: 'done' });
+      db.close();
+      db = connect(file);
+      expect(await getTaskInboxIngress().declareExecutionWait(condition)).toMatchObject({ state: 'matched', matchedEventId: 'exit' });
+      expect(await getTaskInboxIngress().pendingWaitWakes()).toHaveLength(1);
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it.each(['deleted', 'hard-delete'])('removes terminal facts when the task is %s', async mode => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec(`ALTER TABLE sessions ADD COLUMN title TEXT; ALTER TABLE sessions ADD COLUMN summary TEXT;
+        ALTER TABLE sessions ADD COLUMN list_preview TEXT; ALTER TABLE sessions ADD COLUMN list_preview_role TEXT;
+        ALTER TABLE sessions ADD COLUMN list_message_count INTEGER; ALTER TABLE sessions ADD COLUMN codex_plan_json TEXT;
+        ALTER TABLE sessions ADD COLUMN sdk_session_id TEXT; CREATE TABLE deleted_chat_vector_rows (rowid INTEGER);
+        CREATE TABLE embedding_jobs (source TEXT, source_id TEXT); CREATE TABLE auto_review_projections (session_id TEXT, lead_id TEXT);
+        CREATE TABLE mcp_app_view_states (session_id TEXT); CREATE TABLE subagent_runs (session_id TEXT); CREATE TABLE session_goals (session_id TEXT);`);
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await getTaskInboxIngress().recordExecutionTerminalFact({ sessionId: 'task', executorId: 'build', eventId: 'exit', clearedAt: null, outcome: 'completed', result: 'done' });
+      if (mode === 'deleted') db.sqlite.exec("UPDATE sessions SET status = 'deleted' WHERE id = 'task'");
+      else db.sqlite.exec("DELETE FROM sessions WHERE id = 'task'");
+      expect(db.sqlite.prepare('SELECT * FROM task_inbox_execution_terminals').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
   it.each(outcomes)('wakes a result waiter on %s, not just successful completion', async outcome => {
     const db = connect(':memory:', true);
     try {
@@ -335,6 +403,138 @@ describe('execution terminal waits', () => {
 });
 
 describe('persistent task inbox ingress', () => {
+  it('uses the background report as the only wake for waits declared before or after its terminal', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      const condition = { sessionId: 'task', executorId: 'run', waitId: 'first', clearedAt: null };
+      expect(await inbox.declareExecutionWait(condition)).toMatchObject({ state: 'waiting' });
+      const body = JSON.stringify({ sessionId: 'task', text: 'done', sessionClearedAt: null, terminalOutcome: 'completed' });
+      await inbox.retain('background-command', 'bgcmd:run', 'owner', body);
+      expect(await inbox.readWait(condition)).toMatchObject({ state: 'matched' });
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.declareExecutionWait({ ...condition, waitId: 'second' })).toMatchObject({ state: 'matched' });
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.read('background-command', 'bgcmd:run')).toMatchObject({ phase: 'pending' });
+    } finally { db.close(); }
+  });
+
+  it('settles an interrupted observation without asserting that the process exited', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      const condition = { sessionId: 'task', executorId: 'run', waitId: 'wait', clearedAt: null };
+      await inbox.declareExecutionWait(condition);
+      await inbox.retain('background-command', 'bgcmd:run', 'owner', JSON.stringify({
+        sessionId: 'task', text: 'detailed interrupted report', persistedContent: '结果未知', sessionClearedAt: null,
+        terminalOutcome: 'observation-lost',
+      }));
+      expect(await inbox.readWait(condition)).toMatchObject({ state: 'matched', matchedEventId: 'terminal' });
+      expect(await inbox.readExecutionTerminal(condition, 'terminal')).toMatchObject({ outcome: 'observation-lost', result: '结果未知' });
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('retries a background report as soon as the input boundary becomes available', async () => {
+    const db = connect(':memory:', true);
+    db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+    let ready = false;
+    let onReady: (() => void) | undefined;
+    const enqueue = vi.fn(async () => {
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)')
+        .run('message', 'task', 'bgcmd:run', 'user', 1);
+      return { clientId: 'bgcmd:run' };
+    });
+    const adapter = createBackgroundCommandInbox({ authority: 'owner', assertCurrent: () => {}, enqueue,
+      captureBoundary: () => { if (!ready) throw new Error('not ready'); return () => {}; },
+      subscribeBoundaryReady: listener => { onReady = listener; return () => { onReady = undefined; }; },
+      persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() } });
+    try {
+      await adapter.retain({ sessionId: 'task', text: 'done', persistedContent: 'done', sessionClearedAt: null,
+        terminalOutcome: 'completed', origin: { kind: 'scheduler', scheduleId: 'bgcmd:run', scheduleName: 'command' }, onAccepted: () => {} });
+      await vi.waitFor(() => expect(adapter.status()).toMatchObject([{ state: 'failed' }]));
+      expect(enqueue).not.toHaveBeenCalled();
+      ready = true;
+      onReady?.();
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read('background-command', 'bgcmd:run')).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledOnce();
+    } finally { adapter.close(); db.close(); }
+    expect(onReady).toBeUndefined();
+  });
+
+  it('fences a clear between background report lookup and queue admission', async () => {
+    const db = connect(':memory:', true);
+    db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+    let generation = 0;
+    const admitted = vi.fn();
+    const enqueue = vi.fn(async (request: { assertDispatchCurrent?: () => void }) => {
+      generation++;
+      request.assertDispatchCurrent?.();
+      admitted();
+      return { clientId: 'bgcmd:run' };
+    });
+    const adapter = createBackgroundCommandInbox({ authority: 'owner', assertCurrent: () => {}, enqueue,
+      captureBoundary: () => { const captured = generation; return () => { if (captured !== generation) throw new Error('cleared'); }; },
+      persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() } });
+    try {
+      await adapter.retain({ sessionId: 'task', text: 'done', persistedContent: 'done', sessionClearedAt: null,
+        terminalOutcome: 'completed', origin: { kind: 'scheduler', scheduleId: 'bgcmd:run', scheduleName: 'command' }, onAccepted: () => {} });
+      await vi.waitFor(() => expect(adapter.status()).toMatchObject([{ state: 'failed' }]));
+      expect(admitted).not.toHaveBeenCalled();
+      db.sqlite.exec("UPDATE sessions SET cleared_at = 123 WHERE id = 'task'");
+      notifyTaskInboxAvailability('task');
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read('background-command', 'bgcmd:run')).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(admitted).not.toHaveBeenCalled();
+    } finally { adapter.close(); db.close(); }
+  });
+
+  it('rejects a background report whose terminal ID conflicts with an existing fact', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      await inbox.recordExecutionTerminalFact({ sessionId: 'task', executorId: 'run', eventId: 'terminal', clearedAt: null, outcome: 'failed', result: 'old' });
+      const report = JSON.stringify({ sessionId: 'task', text: 'new', sessionClearedAt: null, terminalOutcome: 'completed' });
+      await expect(inbox.retain('background-command', 'bgcmd:run', 'owner', report)).rejects.toThrow('Execution terminal ID already bound');
+      expect(await inbox.read('background-command', 'bgcmd:run')).toBeUndefined();
+    } finally { db.close(); }
+  });
+
+  it('does not associate an old background report with a cleared session', async () => {
+    const db = connect(':memory:', true);
+    const enqueue = vi.fn(async () => ({ clientId: 'unexpected' }));
+    const adapter = createBackgroundCommandInbox({ authority: 'owner', assertCurrent: () => {}, enqueue,
+      persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() } });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status,cleared_at) VALUES ('task','active',123)");
+      const inbox = getTaskInboxIngress();
+      await adapter.retain({ sessionId: 'task', text: 'done', persistedContent: 'done', sessionClearedAt: null,
+        terminalOutcome: 'completed', origin: { kind: 'scheduler', scheduleId: 'bgcmd:run', scheduleName: 'command' }, onAccepted: () => {} });
+      expect(db.sqlite.prepare('SELECT * FROM task_inbox_execution_terminals').all()).toEqual([]);
+      expect(await inbox.declareExecutionWait({ sessionId: 'task', waitId: 'new', executorId: 'run', clearedAt: 123 })).toMatchObject({ state: 'waiting' });
+      await vi.waitFor(async () => expect(await inbox.read('background-command', 'bgcmd:run')).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).not.toHaveBeenCalled();
+    } finally { adapter.close(); db.close(); }
+  });
+
+  it('rolls back the background report if its terminal fact cannot be persisted', async () => {
+    const db = connect(':memory:', true);
+    db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active'); CREATE TRIGGER fail_terminal BEFORE INSERT ON task_inbox_execution_terminals BEGIN SELECT RAISE(ABORT, 'terminal write failed'); END;");
+    const persisted = vi.fn();
+    const adapter = createBackgroundCommandInbox({ authority: 'owner', assertCurrent: () => {},
+      enqueue: async () => ({ retry: true as const }), persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() } });
+    try {
+      await expect(adapter.retain({ sessionId: 'task', text: 'done', persistedContent: 'done', sessionClearedAt: null,
+        terminalOutcome: 'completed', origin: { kind: 'scheduler', scheduleId: 'bgcmd:run', scheduleName: 'command' },
+        onAccepted: () => {}, onSnapshotPersisted: persisted })).rejects.toThrow('terminal write failed');
+      expect(persisted).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().read('background-command', 'bgcmd:run')).toBeUndefined();
+    } finally { adapter.close(); db.close(); }
+  });
+
   it('restores after a transient read failure and recognizes legacy report identity without replay', async () => {
     const db = connect(':memory:', true);
     const enqueue = vi.fn(async () => ({ clientId: 'unexpected' }));
@@ -419,9 +619,10 @@ describe('persistent task inbox ingress', () => {
     try {
       db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
       const persisted = vi.fn();
-      const request = { sessionId: 'task', text: 'result', persistedContent: 'summary', terminalOutcome: 'completed' as const, origin: { kind: 'scheduler' as const, scheduleId: clientId, scheduleName: 'command' }, onAccepted: () => {}, onSnapshotPersisted: persisted };
+      const request = { sessionId: 'task', text: 'result', persistedContent: 'summary', sessionClearedAt: null, terminalOutcome: 'completed' as const, origin: { kind: 'scheduler' as const, scheduleId: clientId, scheduleName: 'command' }, onAccepted: () => {}, onSnapshotPersisted: persisted };
       await adapter.retain(request);
       expect(persisted).toHaveBeenCalledOnce();
+      expect(await getTaskInboxIngress().declareExecutionWait({ sessionId: 'task', executorId: 'run', waitId: 'wait-run', clearedAt: null })).toMatchObject({ state: 'matched' });
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
       expect(await getTaskInboxIngress().read(source, clientId)).toMatchObject({ phase: 'claimed' });
       expect(JSON.parse((await getTaskInboxIngress().read(source, clientId))!.payload)).toMatchObject({ terminalOutcome: 'completed' });
@@ -544,7 +745,7 @@ describe('persistent task inbox ingress', () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-legacy-'));
     const file = path.join(folder, 'test.sqlite');
     const legacy = new Database(file);
-    legacy.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    legacy.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
     legacy.exec("INSERT INTO sessions (id, status) VALUES ('task', 'active')");
     const prior = JSON.stringify([{ clientId: 'old' }, { type: 'orca-report-stop', version: 1 }, { type: 'queue-user-paused', version: 1 }]);
     legacy.prepare("INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES ('task', ?, 1)").run(prior);

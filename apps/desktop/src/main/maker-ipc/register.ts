@@ -1,4 +1,5 @@
 import { TaskEventInbox, notifyTaskInboxAvailability } from './task-event-inbox.js';
+import { setSessionInputBoundaryCapture } from './sessionInputBoundary.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import {
@@ -24447,6 +24448,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
+  setSessionInputBoundaryCapture(sessionId => {
+    assertRemoteInputClearNotInFlight(sessionId, true);
+    const generation = inputCoordinator.getGeneration(sessionId);
+    return () => {
+      assertRemoteInputClearNotInFlight(sessionId, true);
+      if (agentInputCoordinatorHolder !== inputCoordinator || !inputCoordinator.isGenerationCurrent(sessionId, generation)) {
+        throw new Error('Session input boundary changed');
+      }
+    };
+  });
   setRemoteExecBackgroundContinuation(remoteExecBackgroundWakes);
   setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
   setBotInvitationRuntimeReady({
