@@ -1,12 +1,4 @@
-/**
- * Device-link 专用的单会话历史读取入口。
- *
- * 该入口只暴露 cindy_helper 已有 history reader 的只读能力，不开放跨会话扫描。
- * 参数在被控端再次校验，避免 allowlist 只能校验 channel、不能校验 payload 的缺口。
- */
-import { ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
-import { DL_HISTORY_MESSAGES_CHANNEL } from '@cindy/device-link';
 
 import {
   getMessagesForHistory,
@@ -22,7 +14,7 @@ import { readLatestSessionTerminal, type SessionTerminalHint } from '../sessionT
 import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate';
 import { redactSensitiveTextDeep } from '@cindy/maker-shared/error-redaction';
 
-const VALID_AGENT_KINDS: readonly HistoryAgentKind[] = ['cc', 'codex', 'pi'];
+const VALID_AGENT_KINDS: readonly HistoryAgentKind[] = ['cc', 'codex', 'pi', 'acp'];
 const VALID_ORDERS: readonly HistoryOrder[] = ['asc', 'desc'];
 const VALID_ROLES: readonly HistoryRole[] = [
   'user',
@@ -35,7 +27,6 @@ const VALID_ROLES: readonly HistoryRole[] = [
   'error',
 ];
 
-/** Wire payload accepted by the remote history channel. */
 export interface RemoteHistoryMessagesRequest {
   sessionId: string;
   workdir: string | null;
@@ -47,11 +38,9 @@ export interface RemoteHistoryMessagesRequest {
   limit: number;
   cursor: HistoryCursor | null;
   order: HistoryOrder;
-  /** Session-reference callers may cap each row before it crosses the relay. Raw MCP reads use null. */
   contentCharLimit: number | null;
 }
 
-/** Injectable dependencies keep handler behavior testable without a real Electron DB. */
 export interface RemoteHistoryIpcDeps {
   sessionExists(sessionId: string): Promise<boolean>;
   getMessages(params: GetMessagesParams): ReturnType<typeof getMessagesForHistory>;
@@ -86,7 +75,6 @@ function nullableEnum<T extends string>(
   return value as T;
 }
 
-/** Validate an untrusted device-link payload into the history reader contract. */
 export function parseRemoteHistoryMessagesRequest(value: unknown): RemoteHistoryMessagesRequest {
   const input = requireObject(value, 'request');
   const sessionId = requireString(input.sessionId, 'sessionId');
@@ -215,7 +203,23 @@ function contentHasOmittedData(value: unknown): boolean {
   return false;
 }
 
-/** Cap per-row reference text before it crosses device-link and mark lossy rows. */
+export function clampAroundRadius(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 60;
+  return Math.min(Math.max(Math.floor(n), 0), 200);
+}
+
+export function requireReferenceContentCharLimit(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 8_000) {
+    throwIpcError(
+      'INVALID_PARAMS',
+      'contentCharLimit must be an integer between 1 and 8000 or null',
+    );
+  }
+  return raw;
+}
+
 export function capReferenceMessageRows<T extends { content: unknown; agentMeta?: unknown }>(
   items: readonly T[],
   limit: number | null,
@@ -268,13 +272,6 @@ function capReferenceHistoryPage(
   };
 }
 
-/**
- * 跨设备出口前的最后一道理脱敏兜底: device-link 默认 roles=null 走全 role 集,
- * 错误诊断行 (role='error') 会随默认集出网。写入侧只有 content.message /
- * sdkError 过过 redactSensitiveText, reason / toolLoop 等其余字段是入库原样内容,
- * 不过脱敏。所以出口这里必须自己把 error 行的敏感字符串叶子统一脱敏, 否则凭据 /
- * 内部 id 会随错误行流出受控端。其余 role 逐字节透传, 行为不变。
- */
 function redactErrorRowsInPage(
   page: Awaited<ReturnType<typeof getMessagesForHistory>>,
 ): Awaited<ReturnType<typeof getMessagesForHistory>> {
@@ -301,9 +298,8 @@ const defaultDeps: RemoteHistoryIpcDeps = {
   readTerminal: readLatestSessionTerminal,
 };
 
-/** Register the allowlisted, read-only remote history handler. */
-export function registerRemoteHistoryIpc(deps: RemoteHistoryIpcDeps = defaultDeps): void {
-  ipcMain.handle(DL_HISTORY_MESSAGES_CHANNEL, async (_event, value: unknown) => {
+export function createRemoteHistoryHandler(deps: RemoteHistoryIpcDeps = defaultDeps) {
+  return async (value: unknown) => {
     const request = parseRemoteHistoryMessagesRequest(value);
     if (!(await deps.sessionExists(request.sessionId))) {
       throwIpcError('NOT_FOUND', 'Session does not exist');
@@ -320,11 +316,6 @@ export function registerRemoteHistoryIpc(deps: RemoteHistoryIpcDeps = defaultDep
       cursor: request.cursor,
       order: request.order,
     });
-    // 终态标记与页面读取在同一次 handler 调用内完成:跨设备调用方拿到的
-    // terminal 与消息快照来自同一数据库时刻(与本机解析路径的两查询间隔
-    // 同价),不会出现「历史页读完、再探测时源端已写入更新回合的错误行」
-    // 导致的终态错配。错误正文不出被控端,只回安全标记。
-    // 页面下界是 gte(fromMs),终态探针是 gt(clearedAt)——同一窗口需 fromMs-1。
     const terminal = await deps.readTerminal(
       request.sessionId,
       request.fromMs === null ? null : request.fromMs - 1,
@@ -340,5 +331,5 @@ export function registerRemoteHistoryIpc(deps: RemoteHistoryIpcDeps = defaultDep
       ),
       terminal: terminal ?? null,
     };
-  });
+  };
 }

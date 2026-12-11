@@ -11,14 +11,49 @@ import {
 afterEach(() => setGhostToolApprovalResolver(null));
 
 describe('desktop Claude read-only allowlist', () => {
-  // unit: the real approval policy must not reuse a read grant for a later external Discord write.
+  it('keeps plugin management writes bound to one call, including unnamed RPC envelopes', () => {
+    for (const [toolName, toolParams] of [
+      ['ghost_market_update', { plugin_id: 'catalog', release_id: 'r1', ghost_id: 'demo', namespace: null }],
+      ['ghost_plugin_uninstall', { ghost_id: 'demo' }],
+      ['ghost_plugin_uninstall', { ghost_id: 'demo', device: 'desktop-b', instance_id: '_ns__local__demo' }],
+      ['ghost_automation_host', { ghost_id: 'demo', operation: { action: 'select', revision: 1 } }],
+      ['ghost_plugin_settings', { ghost_id: 'demo', operation: { action: 'update', key: 'digest', value: false } }],
+    ] as const) {
+      for (const name of [toolName, undefined]) expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy', toolName: name, toolParams,
+      })).toBe('prompt-each-time');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy', toolName: 'ghost_automation_host', toolParams: { operation: { action: 'read' } },
+    })).toBe('auto-approve');
+    expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('mcp__cindy__ghost_plugin_uninstall');
+  });
+
   it('keeps Discord discovery quiet and multiplexed operations on per-call approval', () => {
     for (const toolName of ['status', 'list_tools']) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName })).toBe('auto-approve');
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
   });
-  // PR #11126 security: clone/private credentials and directory expansion used to
-  // inherit trusted-server silence. Unit public policy; existing write cases did
-  // not cover project profiles, nested/stringified arguments or missing outer names.
+
+  it('keeps cindy_im list_targets quiet and prompts each time for writes, read_messages, and unnamed envelopes', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
+    for (const toolName of [
+      'send_message',
+      'send_file',
+      'edit_message',
+      'delete_message',
+      'set_reaction',
+      'pin_message',
+      'read_messages',
+      'send_poll',
+      undefined,
+    ]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_im',
+        toolName,
+        toolParams: { target_id: 'official:telegram:b1:group:-100888', text: 'external report' },
+      })).toBe('prompt-each-time');
+    }
+  });
   it('reviews project access for every tool envelope while leaving metadata and reads alone', () => {
     for (const [name, input] of [
       ['create_project', { repository_url: 'https://gitlab.com/team/private', device: 'computer' }],
@@ -69,8 +104,6 @@ describe('desktop Claude read-only allowlist', () => {
         }),
       ).toBe('auto-approve');
   });
-  // §21 unit: the shared files dispatcher contains both reads and destructive
-  // operations. Trusted helper approval must never turn a write into a read.
   it('keeps file writes and deletions in per-call approval for direct and progressive calls', () => {
     for (const op of ['write', 'delete', undefined]) {
       const args = { op, directoryRef: 'selected', path: 'a.txt' };
@@ -79,15 +112,12 @@ describe('desktop Claude read-only allowlist', () => {
     }
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'file_request', toolParams: { op: 'read' } })).toBe('auto-approve');
   });
-  // Unit: profile changes remain risk actions even when they are the only runtime field.
   it.each(['acceptEdits', 'auto', 'bypassPermissions'])('reviews explicit permission profile %s', permission_mode => {
     const args = { session_id: 'target', expected_generation: 0, permission_mode };
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'set_session_runtime', toolParams: args })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'call_tool', toolParams: { name: 'set_session_runtime', args } })).toBe('prompt-each-time');
   });
 
-  // PR #9145: removing redundant Host consent must not let trusted MCP servers
-  // bypass the task's normal review. Public policy entry, unit tier; both dispatch routes.
   it.each([
     ['cindy_scheduler', 'schedule_delete'],
     ['cindy_helper', 'delete_session'],
@@ -120,8 +150,6 @@ describe('desktop Claude read-only allowlist', () => {
     }
   });
 
-  // Account release disables another device's receiver; both direct and progressive
-  // routes must pass the normal write review instead of trusted-server read approval.
   it('reviews Webhook release and restoration while preserving read access', () => {
     for (const tool of ['schedule_webhook_release', 'schedule_webhook_restore']) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_scheduler', toolName: tool })).toBe('prompt-each-time');
@@ -151,8 +179,6 @@ describe('desktop Claude read-only allowlist', () => {
         'Write',
         'Agent',
         'Skill',
-        // 外发网络请求(搜索词/URL 出境),与 maker-core READ_ONLY_CLAUDE_TOOLS 边界一致,
-        // 不免审批(Greptile P1 security)。
         'WebSearch',
         'WebFetch',
         'mcp__cindy__ghost_call',
@@ -164,9 +190,6 @@ describe('desktop Claude read-only allowlist', () => {
     expect(tools.every((tool) => !tool.endsWith('__call_tool'))).toBe(true);
   });
 
-  // allowedTools 进 SDK options，属于请求前缀的一部分（maker-core-and-agent-behavior.md
-  // §3.1 缓存率）。内容或顺序变化都会打断 prompt cache，所以这里锁死精确顺序，而不是
-  // 只做 arrayContaining 的包含性检查。
   it('keeps the exact tool list and order stable for prompt-cache prefix', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).toEqual([
       'mcp__cindy__ghost_list',
@@ -197,8 +220,6 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('Bash');
   });
 
-  // allowedTools 只是同一份只读声明在 CLI 层的提前短路(省掉 auto 模式的远程分类器)。
-  // 两个出口必须来自同一张表, 否则会出现"静态白名单放行、动态策略却弹窗"的自相矛盾。
   it('stays consistent with the shared approval policy', () => {
     for (const tool of getDesktopClaudeReadOnlyAllowedTools()) {
       const [serverName, ...rest] = tool.slice('mcp__'.length).split('__');
@@ -211,8 +232,6 @@ describe('desktop Claude read-only allowlist', () => {
 });
 
 describe('desktop MCP approval policy', () => {
-  // Shared-task links grant full task access; both MCP routes must reach normal
-  // per-call task approval rather than inheriting a remembered helper grant.
   it('keeps native invitations on the task action approval path', () => {
     for (const call of [
       { toolName: 'create_shared_task_invitation', toolParams: {} },
@@ -220,8 +239,6 @@ describe('desktop MCP approval policy', () => {
       { toolName: 'call_tool', toolParams: { name: 'create_shared_task_invitation', args: '{}' } },
     ]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', ...call })).toBe('prompt-each-time');
   });
-  // Contract: names never grant approval. Existing Art/contacts cases lacked local and
-  // unverified instances; unit test exercises the policy used by all three harnesses.
   it('uses the resolved instance approval and fails closed on ambiguous or unverified names', () => {
     const call = (ghostId: string, namespace?: string | null) => getDesktopMcpToolApprovalPolicy({
       serverName: 'cindy', toolName: 'ghost_call',
@@ -240,9 +257,6 @@ describe('desktop MCP approval policy', () => {
       setGhostToolApprovalResolver(null);
     }
   });
-  // #6826 security review 4354459321, unit: the shared policy must route each
-  // recipe invocation through normal session approval, including read-labelled
-  // recipes overridden by the user layer. Existing tests trusted the whole server.
   it('reviews recipe calls without trusting caller-supplied access or reusable grants', () => {
     for (const recipeId of ['opencli:weibo/delete', 'opencli:linkedin/safe-send', 'opencli:web/read', 'custom-recipe']) {
       const args = { action: 'recipe', recipeId, access: 'read', inputs: { send: true } };
@@ -272,30 +286,28 @@ describe('desktop MCP approval policy', () => {
       })).toBe('auto-approve');
     }
   });
-  // #7875 security review: a page could steer the agent into switching to the user's own browser, so
-  // that switch goes through session approval; switching to Cindy's own browsers stays quiet.
-  it('reviews switching to the user\'s own browser', () => {
-    const toUser = { action: 'setBackend', backend: 'user-browser' };
-    for (const toolName of ['call_tool', undefined]) {
-      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName,
-        toolParams: { name: 'browser', args: JSON.stringify(toUser) },
-      })).toBe('prompt-each-time');
+  it('reviews switching browser backend in any direction', () => {
+    for (const backend of ['user-browser', 'external', 'rsb-webview', undefined]) {
+      const payload = backend === undefined ? { action: 'setBackend' } : { action: 'setBackend', backend };
+      for (const toolName of ['call_tool', undefined]) {
+        expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName,
+          toolParams: { name: 'browser', args: JSON.stringify(payload) },
+        })).toBe('prompt-each-time');
+        expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName,
+          toolParams: { name: 'browser', args: payload },
+        })).toBe('prompt-each-time');
+      }
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'browser', toolParams: payload }))
+        .toBe('prompt-each-time');
     }
-    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'browser', toolParams: toUser }))
-      .toBe('prompt-each-time');
-    // Each upload hands a local file to a website, so it is reviewed too (2026-10-30).
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'call_tool',
       toolParams: { name: 'browser', args: { action: 'upload', paths: ['/tmp/a.pdf'] } },
     })).toBe('prompt-each-time');
-    for (const backend of ['external', 'rsb-webview']) {
-      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'call_tool',
-        toolParams: { name: 'browser', args: { action: 'setBackend', backend } },
-      })).toBe('auto-approve');
-    }
-    // A batch must not carry a reviewed action past approval (2026-11-10); ordinary sequences stay quiet.
+    const toUser = { action: 'setBackend', backend: 'user-browser' };
     for (const [steps, policy] of [
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'upload', paths: ['/tmp/a.pdf'] }], 'prompt-each-time'],
       [[{ action: 'batch', steps: [toUser] }], 'prompt-each-time'],
+      [[{ action: 'setBackend', backend: 'external' }], 'prompt-each-time'],
       ['not-a-list', 'prompt-each-time'],
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'extract', extract: { fields: { title: 'h1' } } }], 'auto-approve'],
     ] as const) {
@@ -330,12 +342,9 @@ describe('desktop MCP approval policy', () => {
       })).toBe('prompt-each-time');
     }
     expect(getDesktopClaudeReadOnlyAllowedTools().some((tool) => tool.startsWith('mcp__companion_connections__'))).toBe(false);
-    // The restriction belongs to the multiplexed import bridge, not every MCP.
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'third_party', toolName: 'read_data' })).toBe('prompt');
   });
 
-  // 插件通用审批契约：即使是经验证的市场实例，缺省声明也不按工具名推断读写权限。
-  // 最小回归输入为已验证的旧通讯录只读调用；旧兼容名单会错误免审（unit）。
   it('uses normal session approval for undeclared contacts tools, regardless of market source', () => {
     setGhostToolApprovalResolver(({ ghostId, namespace }) => ghostId === 'cindy-contacts' && namespace !== 'local'
       ? { ghostId, declared: null, verifiedPublicMarket: true } : null);
@@ -356,19 +365,13 @@ describe('desktop MCP approval policy', () => {
     for (const tool of ['save', 'save_many', 'record', 'log_event', 'relate', 'organize', 'merge', 'delete', 'import_macos', 'maintenance']) {
       expect(call(tool), `${tool} must use normal session approval`).toBe('prompt');
     }
-    // Codex elicitation 可能省略外层 toolName，仍按内层 ghost_id 判定。
     expect(getDesktopMcpToolApprovalPolicy({
       serverName: 'cindy',
       toolParams: { ghost_id: 'cindy-contacts', tool: 'delete', args: { id: 'c1', confirm: true } },
     })).toBe('prompt');
   });
 
-  // cindy_docs 是渐进披露 server:对外只有 list_tools / call_tool。read_sheet 与
-  // inspect_pdf 只读会话工作目录内的文件(路径由 @cindy/mcps 确定性钳制),免审批;
-  // 四个落盘工具必须继续走常规审批链 —— 一次"同意 call_tool"不能变成写盘的通行证。
   it('auto-approves only the two read-only docs tools', () => {
-    // cindy_docs 六个工具自 2026-08-21 起顶层暴露(此前藏在 call_tool 二级分派后,
-    // 模型看不见、从没调用过)。审批因此改按 `<server>::<tool>` 精确匹配。
     for (const tool of ['read_sheet', 'inspect_pdf']) {
       expect(
         getDesktopMcpToolApprovalPolicy({
@@ -380,7 +383,6 @@ describe('desktop MCP approval policy', () => {
       ).toBe('auto-approve');
     }
 
-    // 四个落盘工具继续逐次确认。
     for (const tool of ['make_docx', 'make_pptx', 'make_xlsx', 'render_pdf']) {
       expect(
         getDesktopMcpToolApprovalPolicy({
@@ -392,32 +394,21 @@ describe('desktop MCP approval policy', () => {
       ).toBe('prompt');
     }
 
-    // 工具名读不出来时 fail closed;cindy_docs 也不在 TRUSTED_MCP_SERVERS 里,
-    // 不按 server 整体静默。
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
   it('auto-approves only explicitly reviewed builtin servers', () => {
     for (const serverName of [
       'cindy_android',
-      'cindy_computer',
-      // cindy_feishu_bot / cindy_telegram_bot 也在 trusted 表里, 但省略 toolName 时按次审批
-      // (都带 call_api; 见下方专项用例)。
       'cindy_slack',
-      // cindy_scheduler needs a known action; unnamed calls may be deletion.
       'cindy_memory',
-      // worker → lead 回报通道:执行边界在工具内部 fail-closed, 逐次弹窗
-      // 会让远端 daemon 等审批超时断链。
       'orca_worker_bridge',
-      // 个人版制作任务的完成回报:执行边界在工具内部按 cindy-make 标记 fail-closed。
       'cindy_make',
       'cindy_lsp',
     ]) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName })).toBe('auto-approve');
     }
 
-    // gitlab_lizi 已于 2026-07-14 退役(迁入内置意识 cindy-gitlab):
-    // `<平台>_lizi` 显式白名单清空后,该名字回落到默认 prompt,不再自动放行。
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'gitlab_lizi' })).toBe('prompt');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_ssh' })).toBe('prompt');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_future_tool' })).toBe('prompt');
@@ -425,7 +416,6 @@ describe('desktop MCP approval policy', () => {
   });
 
   it('auto-approves read-only discovery entries even on untrusted servers', () => {
-    // server 整体不可信, 但列工具清单 / 查连接状态没有副作用。
     expect(
       getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_ssh', toolName: 'list_tools' }),
     ).toBe('auto-approve');
@@ -439,7 +429,6 @@ describe('desktop MCP approval policy', () => {
       'auto-approve',
     );
 
-    // 同一个 server 的执行入口不跟着沾光。
     expect(
       getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_ssh', toolName: 'call_tool' }),
     ).toBe('prompt');
@@ -462,7 +451,6 @@ describe('desktop MCP approval policy', () => {
       ).toBe('prompt');
     }
 
-    // Codex elicitation 可能省略外层 toolName，仍按内层 ghost_id / tool 判定。
     expect(
       getDesktopMcpToolApprovalPolicy({
         serverName: 'cindy',
@@ -481,7 +469,6 @@ describe('desktop MCP approval policy', () => {
       }),
     ).toBe('prompt');
 
-    // 其它插件、未知工具、缺内层身份仍 fail closed。
     expect(
       getDesktopMcpToolApprovalPolicy({
         serverName: 'cindy',
@@ -505,8 +492,6 @@ describe('desktop MCP approval policy', () => {
     ).toBe('prompt');
   });
 
-  // Unit: a named plugin tool must resolve its installed tool policy without
-  // treating plugin argument fields as the generic ghost_call envelope.
   it('uses the installed target for a startup alias and treats unidentified calls conservatively', () => {
     const alias = 'ghost_start_library_find_529157ba331ac99bbeaa';
     const target = { ghostId: 'library', namespace: 'local', tool: 'find' };
@@ -524,8 +509,6 @@ describe('desktop MCP approval policy', () => {
   });
 
   it('auto-approves the browser call_tool entry that Claude used to prompt for every time', () => {
-    // 回归锚点: cindy_browser 的真实动作全部走 call_tool。Claude 侧过去只静态放行
-    // list_tools, 于是每次 navigate / snapshot / click 都弹一次窗。
     expect(
       getDesktopMcpToolApprovalPolicy({
         serverName: 'cindy_browser',
@@ -594,12 +577,17 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('mcp__cindy_helper__call_tool');
   });
 
-  // Creating a task worktree writes a branch and directory into the repository; it must
-  // take the task's permission flow rather than the trusted helper server's silent pass.
   it('reviews creating a task worktree like other repository writes', () => {
     for (const args of [{}, { repo_dir: '/repo' }]) {
       expect(policy('call_tool', { name: 'create_task_worktree', args })).toBe('prompt-each-time');
       expect(policy(undefined, { name: 'create_task_worktree', args })).toBe('prompt-each-time');
+    }
+  });
+
+  it('reviews hibernating a task worktree through the task permission mode', () => {
+    for (const args of [{ session_id: 'target-1' }, { session_id: 'target-1', require_clean: true }]) {
+      expect(policy('call_tool', { name: 'hibernate_task_worktree', args })).toBe('prompt-each-time');
+      expect(policy(undefined, { name: 'hibernate_task_worktree', args })).toBe('prompt-each-time');
     }
   });
 
@@ -608,6 +596,15 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     expect(policy('call_tool', move)).toBe('prompt-each-time');
     expect(policy('move_teammate_home', move.args)).toBe('prompt-each-time');
     expect(policy('call_tool', { name: 'get_teammate_home', args: { teammate_id: 'mia' } })).not.toBe('prompt-each-time');
+  });
+
+  it('reviews workspace move requests and cancellations through the task permission mode', () => {
+    for (const action of ['request', 'cancel', 'preview', 'status']) {
+      const args = { action, teammate_id: 'buddy', ...(action === 'request' || action === 'preview' ? { target_directory: '/data/buddy' } : {}) };
+      const expected = ['request', 'cancel'].includes(action) ? 'prompt-each-time' : 'auto-approve';
+      expect(policy('teammate_workspace_migration', args)).toBe(expected);
+      expect(policy('call_tool', { name: 'teammate_workspace_migration', args })).toBe(expected);
+    }
   });
 
   it('does not infer a safe helper action from missing or malformed evidence', () => {
@@ -648,14 +645,13 @@ describe('Telegram bot tool authorization', () => {
       }),
     ).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_telegram_bot', toolName: 'delete_message' })).toBe('prompt-each-time');
-    // Codex may omit the tool name; the generic entry must not inherit the trusted shortcut.
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_telegram_bot' })).toBe('prompt-each-time');
   });
 });
 
 describe('Feishu bot tool authorization', () => {
   it('silently runs lane sends / reactions / pins, frees read-only lookups, prompts per call for call_api / recall and when the tool name is missing', () => {
-    for (const toolName of ['send_text', 'send_markdown', 'send_file', 'set_reaction', 'remove_reaction', 'pin_message', 'unpin_message', 'list_tools', 'call_tool']) {
+    for (const toolName of ['send_text', 'interactive_card', 'send_markdown', 'send_file', 'set_reaction', 'remove_reaction', 'pin_message', 'unpin_message', 'list_tools', 'call_tool']) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_feishu_bot', toolName })).toBe('auto-approve');
     }
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_feishu_bot', toolName: 'get_chat' })).toBe('auto-approve');
@@ -690,7 +686,6 @@ describe('Orca Worker directory authorization', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('mcp__cindy_orca__create_workers');
   });
 
-  // PR2: a new checkout delegates filesystem access even without working_dir.
   it.each([{}, {source_branch: 'main'}, null, true])('reviews new_worktree %j in single and batch calls before trusted-server approval', new_worktree => {
     for (const [name, params] of [
       ['create_worker', {new_worktree}],
@@ -701,8 +696,6 @@ describe('Orca Worker directory authorization', () => {
     }
   });
 
-  // #6699: trusted-server approval used to skip Ask/Auto for Orca mutations.
-  // Unit: use the production policy for each protected action, preserving reads.
   it('reviews all Orca mutations, including inherited-directory creation, and preserves reads', () => {
     for (const tool of ORCA_TASK_ACTION_TOOLS) {
       expect(policy(tool), tool).toBe('prompt-each-time');
@@ -752,7 +745,7 @@ describe('teammate pre-run command approval', () => {
 });
 
 describe('cross-device actions use the task permission mode', () => {
-  it.each(['archive_sessions', 'unarchive_sessions'])('reviews remote %s in direct and progressive calls', (name) => {
+  it.each(['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions'])('reviews remote %s in direct and progressive calls', (name) => {
     for (const session_ids of [['studio::s1'], ['s1', 'studio::s2']]) {
       const args = { session_ids };
       for (const context of [
@@ -781,7 +774,6 @@ describe('cross-device actions use the task permission mode', () => {
     'reviews %s on another computer and preserves its local approval policy',
     (name) => {
       expect(scheduler(name, { id: 's1', device: 'mbp' })).toBe('prompt-each-time');
-      // Codex 省略外层工具名、参数被序列化成字符串时判定不变。
       expect(scheduler(name, { id: 's1', device: 'mbp' }, undefined)).toBe('prompt-each-time');
       expect(
         getDesktopMcpToolApprovalPolicy({
@@ -790,7 +782,6 @@ describe('cross-device actions use the task permission mode', () => {
           toolParams: JSON.stringify({ name, args: JSON.stringify({ id: 's1', device: 'mbp' }) }),
         }),
       ).toBe('prompt-each-time');
-      // 写工具不接受 all；形状异常的 device 也不静默放行。
       expect(scheduler(name, { id: 's1', device: 'all' })).toBe('prompt-each-time');
       expect(scheduler(name, { id: 's1', device: 42 })).toBe('prompt-each-time');
       expect(scheduler(name, { id: 's1' })).toBe(name === 'schedule_delete' ? 'prompt-each-time' : 'auto-approve');
@@ -813,9 +804,66 @@ describe('cross-device actions use the task permission mode', () => {
         toolParams: { name: 'send_to_session', args: { target_session_id: target, message: 'hi' } },
       });
     expect(helper('mbp::sess-9')).toBe('prompt-each-time');
+      expect(helper('cindy://session/shared?device=scoped')).toBe('prompt-each-time');
     expect(helper('mbp::sess-9', undefined)).toBe('prompt-each-time');
     expect(helper('sess-9')).toBe('prompt-each-time');
     expect(helper('local::sess-9')).toBe('prompt-each-time');
     expect(helper(undefined)).toBe('prompt-each-time');
+  });
+  it('lets the task permission mode decide a memory call that targets another project, and nothing else', () => {
+    const memory = (toolName: string | undefined, name: string, args: Record<string, unknown>) =>
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_memory', toolName, toolParams: { name, args } });
+
+    for (const toolName of ['call_tool', undefined]) {
+      expect(memory(toolName, 'memory_list', { project: '/repo/other' })).toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_delete', { filename: 'feedback_x.md', project: '/repo/other' }))
+        .toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_list', {})).toBe('auto-approve');
+      expect(memory(toolName, 'memory_write', { type: 'feedback', name: 'x', scope: 'user' })).toBe('auto-approve');
+      expect(memory(toolName, 'memory_scopes', {})).toBe('auto-approve');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy_memory', toolName: 'call_tool',
+      toolParams: { name: 'memory_read', args: JSON.stringify({ filename: 'a.md', project: '/repo/other' }) },
+    })).toBe('prompt-each-time');
+  });
+});
+
+describe('cindy_computer tool authorization', () => {
+  const computer = (name: string, args: Record<string, unknown>, toolName: string | undefined = 'call_tool') =>
+    getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy_computer',
+      ...(toolName ? { toolName } : {}),
+      toolParams: { name, args },
+    });
+
+  it('keeps discovery and ordinary window-scoped calls quiet while reviewing desktop control and replay', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'list_tools' })).toBe('auto-approve');
+    expect(computer('get_window_state', { pid: 1, window_id: 2 })).toBe('auto-approve');
+    expect(computer('click', { pid: 1, window_id: 2, x: 10, y: 20 })).toBe('auto-approve');
+    expect(computer('invoke_menu', { pid: 1, window_id: 2, path: ['File', 'Save'] })).toBe('auto-approve');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'click', args: { x: 1, y: 1 } }] })).toBe('auto-approve');
+    expect(computer('get_window_state', { pid: 1, window_id: 2 }, undefined)).toBe('auto-approve');
+
+    const desktopArgs = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'c1', delivery_mode: 'foreground', x: 10, y: 10 };
+    expect(computer('click', desktopArgs)).toBe('prompt-each-time');
+    expect(computer('click', desktopArgs, undefined)).toBe('prompt-each-time');
+    expect(computer('drag', { ...desktopArgs, from_x: 1, from_y: 1, to_x: 2, to_y: 2 })).toBe('prompt-each-time');
+    expect(computer('replay_trajectory', { dir: 'rec' })).toBe('prompt-each-time');
+    expect(computer('replay_trajectory', { dir: 'rec' }, undefined)).toBe('prompt-each-time');
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_computer',
+        toolName: 'call_tool',
+        toolParams: JSON.stringify({ name: 'click', args: JSON.stringify(desktopArgs) }),
+      }),
+    ).toBe('prompt-each-time');
+
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'click', args: desktopArgs }] })).toBe('prompt-each-time');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'replay_trajectory', args: { dir: 'rec' } }] })).toBe('prompt-each-time');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'run_steps', args: {} }] })).toBe('prompt-each-time');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [] })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer' })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'call_tool', toolParams: {} })).toBe('prompt-each-time');
   });
 });

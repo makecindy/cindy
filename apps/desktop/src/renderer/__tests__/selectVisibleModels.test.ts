@@ -1,15 +1,3 @@
-/**
- * selectVisibleModels.test.ts
- * ---------------------------------------------------------------------------
- * 回归 lib/providerModels.ts:selectVisibleModels —— device-link「以被控端为准」契约。
- *
- * 背景:model-providers 重构把 ModelSelector 的模型列表来源从被控端 capabilities 改成了控制端
- * 本地 provider catalog(deriveModelsFromProviders),无意中破坏了「远程会话列被控端模型」的契约
- * (控制端自定义供应商 / 版本差异会让 picker 列出被控端跑不了的模型,或漏掉被控端独有模型)。
- * 本组用例锁死:deviceId 非空 → 只用被控端 caps、完全忽略本地 providers;deviceId 空 → 走本地派生。
- *
- * 纯函数 + 仅依赖 @cindy/model-providers 的 providersForAgent,可在 node env 直接测。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { ModelDescriptor } from '@/hooks/useAgentCapabilities';
@@ -21,12 +9,10 @@ import {
 } from '@/lib/providerModels';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
-/** 被控端 capabilities.availableModels 形态(renderer ModelDescriptor)。 */
 function devModel(id: string): ModelDescriptor {
   return { id, displayName: id, contextWindow: 100, efforts: ['high'], defaultEffort: 'high' };
 }
 
-/** 最小 ProviderView —— deriveModelsFromProviders 只读 providersForAgent(按 agents 过滤)+ models[agent]。 */
 function provider(id: string, agent: AgentKind, modelIds: string[]): ProviderView {
   return {
     id,
@@ -45,7 +31,6 @@ function provider(id: string, agent: AgentKind, modelIds: string[]): ProviderVie
   } as unknown as ProviderView;
 }
 
-/** codex 供应商 + 指定 wireProtocol(SSH 远程排除 openai-chat 桥接来源用)。 */
 function codexProvider(id: string, modelIds: string[], wireProtocol: 'openai-responses' | 'openai-chat'): ProviderView {
   return {
     id,
@@ -71,7 +56,6 @@ describe('selectVisibleModels — device-link「以被控端为准」', () => {
     const out = selectVisibleModels({
       agentKind: 'claude-code',
       deviceId: 'dev-1',
-      // 本地有一个被控端没有的模型 —— 绝不能出现在远程列表里。
       providers: [provider('xd', 'claude-code', ['local-only', 'shared'])],
       deviceCcModels: [devModel('host-only'), devModel('shared')],
       deviceCodexModels: [],
@@ -81,7 +65,6 @@ describe('selectVisibleModels — device-link「以被控端为准」', () => {
   });
 
   it('deviceId 非空但被控端 caps 尚未到位(空数组):列表为空,不回落本地', () => {
-    // 远程能力 fetch 解析前列表应为空(避免误展示本地模型 → 选到被控端不支持的),而非回落本地 providers。
     const out = selectVisibleModels({
       agentKind: 'claude-code',
       deviceId: 'dev-1',
@@ -97,7 +80,6 @@ describe('selectVisibleModels — device-link「以被控端为准」', () => {
       agentKind: 'claude-code',
       deviceId: undefined,
       providers: [provider('xd', 'claude-code', ['local-a'])],
-      // 本机会话不该读这两个(它们只在 deviceId 非空时生效)。
       deviceCcModels: [devModel('host-x')],
       deviceCodexModels: [devModel('host-y')],
     });
@@ -156,7 +138,6 @@ describe('selectVisibleModels — device-link「以被控端为准」', () => {
       deviceCcModels: [devModel('shared'), devModel('cc-only')],
       deviceCodexModels: [devModel('shared'), devModel('cx-only')],
     });
-    // 'shared' 只出现一次(cc 先见),顺序 = cc 全量 + codex 新增。
     expect(ids(out)).toEqual(['shared', 'cc-only', 'cx-only']);
   });
 });
@@ -192,7 +173,6 @@ describe('selectVisibleModels — excludeSubscriptionDirect(SSH 远程保留但�
       deviceCodexModels: [],
       excludeSubscriptionDirect: true,
     });
-    // 语义变更:不再从清单剔除,避免静默消失;行级 disabled 由调用方按 isSubscriptionDirectModel 判定。
     expect(ids(out)).toEqual(['claude-opus-4-8', 'chatgpt/gpt-5.5', 'xai/grok-4.3', 'gpt-5.5']);
   });
 
@@ -260,7 +240,6 @@ describe('selectVisibleModels — excludeChatBridgedCodex(SSH 远程隐藏 Chat 
       deviceCodexModels: [],
       excludeChatBridgedCodex: true,
     });
-    // Chat 桥接的 DeepSeek 在 SSH 远程不可用(桥只在本地),原生 Responses 的 gpt-5.5 保留。
     expect(ids(out)).toEqual(['gpt-5.5']);
   });
 
@@ -268,7 +247,6 @@ describe('selectVisibleModels — excludeChatBridgedCodex(SSH 远程隐藏 Chat 
     const out = selectVisibleModels({
       agentKind: 'codex',
       deviceId: undefined,
-      // 桥接来源在前(first-wins),但被跳过后原生来源仍补上同名模型。
       providers: [
         codexProvider('bridged', ['shared'], 'openai-chat'),
         codexProvider('native', ['shared'], 'openai-responses'),
@@ -312,7 +290,6 @@ describe('filterChatBridgedCodexProviders — provider source sections', () => {
     const providers = [claude, grok, api];
     expect(filterChatBridgedCodexProviders(providers, 'pi', true)).toEqual([grok, api]);
     expect(filterChatBridgedCodexProviders(providers, 'pi', false)).toEqual(providers);
-    // Claude 订阅只走本机 Claude Code 登录:SSH 远端的 claude-code 也不展示。
     expect(filterChatBridgedCodexProviders([claude], 'claude-code', true)).toEqual([]);
     expect(filterChatBridgedCodexProviders([claude], 'claude-code', false)).toEqual([claude]);
     const input = { agentKind: 'pi' as const, deviceId: undefined, providers, deviceCcModels: [], deviceCodexModels: [], excludeChatBridgedCodex: true };

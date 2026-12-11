@@ -21,7 +21,6 @@ describe('shared OpenAI media catalog', () => {
     expect(await listSharedImageModels('share:another')).toEqual([]);
     expect(mocks.catalog).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
-    // #11678: the real built-in subscription has OAuth without a native adapter tag.
     const openai = BUILTIN_PROVIDERS.find(provider => provider.id === 'openai')!;
     mocks.catalog.mockResolvedValue({
       views: [{ ...openai, connected: true, imageModels: [
@@ -35,7 +34,7 @@ describe('shared OpenAI media catalog', () => {
     mocks.invoke.mockResolvedValueOnce({ ok: true, result: caps });
     expect(await listSharedImageModels()).toEqual([]);
     mocks.invoke.mockResolvedValueOnce({ ok: true, result: { ...caps, sharedImageGeneration: true } });
-    expect(await listSharedImageModels()).toEqual([]); // 0.1.143 supports native accounts only.
+    expect(await listSharedImageModels()).toEqual([]);
     mocks.invoke.mockResolvedValueOnce({ ok: true, result: { ...caps, sharedImageGeneration: true, sharedBuiltinOpenAiImage: true } });
     expect(await listSharedImageModels()).toEqual([{
       id: 'openai/gpt-image-2', name: 'GPT Image 2 · Test', providerId: 'share:s1',

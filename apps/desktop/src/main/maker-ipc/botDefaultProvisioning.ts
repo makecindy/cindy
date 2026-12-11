@@ -1,15 +1,27 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
-export async function markDefaultBotOffered(ownerRoot: string): Promise<void> {
+export async function defaultBotWasOffered(ownerRoot: string): Promise<boolean> {
+  try {
+    await fs.access(path.join(ownerRoot, 'bots', '.initial-companion'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return false;
+  }
+}
+
+export async function markDefaultBotOffered(ownerRoot: string, assertOwner: () => void = () => {}): Promise<void> {
   const receipt = path.join(ownerRoot, 'bots', '.initial-companion');
-  await fs.mkdir(path.dirname(receipt), { recursive: true });
-  try { await fs.writeFile(receipt, '1\n', { flag: 'wx' }); }
+  assertOwner();
+  fsSync.mkdirSync(path.dirname(receipt), { recursive: true });
+  assertOwner();
+  try { fsSync.writeFileSync(receipt, '1\n', { flag: 'wx' }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
-/** Initialization and deletion must serialize on the captured owner's receipt. */
 export async function withDefaultBotProvisioningLock<T>(
   ownerRoot: string,
   assertOwner: () => void,
@@ -17,15 +29,15 @@ export async function withDefaultBotProvisioningLock<T>(
 ): Promise<T> {
   assertOwner();
   const receipt = path.join(ownerRoot, 'bots', '.initial-companion');
-  await fs.mkdir(path.dirname(receipt), { recursive: true });
-  return withCrossProcessLock(`${receipt}.lock`, { label: 'initial-companion' }, async lock => {
+  fsSync.mkdirSync(path.dirname(receipt), { recursive: true });
+  assertOwner();
+  return withCrossProcessLock(`${receipt}.lock`, { label: 'initial-companion', beforeAttempt: assertOwner }, async lock => {
     if (!lock.held) throw new Error(`Default buddy initialization lock ${lock.reason}`);
     assertOwner();
     return action();
   });
 }
 
-/** One-time onboarding receipt, deliberately outside any deletable Bot Home. */
 export async function provisionDefaultBot(input: {
   ownerRoot: string;
   assertOwner: () => void;
@@ -33,20 +45,12 @@ export async function provisionDefaultBot(input: {
   create: () => Promise<unknown>;
 }): Promise<void> {
   input.assertOwner();
-  const receipt = path.join(input.ownerRoot, 'bots', '.initial-companion');
   await withDefaultBotProvisioningLock(input.ownerRoot, input.assertOwner, async () => {
-    try {
-      await fs.access(receipt);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    // Existing users keep their roster, including a decision to remove Cindy.
-    // A receipt survives later deletion of every profile and its history.
+    if (await defaultBotWasOffered(input.ownerRoot)) return;
     const existing = await input.hasBotHistory();
     input.assertOwner();
     if (!existing) await input.create();
     input.assertOwner();
-    await markDefaultBotOffered(input.ownerRoot);
+    await markDefaultBotOffered(input.ownerRoot, input.assertOwner);
   });
 }

@@ -1,16 +1,3 @@
-/**
- * One dispatched turn's terminal events and the Git baseline calls they cause, read by two tests:
- * the desktop's event pipeline (sessionEventPipeline.test.ts) and the Host's input queue and turn
- * executor (apps/host/src/agent/input-queue.test.mjs). Each side must produce its column; the two
- * columns differ only in the rows that say why.
- *
- * Steps, in arrival order:
- * - 'done', 'error' (terminal), 'continuation-done' (a done that only closes an SDK segment);
- * - 'stop-with-done': the user stops and the engine reports done while abort() is settling;
- * - 'stop': the user stops and abort() returns with the engine idle and no terminal event yet.
- *   The desktop pipeline sees nothing; the Host settles the stop itself. Later steps arrive after.
- * Calls: 'end' is onTurnEnd (after-edit savepoint), 'abort' is onTurnAbort (baseline cancelled).
- */
 export type GitSettlementStep = 'done' | 'error' | 'continuation-done' | 'stop-with-done' | 'stop';
 export type GitSettlementCall = 'end' | 'abort';
 
@@ -19,7 +6,6 @@ export interface GitSettlementSequence {
   steps: GitSettlementStep[];
   desktop: GitSettlementCall[];
   host: GitSettlementCall[];
-  /** Why the Host column differs from the desktop column. */
   difference?: string;
 }
 

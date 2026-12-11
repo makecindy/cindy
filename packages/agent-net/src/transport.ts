@@ -1,13 +1,3 @@
-/**
- * 自研传输：`packages/agent-net-core` 编成 WebAssembly，由它的 Node 驱动跑在本机 UDP 上，也可以经中转转发（第 7 步）。
- * 身份是 X25519 公钥（十六进制），名册外的公钥在 Noise 握手时就被拒绝，连回复都不给。
- *
- * - 每个方向开两条流：数据流（第一个字节 `D`）和控制流（第一个字节 `C`）。控制流只传候选地址，不交给 EdgeHub。
- * - 有中转时先经中转连上（中转通道的代价是 1 或 2，UDP 是 0），连上以后两端互相告诉自己的候选地址、同时去验证对方的，
- *   通了核心就换到直连；直连断了核心自己退回中转，这里每隔一阵再验证一轮，恢复了再换回来。
- * - 中转上的设备号由中转按凭证认定，经中转来的握手请求还要核对：那台设备在名册里登记的公钥必须就是握手里的公钥。
- * - 关闭 = 结束自己的流、等对端确认后再关连接；对端看到流结束就知道这一端走了，关连接时核心还会发关闭包（2026-11-06）。
- */
 import {
   Endpoint,
   generateIdentity,
@@ -19,158 +9,176 @@ import {
   type RecvStream,
   type SendStream,
 } from '@cindy/agent-net-core/node';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import { StunClient } from './stun.js';
+import { createPortMapSession, portMappingToCandidate } from './portMap.js';
 import { RelaySendCounters, RelayUdpPath } from './relayUdp.js';
+import { PathRouter, type PathRouteEvent } from './pathRouter.js';
+import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
-  SESSION_LANE_PRIORITY as SESSION_PRIORITY, type PathPreference, type PeerChannel, type PeerPathMetrics, type RosterEntry, type SessionBodyWriter, type SessionLaneName, type Transport,
-  type TransportOptions,
+  SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress,
+  type DirectConnectBlocker, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
+  type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
 } from './types.js';
 
 const PROLOGUE = 'cindy/agent-net/device-link/2';
-/**
- * 发出的 UDP 载荷不超过 1350 字节：VPN、PPPoE、运营商隧道在包外再套一层，整包超过路径 MTU 时被拆成两片，高速时丢包和排队陡增。
- * 2026-11-16 两台电脑之间的 VPN 上，每秒 12 MB 时 1400 字节的 UDP 丢 32%、往返 10 → 184 毫秒，1372 字节以下不丢，
- * Agent-Net 回传只跑到线路的一半（docs/benchmarks/agent-net-session-2026-11-13/README.md「真实网络对比」）。
- * 经 UDP 中转时中转在包外再加 33 字节（上行），核心的包要留出来。收包上限仍是核心默认的 1400：旧版照样发 1400，照样收得下。
- */
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
-/** 握手要在这么久内完成，否则放弃这次连接（名册外的节点收不到任何回复）。 */
 const CONNECT_TIMEOUT_MS = 3_000;
-/** 关闭时最多等这么久让对端确认已写入的数据。 */
+const MAX_CONNECT_TIMEOUT_MS = 12_000;
 const DRAIN_TIMEOUT_MS = 2_000;
-/** 和核心放弃握手的时间（`dead_after_us`）一样长。 */
 const REFUSAL_MEMORY_MS = 30_000;
 const DEFAULT_REPROBE_MS = 10_000;
-/** 备用路径（直连时测中转，或优先中转时测直连）的首次与定期测速间隔。 */
-const STANDBY_INITIAL_MEASURE_MS = 2_000;
-/** 备用路径测速结果超过这么久未更新就视为过期，不再在详情里展示旧值。 */
-const PATH_RTT_STALE_MS = 120_000;
-/** 自动选路门槛：直连比中转慢 50% 以上且至少慢 40ms 才自动切/留中转；回切直连需恢复到 ≤ 1.2x + 15ms 且过了冷却。 */
-export const AUTO_RELAY_RATIO = 1.5;
-export const AUTO_RELAY_DELTA_MS = 40;
-export const AUTO_DIRECT_RECOVER_RATIO = 1.2;
-export const AUTO_DIRECT_RECOVER_DELTA_MS = 15;
-export const AUTO_SWITCH_COOLDOWN_MS = 30_000;
-
-export function decideAutoPreferRelay(input: {
-  currentPreferRelay: boolean;
-  directRttMs: number | null;
-  relayRttMs: number | null;
-  msSinceLastSwitch: number;
-}): boolean {
-  const { currentPreferRelay, directRttMs, relayRttMs, msSinceLastSwitch } = input;
-  if (directRttMs === null || relayRttMs === null) return currentPreferRelay;
-  if (!currentPreferRelay) {
-    if (msSinceLastSwitch < AUTO_SWITCH_COOLDOWN_MS) return false;
-    return directRttMs > relayRttMs * AUTO_RELAY_RATIO && directRttMs - relayRttMs >= AUTO_RELAY_DELTA_MS;
-  }
-  if (msSinceLastSwitch < AUTO_SWITCH_COOLDOWN_MS) return true;
-  return !(directRttMs <= relayRttMs * AUTO_DIRECT_RECOVER_RATIO + AUTO_DIRECT_RECOVER_DELTA_MS);
-}
-
-function isPathPreference(value: unknown): value is PathPreference {
-  return value === 'auto' || value === 'direct' || value === 'relay';
-}
-/** 核心一次最多同时验证 4 条路径，再多会把先开始的挤掉，所以每轮最多验这么多个，下一轮接着验后面的。 */
-const PROBES_PER_ROUND = 4;
-/** 对端给的候选地址最多收这么多个。 */
+export {
+  AUTO_DIRECT_RECOVER_DELTA_MS,
+  AUTO_DIRECT_RECOVER_RATIO,
+  AUTO_EMERGENCY_DELTA_MS,
+  AUTO_EMERGENCY_RATIO,
+  AUTO_RELAY_DELTA_MS,
+  AUTO_RELAY_MAX_DELTA_MS,
+  AUTO_RELAY_MIN_DELTA_MS,
+  AUTO_RELAY_RATIO,
+  AUTO_RELAY_RATIO_MARGIN,
+  AUTO_SWITCH_COOLDOWN_MS,
+  autoRelaySwitchMarginMs,
+  decideAutoPreferRelay,
+} from './pathRouter.js';
+const DEFAULT_NETWORK_REBIND_COOLDOWN_MS = 3_000;
+const UDP_SEND_ERROR_THRESHOLD = 3;
+const FATAL_UDP_SOCKET_ERRORS = new Set(['EBADF', 'ENOTSOCK', 'EPIPE']);
+const AUTO_REBIND_BACKOFF_MS = [10_000, 30_000, 120_000] as const;
+const MAX_AUTO_REBINDS_WITHOUT_INBOUND = 2;
+const DEFAULT_UDP_BLACKHOLE_TIMEOUT_MS = 5_000;
+const DEFAULT_UDP_HEALTH_POLL_MS = 1_000;
 const MAX_CANDIDATES = 16;
 const DATA = 0x44;
 const CONTROL = 0x43;
 const SESSION_LANE_BY_KIND = new Map<number, SessionLaneName>(Object.entries(SESSION_LANE_KINDS).map(([lane, kind]) => [kind, lane as SessionLaneName]));
 export { AGENT_NET_SESSION_V1 };
 
-/** 名册里怎么连上一台设备：UDP 地址、中转上的设备号，有哪个用哪个。 */
 export interface CoreDial {
   udp?: Address;
   relayId?: string;
   preferUdp?: boolean;
+  timeoutMs?: number;
 }
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
-const sameAddress = (a: Address | null, b: Address | null): boolean =>
-  a !== null && b !== null && a.address === b.address && a.port === b.port;
 
-class CoreChannel implements PeerChannel {
+export class CoreChannel implements PeerChannel {
   readonly remoteId: string;
   private readonly events = new ChannelEvents();
-  private readonly outbound: SendStream;
+  private closeTimer: ReturnType<typeof setTimeout> | undefined;
+  private outbound: SendStream;
+  private guardedOutbound: SendStream | null = null;
   private readonly control: SendStream;
+  private peerDataResetState: 'unknown' | 'supported' | 'legacy' = 'unknown';
+  private get peerDataReset(): boolean { return this.peerDataResetState === 'supported'; }
+  private pendingGuarded: Array<{ bytes: Uint8Array; guard: import('./types.js').PeerChannelSendGuard; resend?: boolean }> = [];
+  private pendingGuardedBytes = 0;
+  private drainingClose = false;
+  private gracefulFinished = false;
+  private peerControlEnded = false;
+  private readonly activeInboundData = new Set<number>();
+  private readonly endedInboundData = new Set<number>();
+  private expectedCloseDataStreams: Set<number> | null = null;
+  private peerDrainTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly localCandidates: Address[];
-  private candidates: Address[] = [];
-  /** 下一轮从第几个候选地址验起。 */
-  private nextCandidate = 0;
-  private reprobe: NodeJS.Timeout | null = null;
-  private standbyMeasure: NodeJS.Timeout | null = null;
-  private initialStandbyTimer: NodeJS.Timeout | null = null;
-  private lastDirectAddress: Address | null = null;
-  private lastObservedPath: 'direct' | 'relay' | null = null;
-  private measuredDirectRttMs: number | null = null;
-  private measuredDirectAt = 0;
-  private measuredRelayRttMs: number | null = null;
-  private measuredRelayAt = 0;
-  private localPreference: PathPreference = 'auto';
-  private peerPreference: PathPreference = 'auto';
-  private autoPreferRelay = false;
-  private peerAutoPreferRelay = false;
-  private lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+  private readonly router: PathRouter<PeerAddress>;
   private sessionCapable = false;
   private sessionsDeclared = false;
-  /** What the peer declared besides session support itself (opaque to this layer; see `declareSessions`). */
   private peerSessionFeatures: string[] = [];
   private readonly sessionCapableHandlers: Array<() => void> = [];
   private sessionStreams: Record<SessionLaneName, SendStream> | null = null;
   private sessionHandler: ((lane: SessionLaneName, bytes: Uint8Array) => void) | null = null;
   private earlySession: Array<[SessionLaneName, Uint8Array]> = [];
   private earlySessionBytes = 0;
-  /** Session v2: this channel reads and opens body streams (`SessionWire.openBody`). */
   readonly sessionBodies = true;
-  /**
-   * Session v2: body streams this side opened, counted in the session's backlog: those on the control and normal lanes until the core
-   * holds none of them, those on the background lane (file blocks) while bytes of them still wait here, as the lanes are counted.
-   */
   private readonly bodyStreams = new Map<SendStream, SessionLaneName>();
   private bodyHandler: ((key: number, bytes: Uint8Array | null) => void) | null = null;
   private earlyBodies: Array<[number, Uint8Array | null]> = [];
-  /** This side declared `AGENT_NET_SESSION_V2`: the peer may open body streams. */
   private bodiesDeclared = false;
+  private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
+  private readonly streamResetHandlers: Array<(surviving: import('./types.js').PeerChannelResetItem[]) => void> = [];
+  private webrtcPort: AgentNetRtcPeerPort | null = null;
+  private lastUnderlyingDirectUdp = false;
+  private earlyRtcControls: Record<string, unknown>[] = [];
 
   constructor(
     private readonly connection: Connection,
     localCandidates: Address[],
-    private readonly reprobeMs: number,
+    reprobeMs: number,
+    private readonly canSendUdpTo: (address: Address) => boolean,
     private readonly publicOnly = false,
-    private readonly relayAddress: () => PeerAddress | null = () => null,
+    relayAddress: () => PeerAddress | null = () => null,
+    localRelayVia: () => 'udp' | 'websocket' | null = () => null,
+    private readonly webrtcOverlay: AgentNetWebRtcOverlay | null = null,
+    private readonly webrtcDeviceId: string | null = null,
+    private readonly deliverWebRtcDatagram?: (datagram: Uint8Array) => void,
+    onRelayDiagnostics?: (info: {
+      reason: DirectConnectBlocker;
+      peerPublicCandidates: number;
+      peerLocalCandidates: number;
+      directRttMs: number | null;
+      relayRttMs: number | null;
+    }) => void,
+    onRouteEvent?: (event: PathRouteEvent) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
-    this.outbound = connection.openStream('normal');
-    this.outbound.write(Uint8Array.of(DATA));
+    this.outbound = this.openDataStream();
     this.control = connection.openStream('interactive');
     this.control.write(Uint8Array.of(CONTROL));
+    this.control.write(Buffer.from(`${JSON.stringify({ dataReset: true })}\n`));
     this.localCandidates = localCandidates;
+    this.router = new PathRouter<PeerAddress>({
+      closed: () => this.events.closed || connection.closed,
+      path: () => {
+        const address = connection.closed ? null : connection.peerAddress();
+        return address ? (isLinkAddress(address) ? 'relay' : 'direct') : null;
+      },
+      directAddress: () => { const address = connection.closed ? null : connection.peerAddress(); return address && !isLinkAddress(address) ? address : null; },
+      activeRttMs: () => {
+        const address = connection.closed ? null : connection.peerAddress();
+        if (address && isLinkAddress(address) && this.webrtcDeviceId && this.webrtcOverlay?.isActive(this.webrtcDeviceId)) return null;
+        const srtt = this.stats()?.srttUs;
+        return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
+      },
+      relayAddress,
+      probe: (address) => { connection.probe(address); },
+      measure: (address) => { connection.measure(address); },
+      setPreferRelay: (prefer) => connection.setPreferRelay(prefer),
+      writeControl: (line) => this.control.write(Buffer.from(line)),
+      localRelayVia,
+      ...(onRelayDiagnostics ? { onRelayDiagnostics } : {}),
+      ...(onRouteEvent ? { onRouteEvent } : {}),
+      wireBytes: () => {
+        const stats = this.stats();
+        return stats ? (stats.wireBytesSent ?? 0) + (stats.wireBytesReceived ?? 0) : null;
+      },
+    }, reprobeMs);
     this.announceCandidates();
-    connection.on('probe-rtt', (address: PeerAddress, rttUs: number) => this.onProbeRtt(address, rttUs));
+    this.router.announceRelayVia();
+    connection.on('probe-rtt', (address: PeerAddress, rttUs: number) => this.router.onProbeRtt(address, isLinkAddress(address), rttUs));
     connection.on('stream', (stream: RecvStream) => {
       let kind: number | null = null;
       let text = '';
-      // Session v2 body stream: its key (4 bytes) follows the kind byte; they may arrive in separate chunks.
       let bodyKey: number | null = null, keyBytes: number[] = [];
       stream.on('data', (bytes: Uint8Array) => {
         let chunk = bytes;
         if (kind === null) {
           kind = chunk[0];
           chunk = chunk.subarray(1);
+          if (kind === DATA) this.activeInboundData.add(stream.id);
         }
         if (kind === DATA) {
-          if (chunk.length) this.events.data(chunk);
+          if (chunk.length) this.events.data(chunk, stream.id);
           return;
         }
         if (kind === SESSION_BODY_KIND) {
-          // Only after this side declared v2: before that it is a stream kind this node does not take, as on older nodes.
           if (!this.bodiesDeclared) { this.close(); return; }
           while (bodyKey === null && chunk.length) { keyBytes.push(chunk[0]); chunk = chunk.subarray(1); if (keyBytes.length === 4) bodyKey = new DataView(Uint8Array.from(keyBytes).buffer).getUint32(0, false); }
           if (bodyKey !== null && chunk.length) this.sessionBody(bodyKey, chunk);
@@ -181,276 +189,350 @@ class CoreChannel implements PeerChannel {
           if (chunk.length) this.sessionData(lane, chunk);
           return;
         }
-        if (kind !== CONTROL || text.length + chunk.length > 8192) { this.close(); return; }
+        if (kind !== CONTROL || chunk.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES * 4) { this.close(); return; }
         text += Buffer.from(chunk).toString('utf8');
         for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n')) {
+          if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
           this.onControl(text.slice(0, end));
           text = text.slice(end + 1);
+          if (this.connection.closed) return;
         }
+        if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
       });
-      // 对端结束了它的数据流：它要走了，这一端也收尾。
       stream.on('end', () => {
-        if (kind === DATA) this.close();
+        if (kind === DATA) {
+          this.activeInboundData.delete(stream.id);
+          this.endedInboundData.add(stream.id);
+          if (!this.peerDataReset) {
+            this.close();
+          } else if (this.peerControlEnded && !this.hasPendingInboundData()) {
+            clearTimeout(this.peerDrainTimer);
+            this.peerDrainTimer = undefined;
+            this.close();
+          }
+        } else if (kind === CONTROL && this.peerDataReset) {
+          this.peerControlEnded = true;
+          if (!this.hasPendingInboundData()) {
+            clearTimeout(this.peerDrainTimer);
+            this.peerDrainTimer = undefined;
+            this.close();
+          } else if (!this.peerDrainTimer) {
+            this.peerDrainTimer = setTimeout(() => {
+              this.peerDrainTimer = undefined;
+              this.close();
+            }, DRAIN_TIMEOUT_MS);
+            this.peerDrainTimer.unref();
+          }
+        }
         if (kind === SESSION_BODY_KIND && bodyKey !== null) this.sessionBody(bodyKey, null);
       });
     });
+    connection.on('drain', () => {
+      this.scrubPendingGuarded();
+      this.tryFinishGracefulClose();
+    });
     connection.on('close', () => {
-      this.stopReprobe();
+      clearTimeout(this.closeTimer); this.closeTimer = undefined;
+      clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
+      this.drainingClose = false;
+      this.gracefulFinished = true;
+      if (!this.handoffSuppressed) {
+        this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
+      }
+      this.router.stop();
+      if (this.webrtcDeviceId && this.webrtcPort) {
+        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+        this.webrtcPort = null;
+      }
       this.events.close();
     });
-    // 还在走中转时每隔一阵再验证一轮：先前没打通，或者直连断了退回了中转。
-    this.reprobe = setInterval(() => {
-      if (this.path() === 'relay' && !this.effectivePreferRelay()) this.probeCandidates();
-    }, reprobeMs);
-    this.reprobe.unref();
-    // 定期轻测备用路径往返（直连时测中转，优先中转时测直连）：既给详情页提供双路延迟，也让自动选路能察觉线路变化。
-    const standbyMs = reprobeMs * 3;
-    this.initialStandbyTimer = setTimeout(() => {
-      this.initialStandbyTimer = null;
-      this.measureStandbyPath();
-    }, Math.min(STANDBY_INITIAL_MEASURE_MS, standbyMs));
-    this.initialStandbyTimer.unref();
-    this.standbyMeasure = setInterval(() => this.measureStandbyPath(), standbyMs);
-    this.standbyMeasure.unref();
+    this.router.start();
+  }
+
+  onAdopted(): void {
+    if (this.events.closed || this.webrtcPort || !this.webrtcOverlay || !this.webrtcDeviceId || !this.deliverWebRtcDatagram) {
+      return;
+    }
+    const deviceId = this.webrtcDeviceId;
+    const deliver = this.deliverWebRtcDatagram;
+    const port: AgentNetRtcPeerPort = {
+      sendControl: (message) => {
+        if (!this.events.closed) this.control.write(Buffer.from(`${JSON.stringify(message)}\n`));
+      },
+      deliverDatagram: (datagram) => deliver(datagram),
+      relayRttMs: () => {
+        const srtt = this.stats()?.srttUs;
+        return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
+      },
+      isDirectUdp: () => {
+        const address = this.connection.closed ? null : this.connection.peerAddress();
+        return Boolean(address && !isLinkAddress(address));
+      },
+      isRelayPreferred: () => this.router.effectivePreferRelay(),
+      isDirectPreferred: () => this.router.effectivePreferDirect(),
+      onActiveChanged: () => {
+        if (!this.events.closed) {
+          const current = this.path();
+          for (const handler of this.pathHandlers) handler(current);
+        }
+      },
+    };
+    this.webrtcPort = port;
+    this.webrtcOverlay.attachPeer(deviceId, port);
+    for (const queued of this.earlyRtcControls.splice(0)) {
+      this.webrtcOverlay.onControl(deviceId, queued, port);
+    }
+  }
+
+  private hasPendingInboundData(): boolean {
+    if (this.activeInboundData.size > 0) return true;
+    if (this.expectedCloseDataStreams) {
+      for (const id of this.expectedCloseDataStreams) {
+        if (!this.endedInboundData.has(id)) return true;
+      }
+    }
+    return false;
+  }
+
+  private handoffSuppressed = false;
+
+  private collectIncompleteReplacements(): import('./types.js').PeerChannelResetItem[] {
+    const items: import('./types.js').PeerChannelResetItem[] = [];
+    for (const stream of [this.outbound, this.guardedOutbound]) {
+      const taken = (stream as { takeIncompleteReplacements?: () => import('./types.js').PeerChannelResetItem[] } | null)?.takeIncompleteReplacements?.();
+      if (taken?.length) items.push(...taken);
+    }
+    return items;
+  }
+
+  scrubPendingGuarded(): void {
+    if (this.connection.closed || this.pendingGuarded.length === 0) return;
+    let moved = false;
+    for (let i = 0; i < this.pendingGuarded.length;) {
+      const entry = this.pendingGuarded[i]!;
+      if (!entry.guard.isAuthorized()) {
+        this.pendingGuarded.splice(i, 1);
+        this.pendingGuardedBytes -= entry.bytes.length;
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0 && !this.gracefulFinished) {
+          this.outbound.write(replacement, undefined, entry.resend, true);
+        }
+        moved = true;
+        continue;
+      }
+      i += 1;
+    }
+    if (moved) this.tryFinishGracefulClose();
+  }
+
+  private handoffUnstartedPendingGuarded(
+    handoffReplacements = false,
+    extraHandoff: import('./types.js').PeerChannelResetItem[] = [],
+  ): void {
+    const handoff: import('./types.js').PeerChannelResetItem[] = [...extraHandoff];
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    for (const entry of queued) {
+      if (!entry.guard.isAuthorized()) {
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0) {
+          if (!handoffReplacements && !this.gracefulFinished && !this.connection.closed) {
+            this.outbound.write(replacement, undefined, entry.resend, true);
+          } else {
+            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}), handoffOnClose: true });
+          }
+        }
+        continue;
+      }
+      handoff.push({ bytes: entry.bytes, guard: entry.guard, ...(entry.resend ? { resend: true } : {}) });
+    }
+    if (handoff.length > 0) {
+      for (const handler of this.streamResetHandlers) handler(handoff);
+    }
+  }
+
+  private flushPendingGuarded(state: 'supported' | 'legacy'): void {
+    if (this.peerDataResetState === 'unknown') this.peerDataResetState = state;
+    if (this.connection.closed || this.pendingGuarded.length === 0) return;
+    if (this.events.closed && !this.drainingClose) return;
+    if (this.drainingClose && !this.peerDataReset) {
+      this.handoffUnstartedPendingGuarded();
+      this.tryFinishGracefulClose();
+      return;
+    }
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    for (const entry of queued) {
+      if (!entry.guard.isAuthorized()) {
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0 && !this.gracefulFinished) {
+          this.outbound.write(replacement, undefined, entry.resend, true);
+        }
+        continue;
+      }
+      if (this.peerDataReset) {
+        this.guardedOutbound ??= this.openDataStream(true);
+        this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
+      } else {
+        this.outbound.write(entry.bytes, entry.guard, entry.resend);
+      }
+    }
+    this.tryFinishGracefulClose();
   }
 
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown };
+    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
       return;
     }
+    if (!message || typeof message !== 'object') return;
+    if (message.dataReset === true) {
+      this.flushPendingGuarded('supported');
+    } else if (this.peerDataResetState === 'unknown') {
+      this.flushPendingGuarded('legacy');
+    }
+    if (Array.isArray(message.closeDataStreams)) {
+      this.expectedCloseDataStreams = new Set(
+        message.closeDataStreams
+          .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+          .slice(0, 16),
+      );
+    }
+    this.router.onPeerRelayVia(message);
     if (Array.isArray(message.session) && message.session.includes(AGENT_NET_SESSION_V1) && !this.sessionCapable) {
       this.sessionCapable = true;
       this.peerSessionFeatures = message.session
         .filter((value): value is string => typeof value === 'string' && value !== AGENT_NET_SESSION_V1 && value.length <= 64).slice(0, 16);
       for (const handler of this.sessionCapableHandlers.splice(0)) handler();
     }
-    if (isPathPreference(message.pathPreference) || typeof message.autoRelay === 'boolean') {
-      if (isPathPreference(message.pathPreference)) this.peerPreference = message.pathPreference;
-      if (typeof message.autoRelay === 'boolean') this.peerAutoPreferRelay = message.autoRelay;
-      this.applyRoutePreference(true);
+    this.router.onPeerPreference(message);
+    if (!this.events.closed && this.webrtcDeviceId) {
+      if (this.webrtcPort) {
+        this.webrtcOverlay?.setRelayPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferRelay(),
+          this.webrtcPort,
+        );
+        this.webrtcOverlay?.setDirectPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferDirect(),
+          this.webrtcPort,
+        );
+      }
+      const record = message as Record<string, unknown>;
+      if (record.rtc !== undefined || record.rtcSignal !== undefined) {
+        if (this.webrtcPort) {
+          this.webrtcOverlay?.onControl(this.webrtcDeviceId, record, this.webrtcPort);
+        } else if (this.earlyRtcControls.length < 8) {
+          this.earlyRtcControls.push(record);
+        }
+      }
     }
     if (!Array.isArray(message.candidates)) return;
-    this.candidates = message.candidates
+    this.router.setCandidates(message.candidates
       .filter((value): value is Address => !!value && typeof value.address === 'string' && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535)
-      .filter((value) => !this.publicOnly || !isPrivate(value.address))
-      .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address)))
-      .slice(0, MAX_CANDIDATES);
-    this.nextCandidate = 0;
-    // 对端换网或重新公布候选时，若当前未走直连且旧直连地址已不在新候选列表里，清掉旧缓存以便立即探测新候选。
-    if (this.path() !== 'direct' && this.lastDirectAddress && !this.candidates.some((c) => sameAddress(c, this.lastDirectAddress))) {
-      this.lastDirectAddress = null;
-    }
-    if (this.effectivePreferRelay()) this.measureStandbyPath();
-    else this.probeCandidates();
+      .filter((value) => this.canSendUdpTo(value) && (!this.publicOnly || !isPrivate(value.address)))
+      .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
+      .slice(0, MAX_CANDIDATES));
   }
   announceCandidates(): void {
     if (!this.events.closed && this.localCandidates.length) this.control.write(Buffer.from(`${JSON.stringify({ candidates: this.localCandidates })}\n`));
   }
 
-  private announcePathPreference(): void {
-    if (this.events.closed) return;
-    this.control.write(Buffer.from(`${JSON.stringify({ pathPreference: this.localPreference, autoRelay: this.autoPreferRelay })}\n`));
-  }
-
-  private effectivePreferRelay(): boolean {
-    if (this.localPreference !== 'auto') return this.localPreference === 'relay';
-    if (this.peerPreference !== 'auto') return this.peerPreference === 'relay';
-    return this.autoPreferRelay || this.peerAutoPreferRelay;
-  }
-
-  private freshRtt(value: number | null, at: number, now: number): number | null {
-    return value !== null && now - at <= PATH_RTT_STALE_MS ? value : null;
-  }
-
-  private activeRttMs(): number | null {
-    const srtt = this.stats()?.srttUs;
-    return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
-  }
-
-  pathMetrics(): PeerPathMetrics {
-    const now = performance.now();
-    const active = this.path();
-    const activeRtt = this.activeRttMs();
-    const pathChanged = active !== null && active !== this.lastObservedPath;
-    if (active !== null) this.lastObservedPath = active;
-    if (active === 'direct') {
-      const addr = this.connection.closed ? null : this.connection.peerAddress();
-      if (addr && !isLinkAddress(addr)) this.lastDirectAddress = addr;
-      if (activeRtt !== null) {
-        this.measuredDirectRttMs = activeRtt;
-        this.measuredDirectAt = now;
-      }
-      const relayRttMs = this.freshRtt(this.measuredRelayRttMs, this.measuredRelayAt, now);
-      if (pathChanged && relayRttMs === null) this.measureStandbyPath();
-      return {
-        directRttMs: activeRtt ?? this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now),
-        relayRttMs,
-        preference: this.localPreference,
-      };
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
+    const base = this.router.pathMetrics(mode);
+    const address = this.connection.closed ? null : this.connection.peerAddress();
+    const isLink = Boolean(address && isLinkAddress(address));
+    if (isLink && this.webrtcDeviceId) {
+      const rtcRoute = this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null;
+      const webrtcRttMs = this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null;
+      if (rtcRoute === 'direct') return { ...base, directRttMs: webrtcRttMs, directTransport: 'webrtc', webrtcRttMs };
+      if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
     }
-    if (active === 'relay') {
-      if (activeRtt !== null) {
-        this.measuredRelayRttMs = activeRtt;
-        this.measuredRelayAt = now;
-      }
-      const directRttMs = this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now);
-      if (pathChanged && this.effectivePreferRelay() && directRttMs === null) this.measureStandbyPath();
-      return {
-        directRttMs,
-        relayRttMs: activeRtt ?? this.freshRtt(this.measuredRelayRttMs, this.measuredRelayAt, now),
-        preference: this.localPreference,
-      };
-    }
-    return {
-      directRttMs: this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now),
-      relayRttMs: this.freshRtt(this.measuredRelayRttMs, this.measuredRelayAt, now),
-      preference: this.localPreference,
-    };
+    return base;
   }
 
   setPathPreference(preference: PathPreference): void {
-    if (this.events.closed) return;
-    this.localPreference = preference;
-    this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
-    if (preference !== 'auto') {
-      this.autoPreferRelay = false;
-    } else {
-      this.evaluateAutoRoute(false);
+    this.router.setPathPreference(preference);
+    if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.setRelayPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferRelay(),
+        this.webrtcPort,
+      );
+      this.webrtcOverlay?.setDirectPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferDirect(),
+        this.webrtcPort,
+      );
     }
-    this.announcePathPreference();
-    this.applyRoutePreference(true);
   }
 
-  private onProbeRtt(address: PeerAddress, rttUs: number): void {
-    if (this.events.closed) return;
-    const now = performance.now();
-    const rttMs = Math.max(0.1, rttUs / 1000);
-    if (isLinkAddress(address)) {
-      this.measuredRelayRttMs = rttMs;
-      this.measuredRelayAt = now;
-    } else {
-      const existingFresh = this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now);
-      // 同一轮多候选测速里保留更快的直连地址，避免慢公网回包覆盖刚测出的局域网低延迟直连。
-      const keepExisting =
-        this.lastDirectAddress !== null &&
-        !sameAddress(this.lastDirectAddress, address) &&
-        existingFresh !== null &&
-        now - this.measuredDirectAt < this.reprobeMs &&
-        existingFresh < rttMs;
-      if (!keepExisting) {
-        this.lastDirectAddress = address;
-        this.measuredDirectRttMs = rttMs;
-        this.measuredDirectAt = now;
+  isPreferringRelay(): boolean {
+    return this.router.effectivePreferRelay();
+  }
+
+  onLocalNetworkChanged(): void {
+    this.router.onLocalNetworkChanged();
+  }
+
+  private openDataStream(guarded = false): SendStream {
+    const stream = this.connection.openStream('normal');
+    stream.write(Uint8Array.of(DATA));
+    stream.onPartialRevoke((surviving) => {
+      const items = surviving as import('./types.js').PeerChannelResetItem[];
+      if (guarded && this.peerDataReset && (!this.events.closed || this.drainingClose) && !this.connection.closed) {
+        try {
+          this.guardedOutbound = null;
+          for (const entry of items) {
+            if (!entry.guard) {
+              this.outbound.write(entry.bytes, undefined, entry.resend, true);
+            } else {
+              this.guardedOutbound ??= this.openDataStream(true);
+              this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
+            }
+          }
+          this.tryFinishGracefulClose();
+          return;
+        } catch {
+        }
       }
-    }
-    const autoChanged = this.evaluateAutoRoute(true);
-    // 正在中转且自动模式测出直连不比中转明显慢：马上发起真正切换。
-    if (!autoChanged && !isLinkAddress(address) && this.path() === 'relay' && !this.effectivePreferRelay()) {
-      this.connection.probe(this.lastDirectAddress ?? address);
-    }
-  }
-
-  private evaluateAutoRoute(applyAndNotify: boolean): boolean {
-    if (this.localPreference !== 'auto') return false;
-    const { directRttMs, relayRttMs } = this.pathMetrics();
-    const now = performance.now();
-    const next = decideAutoPreferRelay({
-      currentPreferRelay: this.autoPreferRelay,
-      directRttMs,
-      relayRttMs,
-      msSinceLastSwitch: now - this.lastAutoSwitchAt,
+      for (const handler of this.streamResetHandlers) handler(items);
+      this.close({ drain: false });
     });
-    if (next === this.autoPreferRelay) return false;
-    this.autoPreferRelay = next;
-    this.lastAutoSwitchAt = now;
-    if (applyAndNotify) {
-      this.announcePathPreference();
-      this.applyRoutePreference(true);
-    }
-    return true;
+    return stream;
   }
 
-  private pickDirectTargets(): Address[] {
-    const now = performance.now();
-    if (this.lastDirectAddress && this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now) === null) {
-      this.lastDirectAddress = null;
+  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard, resend?: boolean, handoffOnClose = false): void {
+    if (this.events.closed) return;
+    if (this.pendingGuarded.length > 0) this.scrubPendingGuarded();
+    if (guard && !guard.isAuthorized()) {
+      if (!guard.replacement || guard.replacement.length === 0) return;
+      bytes = guard.replacement;
+      guard = undefined;
+      handoffOnClose = true;
     }
-    const targets: Address[] = [];
-    if (this.lastDirectAddress) targets.push(this.lastDirectAddress);
-    const total = this.candidates.length;
-    if (total > 0 && targets.length < PROBES_PER_ROUND) {
-      let checked = 0;
-      while (checked < total && targets.length < PROBES_PER_ROUND) {
-        const candidate = this.candidates[this.nextCandidate % total];
-        this.nextCandidate = (this.nextCandidate + 1) % total;
-        checked++;
-        if (!targets.some((item) => sameAddress(item, candidate))) targets.push(candidate);
+    if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
+    if (guard) {
+      if (this.peerDataResetState === 'supported') {
+        this.guardedOutbound ??= this.openDataStream(true);
+        this.guardedOutbound.write(bytes, guard, resend);
+        return;
+      }
+      if (this.peerDataResetState === 'unknown') {
+        this.pendingGuarded.push({ bytes: bytes.slice(), guard, ...(resend ? { resend: true } : {}) });
+        this.pendingGuardedBytes += bytes.length;
+        return;
       }
     }
-    return targets;
+    this.outbound.write(bytes, guard, resend, handoffOnClose);
   }
 
-  private applyRoutePreference(triggerSwitch: boolean): void {
-    if (this.events.closed || this.connection.closed) return;
-    const preferRelay = this.effectivePreferRelay();
-    this.connection.setPreferRelay(preferRelay);
-    if (!triggerSwitch) return;
-    const current = this.path();
-    if (preferRelay && current === 'direct') {
-      const relay = this.relayAddress();
-      if (relay) this.connection.probe(relay);
-    } else if (!preferRelay && current === 'relay') {
-      for (const target of this.pickDirectTargets()) this.connection.probe(target);
-    }
-  }
+  get bufferedAmount(): number { return this.outbound.pendingBytes + (this.guardedOutbound?.pendingBytes ?? 0) + this.pendingGuardedBytes + this.control.pendingBytes; }
 
-  private measureStandbyPath(): void {
-    if (this.events.closed || this.connection.closed) return;
-    const current = this.path();
-    if (current === 'direct') {
-      const relay = this.relayAddress();
-      if (relay) this.connection.measure(relay);
-    } else if (current === 'relay' && this.effectivePreferRelay()) {
-      for (const target of this.pickDirectTargets()) this.connection.measure(target);
-    }
-  }
-
-  private probeCandidates(): void {
-    if (this.events.closed) return;
-    // 公网地址排在前面（查公网地址得到的那些），内网地址在后。装了 Docker 之类的机器有很多内网地址，
-    // 2026-11-05 真实网络测试里公网地址排在第 9 个，被截掉了，两台本来能直连的电脑一直走中转。
-    const count = Math.min(PROBES_PER_ROUND, this.candidates.length);
-    // 自动模式且走在中转上时，先仅测速验证直连往返，拿到 RTT 确认直连不明显慢于中转后再切，避免切到慢直连抖一下。
-    const measureFirst = this.localPreference === 'auto' && this.path() === 'relay' && this.relayAddress() !== null;
-    for (let i = 0; i < count; i++) {
-      const target = this.candidates[(this.nextCandidate + i) % this.candidates.length];
-      if (measureFirst) this.connection.measure(target);
-      else this.connection.probe(target);
-    }
-    this.nextCandidate = (this.nextCandidate + count) % Math.max(1, this.candidates.length);
-  }
-
-  private stopReprobe(): void {
-    if (this.reprobe) clearInterval(this.reprobe);
-    this.reprobe = null;
-    if (this.standbyMeasure) clearInterval(this.standbyMeasure);
-    this.standbyMeasure = null;
-    if (this.initialStandbyTimer) clearTimeout(this.initialStandbyTimer);
-    this.initialStandbyTimer = null;
-  }
-
-  send(bytes: Uint8Array): void {
-    if (this.events.closed) return;
-    if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
-    this.outbound.write(bytes);
-  }
-
-  get bufferedAmount(): number { return this.outbound.pendingBytes + this.control.pendingBytes; }
-
-  onData(handler: (bytes: Uint8Array) => void): void {
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.events.onData(handler);
   }
 
@@ -458,16 +540,14 @@ class CoreChannel implements PeerChannel {
     this.events.onClose(handler);
   }
 
+  onStreamReset(handler: (surviving: import('./types.js').PeerChannelResetItem[]) => void): void {
+    this.streamResetHandlers.push(handler);
+  }
+
   onDrain(handler: () => void): void {
     this.connection.on('drain', handler);
   }
 
-  /**
-   * Tells the peer this node's upper layer uses sessions. Only then may the peer open session streams: a node that
-   * declared without anyone reading its sessions would leave the peer's `open` waiting for its timeout. Once per
-   * connection; older nodes only read `candidates` from control lines and ignore this one. `features`: what else the
-   * upper layer reads on its sessions, sent along in the same line (older session nodes look only for the version).
-   */
   declareSessions(features: readonly string[] = []): void {
     if (this.sessionsDeclared || this.events.closed) return;
     this.sessionsDeclared = true;
@@ -475,7 +555,6 @@ class CoreChannel implements PeerChannel {
     this.control.write(Buffer.from(`${JSON.stringify({ session: [AGENT_NET_SESSION_V1, ...features] })}\n`));
   }
 
-  /** The features the peer declared with its session support (empty until it did, or if it declared none). */
   sessionFeatures(): readonly string[] { return this.peerSessionFeatures; }
 
   onSessionCapable(handler: () => void): void {
@@ -495,8 +574,6 @@ class CoreChannel implements PeerChannel {
     const streams = this.sessionStreams, channel = this;
     return {
       write: (lane, bytes) => { if (!this.events.closed) streams[lane].write(bytes); },
-      // 控制与普通通道连核心缓冲里的一起算：慢线路上核心里能排上 1 MiB 推送，只算 JS 这边的话读数一直是 0，业务照样往里灌，交互回复
-      // 排在后面几秒（2026-11-17 审查）。后台通道（文件块）只算 JS 这边的，下载时不压住任务文字。
       get bufferedAmount() {
         return streams.control.pendingBytes + streams.control.coreBufferedBytes + streams.normal.pendingBytes + streams.normal.coreBufferedBytes
           + streams.background.pendingBytes + channel.bodiesBuffered();
@@ -511,13 +588,10 @@ class CoreChannel implements PeerChannel {
         this.bodyHandler = handler;
         for (const [key, bytes] of this.earlyBodies.splice(0)) handler(key, bytes);
       },
+      onDrain: (handler) => this.onDrain(handler),
     };
   }
 
-  /**
-   * Session v2: bodies count like their lanes: on the control and normal lanes with what the core still buffers, on the background
-   * lane what still waits here. A stream leaves the count once it holds nothing more.
-   */
   private bodiesBuffered(): number {
     let total = 0;
     for (const [stream, lane] of this.bodyStreams) {
@@ -527,7 +601,6 @@ class CoreChannel implements PeerChannel {
     return total;
   }
 
-  /** Session v2: a stream of its own for one message body (types.ts SESSION_BODY_KIND), at its lane's priority. */
   private openBody(lane: SessionLaneName, key: number): SessionBodyWriter | null {
     if (this.events.closed) return null;
     let stream: SendStream;
@@ -540,14 +613,12 @@ class CoreChannel implements PeerChannel {
     return {
       write: (bytes) => { if (!this.events.closed) stream.write(bytes); },
       finish: () => stream.finish(),
-      // A core from before abandoned streams (no `conn_abandon`): what was written still goes, the stream ends after it.
       abandon: () => { if (stream.abandon() === null) stream.finish(); this.bodyStreams.delete(stream); },
     };
   }
 
   private sessionBody(key: number, bytes: Uint8Array | null): void {
     if (this.bodyHandler) { this.bodyHandler(key, bytes); return; }
-    // Every event counts, an end too: a peer that never attaches its session cannot pile up empty streams for free.
     this.earlySessionBytes += (bytes?.length ?? 0) + EARLY_BODY_EVENT_BYTES;
     if (this.earlySessionBytes > MAX_EARLY_SESSION_BYTES) { this.close(); return; }
     this.earlyBodies.push([key, bytes && bytes.slice()]);
@@ -575,20 +646,89 @@ class CoreChannel implements PeerChannel {
     return isPrivate ? 'private' : 'public';
   }
 
+  underlyingPath(): 'direct' | 'relay' | null {
+    const address = this.connection.closed ? null : this.connection.peerAddress();
+    if (!address) return null;
+    return isLinkAddress(address) ? 'relay' : 'direct';
+  }
+
+  syncUnderlyingDirectUdp(path: 'direct' | 'relay' | null): void {
+    if (this.events.closed || path === null) return;
+    const isDirectUdp = path === 'direct';
+    if (isDirectUdp === this.lastUnderlyingDirectUdp) return;
+    this.lastUnderlyingDirectUdp = isDirectUdp;
+    if (this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
+    }
+  }
+
   path(): 'direct' | 'relay' | null {
     const address = this.connection.closed ? null : this.connection.peerAddress();
-    return address ? (isLinkAddress(address) ? 'relay' : 'direct') : null;
+    if (!address) return null;
+    if (isLinkAddress(address)) {
+      return this.webrtcDeviceId && this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) === 'direct'
+        ? 'direct'
+        : 'relay';
+    }
+    return 'direct';
+  }
+
+  usesSharedRelay(): boolean {
+    const address = this.connection.closed ? null : this.connection.peerAddress();
+    if (!address || !isLinkAddress(address)) return false;
+    return !(this.webrtcDeviceId && this.webrtcOverlay?.isActive(this.webrtcDeviceId));
+  }
+
+  onPathChange(handler: (path: 'direct' | 'relay' | null) => void): void {
+    this.pathHandlers.push(handler);
+  }
+
+  private tryFinishGracefulClose(): void {
+    if (!this.drainingClose || this.gracefulFinished || this.connection.closed) return;
+    if (this.pendingGuarded.length > 0) return;
+    if (this.guardedOutbound && this.guardedOutbound.pendingBytes > 0) return;
+    this.finishGracefulClose();
+  }
+
+  private finishGracefulClose(): void {
+    if (this.gracefulFinished || this.connection.closed) return;
+    this.gracefulFinished = true;
+    const closeDataStreams = [this.outbound.id, ...(this.guardedOutbound ? [this.guardedOutbound.id] : [])]
+      .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    if (closeDataStreams.length > 0) {
+      this.control.write(Buffer.from(`${JSON.stringify({ closeDataStreams })}\n`));
+    }
+    this.outbound.finish();
+    this.guardedOutbound?.finish();
+    this.control.finish();
+    if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
   }
 
   close(options?: { drain?: boolean }): void {
-    if (this.events.closed) return;
-    this.stopReprobe();
-    this.events.close();
-    if (options?.drain === false) { this.connection.close(); return; }
-    this.outbound.finish();
-    this.control.finish();
-    if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
-    void this.connection.closeWhenDrained(DRAIN_TIMEOUT_MS);
+    if (this.connection.closed) return;
+    if (options?.drain === false) {
+      this.handoffSuppressed = true;
+      this.drainingClose = false;
+      this.gracefulFinished = true;
+      this.pendingGuarded.length = 0; this.pendingGuardedBytes = 0;
+      clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
+      this.router.stop(); this.events.close();
+      this.connection.close();
+      return;
+    }
+    if (this.events.closed || this.drainingClose) return;
+    this.scrubPendingGuarded();
+    this.drainingClose = true;
+    this.router.stop(); this.events.close();
+    clearTimeout(this.peerDrainTimer);
+    this.peerDrainTimer = undefined;
+    this.tryFinishGracefulClose();
+    this.closeTimer = setTimeout(() => {
+      this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
+      this.finishGracefulClose();
+      this.connection.close();
+    }, DRAIN_TIMEOUT_MS);
+    this.closeTimer.unref();
   }
 }
 
@@ -596,24 +736,31 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   const relay = options.relay;
   const udp = options.udp !== false;
   const reprobeMs = options.reprobeMs ?? DEFAULT_REPROBE_MS;
-  // 中转上的设备号 ↔ 通道。专用通道开销小，代价 1；夹带在 push 里的代价 2，两种都有时优先专用通道。
   const links = new Map<string, Link>();
   const relayIdOf = new Map<number, string>();
   let endpoint: Endpoint;
-  // 中继给了 UDP 凭据时经中继的数据报走 UDP，否则（或 UDP 不通时）走中继 WebSocket，见 relayUdp.ts。
   let relayUdp: RelayUdpPath | null = null;
+  const webrtcOverlay = options.webrtcRuntime
+    ? new AgentNetWebRtcOverlay({
+        runtime: options.webrtcRuntime,
+        role: options.webrtcRole ?? 'responder',
+        onLog: options.onLog,
+      })
+    : null;
   const relaySends = new RelaySendCounters();
   const linkFor = (relayId: string): Link => {
     let link = links.get(relayId);
     if (!link) {
-      link = endpoint.createLink((datagram) => { if (!relayUdp?.send(relayId, datagram)) relay!.uplink.send(relayId, datagram); }, 1);
+      link = endpoint.createLink((datagram) => {
+        if (webrtcOverlay?.send(relayId, datagram)) return;
+        if (!relayUdp?.send(relayId, datagram)) relay!.uplink.send(relayId, datagram);
+      }, 1);
       links.set(relayId, link);
       relayIdOf.set(link.id, relayId);
     }
     return link;
   };
 
-  // 被拒绝的一方收不到回复，会按重传节奏重发同一个握手请求；同一来源、同一身份在这段时间里只问一次名册。
   const refused = new Map<string, number>();
   let admissionVersion = options.admissionVersion?.();
   const admit = ({ publicKey, from }: { publicKey: Uint8Array; from: PeerAddress }) => {
@@ -625,8 +772,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     const now = performance.now();
     const at = refused.get(key);
     if (at !== undefined && now - at < REFUSAL_MEMORY_MS) return false;
-    // 经中转来的：中转认定的设备号必须和名册里登记这把公钥的设备一致。
-    // 先问名册（名册外的身份由 EdgeHub 记一次拒绝），再核对中转设备号。
     const known = options.admit(id);
     const bound = !isLinkAddress(from) || options.relayIdOf?.(id) === relayIdOf.get(from.link);
     if (known && bound) return true;
@@ -635,24 +780,60 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     return false;
   };
   let stun: StunClient | null = null;
-  endpoint = await Endpoint.create({
-    identity: options.identity ?? generateIdentity(),
+  let closed = false;
+  let rawUdpInboundCount = 0;
+  let triggerRebind: (reason: UdpRebindReason) => boolean = () => false;
+  const identity = options.identity ?? generateIdentity();
+  const bindAddress = options.bindAddress ?? '0.0.0.0';
+  const supportsIpv6 = bindAddress.includes(':');
+  const canSendUdpTo = ({ address }: Address): boolean => {
+    const family = isIP(address);
+    return udp && (family === 4 || (family === 6 && supportsIpv6));
+  };
+  const requestedPort = validBindPort(options.bindPort);
+  if (options.bindPort !== undefined && options.bindPort !== 0 && requestedPort === undefined) {
+    options.onLog?.('warn', `agent-net ignoring invalid bindPort=${String(options.bindPort)}; using ephemeral UDP port`);
+  }
+  const createEndpoint = (port: number) => Endpoint.create({
+    identity,
     prologue: PROLOGUE,
     sendPacketSize: SEND_PACKET_SIZE,
     ...(options.module ? { module: options.module } : {}),
-    bind: { address: options.bindAddress ?? '0.0.0.0' },
+    bind: { address: bindAddress, port },
     udp,
     udpTraffic: options.udpTraffic,
     accept: { admit },
-    intercept: (datagram) => relayUdp?.intercept(datagram) || (stun?.intercept(datagram) ?? false),
+    intercept: (datagram) => {
+      rawUdpInboundCount += 1;
+      return relayUdp?.intercept(datagram) || (stun?.intercept(datagram) ?? false);
+    },
+    onUdpSendError: (error, { consecutiveErrors }) => {
+      if (closed || !udp) return;
+      const errCode = (error as NodeJS.ErrnoException).code;
+      if (consecutiveErrors >= UDP_SEND_ERROR_THRESHOLD || (errCode !== undefined && FATAL_UDP_SOCKET_ERRORS.has(errCode))) {
+        triggerRebind('send-errors');
+      }
+    },
     ...(options.tap
       ? {
-          // 只记发出的：每个节点都接了抓包时，线上每个数据报正好记一次。
           tap: (direction: 'in' | 'out', datagram: Uint8Array, address: PeerAddress) =>
             direction === 'out' && options.tap!(datagram, isLinkAddress(address) ? 'relay' : 'udp'),
         }
       : {}),
   });
+  if (udp && requestedPort !== undefined) {
+    try {
+      endpoint = await createEndpoint(requestedPort);
+      options.onLog?.('info', `agent-net UDP listening on fixed port ${endpoint.address().port}`);
+    } catch (error) {
+      const errCode = (error as NodeJS.ErrnoException | null)?.code;
+      if (errCode !== 'EADDRINUSE' && errCode !== 'EACCES') throw error;
+      endpoint = await createEndpoint(0);
+      options.onLog?.('warn', `agent-net fixed UDP port ${requestedPort} unavailable (${errCode}); fell back to ephemeral port ${endpoint.address().port}`);
+    }
+  } else {
+    endpoint = await createEndpoint(0);
+  }
   relay?.uplink.onDatagram((relayId, datagram) => { relayUdp?.noteInbound(false); linkFor(relayId).deliver(datagram); });
   if (udp && relay?.udpCredentials && options.relayUdpServer) {
     const credentials = relay.udpCredentials;
@@ -662,12 +843,11 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       credentials: () => credentials(),
       peers: () => (options.admittedPeers?.() ?? []).map((peer) => peer.relayId),
       deliver: (relayId, datagram) => linkFor(relayId).deliver(datagram),
-      // 只算一直走中转的那段：直连的丢包、刚换到中转的连接的历史都与中转 UDP 无关（RelaySendCounters）。
-      relayedSendCounters: () => relaySends.sample(function* () {
+      relayedSendCounters: () => relaySends.sampleDetailed(function* () {
         for (const channel of channels) {
           const stats = channel.stats();
           if (stats) yield {
-            key: channel, relay: channel.addressKind() === 'relay',
+            key: channel, relay: channel.usesSharedRelay(),
             retransmitted: stats.retransmittedSegments ?? 0, sent: stats.packetsSent ?? 0,
             acknowledgedBytes: stats.acknowledgedBytes ?? 0,
           };
@@ -678,46 +858,299 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   const publicOnly = options.publicCandidatesOnly === true;
   const candidates: Address[] = [];
   const channels = new Set<CoreChannel>();
-  let closed = false;
   const channelFor = (connection: Connection) => {
     const remoteId = hex(connection.remotePublicKey);
-    const channel = new CoreChannel(connection, candidates, reprobeMs, publicOnly, () => {
-      const id = relay && options.relayIdOf?.(remoteId);
-      return id ? linkFor(id).address : null;
-    });
+    const peerDeviceId = relay ? (options.relayIdOf?.(remoteId) ?? null) : null;
+    const channel = new CoreChannel(
+      connection,
+      candidates,
+      reprobeMs,
+      canSendUdpTo,
+      publicOnly,
+      () => {
+        const id = relay && options.relayIdOf?.(remoteId);
+        return id ? linkFor(id).address : null;
+      },
+      () => (!relay || closed ? null : relayUdp?.up ? 'udp' : 'websocket'),
+      webrtcOverlay,
+      peerDeviceId,
+      peerDeviceId ? (datagram) => linkFor(peerDeviceId).deliver(datagram) : undefined,
+      options.onLog
+        ? (info) => {
+            const local = computeDiagnostics();
+            options.onLog!('info', formatPeerRelayDiagnosticsLog({
+              peer: peerDeviceId ?? remoteId,
+              reason: info.reason,
+              peerPublicCandidates: info.peerPublicCandidates,
+              peerLocalCandidates: info.peerLocalCandidates,
+              localPublicCandidates: local.publicCandidates,
+              localLocalCandidates: local.localCandidates,
+              directRttMs: info.directRttMs,
+              relayRttMs: info.relayRttMs,
+            }));
+          }
+        : undefined,
+      options.onLog ? (event) => options.onLog!('info', formatPeerRouteEventLog(peerDeviceId ?? remoteId, event)) : undefined,
+    );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
-  // Install admission listeners before any DNS/STUN wait. Relay RPC never waits for a UDP response.
-  endpoint.on('connection', (connection: Connection) => options.onIncoming(channelFor(connection)));
+  endpoint.on('connection', (connection: Connection) => {
+    const channel = channelFor(connection);
+    connection.once('established', () => options.onIncoming(channel));
+  });
+  const dial: CoreDial = { ...(udp ? { udp: endpoint.address() } : {}), ...(relay ? { relayId: relay.deviceId } : {}) };
+
+  const networkRebindCooldownMs = options.udpRebindCooldownMs ?? DEFAULT_NETWORK_REBIND_COOLDOWN_MS;
+  const blackholeTimeoutMs = options.udpBlackholeTimeoutMs ?? DEFAULT_UDP_BLACKHOLE_TIMEOUT_MS;
+  const autoRebindCooldownMs = (streak: number): number => {
+    const base = AUTO_REBIND_BACKOFF_MS[Math.min(streak, AUTO_REBIND_BACKOFF_MS.length - 1)];
+    if (options.udpRebindCooldownMs === undefined) return base;
+    return Math.max(options.udpRebindCooldownMs, Math.round(options.udpRebindCooldownMs * (base / AUTO_REBIND_BACKOFF_MS[0])));
+  };
+  let socketOpenedAt = performance.now();
+  let lastRebindAt = Number.NEGATIVE_INFINITY;
+  let lastUdpAliveAt = Number.NEGATIVE_INFINITY;
+  let autoRebindStreak = 0;
+  let autoRebindsWithoutInbound = 0;
+  let directCollapseAt: number | null = null;
+  let rebinding: Promise<void> | null = null;
+  let pendingNetworkRefresh = false;
+  let lastObservedRawUdpInbound = 0;
+  const channelDirectState = new WeakMap<CoreChannel, { direct: boolean; packetsReceived: number; retransmitted: number }>();
+
+  const noteUdpAlive = (at = performance.now()) => {
+    if (at > lastUdpAliveAt) lastUdpAliveAt = at;
+    if (at > socketOpenedAt) {
+      autoRebindStreak = 0;
+      autoRebindsWithoutInbound = 0;
+    }
+  };
+
+  let activeStunServers = dedupeStunServers(options.stunServers ?? []);
   let gathering = 0;
+  let roundFound: Address[] = [];
+  let stunObservations: Address[] = [];
+  let portMapped: PortMappingEntry | null = null;
+  let lastLoggedDiagnostics = '';
+  const computeDiagnostics = (): TransportDiagnostics => {
+    const localPort = udp ? endpoint.address().port : null;
+    const { natMapping, portPreserving } = classifyNatMapping(stunObservations, localPort);
+    let localCandidates = 0;
+    let publicCandidates = 0;
+    for (const candidate of candidates) {
+      if (isPrivate(candidate.address)) localCandidates += 1;
+      else publicCandidates += 1;
+    }
+    return {
+      natMapping,
+      portPreserving,
+      stunResponses: stunObservations.length,
+      portMapped: portMapped?.protocol ?? null,
+      localCandidates,
+      publicCandidates,
+    };
+  };
+  const maybeLogDiagnostics = () => {
+    if (!options.onLog || (!stunObservations.length && !portMapped)) return;
+    const snapshot = computeDiagnostics();
+    const line = formatTransportDiagnosticsLog(snapshot);
+    if (line === lastLoggedDiagnostics) return;
+    lastLoggedDiagnostics = line;
+    const level = snapshot.natMapping === 'symmetric' || snapshot.natMapping === 'multi-egress' ? 'warn' : 'info';
+    options.onLog(level, line);
+  };
+  const publishCandidates = () => {
+    const mappedCandidate = portMappingToCandidate(portMapped);
+    const combined = mappedCandidate ? [...roundFound, mappedCandidate] : roundFound;
+    const next = normalizeCandidates(combined, publicOnly);
+    const changed = !sameCandidateList(candidates, next);
+    if (changed) {
+      candidates.splice(0, candidates.length, ...next);
+      for (const channel of channels) channel.announceCandidates();
+    }
+    maybeLogDiagnostics();
+  };
+  const enablePortMap = udp && !publicOnly && (options.createPortMap !== undefined || (options.portMapping !== false && bindAddress === '0.0.0.0'));
+  const portMapper: PortMapController | null = enablePortMap
+    ? (options.createPortMap ?? createPortMapSession)((mapping) => {
+        if (closed) return;
+        portMapped = mapping;
+        publishCandidates();
+      })
+    : null;
+  const queryStunServers = (round: number, servers: readonly string[]) => {
+    if (!servers.length || closed || round !== gathering) return;
+    if (!stun) stun = new StunClient((to, datagram) => endpoint.sendUdp(to, datagram));
+    const client = stun;
+    for (const server of servers) {
+      void client.query(server).then((mapped) => {
+        if (closed || round !== gathering || !mapped) return;
+        noteUdpAlive();
+        stunObservations.push(mapped);
+        roundFound.push(mapped);
+        publishCandidates();
+      }).catch(() => undefined);
+    }
+  };
   const gather = () => {
     const round = ++gathering;
-    void gatherCandidates(endpoint, options.stunServers ?? [], (client) => { stun?.close(); stun = client; }).then((gathered) => {
-      if (closed || round !== gathering) return;
-      candidates.splice(0, candidates.length, ...gathered.filter((address) => !publicOnly || !isPrivate(address.address))
-        .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address))).slice(0, MAX_CANDIDATES));
-      for (const channel of channels) channel.announceCandidates();
-    }).catch(() => undefined);
+    stun?.close();
+    stun = null;
+    stunObservations = [];
+    roundFound = localInterfaceCandidates(endpoint);
+    publishCandidates();
+    queryStunServers(round, activeStunServers);
+    portMapper?.refresh(endpoint.address().port);
   };
+
+  const refreshAfterNetworkChange = () => {
+    if (closed) return;
+    endpoint.localAddressChanged();
+    if (udp) gather();
+    relayUdp?.networkChanged();
+    for (const channel of channels) channel.onLocalNetworkChanged();
+  };
+
+  triggerRebind = (reason: UdpRebindReason): boolean => {
+    if (closed || !udp) return false;
+    if (rebinding) {
+      if (reason === 'network-changed') pendingNetworkRefresh = true;
+      return true;
+    }
+    const now = performance.now();
+    if (reason !== 'network-changed') {
+      const maxAuto = reason === 'udp-blackhole' && lastUdpAliveAt < socketOpenedAt ? 1 : MAX_AUTO_REBINDS_WITHOUT_INBOUND;
+      if (autoRebindsWithoutInbound >= maxAuto) return false;
+      if (now - lastRebindAt < autoRebindCooldownMs(autoRebindStreak)) return false;
+      autoRebindStreak += 1;
+      autoRebindsWithoutInbound += 1;
+    } else if (now - lastRebindAt < networkRebindCooldownMs) {
+      return false;
+    }
+    lastRebindAt = now;
+    directCollapseAt = null;
+    const run = (async () => {
+      try {
+        if (requestedPort !== undefined) {
+          try {
+            await endpoint.rebind({ address: bindAddress, port: requestedPort }, false);
+          } catch (error) {
+            const errCode = (error as NodeJS.ErrnoException | null)?.code;
+            if (errCode !== 'EADDRINUSE' && errCode !== 'EACCES') throw error;
+            await endpoint.rebind({ address: bindAddress, port: 0 }, false);
+            options.onLog?.('warn', `agent-net fixed UDP port ${requestedPort} unavailable on rebind (${errCode}); fell back to ephemeral port ${endpoint.address().port}`);
+          }
+        } else {
+          await endpoint.rebind({ address: bindAddress, port: 0 }, false);
+        }
+        if (closed) return;
+        const previousPort = dial.udp?.port;
+        socketOpenedAt = performance.now();
+        dial.udp = endpoint.address();
+        if (previousPort !== dial.udp.port) {
+          portMapped = null;
+          lastLoggedDiagnostics = '';
+        }
+        options.onLocalPortChanged?.(dial.udp.port, reason);
+        refreshAfterNetworkChange();
+      } catch {
+        if (!closed) refreshAfterNetworkChange();
+      }
+    })();
+    rebinding = run;
+    void run.finally(() => {
+      if (rebinding === run) rebinding = null;
+      if (pendingNetworkRefresh && !closed) {
+        pendingNetworkRefresh = false;
+        refreshAfterNetworkChange();
+      }
+    });
+    return true;
+  };
+
+  const checkUdpHealth = () => {
+    if (closed || !udp || rebinding) return;
+    const now = performance.now();
+    const udpInboundMoved = rawUdpInboundCount > lastObservedRawUdpInbound;
+    lastObservedRawUdpInbound = rawUdpInboundCount;
+    if (relayUdp && relayUdp.verifiedAt > lastUdpAliveAt) noteUdpAlive(relayUdp.verifiedAt);
+    let directCount = 0;
+    let directRetransmittingWithoutUdp = false;
+    let unwantedRelayCount = 0;
+    let collapsedThisTick = false;
+    for (const channel of channels) {
+      const path = channel.underlyingPath();
+    channel.syncUnderlyingDirectUdp(path);
+      const prev = channelDirectState.get(channel);
+      const stats = channel.stats();
+      const packetsReceived = stats?.packetsReceived ?? prev?.packetsReceived ?? 0;
+      const retransmitted = stats?.retransmittedSegments ?? prev?.retransmitted ?? 0;
+      if (path === 'direct') {
+        directCount += 1;
+        if (!prev || !prev.direct || (packetsReceived > prev.packetsReceived && udpInboundMoved)) noteUdpAlive(now);
+        else if (!udpInboundMoved && retransmitted > prev.retransmitted) directRetransmittingWithoutUdp = true;
+        channelDirectState.set(channel, { direct: true, packetsReceived, retransmitted });
+      } else if (path === 'relay') {
+        if (!channel.isPreferringRelay()) {
+          unwantedRelayCount += 1;
+          if (prev?.direct) collapsedThisTick = true;
+        }
+        channelDirectState.set(channel, { direct: false, packetsReceived, retransmitted });
+      }
+    }
+    if (directCount > 0) {
+      directCollapseAt = null;
+      if (directRetransmittingWithoutUdp) relayUdp?.probeRegistrationNow();
+      if (relayUdp && relayUdp.verifiedAt >= socketOpenedAt
+        && relayUdp.unackedDurationMs(now) >= blackholeTimeoutMs
+        && now - lastUdpAliveAt >= blackholeTimeoutMs) {
+        triggerRebind('udp-blackhole');
+      }
+      return;
+    }
+    if (collapsedThisTick && unwantedRelayCount > 0) {
+      directCollapseAt ??= now;
+      relayUdp?.probeRegistrationNow();
+    }
+    if (directCollapseAt !== null) {
+      if (lastUdpAliveAt > directCollapseAt || unwantedRelayCount === 0) {
+        directCollapseAt = null;
+      } else if (now - directCollapseAt >= blackholeTimeoutMs) {
+        triggerRebind('udp-blackhole');
+        return;
+      } else {
+        relayUdp?.probeRegistrationNow();
+      }
+    }
+    if (relayUdp && relayUdp.unackedDurationMs(now) >= blackholeTimeoutMs && now - lastUdpAliveAt >= blackholeTimeoutMs) {
+      triggerRebind('udp-blackhole');
+    }
+  };
+
+  const healthPollMs = Math.min(DEFAULT_UDP_HEALTH_POLL_MS, Math.max(50, Math.floor(blackholeTimeoutMs / 4)));
+  const healthTimer = udp ? setInterval(checkUdpHealth, healthPollMs) : null;
+  healthTimer?.unref();
+
   if (udp) gather();
-  const dial: CoreDial = { ...(udp ? { udp: endpoint.address() } : {}), ...(relay ? { relayId: relay.deviceId } : {}) };
   return {
     id: hex(endpoint.publicKey),
     dial,
     async connect(entry: RosterEntry): Promise<PeerChannel> {
       if (!options.admit(entry.id)) throw new Error('peer is not in the roster');
       const target = entry.dial as CoreDial;
-      // 有中转先走中转：一定连得上，之后再打洞。没有中转才直接走 UDP。
-      const via: PeerAddress | null = udp && target.udp && target.preferUdp ? target.udp : relay && target.relayId ? linkFor(target.relayId).address : udp && target.udp ? target.udp : null;
+      const direct = target.udp && canSendUdpTo(target.udp) ? target.udp : null;
+      const via = direct && target.preferUdp ? direct : relay && target.relayId ? linkFor(target.relayId).address : direct;
       if (!via) throw new Error('no way to reach the peer');
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
-      // 流的监听要在连接建好之前挂上，否则对端开流时的第一批数据没人接。
       const channel = channelFor(connection);
+      const timeoutMs = typeof target.timeoutMs === 'number' && Number.isFinite(target.timeoutMs) && target.timeoutMs > 0
+        ? Math.min(MAX_CONNECT_TIMEOUT_MS, Math.max(100, Math.round(target.timeoutMs)))
+        : CONNECT_TIMEOUT_MS;
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connection.close();
           reject(new Error('handshake timed out'));
-        }, CONNECT_TIMEOUT_MS);
+        }, timeoutMs);
         connection.once('established', () => {
           clearTimeout(timer);
           resolve();
@@ -731,33 +1164,46 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     },
     networkChanged() {
       if (closed) return;
-      // 换了网络：每条连接马上从新地址发包，对端看到新地址就跟过来（不等下一次保活）；候选地址按新网络重新收集。
-      endpoint.localAddressChanged();
-      if (udp) gather();
+      webrtcOverlay?.networkChanged();
+      autoRebindsWithoutInbound = 0;
+      autoRebindStreak = 0;
+      directCollapseAt = null;
+      if (udp && triggerRebind('network-changed')) return;
+      refreshAfterNetworkChange();
     },
-    relayStalled() { relayUdp?.noteStall(); },
+    setStunServers(servers: readonly string[]) {
+      if (closed) return;
+      const next = dedupeStunServers(servers);
+      const previous = new Set(activeStunServers);
+      const added = next.filter((server) => !previous.has(server));
+      activeStunServers = next;
+      if (udp && added.length) queryStunServers(gathering, added);
+    },
+    relayStalled(peerId?: string) { relayUdp?.noteStall(peerId); },
+    relayUdpRttMs() { return closed ? null : relayUdp?.recentRttMs ?? null; },
     relayRoute() {
       if (!relay || closed) return null;
-      // 和 linkFor 里发数据报的判断是同一个：UDP 通着就走 UDP，否则走中转 WebSocket。
       if (relayUdp?.up) return { via: 'udp', rttMs: relayUdp.rttMs };
       const suspension = relayUdp?.suspension;
       return suspension ? { via: 'websocket', rttMs: null, udpSuspension: suspension } : { via: 'websocket', rttMs: null };
     },
+    diagnostics() {
+      return computeDiagnostics();
+    },
     async close() {
-      closed = true; stun?.close();
-      // 端点先关：各条连接的关闭包经直连、UDP 中转或 WebSocket 中转发出去，等它们交给系统后再关中转。
+      closed = true;
+      if (healthTimer) clearInterval(healthTimer);
+      stun?.close();
       await endpoint.close();
+      webrtcOverlay?.close();
+      await portMapper?.close().catch(() => undefined);
       relayUdp?.close();
       relay?.uplink.close();
     },
   };
 }
 
-/**
- * 候选地址：本机 UDP 地址（绑在 `0.0.0.0` 时是各网卡的 IPv4 地址），加上各 STUN 服务器看到的外部地址。
- * 同一台机器问不同的 STUN 服务器可能看到不同的外部地址（国内外分流出口不同），所以每个都问、去重后都给对端。
- */
-async function gatherCandidates(endpoint: Endpoint, stunServers: string[], install: (client: StunClient) => void): Promise<Address[]> {
+function localInterfaceCandidates(endpoint: Endpoint): Address[] {
   const local = endpoint.address();
   const found: Address[] = [];
   if (local.address === '0.0.0.0') {
@@ -767,24 +1213,41 @@ async function gatherCandidates(endpoint: Endpoint, stunServers: string[], insta
   } else {
     found.push(local);
   }
-  if (stunServers.length) {
-    const client = new StunClient((to, datagram) => endpoint.sendUdp(to, datagram));
-    install(client);
-    const mapped = await Promise.all(stunServers.map((server) => client.query(server).catch(() => null)));
-    for (const address of mapped) if (address) found.push(address);
-  }
-  const seen = new Set<string>();
-  return found.filter((address) => {
-    const key = `${address.address}:${address.port}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  return found;
 }
 
-/** 私有地址：局域网、运营商 NAT、链路本地。 */
-function isPrivate(address: string): boolean {
-  if (address.includes(':')) return /^(fe80:|fc|fd)/i.test(address);
-  const [a, b] = address.split('.').map(Number);
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
+function normalizeCandidates(found: readonly Address[], publicOnly: boolean): Address[] {
+  const seen = new Set<string>();
+  return found
+    .filter((address) => {
+      if (publicOnly && isPrivate(address.address)) return false;
+      const key = `${address.address}|${address.port}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
+    .slice(0, MAX_CANDIDATES);
 }
+
+function sameCandidateList(a: readonly Address[], b: readonly Address[]): boolean {
+  return a.length === b.length && a.every((item, index) => item.address === b[index].address && item.port === b[index].port);
+}
+
+function dedupeStunServers(servers: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of servers) {
+    const server = typeof raw === 'string' ? raw.trim() : '';
+    if (!server || seen.has(server)) continue;
+    seen.add(server);
+    out.push(server);
+  }
+  return out;
+}
+
+function validBindPort(port: unknown): number | undefined {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
+}
+
+const isPrivate = isPrivateCandidateAddress;

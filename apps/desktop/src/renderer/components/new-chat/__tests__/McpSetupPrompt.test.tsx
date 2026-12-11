@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Unit: production form + original save helper; async snapshots cannot revive a closed form.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { McpSetupPrompt, useMcpSetupRequest } from '../McpSetupPrompt';
@@ -49,14 +48,18 @@ it('saves through the existing Settings helper and resolves with only the server
   expect(JSON.stringify(api.resolveInteraction.mock.calls)).not.toContain('test-invalid-token');
 });
 
-// Teammates get the tools in this chat on the next message, so they must not see "start a new session".
 it.each([
-  [true, 'settings.mcp.dialog.teammateDesc', 'settings.mcp.dialog.desc'],
-  [false, 'settings.mcp.dialog.desc', 'settings.mcp.dialog.teammateDesc'],
-] as const)('teammate=%s shows only its own form hint', async (teammate, shown, hidden) => {
-  render(<McpSetupPrompt request={request} teammate={teammate} />);
+  [true, 'Example', 'settings.mcp.dialog.teammateDesc', 'settings.mcp.dialog.desc'],
+  [false, '', 'settings.mcp.dialog.desc', 'settings.mcp.dialog.teammateDesc'],
+] as const)('teammate=%s shows setup guidance and its own activation hint', async (teammate, name, shown, hidden) => {
+  render(<McpSetupPrompt request={{ ...request, proposal: name ? { name } : {} }} teammate={teammate} />);
+  const nameField = await screen.findByLabelText<HTMLInputElement>('settings.mcp.fields.name');
+  expect(nameField.value).toBe(name);
+  expect(screen.getByLabelText<HTMLInputElement>('settings.mcp.fields.url').value).toBe('');
+  expect(screen.getByText('settings.mcp.dialog.embeddedGuide')).toBeTruthy();
   expect(await screen.findByText(shown)).toBeTruthy();
   expect(screen.queryByText(hidden)).toBeNull();
+  expect(api.createCustomMcpServer).not.toHaveBeenCalled();
 });
 
 function Probe({ sessionId = 'task', enabled = true }: { sessionId?: string; enabled?: boolean }) {
@@ -64,7 +67,6 @@ function Probe({ sessionId = 'task', enabled = true }: { sessionId?: string; ena
   return pending ? <McpSetupPrompt key={pending.requestId} request={pending} /> : null;
 }
 
-// A lost result must not turn an already saved configuration into another create.
 it.each(['saved', 'cancelled'] as const)('retries a failed %s result without saving credentials again', async status => {
   api.resolveInteraction.mockRejectedValueOnce(new Error('test-only IPC failure'));
   render(<McpSetupPrompt request={request} />);

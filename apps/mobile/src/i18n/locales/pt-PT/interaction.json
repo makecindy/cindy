@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "De “",
+    "metaSuffix": "” · Depurados",
+    "recordingInfo": "Só dados de ligação/áudio, sem chats. Até {{mb}} MB, {{days}} dias.",
+    "recordingStatus": "A registar · {{size}}",
+    "reproduceHint": "Reproduza o problema e volte para tocar em “Reproduzido, enviar”",
+    "estimateSize": "Cerca de {{size}} KB",
+    "recent": "Últimos 30 min",
+    "all": "Tudo ({{days}} dias)",
+    "reproducedUpload": "Reproduzido, enviar",
+    "autoClose": "Parar o registo automaticamente após 24 horas",
+    "noUpload": "Não enviar",
+    "noThanks": "Agora não",
+    "enable": "Ativar registo",
+    "upload": "Enviar",
+    "working": "A preparar…",
+    "uploading": "A enviar…",
+    "sending": "A enviar para a tarefa…",
+    "failed": "Não foi possível concluir. Tente novamente.",
+    "retry": "Tentar novamente",
+    "messageRecent": "Registos de diagnóstico do telemóvel (últimos 30 minutos)",
+    "messageAll": "Registos de diagnóstico do telemóvel (todos os registos)",
+    "messageSinceEnabled": "Registos de diagnóstico do telemóvel (desde o início do registo)",
+    "fileName": "Registos de diagnóstico do telemóvel {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Instalar",
+    "installSourceUnverified": "Este computador não indicou o repositório deste mercado personalizado, por isso não é possível instalar a partir do telemóvel. Pode atualizar a Cindy nesse computador, atualizar este mercado e pedir ao Agent para tentar novamente; aqui só pode recusar. Para instalar, confirme no computador.",
     "mcpComplete": "Concluído",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -16,9 +42,9 @@
     "kind": "Permissão",
     "deny": "Recusar",
     "denyAccessibility": "Recusar pedido de permissão",
-    "alwaysAllow": "Permitir sempre nesta sessão",
-    "alwaysAllowAccessibility": "Permitir sempre pedidos de permissão nesta sessão",
-    "alwaysAllowConfirm": "Confirmar permissão para esta sessão",
+    "alwaysAllow": "Permitir sempre nesta tarefa",
+    "alwaysAllowAccessibility": "Permitir sempre pedidos de permissão nesta tarefa",
+    "alwaysAllowConfirm": "Confirmar permissão para esta tarefa",
     "allowOnce": "Permitir uma vez",
     "allowOnceAccessibility": "Permitir pedido de permissão uma vez",
     "allowOnceConfirm": "Confirmar permissão única",
@@ -37,13 +63,21 @@
       "auto": "Um modelo de IA aprova as ações, o que pode exigir mais espera; cabe-lhe a si confirmar quando necessário.",
       "bypass": "As ações habituais são permitidas diretamente, incluindo ficheiros fora do espaço de trabalho e comandos de rede.",
       "plan": "Analisa e planeia sem alterar ficheiros."
-    }
+    },
+    "trustShareTitle": "Confiar em {{name}}",
+    "trustShareTitleWithProvider": "Confiar em {{name}} ({{provider}})",
+    "trustShareScope": "Aplica-se a esta partilha no computador da tarefa para dispensar futuras confirmações.",
+    "trustShareAction": "Confiar e permitir",
+    "trustShareConfirm": "Toque novamente para confiar e permitir",
+    "trustShareAccessibility": "Confiar nesta partilha de {{name}} e permitir"
   },
   "planMode": {
     "label": "Modo de planeamento",
     "exit": "Sair do modo de planeamento"
   },
   "panel": {
+    "recommended": "Recomendado",
+    "recommendedOption": "{{label}} (Recomendado)",
     "questionUnanswered": "Sem resposta",
     "questionWithdrawn": "Já não precisa de resposta",
     "withdrawnDraft": "Esta pergunta já não precisa de resposta.\n{{reason}}\nO rascunho foi guardado e pode ser enviado como complemento.",
@@ -89,7 +123,7 @@
     "submitAnswerAccessibility": "Submeter resposta",
     "next": "Seguinte",
     "answerRequired": "Selecione ou introduza uma resposta para continuar.",
-    "submit": "Submeter",
+    "submit": "Enviar resposta",
     "sendAndContinue": "Enviar e continuar",
     "closeAnswer": "Fechar",
     "planReviewTitle": "Rever o plano do Claude",
@@ -119,7 +153,22 @@
       "tooShort": "Introduza pelo menos {{count}} caracteres.",
       "tooLong": "Introduza no máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Ignorada",
+    "answeredByCollaborator": "Respondido por outro membro",
+    "answeredByCollaboratorNamed": "Respondido por {{name}}",
+    "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder agora",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar resposta",
+    "followUpDisclaimer": "Esta pergunta expirou. A sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+    "answeredByOwner": "Respondido pelo proprietário",
+    "closeAllAsync": "Fechar tudo",
+    "jumpToSourceImages": "Ver imagens relacionadas",
+    "jumpToSourceContext": "Ir para a pergunta original",
+    "followedUpBelow": "Respondido abaixo",
+    "followUpSending": "A enviar resposta…",
+    "addFollowUp": "Complementar"
   },
   "kinds": {
     "permission": {
@@ -139,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "Os nomes das sessões precisam de confirmação",
+      "title": "Os nomes das tarefas precisam de confirmação",
       "label": "Mudar nome"
     },
     "ghost_grant_confirm": {
@@ -154,6 +203,10 @@
       "title": "O pedido remoto requer atenção",
       "label": "Pedido"
     },
+    "phone_diagnostics": {
+      "title": "Registos de diagnóstico do telemóvel",
+      "label": "Diagnóstico"
+    },
     "input_handoff": {
       "title": "Introdução manual necessária",
       "label": "Introdução manual"
@@ -163,6 +216,7 @@
     "readError": "Não foi possível ler a pré-visualização da reversão. Sincronize e tente novamente.",
     "noFilesNote": "Não foram detetadas alterações nos ficheiros do projeto após esta mensagem. Continuar irá remover a conversa posterior.",
     "conversationOnlyNote": "Não é possível restaurar os ficheiros do projeto porque não existe um ponto de restauro Git disponível. Continuar irá remover a conversa após esta mensagem; os ficheiros não voltarão ao estado anterior.",
+    "queuedBatchMessages": "Estas mensagens do mesmo turno serão retiradas em conjunto:",
     "gitSafetyDisabledNote": "Os pontos de restauro de segurança Git estão desativados, pelo que não é possível restaurar os ficheiros do projeto. Ative-os nas Definições do seu computador; continuar irá remover a conversa após esta mensagem.",
     "moreFiles": "Mais {{count}} ficheiros",
     "stats": "{{count}} ficheiros · +{{insertions}} / -{{deletions}} linhas",
@@ -195,6 +249,17 @@
     "fromWorkerNamed": "Mensagem do Worker «{{role}}»",
     "fromWorker": "Mensagem do Worker",
     "fromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} relatórios de Worker",
+      "task": "Outra tarefa",
+      "autoDone": "Devolvido automaticamente quando o Worker terminou",
+      "autoFailed": "O Worker parou com um erro · devolvido automaticamente",
+      "openTask": "Abrir tarefa",
+      "expand": "Ver mensagem completa",
+      "collapse": "Recolher"
+    },
     "emptyMessageBody": "(Mensagem vazia)"
   },
   "contextSheet": {
@@ -206,7 +271,8 @@
       "complete": "Concluído",
       "budgetLimited": "Limite atingido",
       "usageLimited": "Utilização limitada",
-      "capacityLimited": "Serviço do modelo ocupado"
+      "capacityLimited": "Serviço do modelo ocupado",
+      "networkWaiting": "A aguardar rede"
     },
     "goalLabel": "Objetivo",
     "goalObjectiveAccessibility": "Conteúdo do objetivo",
@@ -231,7 +297,8 @@
     "enablePhotoPermission": "Ativar acesso às fotografias",
     "enable": "Ativar",
     "icloudTimeout": "A fotografia ainda está a ser descarregada do iCloud e o tempo limite foi excedido. Verifique a rede e tente novamente.",
-    "photoNotReadable": "Não é possível ler esta fotografia neste momento (poderá não ter terminado de ser descarregada do iCloud). Tente novamente mais tarde."
+    "photoNotReadable": "Não é possível ler esta fotografia neste momento (poderá não ter terminado de ser descarregada do iCloud). Tente novamente mais tarde.",
+    "goalNetworkHint": "A rede ou o proxy está temporariamente indisponível — o objetivo será retomado automaticamente ao restabelecer a ligação"
   },
   "pluginSetup": {
     "remoteDesktop": "Abrir ambiente de trabalho remoto",
@@ -259,7 +326,7 @@
       "INLINE_INVALID": "Esta configuração é inválida. Verifique-a e tente novamente.",
       "INLINE_UNAVAILABLE": "Esta versão do Cindy não permite guardar esta configuração na conversa. Atualize o Cindy e tente novamente.",
       "SAVE_FAILED": "Não foi possível guardar esta configuração. Tente novamente.",
-      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à sessão e tente novamente.",
+      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à tarefa e tente novamente.",
       "TARGET_UNAVAILABLE": "Este plugin está desativado, desinstalado ou indisponível. Verifique o plugin e tente novamente.",
       "ASSESSMENT_FAILED": "Não foi possível atualizar o estado da configuração. Tente novamente.",
       "TIMEOUT": "O tempo limite da configuração foi excedido. Tente novamente."
@@ -274,6 +341,7 @@
     "inlineFormActionGeneric": "Introduzir uma definição no seu computador"
   },
   "inputHandoff": {
+    "refreshVerification": "Atualizar código QR",
     "originWarning": {
       "insecure": "Esta página não usa uma ligação segura. O que introduzir pode ser lido por terceiros.",
       "ip-address": "Esta página usa um endereço IP em vez de um domínio. Certifique-se de que é o site esperado.",
@@ -296,7 +364,7 @@
       "expired": "Introdução manual terminada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler este ecrã. Pode concluir este passo no computador anfitrião e depois devolver o controlo ao Agent.",
       "action_failed": "A ação não teve efeito. Verifique o ecrã e tente novamente.",
@@ -487,7 +555,7 @@
     "anonymous": "Anónimo",
     "useAnonymous": "Usar atribuição anónima",
     "envLine": "Ambiente do cliente de envio (anexado automaticamente ao enviar): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · Idioma da interface {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta sessão)",
+    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta tarefa)",
     "regionLine": "Região da compilação: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

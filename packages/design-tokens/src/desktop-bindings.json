@@ -1264,6 +1264,10 @@
       "light": "component.defaults.quota-bar-crit.light",
       "dark": "component.defaults.quota-bar-crit.dark"
     },
+    "quota-bar-spare": {
+      "light": "component.defaults.quota-bar-spare.light",
+      "dark": "component.defaults.quota-bar-spare.dark"
+    },
     "quota-bar-track": {
       "light": "component.defaults.quota-bar-track.light",
       "dark": "component.defaults.quota-bar-track.dark"
@@ -2132,6 +2136,10 @@
       "light": "component.defaults.form-field-hint.light",
       "dark": "component.defaults.form-field-hint.dark"
     },
+    "search-input-bg": {
+      "light": "component.defaults.search-input-bg.light",
+      "dark": "component.defaults.search-input-bg.dark"
+    },
     "slider-track": {
       "light": "component.defaults.slider-track.light",
       "dark": "component.defaults.slider-track.dark"
@@ -2171,6 +2179,166 @@
     "segmented-hover-bg": {
       "light": "component.defaults.segmented-hover-bg.light",
       "dark": "component.defaults.segmented-hover-bg.dark"
+    },
+    "project-icon-soft-peach": {
+      "light": "semantic.defaults.project-icon-soft-peach.light",
+      "dark": "semantic.defaults.project-icon-soft-peach.dark"
+    },
+    "project-icon-soft-apricot": {
+      "light": "semantic.defaults.project-icon-soft-apricot.light",
+      "dark": "semantic.defaults.project-icon-soft-apricot.dark"
+    },
+    "project-icon-soft-butter": {
+      "light": "semantic.defaults.project-icon-soft-butter.light",
+      "dark": "semantic.defaults.project-icon-soft-butter.dark"
+    },
+    "project-icon-soft-lime": {
+      "light": "semantic.defaults.project-icon-soft-lime.light",
+      "dark": "semantic.defaults.project-icon-soft-lime.dark"
+    },
+    "project-icon-soft-mint": {
+      "light": "semantic.defaults.project-icon-soft-mint.light",
+      "dark": "semantic.defaults.project-icon-soft-mint.dark"
+    },
+    "project-icon-soft-aqua": {
+      "light": "semantic.defaults.project-icon-soft-aqua.light",
+      "dark": "semantic.defaults.project-icon-soft-aqua.dark"
+    },
+    "project-icon-soft-sky": {
+      "light": "semantic.defaults.project-icon-soft-sky.light",
+      "dark": "semantic.defaults.project-icon-soft-sky.dark"
+    },
+    "project-icon-soft-periwinkle": {
+      "light": "semantic.defaults.project-icon-soft-periwinkle.light",
+      "dark": "semantic.defaults.project-icon-soft-periwinkle.dark"
+    },
+    "project-icon-soft-lilac": {
+      "light": "semantic.defaults.project-icon-soft-lilac.light",
+      "dark": "semantic.defaults.project-icon-soft-lilac.dark"
+    },
+    "project-icon-soft-orchid": {
+      "light": "semantic.defaults.project-icon-soft-orchid.light",
+      "dark": "semantic.defaults.project-icon-soft-orchid.dark"
+    },
+    "project-icon-soft-sakura": {
+      "light": "semantic.defaults.project-icon-soft-sakura.light",
+      "dark": "semantic.defaults.project-icon-soft-sakura.dark"
+    },
+    "project-icon-soft-rosy": {
+      "light": "semantic.defaults.project-icon-soft-rosy.light",
+      "dark": "semantic.defaults.project-icon-soft-rosy.dark"
+    },
+    "project-icon-gradient-sunset-0": {
+      "light": "semantic.defaults.project-icon-gradient-sunset-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-sunset-0.dark"
+    },
+    "project-icon-gradient-sunset-1": {
+      "light": "semantic.defaults.project-icon-gradient-sunset-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-sunset-1.dark"
+    },
+    "project-icon-gradient-glow-0": {
+      "light": "semantic.defaults.project-icon-gradient-glow-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-glow-0.dark"
+    },
+    "project-icon-gradient-glow-1": {
+      "light": "semantic.defaults.project-icon-gradient-glow-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-glow-1.dark"
+    },
+    "project-icon-gradient-glow-2": {
+      "light": "semantic.defaults.project-icon-gradient-glow-2.light",
+      "dark": "semantic.defaults.project-icon-gradient-glow-2.dark"
+    },
+    "project-icon-gradient-grape-0": {
+      "light": "semantic.defaults.project-icon-gradient-grape-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-grape-0.dark"
+    },
+    "project-icon-gradient-grape-1": {
+      "light": "semantic.defaults.project-icon-gradient-grape-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-grape-1.dark"
+    },
+    "project-icon-gradient-ocean-0": {
+      "light": "semantic.defaults.project-icon-gradient-ocean-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-ocean-0.dark"
+    },
+    "project-icon-gradient-ocean-1": {
+      "light": "semantic.defaults.project-icon-gradient-ocean-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-ocean-1.dark"
+    },
+    "project-icon-gradient-forest-0": {
+      "light": "semantic.defaults.project-icon-gradient-forest-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-forest-0.dark"
+    },
+    "project-icon-gradient-forest-1": {
+      "light": "semantic.defaults.project-icon-gradient-forest-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-forest-1.dark"
+    },
+    "project-icon-gradient-lime-0": {
+      "light": "semantic.defaults.project-icon-gradient-lime-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-lime-0.dark"
+    },
+    "project-icon-gradient-lime-1": {
+      "light": "semantic.defaults.project-icon-gradient-lime-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-lime-1.dark"
+    },
+    "project-icon-gradient-rainbow-0": {
+      "light": "semantic.defaults.project-icon-gradient-rainbow-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-rainbow-0.dark"
+    },
+    "project-icon-gradient-rainbow-1": {
+      "light": "semantic.defaults.project-icon-gradient-rainbow-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-rainbow-1.dark"
+    },
+    "project-icon-gradient-rainbow-2": {
+      "light": "semantic.defaults.project-icon-gradient-rainbow-2.light",
+      "dark": "semantic.defaults.project-icon-gradient-rainbow-2.dark"
+    },
+    "project-icon-gradient-rainbow-3": {
+      "light": "semantic.defaults.project-icon-gradient-rainbow-3.light",
+      "dark": "semantic.defaults.project-icon-gradient-rainbow-3.dark"
+    },
+    "project-icon-gradient-holo-0": {
+      "light": "semantic.defaults.project-icon-gradient-holo-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-holo-0.dark"
+    },
+    "project-icon-gradient-holo-1": {
+      "light": "semantic.defaults.project-icon-gradient-holo-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-holo-1.dark"
+    },
+    "project-icon-gradient-holo-2": {
+      "light": "semantic.defaults.project-icon-gradient-holo-2.light",
+      "dark": "semantic.defaults.project-icon-gradient-holo-2.dark"
+    },
+    "project-icon-gradient-holo-3": {
+      "light": "semantic.defaults.project-icon-gradient-holo-3.light",
+      "dark": "semantic.defaults.project-icon-gradient-holo-3.dark"
+    },
+    "project-icon-gradient-polar-0": {
+      "light": "semantic.defaults.project-icon-gradient-polar-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-polar-0.dark"
+    },
+    "project-icon-gradient-polar-1": {
+      "light": "semantic.defaults.project-icon-gradient-polar-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-polar-1.dark"
+    },
+    "project-icon-gradient-polar-2": {
+      "light": "semantic.defaults.project-icon-gradient-polar-2.light",
+      "dark": "semantic.defaults.project-icon-gradient-polar-2.dark"
+    },
+    "project-icon-gradient-polar-3": {
+      "light": "semantic.defaults.project-icon-gradient-polar-3.light",
+      "dark": "semantic.defaults.project-icon-gradient-polar-3.dark"
+    },
+    "project-icon-gradient-tropic-0": {
+      "light": "semantic.defaults.project-icon-gradient-tropic-0.light",
+      "dark": "semantic.defaults.project-icon-gradient-tropic-0.dark"
+    },
+    "project-icon-gradient-tropic-1": {
+      "light": "semantic.defaults.project-icon-gradient-tropic-1.light",
+      "dark": "semantic.defaults.project-icon-gradient-tropic-1.dark"
+    },
+    "project-icon-gradient-tropic-2": {
+      "light": "semantic.defaults.project-icon-gradient-tropic-2.light",
+      "dark": "semantic.defaults.project-icon-gradient-tropic-2.dark"
     },
     "task-tag-red": {
       "light": "semantic.defaults.task-tag-red.light",
@@ -3483,6 +3651,7 @@
       "motion-enter": "semantic.foundations.motion-enter",
       "motion-exit": "semantic.foundations.motion-exit",
       "motion-spinner-cycle": "semantic.foundations.motion-spinner-cycle",
+      "motion-stream-word": "semantic.foundations.motion-stream-word",
       "motion-sidebar-title-marquee-per-viewport": "semantic.foundations.motion-sidebar-title-marquee-per-viewport",
       "motion-ease-out": "semantic.foundations.motion-ease-out",
       "motion-ease-in": "semantic.foundations.motion-ease-in",
@@ -3650,6 +3819,7 @@
       "enter": "semantic.foundations.motion-enter",
       "exit": "semantic.foundations.motion-exit",
       "spinner-cycle": "semantic.foundations.motion-spinner-cycle",
+      "stream-word": "semantic.foundations.motion-stream-word",
       "sidebar-title-marquee-per-viewport": "semantic.foundations.motion-sidebar-title-marquee-per-viewport",
       "ease-out": "semantic.foundations.motion-ease-out",
       "ease-in": "semantic.foundations.motion-ease-in",
@@ -4030,6 +4200,7 @@
     "quota-bar-fill",
     "quota-bar-warn",
     "quota-bar-crit",
+    "quota-bar-spare",
     "quota-bar-track"
   ]
 }

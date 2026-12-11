@@ -21,24 +21,18 @@ describe('SessionContentHeader window drag region', () => {
     expect(sessionHeaderSource).toMatch(
       /aria-label=\{t\('ccAgent\.sessionHeader\.moreActions'\)\}[\s\S]{0,120}style=\{WINDOW_NO_DRAG_STYLE\}/,
     );
-    // PR 按钮按 gh 可用性打开 PR 或安装/登录引导;整组悬停显示汇总,但按钮本身
-    // 必须始终在 no-drag 区,否则两种点击都会被窗口拖拽区吞掉。
     expect(gitContextBadgeSource).toMatch(
       /data-pr-guidance=\{guidance \?\? undefined\}[\s\S]{0,80}style=\{WINDOW_NO_DRAG_STYLE\}/,
     );
   });
 
   it('keeps the double-click-to-rename title span out of the drag region', () => {
-    // 标题 span 留在 drag region 会让 onDoubleClick 被窗口拖拽区吞掉,
-    // 双击改名整体失效(d7dc967df 回归)。
     expect(sessionHeaderSource).toMatch(
       /onDoubleClick=\{sharedGuest \? undefined : startEdit\}[\s\S]{0,240}style=\{WINDOW_NO_DRAG_STYLE\}/,
     );
   });
 
   it('restores drag-to-move on the title span via manual window drag', () => {
-    // no-drag 之后拖窗习惯必须用 useManualWindowDrag 补回:按住标题移动
-    // 依旧拖动窗口,双击仍进改名(两者缺一都是回归)。
     expect(sessionHeaderSource).toMatch(
       /\{\.\.\.titleManualDrag\}[\s\S]{0,80}onDoubleClick=\{sharedGuest \? undefined : startEdit\}/,
     );

@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Tier: unit. Actual card decisions and saved drafts; Markdown layout is covered by ui:check.
-// Dash's redesign replaces the old checkbox/form with preview -> edit -> preview -> public submit.
-// Minimal regression: Cmd+Enter while editing must return to review without publishing.
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IssueConfirmCard } from '../IssueConfirmCard';
@@ -45,9 +42,6 @@ afterEach(() => {
 });
 
 describe('feedback preview and publication', () => {
-  // PR #9764: a window listener let editing A publish preview B in split view.
-  // Existing single-card coverage missed ownership. Real cards + focused DOM key
-  // events must return only A to preview, then publish/cancel only the focused card.
   it.each(['ctrlKey', 'metaKey'] as const)(
     'scopes %s shortcuts to the focused split-view card',
     (modifier) => {

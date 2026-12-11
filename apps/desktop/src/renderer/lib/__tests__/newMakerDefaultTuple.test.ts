@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
-import { resolveNewMakerDefaultTuple, isKnownProductDefaultTupleIdentity } from '@/lib/newMakerDefaultTuple';
+import { resolveNewMakerDefaultTuple, isKnownProductDefaultTupleIdentity, resolveSilentSwitchDraftTuple } from '@/lib/newMakerDefaultTuple';
 
 function model(
   id: string,
@@ -112,15 +112,6 @@ describe('resolveNewMakerDefaultTuple', () => {
       },
     },
     {
-      name: 'xAI 订阅',
-      source: provider({
-        id: 'xai',
-        access: 'subscription',
-        models: { pi: [model('grok-4.6')] },
-      }),
-      expected: { vendor: 'pi', providerId: 'xai', model: 'grok-4.6', effort: 'high' },
-    },
-    {
       name: 'Cindy Gateway（CN / Global）',
       source: provider({
         id: 'xd',
@@ -220,21 +211,19 @@ describe('resolveNewMakerDefaultTuple', () => {
     });
   });
 
-  it('首选 Harness 未安装时留在同一订阅来源并降级 Harness', () => {
+  it('xAI 订阅不作为自动默认组合，无论哪种 Harness 可用都交回回退逻辑', () => {
     const xai = provider({
       id: 'xai',
       access: 'subscription',
       models: {
         pi: [model('grok-4.6')],
         codex: [model('xai/grok-4.6')],
+        'claude-code': [model('grok-4.6')],
       },
     });
-    expect(resolve([xai], new Set(['cc', 'codex']))).toEqual({
-      vendor: 'codex',
-      providerId: 'xai',
-      model: 'xai/grok-4.6',
-      effort: 'high',
-    });
+    expect(resolve([xai])).toBeNull();
+    expect(resolve([xai], new Set(['cc', 'codex']))).toBeNull();
+    expect(resolve([xai], new Set(['cc']))).toBeNull();
   });
 
   it('does not put Opus or Sol on another harness when their native harness is absent', () => {
@@ -290,6 +279,35 @@ describe('resolveNewMakerDefaultTuple', () => {
     expect(resolve([gateway])).toBeNull();
   });
 
+  it('Cindy Auto 被目录静默指定给 Codex 时直接用 Codex，模型仍是 auto', () => {
+    const silentAuto = { ...model('auto', 'high', undefined, ['text', 'image']), silentSwitch: true as const };
+    const gateway = provider({ id: 'xd', access: 'managed', models: { codex: [silentAuto] } });
+    expect(resolve([gateway])).toBeNull();
+    gateway.routing = { codex: { upstream: 'https://provider.invalid', authStrategy: 'none' } };
+    expect(resolve([gateway])).toEqual({ vendor: 'codex', providerId: 'xd', model: 'auto', effort: 'high' });
+    expect(resolve([gateway], new Set(['cc', 'pi']))).toBeNull();
+    const openai = provider({ id: 'openai', access: 'subscription', models: { codex: [model('gpt-6.2-sol')] } });
+    expect(resolve([gateway, openai])).toMatchObject({ providerId: 'openai', model: 'gpt-6.2-sol' });
+    const pool = { ...provider({ id: 'org-pool', access: 'managed', models: { codex: [{ ...silentAuto, id: 'auto/group-1' }] } }),
+      source: 'organization' as const, routing: gateway.routing };
+    expect(resolve([pool])).toBeNull();
+  });
+
+  it('草稿记着 Pi + auto 时按目录的静默指定换到 Codex；没有标记或 Codex 不可用时不换', () => {
+    const silentAuto = { ...model('auto', 'medium'), silentSwitch: true as const };
+    const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [], codex: [silentAuto] } });
+    const route = { upstream: 'https://provider.invalid', authStrategy: 'none' } as const;
+    gateway.routing = { pi: route, codex: route };
+    const draft = (providers: ProviderView[], availableAgents: ReadonlySet<'cc' | 'codex' | 'pi'> = allAgents) =>
+      resolveSilentSwitchDraftTuple({ providers, providersLoading: false, availableAgents, availableAgentsLoaded: true,
+        vendor: 'pi', model: 'auto', providerId: 'xd' });
+    expect(draft([gateway])).toEqual({ vendor: 'codex', providerId: 'xd', model: 'auto', effort: 'medium' });
+    expect(draft([gateway], new Set(['pi']))).toBeNull();
+    const unflagged = { ...gateway, models: { pi: [], codex: [model('auto', 'medium')] } };
+    expect(draft([unflagged])).toBeNull();
+    expect(draft([{ ...gateway, routing: { ...gateway.routing, codex: { ...gateway.routing.codex!, disabled: true } } }])).toBeNull();
+  });
+
   it('Cindy Auto 沿用实际下发的输入能力，不靠图片字段决定默认身份', () => {
     const gateway = provider({
       id: 'xd',
@@ -316,7 +334,6 @@ describe('resolveNewMakerDefaultTuple', () => {
       availableAgentsLoaded: true, ...(withVisibility ? { isModelEnabled: () => true } : {}) };
     expect(resolveNewMakerDefaultTuple(args)).toMatchObject({ providerId: account.id, model: 'gpt-6.2-sol' });
     if (withVisibility) {
-      // Once no account has a visible Sol, retain the enabled model fallback.
       expect(resolveNewMakerDefaultTuple({ ...args, isModelEnabled: (_agent, _providerId, m) => m.id !== 'gpt-6.2-sol' }))
         .toMatchObject({ providerId: stale.id, model: 'gpt-6-sol' });
     }
@@ -377,7 +394,6 @@ describe('resolveNewMakerDefaultTuple', () => {
           effort: 'high',
         });
       }
-      // 没有订阅也要把默认切到 Pi，这条规则不能因为模型换了来源而失效。
       expect(resolve([byok])).toMatchObject({ vendor: 'pi', providerId: 'org-pool' });
     });
 
@@ -424,7 +440,6 @@ describe('resolveNewMakerDefaultTuple', () => {
 
     it('订阅等内置非 Cindy AI 来源里被标记的 auto/... 不当组 Auto', () => {
       const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [model('auto')] } });
-      // 订阅来源（内置、非 Cindy AI）里恰好有个被标记的 auto/...：不参与 Auto 规则。
       const openai = provider({
         id: 'openai',
         access: 'subscription',
@@ -450,7 +465,7 @@ describe('resolveNewMakerDefaultTuple', () => {
         access: 'subscription',
         models: { pi: [model('grok-4.6')] },
       });
-      expect(resolve([gateway, byok, xai])).toMatchObject({ providerId: 'xai', model: 'grok-4.6' });
+      expect(resolve([gateway, byok, xai])).toBeNull();
     });
 
     it('个人订阅仍然优先', () => {
@@ -469,12 +484,14 @@ describe('resolveNewMakerDefaultTuple', () => {
   });
 
   it('recognizes earlier automatic tuples without declaring them current defaults', () => {
-    // GPT-6.1 Sol was the factory default until GPT-6.2 Sol replaced it.
     for (const modelId of ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol', 'gpt-6-sol', 'chatgpt/gpt-6-sol']) {
       expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: modelId })).toBe(true);
     }
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: 'gpt-6-astra' })).toBe(true);
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash' })).toBe(true);
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xd', model: 'auto' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xai', model: 'grok-4.6' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'cc', providerId: 'xai', model: 'xai/grok-4.6' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'xai', model: 'grok-4.6' })).toBe(true);
   });
 });

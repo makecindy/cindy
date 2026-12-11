@@ -1,11 +1,18 @@
-import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil, teammateInboxSection, type TaskInboxState } from '@cindy/maker-shared/live-task-priority';
-import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import {
+  type ProjectAliasesByDevice,
+} from '@cindy/maker-shared/project-alias-sync';
+import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
+import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
+import { mobileTaskInboxContextSignals } from './teammateWorkspaceTasks';
 import type { HomePinnedSort } from './homeDisplaySettings';
 import { i18n } from '@/i18n';
 import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  belongsInImSidebarGroup,
+  isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
@@ -28,6 +35,7 @@ import {
 import {
   moveVisibleProjectOrder,
   normalizeManualProjectOrder,
+  reorderVisibleProjectByDropIndex,
   type HomeProjectOrder,
 } from './homeProjectOrder';
 import {
@@ -37,46 +45,25 @@ import {
 } from './sessionList';
 import type { RemoteSession } from './types';
 
-/** 首页列表的一行:目录分组头,或一条任务(置顶 / 普通 / 项目内)。 */
 export type HomeTaskRow =
   | { key: string; kind: 'project'; project: MobileHomeProjectGroup }
   | { key: string; kind: 'dialogue'; project: MobileHomeProjectGroup }
   | { key: string; kind: 'cindy-make'; project: MobileHomeProjectGroup }
-  /** 「自动化」目录:自动化运行出来的任务(项目里的与对话的),组内同一自动化仍收成一行。 */
   | { key: string; kind: 'automation'; project: MobileHomeProjectGroup }
+  | { key: string; kind: 'im'; project: MobileHomeProjectGroup }
   | {
       key: string;
       kind: 'session';
       item: RemoteSessionListItem;
       source: 'chat' | 'pinned' | 'project' | 'search';
-      /** Project identity can be hidden independently of search and snooze information. */
       projectLabel?: string;
       sourceLabel?: string;
     };
 
-/**
- * Any row of the home list. The inbox adds a teammate's main conversation, drawn from the live
- * roster by key; in a snoozed section `sourceLabel` is its wake time.
- */
-export type HomeRow = HomeTaskRow
-  | { key: string; kind: 'teammate'; teammate: InboxTeammateEntry; sourceLabel?: string };
+export type HomeRow = HomeTaskRow;
 
-/** A teammate's main conversation as the inbox sees it (already resolved; no roster objects). */
-export interface InboxTeammateEntry {
-  /** Roster row key. */
-  key: string;
-  /** Resolved with a quiet offline state: an unreachable computer is not a request. */
-  status: TeammateStatus;
-  /** The conversation's snooze; null when the host keeps none (older host, no conversation yet). */
-  snooze: TaskInboxState | null;
-  /** Latest activity (host time), ordering teammate rows among themselves. */
-  activityAt: number;
-}
-
-/** SectionList 的一个分区。title 为 null 的分区不渲染表头。 */
 export type HomeSection<Row extends HomeRow = HomeRow> = { data: Row[]; key: string; title: string | null; count?: number };
 
-/** 主列表分区跨分组模式保持同一身份，避免 SectionList 把仍存在的行整批卸载重挂。 */
 export const HOME_MAIN_SECTION_KEY = 'main';
 
 export interface HomeSectionOptions {
@@ -84,27 +71,19 @@ export interface HomeSectionOptions {
   pinnedSort?: HomePinnedSort;
   pinnedOrder?: readonly string[];
   groupDialogue?: boolean;
-  /** 自动化运行的任务收进「自动化」目录(与桌面「分组 → 自动化」同口径)。 */
   groupAutomation?: boolean;
   automationTitle?: string;
-  /** The compact task-switching drawer only renders flat session rows. */
+  groupIm?: boolean;
+  imTitle?: string;
   groupCindyMake?: boolean;
   sortBy?: HomeListSortBy;
   projectOrder?: HomeProjectOrder;
   manualProjectOrder?: readonly string[];
   priorityContext?: HomeListPriorityContext;
   dialogueTitle?: string;
-  /** 仅平铺对话行使用;分组模式下不要传,对齐桌面「项目分组下不带来源标签」。 */
   sourceLabel?: string;
 }
 
-/**
- * 把 home 展示模型拆成 SectionList 的分区(纯函数,便于单测)。
- * - 置顶单独成区;`pinnedCollapsed` 时清空 data 但**保留分区**(SectionList 对空 data 仍渲染
- *   表头,所以折叠时表头照常显示,只折叠下属会话)。
- * - 分组模式保留项目 folder 行,与普通对话(或对话组)按活动时间 / 优先级倒序混排。
- * - 非分组模式把项目下属会话展平;Cindy Make 保留专用目录,对话组遵循自己的开关。
- */
 export function buildHomeSections(
   home: MobileHomePresentation,
   groupByProject: boolean,
@@ -135,14 +114,18 @@ export function buildHomeSections(
     for (const project of home.projects) bucket(project.deviceId ?? '').projects.push(project);
     for (const chat of home.chats) bucket(homeRowDeviceKey(chat)).chats.push(chat);
     const labels = new Map(home.deviceFilters.map(device => [device.deviceId, device.label]));
-    for (const id of new Set([...labels.keys(), ...devices.keys()])) {
-      if (id === null) continue;
+    const deviceIds = [...new Set([...labels.keys(), ...devices.keys()])]
+      .filter((id): id is string => id !== null && devices.has(id));
+    const hideDeviceHeading = home.selectedDeviceId !== null || deviceIds.length === 1;
+    for (const id of deviceIds) {
       const contents = devices.get(id);
       if (!contents) continue;
       const key = 'device:' + id;
-      const title = labels.get(id) ?? contents.projects[0]?.deviceName ?? i18n.t('devices.presentation.home.unknownComputer');
+      const title = hideDeviceHeading
+        ? null
+        : labels.get(id) ?? contents.projects[0]?.deviceName ?? i18n.t('devices.presentation.home.unknownComputer');
       const rows = buildMainRows({ ...home, ...contents }, groupByProject, options).map(row => {
-        if (row.kind !== 'dialogue' && row.kind !== 'automation') return row;
+        if (row.kind !== 'dialogue' && row.kind !== 'automation' && row.kind !== 'im') return row;
         const scopedKey = key + ':' + row.key;
         return { ...row, key: scopedKey, project: { ...row.project, key: scopedKey, deviceId: id || null } };
       });
@@ -155,21 +138,37 @@ export function buildHomeSections(
   return sections;
 }
 
-// A new pinnedAt starts a new pin, even when the task ID is unchanged.
 function pinnedOrderKey(item: RemoteSessionListItem): string {
   return item.session.id + '\0' + (item.session.pinnedAt ?? '');
+}
+
+function retainActivePinnedOrder(
+  order: readonly string[],
+  current: ReadonlyMap<string, string>,
+): string[] {
+  return order.filter(key => {
+    const [taskId] = key.split('\0');
+    return !current.has(taskId) || current.get(taskId) === key;
+  });
 }
 
 export function movePinnedItem(order: readonly string[], visible: readonly RemoteSessionListItem[], id: string, direction: -1 | 1) {
   const current = new Map(visible.map(item => [item.session.id, pinnedOrderKey(item)]));
   const source = current.get(id);
   if (!source) return null;
-  // Remove superseded generations from the visible scope. Other devices retain their slots.
-  const retained = order.filter(key => {
-    const [taskId] = key.split('\0');
-    return !current.has(taskId) || current.get(taskId) === key;
-  });
-  return moveVisibleProjectOrder(retained, [...current.values()], source, direction);
+  return moveVisibleProjectOrder(retainActivePinnedOrder(order, current), [...current.values()], source, direction);
+}
+
+export function reorderPinnedItemByDropIndex(
+  order: readonly string[],
+  visible: readonly RemoteSessionListItem[],
+  id: string,
+  dropIndex: number,
+): string[] | null {
+  const current = new Map(visible.map(item => [item.session.id, pinnedOrderKey(item)]));
+  const source = current.get(id);
+  if (!source) return null;
+  return reorderVisibleProjectByDropIndex(retainActivePinnedOrder(order, current), [...current.values()], source, dropIndex);
 }
 
 export function orderedPinnedItems(items: readonly RemoteSessionListItem[], sort: HomePinnedSort, keys: readonly string[]) {
@@ -182,10 +181,12 @@ export function orderedPinnedItems(items: readonly RemoteSessionListItem[], sort
 }
 
 function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, options: HomeSectionOptions) {
-  const partitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
-  const listHome = partitioned?.home ?? home;
-  const automations = partitioned ? mergeAutomationItems(partitioned.automations) : [];
-  // 跨项目合并会换代表运行;排序档位要按合并后的全部成员重新聚合。
+  const automationPartitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
+  let listHome = automationPartitioned?.home ?? home;
+  const automations = automationPartitioned ? mergeAutomationItems(automationPartitioned.automations) : [];
+  const imPartitioned = options.groupIm ? partitionImItems(listHome, groupByProject) : null;
+  listHome = imPartitioned?.home ?? listHome;
+  const imItems = imPartitioned?.im ?? [];
   const rowOptions = automations.length && options.priorityContext
     ? { ...options, priorityContext: withMergedAutomationPriority(options.priorityContext, automations) }
     : options;
@@ -193,15 +194,12 @@ function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, op
   if (automations.length > 0) {
     rows.push(buildAutomationGroupRow(automations, rowOptions));
   }
-  return partitioned ? sortHomeRows(rows, rowOptions) : rows;
+  if (imItems.length > 0) {
+    rows.push(buildImGroupRow(imItems, rowOptions));
+  }
+  return automationPartitioned || imPartitioned ? sortHomeRows(rows, rowOptions) : rows;
 }
 
-/**
- * 取某行在整个列表里的前一行:同 section 内取 index-1;section 首行跨区取前一个
- * **非空** section 的末行(置顶收起时 pinned 区 data 为空,要跳过)。
- * SectionList 的 renderItem 只给区内 index,置顶区 → 主列表边界的分割线唯一化
- * (prevIsBlock)必须跨区看邻接,否则相邻块的边线可能叠成双线。
- */
 export function homeRowBefore(
   sections: HomeSection[],
   sectionKey: string,
@@ -219,19 +217,15 @@ export function homeRowBefore(
 
 export function isFolderHomeRow(
   row: HomeRow | undefined,
-): row is Extract<HomeRow, { kind: 'project' | 'dialogue' | 'cindy-make' | 'automation' }> {
+): row is Extract<HomeRow, { kind: 'project' | 'dialogue' | 'cindy-make' | 'automation' | 'im' }> {
   return !!row && (row.kind === 'project' || row.kind === 'dialogue' || row.kind === 'cindy-make'
-    || row.kind === 'automation');
+    || row.kind === 'automation' || row.kind === 'im');
 }
 
 function isAutomationItem(item: RemoteSessionListItem): boolean {
   return automationGroupKey(item) !== null;
 }
 
-/**
- * 按来源(自动化运行)把任务从项目和对话里抽出;只剩自动化任务的项目随之消失,
- * 与 Cindy Make 目录同口径。Cindy Make 目录不参与。
- */
 export function partitionAutomationItems(home: MobileHomePresentation): {
   home: MobileHomePresentation;
   automations: RemoteSessionListItem[];
@@ -267,11 +261,6 @@ function homeRowDeviceKey(item: RemoteSessionListItem): string {
   return session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? '';
 }
 
-/**
- * 上游按项目各自折叠自动化运行。收进「自动化」目录后按设备 + 自动化重新合并,改过项目目录
- * (或同时有项目内与对话里运行)的同一条自动化只显示一个文件夹。只重建确实被拆开的那些,
- * 其余保留原对象,行比较仍走引用快路径。
- */
 export function mergeAutomationItems(
   items: readonly RemoteSessionListItem[],
   nowMs = Date.now(),
@@ -291,11 +280,9 @@ export function mergeAutomationItems(
       merged.push(bucket[0]);
       continue;
     }
-    // 各项目的成员拼在一起会打乱顺序;恢复上游的「状态 → 最近活动」顺序,组内前几条仍是最新的。
     const runs = bucket
       .flatMap((item) => item.automationGroup?.items ?? [item])
       .sort((a, b) => compareSessionsByStatusThenActivityDesc(a.session as MobileHomeSessionLike, b.session as MobileHomeSessionLike));
-    // 与 buildMobileHomePresentation 同一流水线:先折叠再本地化(组内成员已本地化)。
     const rows = groupAutomationListItems(runs, nowMs, true, homeRowDeviceKey, mobilePresentationLocalizer);
     if (rows.length !== 1 || !rows[0].automationGroup) {
       merged.push(...bucket);
@@ -307,11 +294,6 @@ export function mergeAutomationItems(
   return merged;
 }
 
-/**
- * 优先级上下文按合并前各组的代表运行收集。合并后的组按每个成员各自的档位取最优,新代表
- * 只继承这一档:不把不同成员的原始信号并在一起(否则旧目录的完成未读 + 新目录的运行中
- * 会被当成同一任务的新一轮运行,整组降到 running 档)。
- */
 export function withMergedAutomationPriority(
   ctx: HomeListPriorityContext,
   items: readonly RemoteSessionListItem[],
@@ -347,7 +329,60 @@ export function withMergedAutomationPriority(
   };
 }
 
-/** 「自动化」目录行;items 已经过 mergeAutomationItems。 */
+export function partitionImItems(home: MobileHomePresentation, groupByProject: boolean): {
+  home: MobileHomePresentation;
+  im: RemoteSessionListItem[];
+} {
+  const im: RemoteSessionListItem[] = [];
+  const projects = home.projects.flatMap((project) => {
+    if (project.kind === 'cindy-make') return [project];
+    const sessions = project.sessions.filter((item) => {
+      if (!belongsInImSidebarGroup(item.session, groupByProject)) return true;
+      im.push(item);
+      return false;
+    });
+    if (sessions.length === project.sessions.length) return [project];
+    if (sessions.length === 0) return [];
+    return [{
+      ...project,
+      latestActivityAt: latestActivityAt(sessions),
+      pendingInteractionCount: sessions.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+      sessionCount: sessions.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      sessions,
+    }];
+  });
+  const chats = home.chats.filter((item) => {
+    if (!isImSidebarSession(item.session)) return true;
+    im.push(item);
+    return false;
+  });
+  return { home: { ...home, chats, projects }, im };
+}
+
+export function buildImGroupRow(
+  items: readonly RemoteSessionListItem[],
+  options: HomeSectionOptions = {},
+): HomeTaskRow {
+  const title = options.imTitle ?? i18n.t('devices.list.menu.imFolder');
+  const sessions = sortSessionItems(items, options);
+  return {
+    key: 'im',
+    kind: 'im',
+    project: {
+      deviceId: null,
+      deviceName: '',
+      key: 'im',
+      latestActivityAt: latestActivityAt(sessions),
+      pendingInteractionCount: sessions.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+      sessionCount: sessions.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      sessions,
+      subtitle: '',
+      title,
+      workingDir: '',
+    },
+  };
+}
+
 export function buildAutomationGroupRow(
   items: readonly RemoteSessionListItem[],
   options: HomeSectionOptions = {},
@@ -372,12 +407,6 @@ export function buildAutomationGroupRow(
   };
 }
 
-/**
- * Fast path for folder rows rebuilt from the same home presentation. Switching
- * grouping modes sorts into fresh arrays, but the session items themselves are
- * still the same objects. Recognizing that case keeps HomeListRow from
- * serializing a large project/dialogue tree just to prove it did not change.
- */
 export function homeFolderRowsShareRenderData(previous: HomeRow, next: HomeRow): boolean {
   if (Object.is(previous, next)) return true;
   if (!isFolderHomeRow(previous) || !isFolderHomeRow(next)) return false;
@@ -397,12 +426,6 @@ export function homeFolderRowsShareRenderData(previous: HomeRow, next: HomeRow):
     && a.sessions.every((item, index) => item === b.sessions[index]);
 }
 
-/**
- * Recognizes rebuilt row wrappers that still describe the exact same rendered
- * data. buildHomeSections creates fresh wrappers whenever a display preference
- * changes; session rows can use the same reference fast path as folder rows
- * instead of serializing the complete RemoteSessionListItem for comparison.
- */
 export function homeRowsShareRenderData(previous: HomeRow, next: HomeRow): boolean {
   if (Object.is(previous, next)) return true;
   if (previous.kind === 'session' && next.kind === 'session') {
@@ -466,7 +489,6 @@ export function buildDialogueGroupRow(
   };
 }
 
-/** 混排模式:项目下属会话展平;对话组开启时对话收成 folder,否则对话也展平。 */
 export function buildMixedHomeRows(
   home: MobileHomePresentation,
   options: HomeSectionOptions = {},
@@ -492,7 +514,6 @@ export function buildMixedHomeRows(
   return sortHomeRows(rows, options);
 }
 
-/** 分组模式:项目保留 folder 行;对话组开启时对话也收成 folder,否则按会话混排。 */
 export function buildGroupedHomeRows(
   home: MobileHomePresentation,
   options: HomeSectionOptions = {},
@@ -568,7 +589,6 @@ function sortHomeRowsByTaskSort(rows: HomeTaskRow[], options: HomeSectionOptions
   return rows.slice().sort(compareHomeRowsByActivityDesc);
 }
 
-/** 创建时间排序:目录行取组内最新创建的任务,与桌面 sortProjectsForSidebar 同口径。 */
 function homeRowCreatedMs(row: HomeTaskRow): number {
   let max = 0;
   for (const item of homeRowSessionItems(row)) {
@@ -578,7 +598,6 @@ function homeRowCreatedMs(row: HomeTaskRow): number {
   return max;
 }
 
-/** 自动化组行代表多次运行,取组内最新创建的一次(组代表可能是较旧的未读 / 待处理运行)。 */
 function sessionCreatedMs(item: RemoteSessionListItem): number {
   let max = activityMsFromIso(item.session.createdAt);
   for (const run of item.automationGroup?.items ?? []) {
@@ -641,30 +660,25 @@ function latestActivityAt(items: readonly RemoteSessionListItem[]): string {
 }
 
 
-/** Wake time of a snoozed inbox row, as its label. */
-function snoozeLabel(until: number): string {
-  return Number.isFinite(until) ? new Date(until).toLocaleString(i18n.language) : i18n.t('devices.list.menu.inbox.indefinite');
+function snoozeLabel(until: number, pendingSync = false): string {
+  const base = Number.isFinite(until) ? new Date(until).toLocaleString(i18n.language) : i18n.t('devices.list.menu.inbox.indefinite');
+  return pendingSync ? `${base} · ${i18n.t('devices.list.menu.inbox.pendingSync')}` : base;
 }
 
-/**
- * Inbox never uses unread as a settled marker. Automation runs are individually actionable.
- * A teammate's main conversation is one row placed by whose turn it is and left out while idle
- * and read (2026-11-20 user decision); teammate rows lead their section, most recent first.
- */
 export function buildInboxHomeSections(
   home: MobileHomePresentation,
   collapsed: ReadonlySet<string>,
   priorityContext: HomeListPriorityContext,
   nowMs: number,
-  teammates: readonly InboxTeammateEntry[] = [],
+  extraFollowingSessionKeys?: ReadonlySet<string>,
+  projectAliases?: ProjectAliasesByDevice,
+  inboxCompletePreviewIds?: ReadonlySet<string>,
 ): HomeSection[] {
   const original = buildHomeSections(home, false, true, {
     groupDialogue: false, groupCindyMake: false, sortBy: 'priority', priorityContext,
   });
   const sections: HomeSection[] = [];
   const groups = new Map<string, HomeRow[]>(['inbox', 'working', 'snoozed', 'archived'].map(key => [key, []]));
-  // Every listed task (including folded automation runs and tasks outside the regular list's
-  // scope) contributes its own unread / waiting signals.
   const items = original.flatMap(section => section.data)
     .flatMap(row => row.kind === 'session' ? [row.item] : []);
   const ctx = collectInboxHomePriorityContext(items, priorityContext.runningSessionIds, {
@@ -679,14 +693,31 @@ export function buildInboxHomeSections(
         const task = item.session;
         const group = taskInboxSection(task, {
           ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
-          following: item.scheduleInfo?.hasActiveFollowUp === true,
-          // A teammate's own conversations and its project's tasks are listed only while they need
-          // the user or run (2026-11-18); a task it opened elsewhere is the user's work (2026-11-22).
+          ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
+            projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
+          }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
         }, nowMs);
         if (!group) continue;
-        const sourceLabel = group === 'snoozed' ? snoozeLabel(taskSnoozeUntil(task)) : row.sourceLabel;
-        groups.get(group)!.push({ ...row, key: `inbox:${task.deviceLinkDeviceId ?? ''}:${task.id}`, item,
+        if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
+        const offlineIntent = getMobileOfflineInboxIntent(
+          (task as RemoteSession).canonicalDeviceId ?? task.deviceLinkDeviceId,
+          task.id,
+        );
+        const sourceLabel =
+          group === 'snoozed'
+            ? snoozeLabel(taskSnoozeUntil(task), offlineIntent?.kind === 'snooze')
+            : group === 'archived' && offlineIntent?.kind === 'complete'
+              ? i18n.t('devices.list.menu.inbox.pendingArchiveSync')
+              : row.sourceLabel;
+        const displayActivityAt = group === 'archived'
+          ? (getSessionArchivedActivityAt(task) ?? item.lastActivityAt)
+          : item.lastActivityAt;
+        const rowItem = displayActivityAt !== item.lastActivityAt
+          ? { ...item, lastActivityAt: displayActivityAt }
+          : item;
+        groups.get(group)!.push({ ...row, key: `inbox:${task.deviceLinkDeviceId ?? ''}:${task.id}`, item: rowItem,
           sourceLabel });
       }
     }
@@ -695,13 +726,9 @@ export function buildInboxHomeSections(
     data.sort((a, b) => a.kind === 'session' && b.kind === 'session'
       ? group === 'snoozed'
         ? taskSnoozeUntil(a.item.session) - taskSnoozeUntil(b.item.session)
-        : compareSessionItemsByPriority(a.item, b.item, ctx)
+        : activityMsFromIso(b.item.lastActivityAt) - activityMsFromIso(a.item.lastActivityAt)
+          || compareSessionListStrings(a.item.session.id, b.item.session.id)
       : 0);
-    const listed = teammates.filter(entry => teammateInboxSection(entry.status, entry.snooze, nowMs) === group)
-      .sort((a, b) => (group === 'snoozed' ? taskSnoozeUntil(a.snooze ?? {}) - taskSnoozeUntil(b.snooze ?? {}) : 0)
-        || b.activityAt - a.activityAt || compareSessionListStrings(a.key, b.key));
-    data.unshift(...listed.map((teammate): HomeRow => ({ key: `inbox-teammate:${teammate.key}`, kind: 'teammate', teammate,
-      ...(group === 'snoozed' ? { sourceLabel: snoozeLabel(taskSnoozeUntil(teammate.snooze ?? {})) } : {}) })));
     const key = `inbox-${group}`;
     sections.push({ key, title: i18n.t(`devices.list.menu.inbox.${group}`), count: data.length,
       data: collapsed.has(key) ? [] : data });

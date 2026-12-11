@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   imageMixed: false,
   imageError: false,
   limit: null as number | null,
+  compaction: { pct: 90, isCustomized: false } as { pct: number; isCustomized: boolean },
+  compactionEnabled: false,
+  setCompaction: vi.fn(async () => {}),
+  ownerGeneration: 1,
+  sliderValue: null as number | null,
+  pressValue: null as number | null,
   mixed: false,
 }));
 vi.mock('react-i18next', () => {
@@ -35,8 +41,16 @@ vi.mock('@/hooks/useModelContextLimit', () => ({
       error: false,
       setLimit: mocks.setLimit,
       reset: mocks.reset,
+      ...(mocks.compactionEnabled
+        ? { compaction: mocks.compaction, setCompaction: mocks.setCompaction }
+        : {}),
     };
   },
+}));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
+  isDataOwnerGenerationCurrent: (owner: { generation: number }) =>
+    owner.generation === mocks.ownerGeneration,
 }));
 vi.mock('@/hooks/useModelImageInputOverride', () => ({
   useModelImageInputOverride: (target: unknown) => {
@@ -69,6 +83,42 @@ vi.mock('../ModelPriceOverrideDialog', async (importOriginal) => {
   };
 });
 import type { ModelImageInputCatalogModel } from '../../../../shared/modelImageInputOverride';
+vi.mock('@/components/ui/slider', () => ({
+  Slider: ({ value, min, max, step, onValueChange, onValueCommit, onValueCancel, onPointerCancel, ...rest }: {
+    value?: number[];
+    min?: number;
+    max?: number;
+    step?: number;
+    onValueChange?: (next: number[]) => void;
+    onValueCommit?: (next: number[]) => void;
+    onValueCancel?: (restored: number[]) => void;
+    onPointerCancel?: (event: unknown) => void;
+    'aria-label'?: string;
+  }) => {
+    mocks.sliderValue = value?.[0] ?? min ?? null;
+    return (
+    <input
+      type="range"
+      aria-label={rest['aria-label']}
+      value={value?.[0] ?? min}
+      min={min}
+      max={max}
+      step={step}
+      onPointerDown={(event) => {
+        mocks.pressValue = value?.[0] ?? min ?? null;
+      }}
+      onPointerCancel={(event) => {
+        onPointerCancel?.(event);
+        const restored = [mocks.pressValue ?? value?.[0] ?? min ?? 0];
+        onValueCancel?.(restored);
+        onValueChange?.(restored);
+      }}
+      onChange={(event) => onValueChange?.([Number(event.target.value)])}
+      onBlur={(event) => onValueCommit?.([Number(event.target.value)])}
+    />
+    );
+  },
+}));
 import { ModelAdvancedDrawer } from '../ModelAdvancedDrawer';
 import { setModelVisibility } from '@/state/modelVisibilityPrefs';
 import { setProviderModelEffort, getProviderModelEffort, clearProviderModelEffort } from '@/state/providerModelMemory';
@@ -119,7 +169,6 @@ function draw(primary: ModelImageInputCatalogModel = model, bridgeDefault = prim
   return render(drawer(primary, bridgeDefault));
 }
 const AGENT_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' } as const;
-// Single-value fields are shared Selects; a disabled first row may describe the current state.
 const enabledOptions = () => screen.getAllByRole('option').filter(option => option.getAttribute('aria-disabled') !== 'true');
 afterEach(cleanup);
 beforeEach(() => {
@@ -127,16 +176,27 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.realPricing = false;
   mocks.limit = null;
+  mocks.compactionEnabled = false;
+  mocks.compaction = { pct: 90, isCustomized: false };
+  mocks.ownerGeneration = 1;
+  mocks.sliderValue = null;
+  mocks.pressValue = null;
   mocks.mixed = false;
   mocks.imageValue = null;
   mocks.imageMixed = false;
   mocks.imageError = false;
   vi.mocked(getProviderModelEffort).mockReset();
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  Element.prototype.setPointerCapture ??= () => {};
+  Element.prototype.releasePointerCapture ??= () => {};
+  Element.prototype.hasPointerCapture ??= () => false;
 });
 
 describe('model advanced editor', () => {
-  // Regression: the details editor must save the Codex-only Ultra intent,
-  // adapting other engines instead of reducing the whole row to their maximum.
   it.each(['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6-astra'])('saves Ultra from the %s details panel', (id) => {
     const metadata = resolveModelMetadata(BUNDLED_CATALOG.modelRegistry, 'openai', id, undefined, undefined, 'codex');
     const primary = { ...model, id, efforts: metadata.efforts!, defaultEffort: 'medium' as const };
@@ -144,6 +204,134 @@ describe('model advanced editor', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'effortLevels.ultra' }));
     expect(setProviderModelEffort).toHaveBeenCalledWith('codex', 'openai', id, 'ultra');
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', `chatgpt/${id}`, 'max');
+  });
+
+  it('commits the compaction ratio once per release and follows the saved policy', async () => {
+    mocks.compactionEnabled = true;
+    vi.useFakeTimers();
+    try {
+      const view = render(drawer());
+      const ratio = () => screen.getByRole('slider', {
+        name: 'settings.providers.models.advanced.compaction.sliderAria',
+      }) as HTMLInputElement;
+
+      fireEvent.change(ratio(), { target: { value: '89' } });
+      expect(ratio().value).toBe('89');
+      expect(mocks.setCompaction).not.toHaveBeenCalled();
+
+      mocks.compaction = { pct: 70, isCustomized: true };
+      view.rerender(drawer());
+      expect(ratio().value).toBe('70');
+
+      fireEvent.change(ratio(), { target: { value: '80' } });
+      fireEvent.blur(ratio());
+      expect(mocks.setCompaction).toHaveBeenCalledTimes(1);
+      expect(mocks.setCompaction).toHaveBeenLastCalledWith(80);
+
+      fireEvent.change(ratio(), { target: { value: '81' } });
+      fireEvent.blur(ratio());
+      fireEvent.change(ratio(), { target: { value: '82' } });
+      fireEvent.blur(ratio());
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(mocks.setCompaction).toHaveBeenCalledTimes(2);
+      expect(mocks.setCompaction).toHaveBeenLastCalledWith(82);
+
+      fireEvent.click(screen.getByRole('button', {
+        name: 'settings.providers.models.advanced.compaction.restoreAria',
+      }));
+      expect(mocks.setCompaction).toHaveBeenLastCalledWith(null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the trailing burst write alive across the first write confirmation', async () => {
+    mocks.compactionEnabled = true;
+    vi.useFakeTimers();
+    try {
+      const view = render(drawer());
+      const ratio = () => screen.getByRole('slider', {
+        name: 'settings.providers.models.advanced.compaction.sliderAria',
+      }) as HTMLInputElement;
+
+      let releaseFirst!: () => void;
+      mocks.setCompaction.mockImplementationOnce(
+        async () => new Promise<void>((resolve) => { releaseFirst = resolve; }),
+      );
+      fireEvent.change(ratio(), { target: { value: '89' } });
+      fireEvent.blur(ratio());
+      expect(mocks.setCompaction).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(ratio(), { target: { value: '88' } });
+      fireEvent.blur(ratio());
+      fireEvent.change(ratio(), { target: { value: '87' } });
+      fireEvent.blur(ratio());
+
+      await act(async () => {
+        releaseFirst();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      mocks.compaction = { pct: 89, isCustomized: true };
+      view.rerender(drawer());
+      expect(ratio().value).toBe('87');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(mocks.setCompaction).toHaveBeenCalledTimes(2);
+      expect(mocks.setCompaction).toHaveBeenLastCalledWith(87);
+      mocks.compaction = { pct: 87, isCustomized: true };
+      view.rerender(drawer());
+      expect(ratio().value).toBe('87');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retires the trailing burst write when the account generation moved on', async () => {
+    mocks.compactionEnabled = true;
+    vi.useFakeTimers();
+    try {
+      render(drawer());
+      const ratio = () => screen.getByRole('slider', {
+        name: 'settings.providers.models.advanced.compaction.sliderAria',
+      }) as HTMLInputElement;
+
+      fireEvent.change(ratio(), { target: { value: '89' } });
+      fireEvent.blur(ratio());
+      fireEvent.change(ratio(), { target: { value: '88' } });
+      fireEvent.blur(ratio());
+      mocks.ownerGeneration += 1;
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(mocks.setCompaction).toHaveBeenCalledTimes(1);
+      expect(mocks.setCompaction).toHaveBeenCalledWith(89);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the drag preview on cancel even when the drag passed the start value', () => {
+    mocks.compactionEnabled = true;
+    const view = render(drawer());
+    const ratio = () => screen.getByRole('slider', {
+      name: 'settings.providers.models.advanced.compaction.sliderAria',
+    }) as HTMLInputElement;
+
+    fireEvent.pointerDown(ratio(), { pointerId: 1, button: 0, isPrimary: true });
+    fireEvent.change(ratio(), { target: { value: '80' } });
+    expect(mocks.sliderValue).toBe(80);
+    expect(mocks.setCompaction).not.toHaveBeenCalled();
+
+    mocks.compaction = { pct: 70, isCustomized: true };
+    view.rerender(drawer());
+
+    fireEvent.pointerCancel(ratio(), { pointerId: 1 });
+    expect(mocks.sliderValue).toBe(70);
+    expect(mocks.setCompaction).not.toHaveBeenCalled();
+
+    fireEvent.change(ratio(), { target: { value: '95' } });
+    expect(mocks.sliderValue).toBe(95);
+    fireEvent.change(ratio(), { target: { value: '90' } });
+    expect(mocks.sliderValue).toBe(90);
+    expect(mocks.setCompaction).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -358,8 +546,6 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // #7258: selecting another API first must not leave a generated route that
-  // survives refresh and blocks Pi's Messages /v1 endpoint correction.
   it.each([
     ['openai-chat', 'Responses', 'openai-responses'],
     ['anthropic-messages', 'Responses', 'openai-responses'],
@@ -382,8 +568,6 @@ describe('model advanced editor', () => {
         pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
       fireEvent.keyDown(screen.getByRole('combobox', { name: 'Pi · settings.providers.custom.fields.wireProtocol' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('option', { name: firstLabel }));
-      // The Select reports changes only: choosing the inherited runtime protocol is a no-op,
-      // so start that case from the explicit copy an earlier selection saved.
       const inherited = firstApi === wireProtocol;
       if (inherited) expect(update).not.toHaveBeenCalled();
       else await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
@@ -407,8 +591,6 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // V6 selection is a user intent, not a copy of today's resolved route/limits. Presets hide the
-  // menu, but a choice saved before keeps its way back to automatic.
   it.each(['auto', 'moonshot-kimi-code-openai-responses'])('lets a saved Kimi interface choice change to %s without locking catalog defaults', async (interfaceId) => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
@@ -431,7 +613,139 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // Older explicit choices stored only api/route; presets must still offer the way back to automatic.
+  it('does not display metered model specs or prices for a Kimi Code connection', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+    const endpoint = preset.runtimes.codex!;
+    const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
+      codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
+    } }), connected: true } as ProviderView;
+    const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
+      supportsFastMode: true, status: 'alpha' as const };
+    render(drawer(published, published.defaultEffort, published.efforts, source));
+    expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+    expect(screen.queryByText('987,654')).toBeNull();
+    expect(screen.queryByText('1,987,654')).toBeNull();
+    expect(screen.getByText('1,048,576')).toBeTruthy();
+    expect(screen.getByText(/modalities\.video/)).toBeTruthy();
+    expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
+    expect(mocks.priceProps.mock.lastCall?.[0].manualPriceOnly('codex')).toBe(true);
+  });
+
+  it.each([
+    'aliyun-bailian-coding', 'aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn',
+    'zhipu-coding-plan-cn', 'zai-coding-plan-global', 'xiaomi-mimo-token-plan-cn',
+    'volcengine-coding-plan', 'volcengine-agent-plan', 'tencentcloud-coding-plan', 'opencode-go',
+  ])('keeps public API specs out of the %s plan drawer', (id) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const runtime = preset.runtimes.codex!;
+    const configuredModel = runtime.models.find(item => item.route &&
+      item.route.baseUrl !== runtime.baseUrl) ?? { id: 'test-model', name: 'Model' };
+    const source = { ...buildUserProvider({ id: 'plan', name: 'Plan', runtimes: {
+      codex: { ...runtime, catalogPresetId: id, models: [configuredModel] },
+    } }), connected: true } as ProviderView;
+    const published = { ...source.models.codex![0], maxOutput: 987_654 };
+    const rendered = render(drawer(published, published.defaultEffort, published.efforts, source));
+    expect(screen.queryByText('987,654'), JSON.stringify({
+      route: published.route, upstream: source.routing.codex?.upstream, preset: preset.runtimes.codex?.baseUrl,
+    })).toBeNull();
+    const apiRoute = { ...source, routing: {
+      codex: { ...source.routing.codex!, upstream: 'https://example.test/v1' },
+    } };
+    const replacement = { baseUrl: 'https://example.test/v1', wireProtocol: 'openai-chat' as const };
+    const apiModel = { ...published, route: replacement,
+      userModelConfig: { ...published.userModelConfig!, route: replacement } };
+    rendered.rerender(drawer(apiModel, apiModel.defaultEffort, apiModel.efforts, apiRoute));
+    expect(screen.getByText('987,654')).toBeTruthy();
+  });
+
+  it.each([
+    ['zhipu-glm-cn', true],
+    ['zhipu-coding-plan-cn', false],
+  ] as const)('keeps metered specs visible only on the API preset at the shared GLM Messages URL (%s)', (id, metered) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const agent = 'claude-code';
+    const provider = { ...buildUserProvider({ id: 'glm', name: 'GLM', runtimes: {
+      [agent]: { ...preset.runtimes[agent]!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+    } }), connected: true } as ProviderView;
+    const model = { ...provider.models[agent]![0], maxOutput: 987_654 };
+    render(<ModelAdvancedDrawer
+      provider={provider} row={{ id: model.id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(Boolean(screen.queryByText('987,654'))).toBe(metered);
+  });
+
+  it('keeps public prices and specs out of a GLM plan saved at its Responses URL', () => {
+    const id = 'zhipu-coding-plan-cn';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const route = { baseUrl: 'https://open.bigmodel.cn/api/v1', wireProtocol: 'openai-responses' as const };
+    const source = { ...buildUserProvider({ id: 'glm-plan', name: 'GLM', runtimes: {
+      codex: { ...preset.runtimes.codex!, ...route, catalogPresetId: id,
+        models: [{ id: 'glm-5.4', name: 'GLM', route }] },
+    } }), connected: true } as ProviderView;
+    const published = { ...source.models.codex![0], maxOutput: 987_654 };
+    const view = render(drawer(published, published.defaultEffort, published.efforts, source));
+    expect(screen.queryByText('987,654')).toBeNull();
+    expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+
+    const customRoute = { ...route, requestPath: '/custom' };
+    const custom = { ...published, route: customRoute, userModelConfig: { ...published.userModelConfig!, route: customRoute } };
+    view.rerender(drawer(custom, custom.defaultEffort, custom.efforts, source));
+    expect(screen.getByText('987,654')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.models.subscription')).toBeNull();
+  });
+
+  it('leaves Kimi Code quote fields empty unless an estimate was explicitly saved', async () => {
+    mocks.realPricing = true;
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+    const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
+    } }), connected: true } as ProviderView;
+    const previous = window.electronAPI;
+    const quote = { currency: 'USD', inputPerMtok: 1, outputPerMtok: 4 };
+    const read = vi.fn(async () => ({ editable: true, reference: quote, effective: quote, override: null,
+      conflict: false, allowedCurrencies: ['USD'], registryUpdatedAt: null }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { getModelPriceOverride: read } } });
+    try {
+      render(drawer(source.models.codex![0], 'high', ['high'], source));
+      const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
+      await waitFor(() => expect(input.disabled).toBe(false));
+      expect(read).toHaveBeenCalled();
+      expect(input.value).toBe('');
+      expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+    } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
+  it.each(['USD', 'CNY'] as const)('updates a saved sparse %s Kimi Code estimate without revealing the inherited API value', async (currency) => {
+    mocks.realPricing = true;
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+    const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
+    } }), connected: true } as ProviderView;
+    const previous = window.electronAPI;
+    const reference = { currency, inputPerMtok: 1, outputPerMtok: 4 };
+    const estimate = (output: number) => ({ editable: true, reference, effective: { ...reference, outputPerMtok: output },
+      override: { outputPerMtok: output }, conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: null });
+    const write = vi.fn(async () => estimate(6));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      getModelPriceOverride: async () => estimate(5), setModelPriceOverride: write,
+    } } });
+    try {
+      render(drawer(source.models.codex![0], 'high', ['high'], source));
+      const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
+      const output = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
+      await waitFor(() => expect(output.value).toBe('5'));
+      expect(input.value).toBe('');
+      fireEvent.change(output, { target: { value: '6' } });
+      fireEvent.blur(output);
+      await waitFor(() => expect(write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        currency, inputPerMtok: 1, outputPerMtok: 6,
+      })));
+      expect(input.value).toBe('');
+    } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
   it('lets a legacy api/route-only preset choice return to automatic', async () => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
@@ -551,6 +865,17 @@ describe('model advanced editor', () => {
     expect(mocks.setLimit).toHaveBeenCalledWith(floor * 1000);
   });
 
+
+  it('uses the model route to explain the OpenAI search restriction', () => {
+    const search = { ...model, id: 'gpt-5-search-api', mode: 'web_search', interfaceUnavailable: true };
+    const source = { ...provider, routing: { codex: { upstream: 'https://api.openai.com/v1' } } } as ProviderView;
+    const view = render(drawer(search, null, [], source));
+    const reason = 'settings.providers.models.advanced.searchModelUnavailable';
+    expect(screen.getByText(reason)).toBeTruthy();
+    view.rerender(drawer({ ...search, route: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat' } },
+      null, [], source));
+    expect(screen.queryByText(reason)).toBeNull();
+  });
 
   it('keeps useful identity fields without exposing internal defaults, normal lifecycle or raw descriptions', () => {
     draw({ ...model, status: 'active', defaultEnabled: false, description: 'GPT for coding tasks' });
@@ -738,7 +1063,6 @@ describe('model advanced editor', () => {
     expect(
       screen.getByText('newChat.modelSelector.unified.recommended').parentElement?.textContent,
     ).toContain('Pi');
-    // The gateway serves each engine's own interface; that is not Cindy's local conversion.
     for (const agent of agents) {
       expect(screen.getByRole('switch', { name: `Gemini · ${AGENT_NAMES[agent]}` }).hasAttribute('data-compatibility')).toBe(false);
     }
@@ -856,7 +1180,6 @@ describe('model advanced editor', () => {
     fireEvent.blur(input);
     expect(mocks.setLimit).toHaveBeenLastCalledWith(700_000);
 
-    // Reflect the committed hook result, including reopening with an existing override.
     mocks.limit = 700_000;
     rerender(drawer(unverified));
     expect((input as HTMLInputElement).value).toBe('700000');
@@ -921,6 +1244,25 @@ describe('model advanced editor', () => {
     expect(screen.getByText('settings.providers.models.advanced.contextMixed')).toBeTruthy();
   });
 
+  it('shows the matching budget and Fast declaration for each relay engine', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const row = { id: model.id, name: model.name, avail: agents, byAgent: {
+      codex: { ...model, contextWindowOverride: 525_000, supportsFastMode: true },
+      'claude-code': { ...model, supportsFastMode: false },
+      pi: { ...model, contextWindowOverride: 750_000 },
+    } };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={row} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    for (const value of ['525K', '272K', '750K']) expect(screen.getByTitle(value)).toBeTruthy();
+    const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+    for (const [agent, label] of [['Codex', 'supported'], ['Claude Code', 'unsupported'], ['Pi', 'undeclared']]) {
+      expect(within(fast).getByText(agent).textContent).toContain(`settings.providers.models.advanced.${label}`);
+    }
+  });
+
   it('allows an intentional override above the maximum and rejects invalid input', () => {
     draw();
     const input = screen.getByRole('textbox', {
@@ -967,8 +1309,6 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'low');
   });
 
-  // The default option removes the override; it must remain selectable even when
-  // an older explicit override already equals the current catalog value.
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {
     mocks.imageValue = !catalogDefault;
     draw({ ...model, supportsImageInput: !catalogDefault, imageInputDefault: { supportsImageInput: catalogDefault } });
@@ -1010,7 +1350,6 @@ describe('model advanced editor', () => {
         'settings.providers.models.advanced.unsupported',
       ]);
       fireEvent.click(items[supported ? 0 : 1]);
-      // Re-choosing the saved explicit value is a no-op for a Select.
       if (override !== supported) expect(mocks.imageSet).toHaveBeenLastCalledWith(supported);
     }
     expect(mocks.imageSet).not.toHaveBeenCalledWith(null);
@@ -1019,7 +1358,6 @@ describe('model advanced editor', () => {
   it('clears an older explicit override that already matches the catalog default', async () => {
     mocks.imageValue = true;
     draw({ ...model, supportsImageInput: true, imageInputDefault: { supportsImageInput: true } });
-    // The older explicit value shows as the current row, so the default stays selectable.
     expect(screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' }).textContent).toBe('settings.providers.models.advanced.supported');
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' }), { key: 'ArrowDown' });
     const item = await screen.findByRole('option', { name: 'settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.supported' });
@@ -1116,8 +1454,6 @@ it('keeps enterprise reference prices read-only in the model drawer', () => {
   expect(screen.queryByRole('button', { name: 'settings.providers.models.priceOverride.menu' })).toBeNull();
 });
 
-// Component contract (unit): the real drawer names the charge, independently of its token unit.
-// Existing cases only name directions; one image quote and mixed/uncategorized variants cover fallback.
 it.each([
   { components: ['image'], label: 'newChat.modelSelector.displayPricing.roles.image.output', prefixes: [] },
   { components: ['image', 'image'], label: 'newChat.modelSelector.displayPricing.roles.image.output', prefixes: [] },
@@ -1142,8 +1478,6 @@ it.each([
   }
 });
 
-// Unit contract: drawer summary must show translated roles while retaining supplier conditions below.
-// Previous drawer tests had no displayPricing; one input quote previously showed only the English table.
 it.each([{ hasSummary: true, withNotes: true }, { hasSummary: true, withNotes: false }, { hasSummary: false, withNotes: false }])('keeps supplementary items when they do not match the summary: %j', ({ hasSummary, withNotes }) => {
   const quote = { price: 0.02, unit: 'image', quantity: 1 };
   const summary = { input: [quote, { price: 140, unit: 'character', quantity: 1000000 }],
@@ -1173,7 +1507,6 @@ it.each([{ hasSummary: true, withNotes: true }, { hasSummary: true, withNotes: f
   expect(output.compareDocumentPosition(screen.getByText('Supplier-specific charge')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-// Unit: a plain speech table used to repeat the primary quote; notes must still keep the table visible.
 it.each([false, true])('omits only a fully redundant supplementary table (notes=%s)', withNotes => {
   const quote = { price: 140, unit: 'character', quantity: 1000000 };
   draw({ ...model, currency: 'CNY', displayPricing: {
@@ -1185,10 +1518,6 @@ it.each([false, true])('omits only a fully redundant supplementary table (notes=
   expect(screen.queryByText('Provider billing condition') !== null).toBe(withNotes);
 });
 
-// Unit regression: the real drawer hid the discount row for displayPricing models.
-// Existing summary tests checked discounted amounts but not the separate discount row.
-// Minimal failure: one video quote with costDiscount=0.4 and no token price presentation.
-// Discount-order regression: the row must follow summary quotes and precede supplementary items.
 it.each([
   { costDiscount: 0.4, pricing: 'summary', expected: '↓40%' },
   { costDiscount: 0.4, pricing: 'table', expected: '↓40%' },
@@ -1216,8 +1545,6 @@ it.each([
   } else expect(label).toBeNull();
 });
 
-// Unit regression found during review: ordinary Gateway chat projections carry effective cost,
-// not costDiscount. Direct-field cases above cannot cover the existing inferred-discount path.
 it('retains the chat discount inferred from standard and effective prices', () => {
   const primary = { ...model, cost: { input: 1.2, output: 6 } };
   render(<ModelAdvancedDrawer
@@ -1234,16 +1561,12 @@ it('retains the chat discount inferred from standard and effective prices', () =
   expect(outputRow.nextElementSibling).toBe(screen.getByText('settings.providers.models.advanced.discount').parentElement);
 });
 
-// Unit: real editor commits normalized tokens, preserving precision and rejecting fractional tokens.
 it.each([['1000000', 1_000_000], ['1M', 1_000_000], ['1.5m', 1_500_000], ['100万', 1_000_000], ['100萬', 1_000_000], ['262144', 262_144], ['1.000001M', 1_000_001], ['262.144K', 262_144]])('accepts context %s as %s tokens', (value, tokens) => {
   draw();
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value } }); fireEvent.blur(input);
   expect(mocks.setLimit).toHaveBeenLastCalledWith(tokens);
 });
-// Review #7836: the bare-number rejection does not exercise unit precision.
-// Unit tier: the real editor must show invalid input and never persist fractional tokens.
-// Use the local-runtime 1K floor so the 1.0001K case cannot pass on the 100K guard alone.
 it.each(['1.0001K', '1.0000001M', '1.00001万'])('rejects context %s that converts to fractional tokens', (value) => {
   render(drawer(model, model.defaultEffort, model.efforts, { ...provider, id: 'ollama', source: 'user' }));
   const input = screen.getByRole('textbox');
@@ -1283,11 +1606,9 @@ it.each([true, false].flatMap(supported => [false, true].map(mixed => ({ support
   expect(mocks.imageSet).not.toHaveBeenCalledWith(null);
 });
 
-// A saved override and an inherited value can agree despite different provenance.
 it.each([true, false].flatMap(supported => [false, true].map(firstOverridden => ({ supported, firstOverridden }))))(
   'shows effective capability $supported when mixed overrides agree (first overridden: $firstOverridden)', async ({ supported, firstOverridden }) => {
   mocks.imageMixed = true;
-  // The IPC returns the first stored override even when the target values differ.
   mocks.imageValue = firstOverridden ? supported : null;
   const primary = { ...model, supportsImageInput: supported, imageInputDefault: { supportsImageInput: firstOverridden ? !supported : supported } };
   const other = { ...model, id: 'chatgpt/gpt-6', supportsImageInput: supported, imageInputDefault: { supportsImageInput: firstOverridden ? supported : !supported } };
@@ -1301,7 +1622,6 @@ it.each([true, false].flatMap(supported => [false, true].map(firstOverridden => 
   const items = enabledOptions();
   expect(items).toHaveLength(2);
   expect(items.some(item => item.textContent?.includes('imageInputDefault'))).toBe(false);
-  // Differing provenance is the current (disabled) row, so the agreeing value can still unify it.
   const selected = items[supported ? 0 : 1];
   expect(selected.getAttribute('aria-selected')).toBe('false');
   fireEvent.click(selected);
@@ -1338,17 +1658,13 @@ it.each([true, false, undefined].flatMap(supported => [false, true].map(readFail
   }
   const defaultName = 'settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.' +
     (supported ? 'supported' : 'unsupported');
-  // Without an override the default choice is already selected; choosing it again is a no-op.
   expect(screen.getByRole('option', { name: defaultName }).getAttribute('aria-selected')).toBe('true');
   fireEvent.click(screen.getByRole('option', { name: 'settings.providers.models.advanced.' +
     (supported ? 'unsupported' : 'supported') }));
   expect(mocks.imageSet).toHaveBeenLastCalledWith(!supported);
 });
 
-// Unit regression: bridge names must not make identical inferred defaults look mixed.
-// Exercise the real drawer and its outgoing clear-override action for the union row.
 it('uses the union row identity to infer an undeclared bridge image default', async () => {
-  // An explicit override equal to the inferred default keeps the clear-override choice selectable.
   mocks.imageValue = true;
   const primary = { ...model, id: 'gpt-5.6-sol', modalities: undefined, supportsImageInput: undefined };
   draw(primary);
@@ -1361,8 +1677,6 @@ it('uses the union row identity to infer an undeclared bridge image default', as
   expect(mocks.imageSet).toHaveBeenCalledWith(null);
 });
 
-// UI entry regression: replace the old launcher while retaining the existing pricing body.
-// Dialog API/payload behavior is exercised by ModelPriceOverrideDialog.test.tsx (unit).
 it('replaces the API-price launcher with the existing form in inline mode', () => {
   draw();
   expect(screen.getByTestId('inline-pricing')).toBeTruthy();
@@ -1370,8 +1684,6 @@ it('replaces the API-price launcher with the existing form in inline mode', () =
   expect(screen.queryByRole('button', { name: 'settings.providers.models.priceOverride.menu' })).toBeNull();
 });
 
-// Real drawer + pricing form: Radix handles Escape in document capture before
-// the form's bubbling key handler, including when Shift+Tab reaches Reset.
 it('saves a dirty quote on Escape from Reset before allowing the drawer to close', async () => {
   mocks.realPricing = true;
   const user = userEvent.setup();
@@ -1416,4 +1728,116 @@ it('saves a dirty quote on Escape from Reset before allowing the drawer to close
     cleanup();
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
   }
+});
+
+describe('Claude 400K default context hint and quick presets', () => {
+  const anthropicProvider = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code', 'pi'],
+    models: {},
+  } as ProviderView;
+  const claudeOpus: CatalogModel = {
+    id: 'claude-opus-5-5',
+    name: 'Opus 5.5',
+    group: 'anthropic',
+    contextWindow: 400_000,
+    contextWindowMax: 1_000_000,
+    contextWindowVerified: true,
+    maxOutput: 128_000,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    defaultEffort: 'medium',
+  };
+  const claudeHaiku: CatalogModel = {
+    id: 'claude-haiku-4-5',
+    name: 'Haiku 4.5',
+    group: 'anthropic',
+    contextWindow: 200_000,
+    contextWindowVerified: true,
+    maxOutput: 64_000,
+    efforts: [],
+    defaultEffort: null,
+  };
+
+  it('shows Claude 400K hint and one-click presets, setting 1M and resetting default without snapshotting', () => {
+    const row = {
+      id: claudeOpus.id,
+      name: claudeOpus.name,
+      avail: ['claude-code', 'pi'] as ('claude-code' | 'pi')[],
+      byAgent: { 'claude-code': claudeOpus, pi: claudeOpus },
+    };
+    const view = render(
+      <ModelAdvancedDrawer
+        provider={anthropicProvider}
+        row={row}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: 'settings.providers.models.advanced.contextLimitClaudeHint' }),
+    ).toBeTruthy();
+
+    const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-context-limit-preset]'));
+    expect(presetButtons.map((btn) => btn.getAttribute('data-context-limit-preset'))).toEqual([
+      '400000',
+      '700000',
+      '1000000',
+    ]);
+    expect(presetButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(presetButtons[2]?.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(presetButtons[2]!);
+    expect(mocks.setLimit).toHaveBeenCalledWith(1_000_000);
+    expect(mocks.reset).not.toHaveBeenCalled();
+
+    mocks.limit = 1_000_000;
+    view.rerender(
+      <ModelAdvancedDrawer
+        provider={anthropicProvider}
+        row={row}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />,
+    );
+    const updatedButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-context-limit-preset]'));
+    expect(updatedButtons[2]?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(updatedButtons[0]!);
+    expect(mocks.reset).toHaveBeenCalledTimes(1);
+    expect(mocks.setLimit).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits preset buttons and Claude 400K hint on 200K models', () => {
+    render(
+      <ModelAdvancedDrawer
+        provider={anthropicProvider}
+        row={{
+          id: claudeHaiku.id,
+          name: claudeHaiku.name,
+          avail: ['claude-code'],
+          byAgent: { 'claude-code': claudeHaiku },
+        }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: 'settings.providers.models.advanced.contextLimitClaudeHint' }),
+    ).toBeNull();
+    expect(document.querySelector('[data-context-limit-presets]')).toBeNull();
+  });
 });

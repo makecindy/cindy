@@ -1,5 +1,3 @@
-// A fixed-size page centered in a narrow panel can overflow on both sides.
-// scrollWidth alone misses the part that lies to the left of the viewport.
 export function installHtmlPreviewFit(): void {
   if (location.protocol !== 'file:' || !/\.html?$/i.test(location.pathname)) return;
 
@@ -12,7 +10,6 @@ export function installHtmlPreviewFit(): void {
     const body = document.body;
     if (!body || !root.clientWidth || body.style.zoom !== appliedZoom) return;
 
-    // Measure at the authored scale, even after the sidebar has been widened.
     if (appliedZoom) body.style.removeProperty('zoom');
     appliedZoom = '';
     const style = getComputedStyle(body);

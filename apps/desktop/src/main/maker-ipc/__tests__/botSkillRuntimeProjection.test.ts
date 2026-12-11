@@ -19,8 +19,6 @@ vi.mock('node:fs', async importOriginal => {
   } };
 });
 
-// Windows inherits the existing 60s I/O budget from vitest.config.ts.
-// Other platforms retain the large-fixture 30s allowance.
 const largeFixtureTimeout = process.platform === 'win32' ? undefined : 30_000;
 
 let userDataDir: string;
@@ -50,7 +48,6 @@ async function assertBoundedNativeMounts() {
   expect(buildCodexBotSkillConfigOverrides(policy)['skills.config']).toEqual([
     { path: mounts.skills[0].filePath, enabled: true },
   ]);
-  // Claude Code sees only the discovery Skill, never the original large shelf.
   expect(await fs.readdir(path.join(mounts.pluginRoot, 'skills'))).toEqual(['personal-skill-library']);
   expect(JSON.parse(await fs.readFile(path.join(mounts.pluginRoot, '.claude-plugin/plugin.json'), 'utf8')).name)
     .toBe('personal-skill-library');
@@ -71,8 +68,6 @@ describe('complete personal Skills with bounded startup projection', () => {
     const manifest = await fs.readFile(manifestPath, 'utf8');
     const catalog = await fs.readFile(path.join(mounts.pluginRoot, 'catalog.jsonl'), 'utf8');
     const discovery = await fs.readFile(mounts.skills[0].filePath, 'utf8');
-    // Only a generated Claude file/directory disappears; source metadata, the
-    // catalog and the Pi/Codex discovery Skill remain unchanged.
     await fs.rm(path.join(mounts.pluginRoot, missing), { recursive: true });
     expect(await fs.readFile(path.join(mounts.pluginRoot, 'catalog.jsonl'), 'utf8')).toBe(catalog);
     expect(await fs.readFile(mounts.skills[0].filePath, 'utf8')).toBe(discovery);
@@ -100,11 +95,9 @@ describe('complete personal Skills with bounded startup projection', () => {
     expect(await fs.readFile(original, 'utf8')).toBe(source);
     expect(source.split('\n').slice(rows[0].bodyStartLine - 1).join('\n')).toContain('Run scripts/report.py');
     expect(await fs.readFile(path.join(path.dirname(rows[0].filePath), 'scripts/report.py'), 'utf8')).toBe('# original resource');
-    // Search sees even metadata beyond the runtime preview and returns a short page.
     const page = await listBotSkillsForSession({ callerSessionId: 'session', query: 'tail-query' }, deps());
     expect(page).toMatchObject({ ok: true, total: 1, skills: [{ slug: 'oversized' }] });
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(BOT_SKILL_RUNTIME_INDEX_BYTES);
-    // Disabling the only Skill also clears its previously mounted catalog.
     const disabled = path.join(botSkillRootDir(userDataDir, botId), 'disabled-skills');
     await fs.mkdir(disabled);
     await fs.rename(path.dirname(original), path.join(disabled, 'oversized'));
@@ -115,15 +108,8 @@ describe('complete personal Skills with bounded startup projection', () => {
 
   describe('2,048-file shelf', () => {
     const count = 2048;
-    // Fixture creation, native hydration and query indexing are separate I/O
-    // phases. Each follows the platform budget; none asserts total latency.
-    // Each test gets a fresh real shelf, so it can also run independently.
     beforeEach(async () => {
-      // This shelf is immutable. Delayed native notifications from fixture
-      // creation can invalidate its index during the cold scan on Windows.
-      // Native hand-edit notifications remain covered by the mutation test below.
       observation.native = false;
-      // Bounded filesystem concurrency; these are real files consumed by the store.
       for (let start = 0; start < count; start += 32) {
         await Promise.all(Array.from({ length: 32 }, (_, offset) => {
           const slug = `skill-${String(start + offset).padStart(5, '0')}`;
@@ -150,9 +136,6 @@ describe('complete personal Skills with bounded startup projection', () => {
       expect(opens.mock.calls.filter(([file]) => String(file).includes('catalog.jsonl'))).toHaveLength(0);
       expect((await fs.stat(path.join(mounts.pluginRoot, 'catalog.jsonl'))).mtimeMs).toBe(catalogTime);
       reads.mockRestore(); opens.mockRestore();
-    // This includes a cold scan/open of all 2,048 real files. Under the full
-    // Windows worker pool it can exceed the default 60s I/O allowance; this
-    // is a completeness/cache test, not a wall-clock performance assertion.
     }, process.platform === 'win32' ? 120_000 : largeFixtureTimeout);
 
     it('keeps every Skill discoverable through the final query page', async () => {
@@ -167,8 +150,6 @@ describe('complete personal Skills with bounded startup projection', () => {
   });
 
   it('refreshes a projected catalog after additions and rebuilds it after deletion', async () => {
-    // Enter the same discovery projection by metadata size. Mutation/recovery
-    // do not need two more scans of the 2,048-file completeness fixture above.
     const source = `---\nname: oversized\ndescription: ${'Long description '.repeat(30)}\n---\nOriginal instructions\n`;
     const original = await writeSkill('oversized', source);
     const mounts = await assertBoundedNativeMounts();
@@ -223,8 +204,6 @@ describe('complete personal Skills with bounded startup projection', () => {
     expect((await collect()).skills[0].description).toBe('Original');
     const saved = await saveBotSkill(userDataDir, botId, { ...input, description: 'Saved update' });
     expect((await collect()).skills[0]).toMatchObject({ description: 'Saved update', updatedAt: saved.record.updatedAt });
-    // Runtime epochs need the persisted revision even for body-only edits at
-    // the same path; the old projection discarded it and sibling chats stayed stale.
     const bodyEdit = await saveBotSkill(userDataDir, botId, { ...input, description: 'Saved update', body: 'Revised steps' });
     expect((await collect()).skills[0].updatedAt).toBe(bodyEdit.record.updatedAt);
     await importBotSkillFiles(userDataDir, botId, 'imported', [{ name: 'SKILL.md',

@@ -1,6 +1,3 @@
-//! Native host integration: real UDP, Noise IK, independent keys and revocation.
-//! The core's simulator already exercises packet loss; these tests exercise
-//! host crypto and per-handle IO, which the simulator does not load.
 use std::{thread::sleep, time::{Duration, Instant}};
 use cindy_agent_net_native::{NativeEngine, create};
 use serde_json::{Value, json};
@@ -70,13 +67,6 @@ fn malformed_admission_is_atomic_and_signing_keys_are_separate_from_transport_ke
     assert_eq!(a.command(&json!({"op":"connect","key":identity["transportKey"],"address":{"link":3}})), Err("PEER_ADDRESS_MISMATCH"));
 }
 
-// The engine's own turn (`pump`) and the socket waiter, as the phone's wait thread uses them (CindyAgentNetModule `wait`):
-// 2026-11-21 every request from a phone took 30–60 ms longer than over Device Link and an idle app kept its JS thread
-// 9–22% busy, because the core only received, acknowledged and ran its timers when JS polled it on a timer.
-// Observable: two engines complete the handshake and move a stream with `pump` alone; `pump` reports work exactly when
-// `poll` has something new for the application and `poll` hands each byte over once, also when `pump` ran many times
-// before it; the waiter times out on a quiet socket and returns as soon as the peer's datagram arrives.
-// The poll-driven test above never calls `pump`, and nothing waited on the socket before.
 #[test]
 fn pump_runs_the_transport_without_the_application_and_the_waiter_wakes_on_a_datagram() {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -89,7 +79,6 @@ fn pump_runs_the_transport_without_the_application_and_the_waiter_wakes_on_a_dat
     let waiter = b.waiter();
     assert!(!waiter.wait(20), "a quiet socket times out");
     let id = command(&mut a, json!({"op":"connect","key":ib["transportKey"],"address":{"address":"127.0.0.1","port":ib["udpPort"]}}));
-    // The handshake request goes out on a's turn; b's waiter sees it without b having been polled.
     a.pump().unwrap();
     assert!(waiter.wait(2_000), "the peer's datagram wakes the waiter");
     let pump_until = |a: &mut NativeEngine, b: &mut NativeEngine, done: &mut dyn FnMut(&mut NativeEngine, &mut NativeEngine) -> bool| {
@@ -100,7 +89,6 @@ fn pump_runs_the_transport_without_the_application_and_the_waiter_wakes_on_a_dat
             sleep(Duration::from_millis(1));
         }
     };
-    // Both sides report work once the connection exists; the application reads that state once.
     let established = |poll: &Value| poll["connections"].as_array().unwrap().iter().any(|c| c["established"] == true);
     let (mut seen_a, mut seen_b) = (false, false);
     pump_until(&mut a, &mut b, &mut |a, b| {
@@ -108,7 +96,6 @@ fn pump_runs_the_transport_without_the_application_and_the_waiter_wakes_on_a_dat
         if b.pump().unwrap().0 { seen_b |= established(&command(b, json!({"op":"poll"}))); }
         seen_a && seen_b
     });
-    // Settle: with the state read and nothing arriving, there is no work.
     pump_until(&mut a, &mut b, &mut |a, b| !a.pump().unwrap().0 && !b.pump().unwrap().0);
     let (work, wake_ms) = b.pump().unwrap();
     assert!(!work && wake_ms <= 250);
@@ -123,7 +110,6 @@ fn pump_runs_the_transport_without_the_application_and_the_waiter_wakes_on_a_dat
             let end = (written + 60_000).min(payload.len());
             written += command(a, json!({"op":"write","id":id,"stream":stream,"data":URL_SAFE_NO_PAD.encode(&payload[written..end])})).as_u64().unwrap() as usize;
         }
-        // The application is slow: b's engine takes many turns between two polls and must neither lose nor repeat data.
         for _ in 0..5 { a.pump().unwrap(); b.pump().unwrap(); }
         if b.pump().unwrap().0 {
             polls += 1;
@@ -137,8 +123,25 @@ fn pump_runs_the_transport_without_the_application_and_the_waiter_wakes_on_a_dat
     assert!(polls >= 1);
 }
 
-// Production background opener: an unrelated expired sender must not invalidate
-// a fresh sender. The transport tests do not exercise persisted notification trust.
+#[test]
+fn a_short_wait_ends_near_its_deadline_and_a_datagram_ends_a_long_one() {
+    let mut a = engine(21, "native-a");
+    let port = command(&mut a, json!({"op":"identity"}))["udpPort"].as_u64().unwrap() as u16;
+    let (first, second) = (a.waiter(), a.waiter());
+    for waiter in [&first, &second] {
+        let started = Instant::now();
+        for _ in 0..20 { assert!(!waiter.wait(1), "nothing arrived"); }
+        let average = started.elapsed() / 20;
+        assert!(average < Duration::from_millis(8), "a 1 ms wait took {average:?}");
+    }
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let send = std::thread::spawn(move || { sleep(Duration::from_millis(50)); sender.send_to(b"wake", ("127.0.0.1", port)).unwrap(); });
+    let started = Instant::now();
+    assert!(first.wait(5_000), "the datagram ends the wait");
+    assert!(started.elapsed() < Duration::from_secs(2), "woken {:?} after the wait began", started.elapsed());
+    send.join().unwrap();
+}
+
 #[test]
 fn poll_after_pump_reports_the_connections_there_are_now_and_keeps_what_pump_collected() {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -154,14 +157,12 @@ fn poll_after_pump_reports_the_connections_there_are_now_and_keeps_what_pump_col
     until(&mut a, &mut b, |pa, pb| pa["connections"][0]["established"] == true && pb["connections"][0]["established"] == true);
     let stream = command(&mut a, json!({"op":"openStream","id":id}));
     assert_eq!(command(&mut a, json!({"op":"write","id":id,"stream":stream,"data":URL_SAFE_NO_PAD.encode(b"collected by pump")})), 17);
-    // b's own turn collects the stream data before the application reads anything.
     let deadline = Instant::now() + Duration::from_secs(4);
     while !b.pump().unwrap().0 {
         assert!(Instant::now() < deadline, "native pump deadline");
         a.pump().unwrap();
         sleep(Duration::from_millis(1));
     }
-    // The application dials another peer over its relay WebSocket link after that, and only then polls.
     let dialled = command(&mut b, json!({"op":"connect","key":ic["transportKey"],"address":{"link":2}}));
     let poll = command(&mut b, json!({"op":"poll"}));
     let connections = poll["connections"].as_array().unwrap();
@@ -170,11 +171,8 @@ fn poll_after_pump_reports_the_connections_there_are_now_and_keeps_what_pump_col
         .flat_map(|chunk| URL_SAFE_NO_PAD.decode(chunk["data"].as_str().unwrap()).unwrap()).collect();
     assert_eq!(data, b"collected by pump");
     assert!(poll["packets"].as_array().unwrap().iter().any(|packet| packet["link"] == 2), "the dial's datagram goes to the relay link");
-    // Handed over once.
     let again = command(&mut b, json!({"op":"poll"}));
     assert!(again["connections"].as_array().unwrap().iter().all(|connection| connection["data"].as_array().unwrap().is_empty()));
-    // A datagram for the relay WebSocket that a write left behind is work at the engine's next turn, with nothing arriving:
-    // the application is not left waiting for a packet before it sends this one.
     let relayed = command(&mut b, json!({"op":"connect","key":ic["transportKey"],"address":{"link":2}}));
     assert!(relayed.is_u64() && b.pump().unwrap().0);
 }
@@ -208,7 +206,99 @@ fn notification_trust_expires_only_the_selected_sender() {
         Err("NOTIFICATION_SENDER_EXPIRED"));
     assert_eq!(phone.command(&json!({"op":"notificationOpen", "config":config, "envelope":envelope, "now":now + 120_000})),
         Err("NOTIFICATION_TRUST_EXPIRED"));
-    // Previous local format used the shortest certificate as its global bound.
     let mut legacy = config.clone(); legacy["version"] = json!(2); legacy.as_object_mut().unwrap().remove("peerExpiresAt");
     assert!(phone.command(&json!({"op":"notificationOpen", "config":legacy, "envelope":envelope, "now":now})).is_ok());
+}
+
+#[test]
+fn migrate_rebinds_udp_socket_keeps_connection_alive_and_redirects_existing_waiter() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let enhanced = |seed: u8, id: &str| {
+        create(&json!({"seed":URL_SAFE_NO_PAD.encode([seed;32]),"context":"native-host-unit",
+            "deviceId":id,"enhancedTransport":true})).unwrap()
+    };
+    let mut a = enhanced(41, "native-rebind-a");
+    let mut b = enhanced(43, "native-rebind-b");
+    let ia = command(&mut a, json!({"op":"identity"}));
+    let ib = command(&mut b, json!({"op":"identity"}));
+    assert!(ia["features"].as_array().unwrap().iter().any(|f| f == "udp-rebind"));
+    let old_port = ia["udpPort"].as_u64().unwrap() as u16;
+    let waiter = a.waiter();
+    command(&mut a, json!({"op":"admit","peers":[{"key":ib["transportKey"],"link":1}]}));
+    command(&mut b, json!({"op":"admit","peers":[{"key":ia["transportKey"],"link":1}]}));
+    let id = command(&mut a, json!({"op":"connect","key":ib["transportKey"],
+        "address":{"address":"127.0.0.1","port":ib["udpPort"]}}));
+    until(&mut a, &mut b, |pa, pb| pa["connections"].as_array().unwrap().iter().any(|c| c["established"] == true)
+        && pb["connections"].as_array().unwrap().iter().any(|c| c["established"] == true));
+    let traffic_before = command(&mut a, json!({"op":"poll"}))["udpTraffic"].clone();
+    let migrated = command(&mut a, json!({"op":"migrate"}));
+    assert_eq!(migrated["rebound"], true);
+    let new_port = migrated["udpPort"].as_u64().unwrap() as u16;
+    assert_ne!(new_port, 0);
+    assert_eq!(command(&mut a, json!({"op":"identity"}))["udpPort"].as_u64().unwrap() as u16, new_port);
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let send = std::thread::spawn(move || {
+        sleep(Duration::from_millis(30));
+        sender.send_to(b"after-rebind", ("127.0.0.1", new_port)).unwrap();
+    });
+    assert!(waiter.wait(2_000), "existing waiter must follow rebound UDP socket");
+    send.join().unwrap();
+    let poll = command(&mut a, json!({"op":"poll"}));
+    assert_eq!(poll["udpRebind"]["gen"], 1);
+    assert_eq!(poll["udpRebind"]["port"], new_port);
+    assert_eq!(poll["udpRebind"]["reason"], "network-changed");
+    assert!(poll["udpTraffic"][0].as_u64().unwrap() >= traffic_before[0].as_u64().unwrap());
+    let stream = command(&mut a, json!({"op":"openStream","id":id}));
+    let payload = b"survives-native-udp-rebind";
+    assert_eq!(command(&mut a, json!({"op":"write","id":id,"stream":stream,"data":URL_SAFE_NO_PAD.encode(payload)})), payload.len());
+    let mut received = Vec::new();
+    until(&mut a, &mut b, |_, pb| {
+        for connection in pb["connections"].as_array().unwrap() {
+            for chunk in connection["data"].as_array().unwrap() {
+                received.extend(URL_SAFE_NO_PAD.decode(chunk["data"].as_str().unwrap()).unwrap());
+            }
+        }
+        received.len() == payload.len()
+    });
+    assert_eq!(received, payload);
+    let second = command(&mut a, json!({"op":"migrate"}));
+    assert_eq!(second["rebound"], false);
+    assert_eq!(second["udpPort"].as_u64().unwrap() as u16, new_port);
+    let _ = old_port;
+}
+
+#[test]
+fn native_engines_connect_directly_over_ipv6_and_report_udp_port_v6() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    if std::net::UdpSocket::bind("[::1]:0").is_err() { return; }
+    let enhanced = |seed: u8, id: &str| {
+        create(&json!({"seed":URL_SAFE_NO_PAD.encode([seed;32]),"context":"native-v6-unit",
+            "deviceId":id,"enhancedTransport":true})).unwrap()
+    };
+    let mut a = enhanced(51, "native-v6-a");
+    let mut b = enhanced(53, "native-v6-b");
+    let ia = command(&mut a, json!({"op":"identity"}));
+    let ib = command(&mut b, json!({"op":"identity"}));
+    assert!(ia["features"].as_array().unwrap().iter().any(|f| f == "ipv6-udp"));
+    let port_v6_b = ib["udpPortV6"].as_u64().expect("b udpPortV6") as u16;
+    assert_ne!(port_v6_b, 0);
+    command(&mut a, json!({"op":"admit","peers":[{"key":ib["transportKey"],"link":1}]}));
+    command(&mut b, json!({"op":"admit","peers":[{"key":ia["transportKey"],"link":1}]}));
+    let id = command(&mut a, json!({"op":"connect","key":ib["transportKey"],
+        "address":{"address":"::1","port":port_v6_b}}));
+    until(&mut a, &mut b, |pa, pb| pa["connections"].as_array().unwrap().iter().any(|c| c["established"] == true)
+        && pb["connections"].as_array().unwrap().iter().any(|c| c["established"] == true));
+    let stream = command(&mut a, json!({"op":"openStream","id":id}));
+    let payload = b"direct-over-ipv6";
+    assert_eq!(command(&mut a, json!({"op":"write","id":id,"stream":stream,"data":URL_SAFE_NO_PAD.encode(payload)})), payload.len());
+    let mut received = Vec::new();
+    until(&mut a, &mut b, |_, pb| {
+        for connection in pb["connections"].as_array().unwrap() {
+            for chunk in connection["data"].as_array().unwrap() {
+                received.extend(URL_SAFE_NO_PAD.decode(chunk["data"].as_str().unwrap()).unwrap());
+            }
+        }
+        received.len() == payload.len()
+    });
+    assert_eq!(received, payload);
 }

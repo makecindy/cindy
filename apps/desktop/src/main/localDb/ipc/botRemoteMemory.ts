@@ -13,7 +13,6 @@ import { RemoteResourceRegistryError, type RemoteResourceHostContext } from '../
 import type { createBotRemoteSettingsResource } from './botRemoteSettingsResource.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 
-/** The same service instance the local settings page uses (serialization + refresh coalescing). */
 export interface BotRemoteMemoryService {
   list(botId: string, query?: string): Promise<BotMemorySummary[]>;
   read(botId: string, filename: string): Promise<BotMemoryDetail>;
@@ -28,7 +27,6 @@ export interface BotRemoteMemoryDeps {
 export interface BotRemoteMemoryRequest {
   botId: string;
   botName: string;
-  /** Entry segment of `settings:<botId>/memory/<entry>`; absent for the list. */
   entry?: string;
   locale?: string;
   query?: string;
@@ -38,22 +36,22 @@ export interface BotRemoteMemoryRequest {
 const text = (fallback: string, cn: string, tw: string, ja: string, ko: string, additionalTranslations: Record<string, string> = {}): RemoteLocalizedText =>
   ({ fallback, translations: { 'zh-CN': cn, 'zh-TW': tw, ja, ko, ...additionalTranslations } });
 export const memoryCopy = {
-  memories: text('Saved Memories', '已存记忆', '已存記憶', '保存した記憶', '저장된 기억', {"es":"Recuerdos guardados","fr":"Souvenirs enregistrés","de":"Gespeicherte Erinnerungen","pt-PT":"Memórias guardadas","pt-BR":"Memórias salvas","zh-Hant-x-lzh":"所存記憶","zh-Hans-x-lzh":"所存记忆"}),
-  search: text('Search memories', '搜索记忆', '搜尋記憶', '記憶を検索', '기억 검색', {"es":"Buscar recuerdos","fr":"Rechercher des souvenirs","de":"Erinnerungen suchen","pt-PT":"Pesquisar memórias","pt-BR":"Buscar memórias","zh-Hant-x-lzh":"尋記憶","zh-Hans-x-lzh":"寻记忆"}),
+  memories: text('Saved Memories', '已存记忆', '已存記憶', '保存した記憶', '저장된 기억', {"es":"Recuerdos guardados","fr":"Souvenirs enregistrés","de":"Gespeicherte Erinnerungen","pt-PT":"Memórias guardadas","pt-BR":"Memórias salvas","id":"Memori tersimpan","zh-Hant-x-lzh":"所存記憶","zh-Hans-x-lzh":"所存记忆"}),
+  search: text('Search memories', '搜索记忆', '搜尋記憶', '記憶を検索', '기억 검색', {"es":"Buscar recuerdos","fr":"Rechercher des souvenirs","de":"Erinnerungen suchen","pt-PT":"Pesquisar memórias","pt-BR":"Buscar memórias","id":"Cari memori","zh-Hant-x-lzh":"尋記憶","zh-Hans-x-lzh":"寻记忆"}),
   types: {
-    user: text('About you', '关于你', '關於你', 'あなたについて', '나에 대해', {"es":"Sobre ti","fr":"À votre sujet","de":"Über dich","pt-PT":"Sobre si","pt-BR":"Sobre você","zh-Hant-x-lzh":"關於君","zh-Hans-x-lzh":"关于君"}),
-    feedback: text('Your preferences', '你的要求', '你的要求', 'あなたの要望', '요청 사항', {"es":"Tus preferencias","fr":"Vos préférences","de":"Deine Vorlieben","pt-PT":"As suas preferências","pt-BR":"Suas preferências","zh-Hant-x-lzh":"君之所求","zh-Hans-x-lzh":"君之所求"}),
-    project: text('Projects', '项目', '專案', 'プロジェクト', '프로젝트', {"es":"Proyectos","fr":"Projets","de":"Projekte","pt-PT":"Projetos","pt-BR":"Projetos","zh-Hant-x-lzh":"案","zh-Hans-x-lzh":"案"}),
-    reference: text('References', '参考', '參考', '参考', '참고', {"es":"Referencias","fr":"Références","de":"Referenzen","pt-PT":"Referências","pt-BR":"Referências","zh-Hant-x-lzh":"參考","zh-Hans-x-lzh":"参考"}),
+    user: text('About you', '关于你', '關於你', 'あなたについて', '나에 대해', {"es":"Sobre ti","fr":"À votre sujet","de":"Über dich","pt-PT":"Sobre si","pt-BR":"Sobre você","id":"Tentang kamu","zh-Hant-x-lzh":"關於君","zh-Hans-x-lzh":"关于君"}),
+    feedback: text('Your preferences', '你的要求', '你的要求', 'あなたの要望', '요청 사항', {"es":"Tus preferencias","fr":"Vos préférences","de":"Deine Vorlieben","pt-PT":"As suas preferências","pt-BR":"Suas preferências","id":"Preferensi kamu","zh-Hant-x-lzh":"君之所求","zh-Hans-x-lzh":"君之所求"}),
+    project: text('Projects', '项目', '專案', 'プロジェクト', '프로젝트', {"es":"Proyectos","fr":"Projets","de":"Projekte","pt-PT":"Projetos","pt-BR":"Projetos","id":"Proyek","zh-Hant-x-lzh":"案","zh-Hans-x-lzh":"案"}),
+    reference: text('References', '参考', '參考', '参考', '참고', {"es":"Referencias","fr":"Références","de":"Referenzen","pt-PT":"Referências","pt-BR":"Referências","id":"Referensi","zh-Hant-x-lzh":"參考","zh-Hans-x-lzh":"参考"}),
   } satisfies Record<BotMemoryType, RemoteLocalizedText>,
-  edit: text('Edit', '编辑', '編輯', '編集', '편집', {"es":"Editar","fr":"Modifier","de":"Bearbeiten","pt-PT":"Editar","pt-BR":"Editar","zh-Hant-x-lzh":"修","zh-Hans-x-lzh":"修"}),
-  title: text('Title', '标题', '標題', 'タイトル', '제목', {"es":"Título","fr":"Titre","de":"Titel","pt-PT":"Título","pt-BR":"Título","zh-Hant-x-lzh":"標題","zh-Hans-x-lzh":"标题"}),
-  body: text('Content', '内容', '內容', '内容', '내용', {"es":"Contenido","fr":"Contenu","de":"Inhalt","pt-PT":"Conteúdo","pt-BR":"Conteúdo","zh-Hant-x-lzh":"內容","zh-Hans-x-lzh":"内容"}),
-  remove: text('Delete Memory', '删除记忆', '刪除記憶', '記憶を削除', '기억 삭제', {"es":"Eliminar recuerdo","fr":"Supprimer le souvenir","de":"Erinnerung löschen","pt-PT":"Eliminar memória","pt-BR":"Excluir memória","zh-Hant-x-lzh":"刪記憶","zh-Hans-x-lzh":"删记忆"}),
-  removeTitle: text('Delete this memory?', '删除这条记忆？', '刪除這條記憶？', 'この記憶を削除しますか？', '이 기억을 삭제할까요?', {"es":"¿Eliminar este recuerdo?","fr":"Supprimer ce souvenir ?","de":"Diese Erinnerung löschen?","pt-PT":"Eliminar esta memória?","pt-BR":"Excluir esta memória?","zh-Hant-x-lzh":"刪此記憶乎？","zh-Hans-x-lzh":"删此记忆乎？"}),
-  delete: text('Delete', '删除', '刪除', '削除', '삭제', {"es":"Eliminar","fr":"Supprimer","de":"Löschen","pt-PT":"Eliminar","pt-BR":"Excluir","zh-Hant-x-lzh":"刪","zh-Hans-x-lzh":"删"}),
-  saved: text('Memory saved', '记忆已保存', '記憶已儲存', '記憶を保存しました', '기억을 저장했습니다', {"es":"Recuerdo guardado","fr":"Souvenir enregistré","de":"Erinnerung gespeichert","pt-PT":"Memória guardada","pt-BR":"Memória salva","zh-Hant-x-lzh":"記憶已存","zh-Hans-x-lzh":"记忆已存"}),
-  deleted: text('Memory deleted', '记忆已删除', '記憶已刪除', '記憶を削除しました', '기억을 삭제했습니다', {"es":"Recuerdo eliminado","fr":"Souvenir supprimé","de":"Erinnerung gelöscht","pt-PT":"Memória eliminada","pt-BR":"Memória excluída","zh-Hant-x-lzh":"記憶已刪","zh-Hans-x-lzh":"记忆已删"}),
+  edit: text('Edit', '编辑', '編輯', '編集', '편집', {"es":"Editar","fr":"Modifier","de":"Bearbeiten","pt-PT":"Editar","pt-BR":"Editar","id":"Edit","zh-Hant-x-lzh":"修","zh-Hans-x-lzh":"修"}),
+  title: text('Title', '标题', '標題', 'タイトル', '제목', {"es":"Título","fr":"Titre","de":"Titel","pt-PT":"Título","pt-BR":"Título","id":"Judul","zh-Hant-x-lzh":"標題","zh-Hans-x-lzh":"标题"}),
+  body: text('Content', '内容', '內容', '内容', '내용', {"es":"Contenido","fr":"Contenu","de":"Inhalt","pt-PT":"Conteúdo","pt-BR":"Conteúdo","id":"Konten","zh-Hant-x-lzh":"內容","zh-Hans-x-lzh":"内容"}),
+  remove: text('Delete Memory', '删除记忆', '刪除記憶', '記憶を削除', '기억 삭제', {"es":"Eliminar recuerdo","fr":"Supprimer le souvenir","de":"Erinnerung löschen","pt-PT":"Eliminar memória","pt-BR":"Excluir memória","id":"Hapus memori","zh-Hant-x-lzh":"刪記憶","zh-Hans-x-lzh":"删记忆"}),
+  removeTitle: text('Delete this memory?', '删除这条记忆？', '刪除這條記憶？', 'この記憶を削除しますか？', '이 기억을 삭제할까요?', {"es":"¿Eliminar este recuerdo?","fr":"Supprimer ce souvenir ?","de":"Diese Erinnerung löschen?","pt-PT":"Eliminar esta memória?","pt-BR":"Excluir esta memória?","id":"Hapus memori ini?","zh-Hant-x-lzh":"刪此記憶乎？","zh-Hans-x-lzh":"删此记忆乎？"}),
+  delete: text('Delete', '删除', '刪除', '削除', '삭제', {"es":"Eliminar","fr":"Supprimer","de":"Löschen","pt-PT":"Eliminar","pt-BR":"Excluir","id":"Hapus","zh-Hant-x-lzh":"刪","zh-Hans-x-lzh":"删"}),
+  saved: text('Memory saved', '记忆已保存', '記憶已儲存', '記憶を保存しました', '기억을 저장했습니다', {"es":"Recuerdo guardado","fr":"Souvenir enregistré","de":"Erinnerung gespeichert","pt-PT":"Memória guardada","pt-BR":"Memória salva","id":"Memori disimpan","zh-Hant-x-lzh":"記憶已存","zh-Hans-x-lzh":"记忆已存"}),
+  deleted: text('Memory deleted', '记忆已删除', '記憶已刪除', '記憶を削除しました', '기억을 삭제했습니다', {"es":"Recuerdo eliminado","fr":"Souvenir supprimé","de":"Erinnerung gelöscht","pt-PT":"Memória eliminada","pt-BR":"Memória excluída","id":"Memori dihapus","zh-Hant-x-lzh":"記憶已刪","zh-Hans-x-lzh":"记忆已删"}),
 };
 const removeBody = (name: string, title: string) => text(
   `${name} will no longer refer to “${title}”.`,
@@ -72,12 +70,7 @@ const removeBody = (name: string, title: string) => text(
   },
 );
 
-/** `parseRemoteResourceRef` rejects longer ids; long teammate ids use a digest segment (fits a 128-char id). */
 const MAX_REF_ID_CHARS = 160;
-/**
- * The list must fit one device-link frame (2 MB), so it is bounded by bytes, not a fixed count:
- * previews stop first, then the oldest titles. Mobile keeps at most 2000 entries per list block.
- */
 const LIST_BUDGET_BYTES = 1_000_000;
 const PREVIEW_BUDGET_BYTES = 400_000;
 const MAX_GROUP_ENTRIES = 2_000;
@@ -86,13 +79,16 @@ const ENTRY_RE = /^(?:(?:user|feedback|project|reference)_[a-z0-9_-]{1,64}|h[a-f
 
 const ref = (id: string) => ({ collectionId: 'teammates', kind: 'bot', id });
 const fail = (): never => throwIpcError('INVALID_PARAMS', 'Invalid memory input');
-/** Provider IPC errors reach controllers as INTERNAL; a registry NOT_FOUND tells them the entry is gone. */
 const missing = (): never => { throw new RemoteResourceRegistryError('NOT_FOUND', 'Memory not found'); };
 const digest = (filename: string) => createHash('sha256').update(filename).digest('hex').slice(0, 12);
 const listId = (botId: string) => `settings:${botId}/memory`;
+const DIRECT_ENTRY_RE = /^(?:user|feedback|project|reference)_[a-z0-9_-]{1,64}$/;
 export function botMemoryEntryResourceId(botId: string, filename: string): string {
-  const direct = `${listId(botId)}/${filename.replace(/\.md$/, '')}`;
-  return direct.length <= MAX_REF_ID_CHARS ? direct : `${listId(botId)}/h${digest(filename)}`;
+  const stem = filename.replace(/\.md$/, '');
+  const direct = `${listId(botId)}/${stem}`;
+  return DIRECT_ENTRY_RE.test(stem) && direct.length <= MAX_REF_ID_CHARS
+    ? direct
+    : `${listId(botId)}/h${digest(filename)}`;
 }
 const timestamp = (iso: string) => {
   const value = Date.parse(iso);
@@ -103,11 +99,6 @@ const preview = (value: string) => {
   return chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS).join('').trimEnd()}…` : value;
 };
 
-/**
- * Remote face of the teammate Memory page. Everything goes through the owner-bound memory
- * service: no digest entries, no paths, no descriptions. Detail actions are bound to the
- * entry's `updatedAt`, so a save or delete never overwrites what the teammate changed meanwhile.
- */
 export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: ReturnType<typeof createBotRemoteSettingsResource>['bindResource']) {
   return async (context: RemoteResourceHostContext, request: BotRemoteMemoryRequest): Promise<RemoteResource> => {
     const owner = deps.owner(); deps.assertOwner(owner);
@@ -124,7 +115,6 @@ export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: Ret
         const entry = { id: item.filename.replace(/\.md$/, ''), title: item.title,
           ...(used < PREVIEW_BUDGET_BYTES ? { subtitle: preview(item.preview) } : {}),
           ...timestamp(item.updatedAt), resourceId: botMemoryEntryResourceId(botId, item.filename) };
-        // The block's fallback Markdown repeats each title once.
         const bytes = Buffer.byteLength(JSON.stringify(entry)) + Buffer.byteLength(item.title) + 3;
         if (used + bytes > LIST_BUDGET_BYTES) break;
         used += bytes; perType.set(item.type, (perType.get(item.type) ?? 0) + 1); shown.push({ item, entry });
@@ -164,7 +154,6 @@ export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: Ret
     const id = `${base}/${entry}`;
     const resource: RemoteResource = {
       ref: ref(id),
-      // The service compares this exact value again inside its storage lock.
       revision: detail.updatedAt,
       display: { title: detail.title, subtitle: memoryCopy.types[detail.type], ...timestamp(detail.updatedAt) },
       links: [],
@@ -189,7 +178,6 @@ export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: Ret
         return { effects: [{ kind: 'refresh-resource', ref: ref(base) }, { kind: 'toast', message: memoryCopy.deleted }] };
       }
       if (Object.keys(input).some(key => key !== 'title' && key !== 'body') || !('title' in input || 'body' in input)) fail();
-      // Length limits and normalization stay with the service shared with the Desktop page.
       const field = (key: 'title' | 'body', fallback: string) => key in input
         ? typeof input[key] === 'string' && (input[key] as string).length <= 65_536 ? input[key] as string : fail()
         : fallback;

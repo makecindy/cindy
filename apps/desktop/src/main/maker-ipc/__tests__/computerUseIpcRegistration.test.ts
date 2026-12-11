@@ -6,14 +6,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { MAKER_INVOKE, MAKER_PUSH, MAKER_SEND } from '../channels.js';
 import { getComputerPermissionGuideMode } from '../computerPermissionGuideEligibility.js';
 import { MAC_ACCESSIBILITY_SETTINGS_URL, MAC_SCREEN_RECORDING_SETTINGS_URL, parseComputerPermissionGrantRequest } from '../../computer-permission-guide/request.js';
+import {
+  beginComputerDriverMaintenance,
+  hasActiveComputerDriverMaintenance,
+  isComputerDriverMaintenancePaused,
+  pauseComputerDriverMaintenanceForClientUpgrade,
+  resetComputerDriverMaintenanceLeaseForTests,
+} from '../../host-platform/computer-maintenance-lease.js';
 
-/**
- * 「电脑使用」10 个通道的注册行为（不是源码文本断言）。
- *
- * 客户端模式跳过 `registerMakerIpc`，所以这 10 个通道搬进了 `registerComputerUseIpc`：内嵌模式在
- * 原位置调用它，客户端模式由 bootstrap 在 splash 之后调用。两边都在无法整体导入的大文件里，这里
- * 沿用仓库既有的「切源码 + 编译 + new Function 注入依赖」手法真实执行，用假的 ipcMain 记录注册。
- */
 const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const bootstrapSource = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -31,19 +31,21 @@ function compile<T>(code: string, bindings: Record<string, unknown>): T {
 
 function createFakeIpcMain(order: string[]) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const listeners = new Map<string, (...args: unknown[]) => unknown>();
   return {
     handlers,
+    listeners,
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {
       order.push(`handle ${channel}`);
       handlers.set(channel, fn);
     }),
-    on: vi.fn((channel: string) => {
+    on: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {
       order.push(`on ${channel}`);
+      listeners.set(channel, fn);
     }),
   };
 }
 
-/** Order before the move, read off the original `registerMakerIpc` block. */
 const COMPUTER_USE_REGISTRATIONS = [
   'handle maker:computer:status',
   'handle maker:computer:install-driver',
@@ -92,11 +94,34 @@ function loadRegisterComputerUseIpc(ipcMain: ReturnType<typeof createFakeIpcMain
     cancelComputerDriverPermissionGrant: stub(),
     checkComputerDriverUpdate: stub(),
     updateComputerDriver: stub(),
+    beginComputerDriverMaintenance: () => () => {},
+    isComputerDriverMaintenancePaused: () => false,
+    isComputerDriverBackgroundUpdateInstalling: () => false,
     ...deps,
   });
 }
 
 describe('computer-use IPC registration', () => {
+  it('rejects permission requests before probing or opening the guide during a background install', async () => {
+    const ipcMain = createFakeIpcMain([]);
+    const getComputerDriverStatus = vi.fn();
+    const openComputerPermissionPaneForStatus = vi.fn();
+    const grantComputerDriverPermissions = vi.fn();
+    loadRegisterComputerUseIpc(ipcMain, {
+      isComputerDriverBackgroundUpdateInstalling: () => true,
+      parseComputerPermissionGrantRequest,
+      getComputerPermissionGuideMode: () => 'drag',
+      getComputerDriverStatus,
+      openComputerPermissionPaneForStatus,
+      grantComputerDriverPermissions,
+    })();
+    await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_GRANT_PERMISSIONS)?.({}, { showGuide: true }))
+      .rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(getComputerDriverStatus).not.toHaveBeenCalled();
+    expect(openComputerPermissionPaneForStatus).not.toHaveBeenCalled();
+    expect(grantComputerDriverPermissions).not.toHaveBeenCalled();
+  });
+
   it('does not open the picker or start the driver if Settings closes during preflight', async () => {
     const ipcMain = createFakeIpcMain([]);
     const status = { permissionState: { accessibility: 'missing', screenRecording: 'missing' } };
@@ -120,7 +145,6 @@ describe('computer-use IPC registration', () => {
     expect(grantComputerDriverPermissions).not.toHaveBeenCalled();
   });
 
-  // Check the grant action at the desktop's minimum OS as well as the new picker below.
   it('opens the existing drag guide for a bundled driver on macOS Monterey', async () => {
     const ipcMain = createFakeIpcMain([]);
     const status = { permissionState: { accessibility: 'missing', screenRecording: 'missing' } };
@@ -146,8 +170,6 @@ describe('computer-use IPC registration', () => {
     expect(grant).toHaveBeenCalledExactlyOnceWith(status);
   });
 
-  // The macOS picker can select the driver without producing a drag event.
-  // Exercise the registered grant handler, including a badge that already opened Settings.
   it.each([false, true])('starts the real driver grant without waiting for a drag on 27.3 (badge=%s)', async (badge) => {
     const ipcMain = createFakeIpcMain([]);
     const status = { permissionState: { accessibility: 'missing', screenRecording: 'missing' } };
@@ -187,12 +209,23 @@ describe('computer-use IPC registration', () => {
     })();
 
     expect(order).toEqual(COMPUTER_USE_REGISTRATIONS);
-    // The status handler is the moved one: it still reads through the settings helper with the driver deps.
     await expect(ipcMain.handlers.get('maker:computer:status')?.({}, { force: true })).resolves.toEqual({ installed: true });
     expect(readComputerStatusForSettings).toHaveBeenCalledWith({ force: true }, {
       getStatus: getComputerDriverStatus,
       refreshPermissionGuide: refreshComputerPermissionGuideWindow,
     });
+  });
+
+  it('embedded Maker registers the shared chat display cache handler once', () => {
+    const registration = slice(registerSource, '  ipcMain.handle(MAKER_INVOKE.BOT_GROUP_DELETE,',
+      '  const botWindowAccess = createBotWindowAccess(');
+    const registerChatDisplayCacheIpc = vi.fn();
+    compile<() => void>(`return () => {
+${registration}{});
+};`, {
+      ipcMain: createFakeIpcMain([]), MAKER_INVOKE, registerChatDisplayCacheIpc, createBotWindowAccess: vi.fn(),
+    })();
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
   });
 
   it('embedded mode keeps the tail of registerMakerIpc in the same order', () => {
@@ -201,7 +234,7 @@ describe('computer-use IPC registration', () => {
     const registerComputerUseIpc = loadRegisterComputerUseIpc(ipcMain);
     const tail = slice(
       registerSource,
-      '  // ── Android automation (Settings',
+      '  registerAndroidAutomationHandlers(createElectronIpcHandlerRegistry());',
       "  log.info('maker:* IPC handlers registered');",
     );
     compile<() => void>(`return () => {\n${tail}\n};`, {
@@ -226,26 +259,109 @@ describe('computer-use IPC registration', () => {
     ]);
   });
 
-  it('client mode registers only the Computer Use channels after splash and never throws out of startup', () => {
+  it('client mode registers window commands and Computer Use after splash without assembling Maker', () => {
     const branch = slice(
       bootstrapSource,
       '    if (hostClientMode) {\n      makerIpcsRegistered = true;',
       '      return;\n    }\n',
     );
-    // The branch ends in `return;`, so reaching the code after it means the desktop runtime would be assembled.
+    const registerAtContextListIpc = vi.fn((readOwner: () => unknown) => readOwner());
+    const registerClientDesktopCommands = vi.fn();
+    const registerChatDisplayCacheIpc = vi.fn();
+    const registerFileBrowserTreeIpc = vi.fn();
+    const projectWindowOwnerStamp = vi.fn(() => ({ dataOwnerId: 'owner', ownerGeneration: 7 }));
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
-        { hostClientMode: true, registerComputerUseIpc, console: { error: consoleError } },
+        {
+          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc, registerChatDisplayCacheIpc,
+          registerAtContextListIpc, isAppSessionBoundaryPending: () => false,
+          ipcMain: {}, console: { error: consoleError }, projectWindowOwnerStamp,
+        },
       )();
 
     const register = vi.fn();
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
+    expect(registerAtContextListIpc).toHaveReturnedWith({ dataOwnerId: 'owner', ownerGeneration: 7 });
+    expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledWith(projectWindowOwnerStamp);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });
     expect(run(failing, consoleError)).toEqual({ runtimeAssembled: false, registered: true });
     expect(consoleError).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects new driver install/update/grant admissions while client upgrade freeze is active and allows joinOnly', async () => {
+    resetComputerDriverMaintenanceLeaseForTests();
+    const ipcMain = createFakeIpcMain([]);
+    const installDriver = vi.fn(async () => ({ ok: true }));
+    const updateDriver = vi.fn(async () => ({ ok: true }));
+    const grantPermissions = vi.fn(async () => ({ ok: true }));
+    const getStatus = vi.fn(async () => ({ installed: true }));
+    const startDrag = vi.fn();
+    loadRegisterComputerUseIpc(ipcMain, {
+      beginComputerDriverMaintenance,
+      isComputerDriverMaintenancePaused,
+      installComputerDriver: installDriver,
+      updateComputerDriver: updateDriver,
+      grantComputerDriverPermissions: grantPermissions,
+      getComputerDriverStatus: getStatus,
+      startComputerPermissionAppDrag: startDrag,
+      parseComputerPermissionGrantRequest,
+    })();
+
+    const lease = pauseComputerDriverMaintenanceForClientUpgrade();
+    expect(lease).not.toBeNull();
+    try {
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_INSTALL_DRIVER)?.({}))
+        .rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_UPDATE_DRIVER)?.({}, {}))
+        .rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_GRANT_PERMISSIONS)?.({}, { showGuide: false }))
+        .rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+      ipcMain.listeners.get(MAKER_SEND.COMPUTER_PERMISSION_APP_DRAG_START)?.({ sender: {} });
+      expect(installDriver).not.toHaveBeenCalled();
+      expect(grantPermissions).not.toHaveBeenCalled();
+      expect(getStatus).not.toHaveBeenCalled();
+      expect(startDrag).not.toHaveBeenCalled();
+
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_UPDATE_DRIVER)?.({}, { joinOnly: true }))
+        .resolves.toEqual({ ok: true });
+      expect(updateDriver).toHaveBeenCalledTimes(1);
+    } finally {
+      lease?.release();
+      resetComputerDriverMaintenanceLeaseForTests();
+    }
+  });
+
+  it('releases the maintenance lease when install, update, or grant setup throws synchronously or asynchronously', async () => {
+    resetComputerDriverMaintenanceLeaseForTests();
+    const ipcMain = createFakeIpcMain([]);
+    loadRegisterComputerUseIpc(ipcMain, {
+      beginComputerDriverMaintenance,
+      isComputerDriverMaintenancePaused,
+      installComputerDriver: vi.fn(async () => { throw new Error('install-failed'); }),
+      updateComputerDriver: vi.fn(async () => { throw new Error('update-failed'); }),
+      getComputerDriverAppBundlePath: () => { throw new Error('sync-bundle-path-failed'); },
+      parseComputerPermissionGrantRequest,
+    })();
+    try {
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_INSTALL_DRIVER)?.({}))
+        .rejects.toThrow(/\[INTERNAL\] install-failed/);
+      expect(hasActiveComputerDriverMaintenance()).toBe(false);
+
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_UPDATE_DRIVER)?.({}, {}))
+        .rejects.toThrow(/\[INTERNAL\] update-failed/);
+      expect(hasActiveComputerDriverMaintenance()).toBe(false);
+
+      await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_GRANT_PERMISSIONS)?.({}, { showGuide: true }))
+        .rejects.toThrow(/\[INTERNAL\] sync-bundle-path-failed/);
+      expect(hasActiveComputerDriverMaintenance()).toBe(false);
+    } finally {
+      resetComputerDriverMaintenanceLeaseForTests();
+    }
   });
 });

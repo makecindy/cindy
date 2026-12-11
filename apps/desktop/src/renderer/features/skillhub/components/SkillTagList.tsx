@@ -1,3 +1,4 @@
+import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
 export interface SkillTag {
@@ -12,11 +13,6 @@ interface SkillTagListProps {
   className?: string;
 }
 
-/**
- * Compact, non-interactive Skill tags shared by the SkillHub catalog cards.
- * Invalid and duplicate names are dropped so malformed remote metadata cannot
- * consume a card row; overflow stays bounded behind a single count pill.
- */
 export function SkillTagList({ tags, maxVisible = 3, className }: SkillTagListProps) {
   const seenNames = new Set<string>();
   const normalizedTags = tags.flatMap((tag) => {
@@ -35,24 +31,18 @@ export function SkillTagList({ tags, maxVisible = 3, className }: SkillTagListPr
   return (
     <div className={cn('flex min-w-0 items-center gap-1 overflow-hidden', className)} role="list">
       {visibleTags.map((tag) => (
-        <span
-          key={`${tag.slug}:${tag.name}`}
-          role="listitem"
-          title={tag.name}
-          className="inline-flex h-[18px] max-w-20 shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-10 font-normal leading-none text-[var(--text-tertiary)]"
-        >
+        <Badge size="xs" key={`${tag.slug}:${tag.name}`} role="listitem" title={tag.name} className="max-w-20">
           <span className="truncate">{tag.name}</span>
-        </span>
+        </Badge>
       ))}
       {hiddenTags.length > 0 ? (
-        <span
+        <Badge size="xs"
           role="listitem"
           title={hiddenTags.map((tag) => tag.name).join(', ')}
           aria-label={hiddenTags.map((tag) => tag.name).join(', ')}
-          className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-10 font-normal leading-none text-[var(--text-tertiary)]"
         >
           +{hiddenTags.length}
-        </span>
+        </Badge>
       ) : null}
     </div>
   );

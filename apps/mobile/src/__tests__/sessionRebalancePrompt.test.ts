@@ -1,9 +1,3 @@
-/**
- * 手机发送前问换号(provider-groups.md §6.2「任务进行中换号」，2026-10-21 用户裁决「和电脑一样」)：系统弹窗的三个按钮
- * 分别是换过去、换过去并让这个任务以后自动换、取消；选过以后自动换的不再弹窗。提议在任务空闲时预先问好，点发送时
- * 没有问好的提议(问不到、回包不对、还没问完)就立即照常发送，不多等一次往返。
- * 从发送前调用的入口验证用户看到什么、任务所在电脑收到什么。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const alert = vi.hoisted(() => vi.fn());
@@ -14,6 +8,9 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import {
   askMobileSessionRebalance,
+  readMobilePluginGroupSwitchOffer,
+  acceptMobilePluginGroupSwitchOffer,
+  matchesMobilePluginGroupMember,
   applyMobileSessionRebalancePreferencePatch,
   offerMobileSessionRebalance,
   prefetchMobileSessionRebalance,
@@ -62,7 +59,6 @@ beforeEach(() => {
 });
 
 describe('offerMobileSessionRebalance', () => {
-  // Unit/远程写超时合同：手机 5 秒后照常发送，但继续收敛迟到的保存成功/失败。
   it.each([true, false])('reconciles a late preference result instead of claiming a UI timeout failed (ok=%s)', async (ok) => {
     vi.useFakeTimers();
     try {
@@ -86,7 +82,6 @@ describe('offerMobileSessionRebalance', () => {
       expect(alert).toHaveBeenCalledTimes(ok ? 2 : 3);
     } finally { vi.useRealTimers(); }
   });
-  // Unit/§6.2：收到电脑上关闭的推送后，手机不能继续使用已缓存或在途的旧提议；按任务所属电脑隔离。
   it('retires cached and pending proposals from another controller preference push', async () => {
     const invoke = invoker(reply('ask'));
     await prefetchMobileSessionRebalance(invoke, 'pc', 'remote-disabled');
@@ -107,7 +102,6 @@ describe('offerMobileSessionRebalance', () => {
     await offerMobileSessionRebalance({ ...input, hostDeviceId: 'other' });
     expect(ask).toHaveBeenCalledTimes(1);
   });
-  // Unit/时序，§6.2：手机也丢弃关闭操作之前发出的、之后才到达的提议。
   it('discards a late suggestion after opting out', async () => {
     press('disable');
     const invoke = invoker(reply('ask'));
@@ -141,12 +135,10 @@ describe('offerMobileSessionRebalance', () => {
     expect(decisions(invoke)).toEqual(remember === null
       ? []
       : [{ action: 'rebalance-decision', sessionId: 's1', clientId: 'message-a', memberKey: MINI, remember }]);
-    // 一次提议只管一条消息。
     await offer(invoke);
     expect(alert).toHaveBeenCalledTimes(button === 'remember' ? 2 : 1);
   });
 
-  // Unit, §6.2：Android 不能追加第四个按钮；通过更多选项关闭，并由任务所在电脑保存。
   it('offers a persistent opt-out without sending a switch decision', async () => {
     press('disable');
     const invoke = invoker(reply('ask'));
@@ -157,7 +149,6 @@ describe('offerMobileSessionRebalance', () => {
     expect(decisions(invoke)).toEqual([]);
   });
 
-  // Unit/兼容：旧电脑明确拒绝新动作、或保存失败时，不能静默当成已经关闭。
   it.each([false, 'unsupported'])('reports failure to save the opt-out (%s)', async (failure) => {
     press('disable');
     const invoke = invoker(reply('ask'));
@@ -179,7 +170,50 @@ describe('offerMobileSessionRebalance', () => {
     expect(decisions(invoke)).toEqual([{ action: 'rebalance-decision', sessionId: 's1', clientId: 'message-a', memberKey: MINI, remember: false }]);
   });
 
-  // Unit/protocol: combining two valid names used to silently discard the complete suggestion.
+  it('calls beforeWait before auto rebalance RPC and aborts without sending a decision when it returns false', async () => {
+    const order: string[] = [];
+    const invoke = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const action = (args?.[0] as { action?: string } | undefined)?.action;
+      if (action === 'rebalance-suggestion') return reply('auto');
+      order.push(`rpc:${action}`);
+      return { ok: true };
+    });
+    await prefetchMobileSessionRebalance(invoke, 'pc', 'auto-guard');
+    await offerMobileSessionRebalance({
+      invoke,
+      hostDeviceId: 'pc',
+      sessionId: 'auto-guard',
+      clientId: 'message-a',
+      beforeWait: () => { order.push('beforeWait'); return true; },
+      ask: askMobileSessionRebalance,
+    });
+    expect(order).toEqual(['beforeWait', 'rpc:rebalance-decision']);
+
+    await prefetchMobileSessionRebalance(invoke, 'pc', 'auto-abort');
+    const beforeWaitAbort = vi.fn(() => false);
+    await offerMobileSessionRebalance({
+      invoke,
+      hostDeviceId: 'pc',
+      sessionId: 'auto-abort',
+      clientId: 'message-b',
+      beforeWait: beforeWaitAbort,
+      ask: askMobileSessionRebalance,
+    });
+    expect(beforeWaitAbort).toHaveBeenCalledOnce();
+    expect(decisions(invoke)).toHaveLength(1);
+
+    const beforeWaitNoSuggestion = vi.fn(() => true);
+    await offerMobileSessionRebalance({
+      invoke,
+      hostDeviceId: 'pc',
+      sessionId: 'no-suggestion',
+      clientId: 'message-c',
+      beforeWait: beforeWaitNoSuggestion,
+      ask: askMobileSessionRebalance,
+    });
+    expect(beforeWaitNoSuggestion).not.toHaveBeenCalled();
+  });
+
   it('offers a combined computer and account name at the protocol limit', async () => {
     const label = `${'D'.repeat(128)} · ${'A'.repeat(128)}`;
     const invoke = invoker({ ...reply('ask'), label });
@@ -202,5 +236,28 @@ describe('offerMobileSessionRebalance', () => {
     await offer(invoke, name);
     expect(alert).not.toHaveBeenCalled();
     expect(decisions(invoke)).toEqual([]);
+  });
+});
+
+describe('plugin group continuation', () => {
+  const memberKey = 'device:mini:acp-plugin:instance:engine';
+  const suggestion = { kind: 'plugin-switch', memberKey, label: 'Mini' };
+
+  it('offers a switch only on the error continuation path and sends a nonpersistent decision only on acceptance', async () => {
+    const invoke = invoker(suggestion);
+    await prefetchMobileSessionRebalance(invoke, 'pc', 'acp');
+    await offer(invoke, 'acp');
+    const candidate = await readMobilePluginGroupSwitchOffer(invoke, 'pc', 'acp');
+    expect(candidate).toEqual({ memberKey, label: 'Mini' });
+    expect(alert).not.toHaveBeenCalled();
+    expect(decisions(invoke)).toEqual([]);
+    expect(await acceptMobilePluginGroupSwitchOffer(invoke, 'pc', 'acp', candidate!.memberKey)).toBe(true);
+    expect(decisions(invoke)).toEqual([{ action: 'rebalance-decision', sessionId: 'acp', memberKey, remember: false }]);
+    expect(matchesMobilePluginGroupMember(candidate!, { agentDeviceId: 'mini', providerId: 'acp-plugin:instance:engine' })).toBe(true);
+    expect(matchesMobilePluginGroupMember(candidate!, { agentDeviceId: 'other', providerId: 'acp-plugin:instance:engine' })).toBe(false);
+  });
+
+  it.each([reply('auto'), { ...suggestion, memberKey: 'share:other' }, new Error('old host')])('does not offer a plugin switch for %j', async raw => {
+    expect(await readMobilePluginGroupSwitchOffer(invoker(raw), 'pc', 'acp')).toBeNull();
   });
 });

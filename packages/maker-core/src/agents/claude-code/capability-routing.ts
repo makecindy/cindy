@@ -21,7 +21,6 @@ import { ORCA_NESTED_REPORT_DENIAL_REASON } from '../shared/orca-report-policy.j
 const CLAUDE_CODE_HARNESS_ID = 'claude-code';
 export const ORCA_SEND_TO_LEAD_TOOL_NAME = 'mcp__orca_worker_bridge__send_to_lead';
 export const CLAUDE_ASK_USER_QUESTION_TOOL_NAME = 'AskUserQuestion';
-/** User-operated handoff stays root-only, alongside ordinary questions. */
 export const CINDY_INPUT_HANDOFF_TOOL_NAME = 'mcp__cindy_helper__request_input_handoff';
 export const CINDY_ASYNC_QUESTION_TOOL_NAME = 'mcp__cindy_helper__ask_user_question_async';
 export const CINDY_MANAGE_QUESTIONS_TOOL_NAME = 'mcp__cindy_helper__manage_user_questions';
@@ -29,7 +28,6 @@ const USER_QUESTION_TOOLS = [CINDY_MANAGE_QUESTIONS_TOOL_NAME, CINDY_ASYNC_QUEST
 export const CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON =
   'NATIVE_SUBAGENT_USER_INPUT_NOT_ALLOWED: report the question to the parent agent, which can decide whether to ask the user.';
 
-/** Claude root calls have no agent_id; native subagents always carry one. */
 export function buildClaudeOrcaCallerProvenanceHooks(): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
   const guardTool: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return { continue: true };
@@ -48,7 +46,6 @@ export function buildClaudeOrcaCallerProvenanceHooks(): Partial<Record<HookEvent
   return { PreToolUse: [{ matcher: ORCA_SEND_TO_LEAD_TOOL_NAME, hooks: [guardTool] }] };
 }
 
-/** Native Claude subagents must report questions to the root agent. */
 export function buildClaudeAskUserQuestionCallerProvenanceHooks(): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
   const guardTool: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return { continue: true };
@@ -74,16 +71,6 @@ function isClaudeSkillDirective(directive: CapabilityRouteOverride): boolean {
   );
 }
 
-/**
- * Translate host routing policy into Claude Code's native per-skill listing
- * controls. `user-invocable-only` removes a skill from implicit model context
- * while preserving exact `/name` invocation.
- *
- * Claude matches `skillOverrides` by name only and cannot tell a harness Skill
- * from a user or project Skill of the same name. Host policy therefore names
- * only harness-specific Skills (namespaced plugin Skills or vendor-specific
- * built-in names), never generic names such as `design`.
- */
 export function buildClaudeSkillOverrides(
   policy: CapabilityRoutingPolicy | undefined,
 ): NonNullable<Settings['skillOverrides']> {
@@ -107,11 +94,6 @@ export function buildClaudeSkillOverrides(
   return overrides;
 }
 
-/**
- * Whether this adapter turns a host route into a Claude Code control. The
- * builders below select routes through this same predicate, so the route
- * support check cannot drift from what is actually applied.
- */
 export function isClaudeCapabilityRouteEnforced(
   directive: CapabilityRouteOverride,
 ): boolean {
@@ -121,9 +103,6 @@ export function isClaudeCapabilityRouteEnforced(
   ) {
     return false;
   }
-  // A user-registered MCP is only ever replaced outright (denied server), never
-  // narrowed to explicit selection: Claude cannot tell its tools from a same-named
-  // harness server once flattened, so the deny list is the single safe control.
   if (directive.source.kind === 'user-mcp') {
     return directive.source.surface === 'mcp' && directive.invocation === 'disabled';
   }
@@ -133,7 +112,6 @@ export function isClaudeCapabilityRouteEnforced(
     case 'mcp':
       return directive.invocation !== 'auto';
     case 'tool':
-      // Claude can only remove a built-in tool outright; plugin tools are MCP.
       return (
         directive.source.kind === 'harness-builtin' &&
         directive.invocation === 'disabled'
@@ -154,10 +132,6 @@ function isDisabledClaudeSource(
   );
 }
 
-/**
- * Disabled Claude built-in tools, passed as SDK `disallowedTools`. Claude Code
- * drops a disallowed tool and its description from the model-facing list.
- */
 export function buildClaudeDisallowedTools(
   policy: CapabilityRoutingPolicy | undefined,
 ): string[] {
@@ -166,15 +140,6 @@ export function buildClaudeDisallowedTools(
     .map((directive) => directive.source.id);
 }
 
-/**
- * Disabled MCP servers, passed as flag-settings `deniedMcpServers`. Denying
- * only the server's tools would leave its server instructions in the prompt;
- * a denied server is never connected. Claude merges this list with the user's
- * own deny list instead of replacing it.
- *
- * Like `skillOverrides`, the deny matches by server name only, so host policy
- * names only harness-specific servers such as `claude.ai ` account connectors.
- */
 export function buildClaudeDeniedMcpServers(
   policy: CapabilityRoutingPolicy | undefined,
 ): Array<{ serverName: string }> {
@@ -201,7 +166,6 @@ export function buildClaudeRemoteOrcaCallerGuards(isOrcaWorker: boolean): Claude
   }];
 }
 
-/** JSON-safe remote equivalent of the native subagent user-input guard. */
 export function buildClaudeRemoteRootOnlyToolGuards(): ClaudeRemoteToolGuard[] {
   return USER_QUESTION_TOOLS.map((toolNamePrefix) => ({
     toolNamePrefix,
@@ -211,14 +175,6 @@ export function buildClaudeRemoteRootOnlyToolGuards(): ClaudeRemoteToolGuard[] {
   }));
 }
 
-/**
- * Build the JSON-safe routing guards enforced by the remote cc-manager as
- * daemon-side PreToolUse hooks. Local callback hooks cannot cross the RPC
- * boundary, so leaving this to canUseTool would let remote settings allow
- * rules or bypassPermissions short-circuit the host route. Pre-init MCP
- * configuration cannot suppress a guard: the daemon resolves normalized-name
- * collisions from the SDK's authoritative connected registry after init.
- */
 export function buildClaudeRemoteToolGuards(
   policy: CapabilityRoutingPolicy | undefined,
 ): ClaudeRemoteToolGuard[] {
@@ -246,11 +202,6 @@ export function buildClaudeRemoteToolGuards(
   });
 }
 
-/**
- * Build the local in-process PreToolUse guard. The selection text comes from
- * maker-core's accepted send/steer state, so failed sends and turn boundaries
- * cannot leave stale explicit selectors behind.
- */
 export function buildClaudeLocalToolGuardHooks(
   policy: CapabilityRoutingPolicy | undefined,
   getSelectionText: () => string,

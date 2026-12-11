@@ -1,4 +1,6 @@
 import { Script } from 'node:vm';
+import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
+import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
@@ -20,12 +22,10 @@ function fixture() {
   const document = { documentElement: { style }, createElement: () => frame, body: { appendChild: vi.fn() } };
   const html = mcpAppDirectSandboxDocument('cindy-mcp-app://view-view/resource', 'cindy-mcp-app://view/bridge');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
-  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout });
+  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance });
   return { handlers, parent, frame, fetch, pending, style };
 }
 
-// PR #12124, unit: an uninitialized App still needs live wrapper theming.
-// Exercise the emitted message handler; ordinary RPC relay tests cannot observe wrapper CSS.
 it('changes only the wrapper scheme on an exact theme message from its parent', () => {
   const f = fixture();
   const receive = f.handlers.get('message')!;
@@ -37,18 +37,45 @@ it('changes only the wrapper scheme on an exact theme message from its parent', 
   receive({ source: f.parent, data: theme });
   expect(f.style.colorScheme).toBe('dark');
   expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
-  expect(f.fetch).toHaveBeenCalledOnce(); // Only the initial poll.
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+it('reports a loaded resource only from its own resource window and origin', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const data = { type: 'cindy:resource-presented' };
+  const origin = 'cindy-mcp-app://view-view';
+  receive({ source: f.parent, origin, data });
+  receive({ source: f.frame.contentWindow, origin: 'null', data });
+  receive({ source: f.frame.contentWindow, origin, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  } });
+  const callbacks = new Map<string, () => void>();
+  const script = parseFragment(MCP_APP_RESOURCE_PRESENTED_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing resource-presented script');
+  const resource = script.childNodes.filter(defaultTreeAdapter.isTextNode)
+    .map(defaultTreeAdapter.getTextNodeContent).join('');
+  new Script(resource).runInNewContext({
+    window: { addEventListener: (name: string, callback: () => void) => callbacks.set(name, callback) },
+    parent: { postMessage: (payload: unknown) => receive({ source: f.frame.contentWindow, origin, data: payload }) },
+  });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('load')!();
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  }, '*');
+  expect(f.fetch).toHaveBeenCalledOnce();
 });
 
 it('ignores forged App requests and Host responses from the Renderer, relaying only the inner window', () => {
   const f = fixture();
-  // G5: only add form events; top-navigation and popups remain sandboxed.
   expect(f.frame.setAttribute).toHaveBeenCalledWith('sandbox', 'allow-scripts allow-same-origin allow-forms');
   const receive = f.handlers.get('message')!;
   const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'credentialed-tool' } };
   receive({ source: f.parent, data: call });
   receive({ source: f.parent, data: { jsonrpc: '2.0', id: 2, result: { forged: true } } });
-  expect(f.fetch).toHaveBeenCalledOnce(); // The proxy's own Host poll only.
+  expect(f.fetch).toHaveBeenCalledOnce();
   expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
   receive({ source: f.frame.contentWindow, data: call });
   expect(f.fetch).toHaveBeenCalledTimes(2);
@@ -59,8 +86,21 @@ it('ignores forged App requests and Host responses from the Renderer, relaying o
   receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-escape' } });
   expect(f.parent.postMessage).not.toHaveBeenCalled();
 });
-// PR #11917, unit: an authenticated poll can report revocation before the
-// document-removal notice arrives. Exercise the script that runs in the frame.
+it('forwards Cindy links only from the mounted resource origin without gating HTTP', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const send = (origin: string, url: string) => receive({
+    source: f.frame.contentWindow, origin,
+    data: { jsonrpc: '2.0', id: 1, method: 'ui/open-link', params: { url } },
+  });
+  const url = 'cindy://session/target';
+  send('https://different.invalid', url);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  send('cindy-mcp-app://view-view', url);
+  send('https://different.invalid', 'https://example.invalid');
+  expect(f.fetch.mock.calls.slice(1).map(([, request]) => JSON.parse(request.body).message.params.url))
+    .toEqual([url, 'https://example.invalid']);
+});
 it.each(['MCP_PLUGIN_UNAVAILABLE', 'MCP_APP_SERVER_CHANGED'])('preserves %s from an outstanding sandbox poll', async code => {
   const f = fixture();
   f.pending[0](Response.json({ code }, { status: 410 }));
@@ -125,8 +165,68 @@ it('emits host-owned handshake and result markers, while rejecting page-forged m
     { jsonrpc: '2.0', method: 'ui/notifications/sandbox-result-delivered' }, '*');
 });
 
-// Greptile 4427568732: a poll already on the wire can arrive after initialize.
-// Real emitted bridge script, deferred network response, reused request ID.
+it.each(['result', 'error'])('tracks one startup tool through its matching Host %s', async outcome => {
+  const f = fixture();
+  const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
+  const method = 'ui/notifications/sandbox-initial-tool-active';
+  const activity = () => f.parent.postMessage.mock.calls.map(([m]) => m)
+    .filter(m => m.method === method);
+  const call = { jsonrpc: '2.0', method: 'tools/call', id: 37, params: { name: 'private' } };
+  receive({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  f.pending[1](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  if (outcome === 'error') receive(call);
+  f.pending[0](Response.json([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result' } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  if (outcome === 'result') receive(call);
+  expect(activity()).toEqual([{ jsonrpc: '2.0', method, params: { active: true } }]);
+  const ops = f.fetch.mock.calls.map(([, input]) => JSON.parse(input.body));
+  f.pending[ops.findIndex(op => op.message?.id === 37)](Response.json({}));
+  receive({ jsonrpc: '2.0', method, params: { active: false } });
+  receive({ jsonrpc: '2.0', id: 37, result: {} });
+  const poll = ops.findIndex(op => op.op === 'poll' && op.after === 1);
+  f.pending[poll](Response.json([{ seq: 2, generation: 1, message: { jsonrpc: '2.0', id: 37, result: {} } },
+    { seq: 3, generation: 0, message: { jsonrpc: '2.0', id: 99, result: {} } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(activity()).toHaveLength(1);
+  const nextPoll = f.fetch.mock.calls.findIndex(([, i]) => JSON.parse(i.body).after === 3);
+  f.pending[nextPoll](Response.json([{ seq: 4, generation: 0, message: { jsonrpc: '2.0', id: 37, [outcome]: {} } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  receive({ ...call, id: 38 });
+  expect(activity()).toEqual([true, false].map(active => ({ jsonrpc: '2.0', method, params: { active } })));
+});
+
+it('clears initial tool activity on reinitialize and ignores later user tools', async () => {
+  const f = fixture();
+  const receive = (method: string, id?: number) => f.handlers.get('message')!({
+    source: f.frame.contentWindow, data: { jsonrpc: '2.0', method, id },
+  });
+  const pollResult = (after: number, generation: number) => {
+    const i = f.fetch.mock.calls.findIndex(([, input]) => JSON.parse(input.body).after === after);
+    f.pending[i](Response.json([{ seq: after + 1, generation, message: {
+      jsonrpc: '2.0', method: 'ui/notifications/tool-result',
+    } }]));
+  };
+  receive('ui/notifications/initialized');
+  f.pending[1](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  pollResult(0, 0);
+  await vi.advanceTimersByTimeAsync(0);
+  receive('tools/call', 37);
+  receive('ui/initialize', 38);
+  f.pending.at(-1)!(Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  receive('ui/notifications/initialized');
+  f.pending.at(-1)!(Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  pollResult(1, 1);
+  await vi.advanceTimersByTimeAsync(501);
+  receive('tools/call', 37);
+  expect(f.parent.postMessage.mock.calls.map(([m]) => m)
+    .filter(m => m.method === 'ui/notifications/sandbox-initial-tool-active').map(m => m.params.active))
+    .toEqual([true, false]);
+});
+
 it('drops in-flight old-document replies before posting to the new frame', async () => {
   const f = fixture();
   const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
@@ -142,9 +242,6 @@ it('drops in-flight old-document replies before posting to the new frame', async
   expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(current, '*');
 });
 
-// Codex 4427968303: Desktop owns RPC in the real proxy, bypassing Controller
-// initialize handling. A replacement that never becomes ready must close, while
-// same-generation retries cannot keep it alive. Unit tier, fake timers only.
 it('bounds replacement initialization without extending the deadline for retries', () => {
   const f = fixture();
   const receive = (method: string) => f.handlers.get('message')!({ source: f.frame.contentWindow,
@@ -178,9 +275,6 @@ it('clears a ready replacement deadline and gives the next document a fresh one'
     { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed' }, '*');
 });
 
-// Codex 4429338500 also applies to concurrent local protocol fetches.
-// Execute the production proxy: defer initialized delivery and let the new
-// initialize overtake it if permitted. Unit tier, no real network/waits.
 it('orders handshake fetches without blocking on outstanding tools', async () => {
   const f = fixture();
   const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
@@ -221,10 +315,9 @@ it('reports one sandbox failure and stops messages queued behind a failed handsh
   await vi.advanceTimersByTimeAsync(0);
   expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith(
     { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed' }, '*');
-  expect(f.fetch).toHaveBeenCalledTimes(2); // One poll and the failed handshake.
+  expect(f.fetch).toHaveBeenCalledTimes(2);
 });
 
-// 4429355993 / 4429359688: remote Desktop must still render legacy Host replies.
 it('delivers replacement replies from a Host without generation fields', async () => {
   const f = fixture();
   const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
@@ -236,7 +329,6 @@ it('delivers replacement replies from a Host without generation fields', async (
   expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(current, '*');
 });
 
-// 4429469516: the Main operation may finish after the proxy has changed documents.
 it('does not report an old link result after document replacement', async () => {
   const f = fixture();
   f.pending[0]({ ok: true, json: async () => [

@@ -1,9 +1,3 @@
-/**
- * Pi's subscription WebSocket transport through the loopback proxy, shared by Desktop and
- * the Node Host. Moved verbatim from pi-subscription-websocket.ts, which now builds the
- * Desktop instance; Desktop-only reads arrive as ports.
- */
-
 import { PassThrough } from 'node:stream';
 import { standardSpeedRequest, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import { createWebSocketMessageTransform, type ProxyOptions } from '@cindy/anthropic-compat-proxy';
@@ -12,6 +6,7 @@ import { detectChatgptBridgeAuthInvalidationReason } from './chatgpt-bridge-auth
 import { buildChatgptBridgeHeaders } from './chatgpt-bridge-headers.js';
 import {
   authenticatePiProxySession,
+  getPiProxyHostedModelAccess,
   getPiProxySessionProvider,
   getPiProxySessionSignal,
   getPiProxySubscriptionAccount,
@@ -20,7 +15,6 @@ import {
 import { getSessionProvider, hasHostedSessionModelAccess } from './session-provider-store.js';
 import { guestProviderRouteForSession } from './guest-provider-route-store.js';
 
-/** The Desktop-only reads, resolved by each launcher. */
 export interface PiSubscriptionWebSocketPorts {
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
   getChatgptBridgeAuthForDispatch: typeof import('./anthropic-responses-bridge-host.js').getChatgptBridgeAuthForDispatch;
@@ -28,7 +22,6 @@ export interface PiSubscriptionWebSocketPorts {
   isOpenAiSubscriptionProviderId: typeof import('./codex-account-auth.desktop.js').isOpenAiSubscriptionProviderId;
 }
 
-/** One instance per launcher; the former module state lives in it. */
 export function createPiSubscriptionWebSocket(ports: PiSubscriptionWebSocketPorts) {
 const { subscriptionRequestAllowsFast, getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth, isOpenAiSubscriptionProviderId } = ports;
 
@@ -43,16 +36,14 @@ function authenticatedRoute({ url, headers }: Context): { sessionId: string; pro
   if (!sessionId || !token || !isOpenAiSubscriptionProviderId(providerId)
     || !authenticatePiProxySession(sessionId, token)
     || getPiProxySessionProvider(sessionId, token) !== providerId) return null;
-  // These routes require a live per-model grant check for every request body.
-  // A transparent socket tunnel cannot enforce that contract.
-  if (guestProviderRouteForSession(sessionId) || hasHostedSessionModelAccess(sessionId)) return null;
+  if (getPiProxyHostedModelAccess(sessionId, token)
+    || guestProviderRouteForSession(sessionId) || hasHostedSessionModelAccess(sessionId)) return null;
   const selectedProvider = getSessionProvider(sessionId);
   if (!isPiProxySubagentRoute(sessionId, token) && selectedProvider !== null && selectedProvider !== providerId) return null;
   const signal = getPiProxySessionSignal(sessionId, token);
   return signal && !signal.aborted ? { sessionId, providerId, signal } : null;
 }
 
-/** Only authenticated ChatGPT subscription requests can reach the fixed upstream. */
 const resolvePiWebSocketUpstream: NonNullable<ProxyOptions['resolveWebSocketUpstream']> = (ctx) =>
   authenticatedRoute(ctx) ? 'https://chatgpt.com/backend-api' : null;
 
@@ -71,7 +62,6 @@ function createPiWebSocketRequestPreparer(
     if (owner !== activeOwnerScopeKey() || !current || route.signal !== current.signal
       || route.providerId !== current.providerId || !auth.canDispatch()) throw new Error('PI_WEBSOCKET_ROUTE_CHANGED');
     const headers = buildChatgptBridgeHeaders({ ...auth, sessionId: ctx.headers.session_id ?? route.sessionId });
-    // Preserve negotiated transport metadata, never child credentials or Cindy-only headers.
     for (const name of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions', 'openai-beta']) {
       if (ctx.headers[name]) headers[name] = ctx.headers[name];
     }
@@ -91,7 +81,6 @@ function createPiWebSocketRequestPreparer(
   };
 }
 
-/** Enforce live account/task Fast restrictions at each response.create dispatch. */
 function piWebSocketTransforms(
   ctx: Context,
   onAuthFailure?: (status: number, body: string) => Promise<void>,
@@ -100,14 +89,11 @@ function piWebSocketTransforms(
   if (!route) throw new Error('PI_WEBSOCKET_ROUTE_UNAVAILABLE');
   return {
     outbound: createWebSocketMessageTransform(true, message => {
-      // Check after the complete message arrives, including fragmented requests.
       if (subscriptionRequestAllowsFast(route.sessionId, route.providerId)) return message;
       const restricted = standardSpeedRequest(JSON.parse(message.toString('utf8')));
       return restricted === null ? message : Buffer.from(JSON.stringify(restricted));
     }),
     inbound: onAuthFailure ? createWebSocketMessageTransform(false, async message => {
-      // Ordinary content, including text mentioning authentication, cannot revoke
-      // credentials. Only bounded explicit provider error events are inspected.
       if (message.length <= 64 * 1024) {
         let event: { type?: string; status?: number; error?: { status?: number }; response?: { error?: { status?: number } } } | null;
         try { event = JSON.parse(message.toString('utf8')); } catch { return message; }
@@ -115,8 +101,6 @@ function piWebSocketTransforms(
           const error = event.error ?? event.response?.error;
           const status = event.status ?? error?.status;
           if (status === undefined || status === 401 || status === 403) {
-            // WS errors may omit HTTP status; the existing invalidator still
-            // requires an explicit OAuth revocation reason in the error body.
             await onAuthFailure(status ?? 401, JSON.stringify(error ?? event)).catch(() => {});
           }
         }

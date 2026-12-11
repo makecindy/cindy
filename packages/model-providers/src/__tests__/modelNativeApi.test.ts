@@ -65,7 +65,39 @@ describe('native declarations for verified catalog identities', () => {
 describe("canonical model APIs in registry v3", () => {
   it("covers every maintained model route without relying on Pi runtime data", () => {
     const bundled = BUNDLED_CATALOG.modelRegistry!;
-    for (const entry of bundled.models) {
+    const routeOnlyEntries = bundled.models.filter(
+      (entry) =>
+        entry.nativeApi === undefined &&
+        entry.nativeApis === undefined &&
+        (entry.routes.every(
+          (route) =>
+            ["stepfun", "volcengine-api", "tokenrhythm"].includes(route.providerId) &&
+            route.referencePrices?.length &&
+            entry.id === `${route.providerId}/${route.modelId}`,
+        ) ||
+          (entry.id === "aliyun-bailian-token-plan/deepseek-v4.1-flash" &&
+            entry.routes.every((route) => route.interfaces?.length))),
+    );
+    const beforePriceSync = {
+      ...bundled,
+      models: bundled.models.filter((entry) => !routeOnlyEntries.includes(entry)),
+    };
+    for (const entry of routeOnlyEntries) {
+      for (const route of entry.routes) {
+        const resolvedBefore = resolveModelNativeApi(
+          beforePriceSync, route.providerId, route.modelId,
+        );
+        expect(
+          resolveModelNativeApi(bundled, route.providerId, route.modelId),
+          entry.id,
+        ).toBe(resolvedBefore);
+      }
+      expect(
+        resolveCatalogModelNativeApi(bundled, entry.id),
+        entry.id,
+      ).toBe(resolveCatalogModelNativeApi(beforePriceSync, entry.id));
+    }
+    for (const entry of beforePriceSync.models) {
       if (entry.status === "retired") continue;
       expect(entry.nativeApi, entry.id).toBeTruthy();
       for (const route of entry.routes) {

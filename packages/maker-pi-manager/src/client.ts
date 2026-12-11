@@ -1,12 +1,3 @@
-/**
- * pi-manager RPC client — used by the desktop side to talk to a remote
- * pi-manager daemon over an SSH execStream bridge (same transport pattern as
- * cc-mgr's client, but this client speaks the `pi/*` method namespace).
- *
- * The client runs over a Duplex stream (Node stream.Duplex), so it can sit on
- * top of either a local socket or an SSH execStream adapter.
- */
-
 import { Duplex } from 'node:stream';
 
 import { NDJSONDecoder, encodeMessage } from './codec.js';
@@ -25,9 +16,7 @@ import {
 } from './protocol.js';
 
 export interface RpcClientOptions {
-  /** Optional client id sent in hello, for daemon-side log correlation. */
   clientId?: string;
-  /** Timeout for a single request/response round trip. Default 30s. */
   requestTimeoutMs?: number;
 }
 
@@ -66,21 +55,16 @@ export class RpcClient {
       this.rejectAllPending(new Error('pi-manager stream closed'));
     });
     stream.on('end', () => {
-      // 对端干净关闭读方向(FIN):Duplex 默认 allowHalfOpen=true, 只发 end
-      // 不保证发 close —— 半关闭同样意味着 daemon 不再回话, 必须立刻 reject
-      // pending 而不是挂到超时(轮 3 HIGH #1)。destroy 顺带触发 close 兜底。
       this.rejectAllPending(new Error('pi-manager stream ended (remote closed)'));
       this.stream.destroy();
     });
     stream.on('error', (err) => {
-      // 留日志便于区分「干净关闭」vs「传输故障」(SSH pipe 断 / ECONNRESET)。
       this.options.logger?.warn?.('pi-manager stream error', {
         error: err instanceof Error ? err.message : String(err),
       });
     });
   }
 
-  /** Perform the protocol/hello handshake. Rejects on version mismatch. */
   async hello(opts: { timeoutMs?: number } = {}): Promise<HelloResult> {
     const params: HelloParams = {
       protocolVersion: PROTOCOL_VERSION,
@@ -104,12 +88,9 @@ export class RpcClient {
     if (!this.helloDone && method !== 'protocol/hello') {
       return Promise.reject(new Error('must call hello() before other requests'));
     }
-    // 溢出回绕(轮 3 #10):理论上 2^53 次请求后 id 失去安全整数性, 响应会被
-    // isRpcMessage 的 Number.isSafeInteger 拒掉。先取后增保持从 1 开始。
     const id = this.nextId;
     this.nextId = this.nextId >= Number.MAX_SAFE_INTEGER ? 1 : this.nextId + 1;
     return new Promise<R>((resolve, reject) => {
-      // timeoutMs <= 0 视为不设超时(轮 3 #3):避免调用方传 0/-1 时立刻超时。
       const timeoutMs = opts.timeoutMs ?? this.options.requestTimeoutMs ?? 30_000;
       const timer = timeoutMs > 0
         ? setTimeout(() => {
@@ -125,7 +106,6 @@ export class RpcClient {
         timer,
       });
       const request: RpcMessage = { type: 'request', id, method, params };
-      // 编码失败(轮 3 #4):清理 pending entry, 不让 timer 空转到超时。
       try {
         this.stream.write(encodeMessage(request));
       } catch (err) {
@@ -142,14 +122,12 @@ export class RpcClient {
     this.stream.write(encodeMessage(notification));
   }
 
-  /** Subscribe to daemon→client notifications. Returns unsubscribe. */
   subscribe(handler: (method: string, params: unknown) => void): () => void {
     const key = Symbol('handler');
     this.notificationHandlers.set(key as unknown as string, handler);
     return () => this.notificationHandlers.delete(key as unknown as string);
   }
 
-  /** Subscribe to stream close. Returns unsubscribe. */
   subscribeClose(handler: () => void): () => void {
     this.closeHandlers.push(handler);
     return () => {
@@ -158,12 +136,10 @@ export class RpcClient {
     };
   }
 
-  /** Tear down: destroy the underlying stream (idempotent). */
   dispose(): void {
     this.stream.destroy();
   }
 
-  /** Reject every in-flight request with a typed error (close/end 共用)。 */
   private rejectAllPending(error: Error): void {
     const err = error as Error & { code?: string };
     err.code = err.code ?? 'STREAM_CLOSED';
@@ -172,9 +148,8 @@ export class RpcClient {
       entry.reject(err);
     }
     this.pending.clear();
-    // 迭代副本:handler 内 unsubscribe(splice) 不会跳过后续 handler(轮 3 #2)。
     for (const handler of [...this.closeHandlers]) {
-      try { handler(); } catch { /* */ }
+      try { handler(); } catch { }
     }
   }
 
@@ -202,7 +177,6 @@ export class RpcClient {
       }
       return;
     }
-    // Request from server (reverse-request) — pi-manager has none today.
     this.options.logger?.warn?.('unexpected server request', { method: (msg as { method?: string }).method });
   }
 }

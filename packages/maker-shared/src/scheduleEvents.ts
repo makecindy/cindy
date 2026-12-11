@@ -1,24 +1,26 @@
+export const SCHEDULE_CHANGE_MAX_TEAMMATES = 4;
+
 export type SchedulerEvent =
   | { type: 'fired'; scheduleId: string; runId: string }
   | { type: 'completed'; scheduleId: string; runId: string; sessionId: string }
-  | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string }
+  | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string; silenced?: boolean }
   | { type: 'deferred'; scheduleId: string; runId: string }
-  /** 前置检查脚本(preRunHook)exit 2 拦截:run 记 'skipped' 生而已读;sessionId 为留痕会话 id,可为空串(留痕失败时)。 */
-  | { type: 'skipped'; scheduleId: string; runId: string; sessionId: string }
+  | {
+      type: 'skipped';
+      scheduleId: string;
+      runId: string;
+      sessionId: string;
+      lastFiredAt?: number;
+      lastFinishedAt?: number;
+      nextFireAt?: number;
+      preRunCheckSucceeded?: boolean;
+    }
   | { type: 'session-bound'; scheduleId: string; runId: string; sessionId: string }
-  | { type: 'changed'; scheduleId: string }
+  | { type: 'changed'; scheduleId: string; skippedRunId?: string; projectTeammateIds?: string[] | null }
   | { type: 'read'; scheduleId: string }
   | { type: 'all-read' }
   | { type: 'ready' }
-  /**
-   * In-flight 数量或并发闸门等待队列变化的运行诊断(desktop engine 高频广播)。与 desktop
-   * renderer 一致,不驱动任何列表 / run / 未读刷新;投影不需要 snapshot,因此不校验也不保留。
-   */
   | { type: 'runtime-state' }
-  /**
-   * 静默运行的提醒开关(silenced:本轮不提醒 / notified:agent 主动要求提醒)。只影响宿主侧
-   * 完成提醒,run 状态与未读由随后的 completed 收口;投影不驱动任何刷新。
-   */
   | { type: 'silenced' | 'notified'; scheduleId: string; runId: string };
 
 export type SchedulerEventType = SchedulerEvent['type'];
@@ -75,19 +77,47 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
       const runId = readString(value.runId);
       if (!scheduleId || !runId) return unknownEvent(type);
       const sessionId = readString(value.sessionId);
-      return sessionId
-        ? { type, scheduleId, runId, error: readString(value.error) ?? '', sessionId }
-        : { type, scheduleId, runId, error: readString(value.error) ?? '' };
+      const silenced = value.silenced === true;
+      return {
+        type,
+        scheduleId,
+        runId,
+        error: readString(value.error) ?? '',
+        ...(sessionId ? { sessionId } : {}),
+        ...(silenced ? { silenced: true } : {}),
+      };
     }
     case 'skipped': {
-      // sessionId 与 completed 不同**允许空串**:desktop engine 在留痕会话创建失败时
-      // emit sessionId=''(fail-soft),不能因此把整个事件打成 unknown 触发全量刷新。
       const scheduleId = readString(value.scheduleId);
       const runId = readString(value.runId);
       if (!scheduleId || !runId) return unknownEvent(type);
-      return { type, scheduleId, runId, sessionId: readString(value.sessionId) ?? '' };
+      const lastFiredAt = readFiniteNumber(value.lastFiredAt);
+      const lastFinishedAt = readFiniteNumber(value.lastFinishedAt);
+      const nextFireAt = readFiniteNumber(value.nextFireAt);
+      const preRunCheckSucceeded = value.preRunCheckSucceeded === true;
+      return {
+        type,
+        scheduleId,
+        runId,
+        sessionId: readString(value.sessionId) ?? '',
+        ...(lastFiredAt !== undefined ? { lastFiredAt } : {}),
+        ...(lastFinishedAt !== undefined ? { lastFinishedAt } : {}),
+        ...(nextFireAt !== undefined ? { nextFireAt } : {}),
+        ...(preRunCheckSucceeded ? { preRunCheckSucceeded: true } : {}),
+      };
     }
-    case 'changed':
+    case 'changed': {
+      const scheduleId = readString(value.scheduleId);
+      if (!scheduleId) return unknownEvent(type);
+      const skippedRunId = readString(value.skippedRunId);
+      const ids = value.projectTeammateIds;
+      const projectTeammateIds = ids === null ? null
+        : Array.isArray(ids) && ids.length > 0 && ids.length <= SCHEDULE_CHANGE_MAX_TEAMMATES
+          && ids.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200)
+          ? [...new Set(ids as string[])] : undefined;
+      return { type, scheduleId, ...(skippedRunId ? { skippedRunId } : {}),
+        ...(projectTeammateIds !== undefined ? { projectTeammateIds } : {}) };
+    }
     case 'read': {
       const scheduleId = readString(value.scheduleId);
       return scheduleId ? { type, scheduleId } : unknownEvent(type);
@@ -101,6 +131,20 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
   }
 }
 
+export function isPatchableSkippedScheduleEvent(
+  event: NormalizedSchedulerEvent,
+): event is Extract<SchedulerEvent, { type: 'skipped' }> & {
+  lastFinishedAt: number;
+  nextFireAt: number;
+} {
+  return (
+    event.type === 'skipped' &&
+    event.sessionId === '' &&
+    event.lastFinishedAt !== undefined &&
+    event.nextFireAt !== undefined
+  );
+}
+
 export function projectScheduleEvent(value: unknown): ScheduleEventProjection {
   return projectNormalizedScheduleEvent(normalizeSchedulerEvent(value));
 }
@@ -108,7 +152,6 @@ export function projectScheduleEvent(value: unknown): ScheduleEventProjection {
 export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent): ScheduleEventProjection {
   switch (event.type) {
     case 'ready':
-      // 宿主冷启 / 切账号后会把残留 running 标成 interrupted、重算 nextFireAt,侧栏索引一并重拉。
       return projection(event, {
         runRefresh: { mode: 'none' },
         scheduleList: true,
@@ -123,7 +166,6 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
         unreadSummary: true,
       }, 'none', runPatch(event.scheduleId, null, null, 'unknown'));
     case 'fired':
-      // 认领时宿主清空 nextFireAt 并插入 running run:索引里的运行态与下次运行时间都变了。
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
         scheduleList: false,
@@ -144,22 +186,24 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
         sessionIndex: true,
         unreadSummary: true,
       }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId, 'terminal'));
-    case 'skipped':
-      // 与 completed 的差别:skipped run 生而已读,不影响未读徽标(unreadSummary=false /
-      // unreadImpact='none');留痕会话可能新建,sessionIndex 仍要刷。
+    case 'skipped': {
+      const patchable = isPatchableSkippedScheduleEvent(event);
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
         scheduleList: false,
-        sessionIndex: true,
-        unreadSummary: false,
+        sessionIndex: !patchable,
+        unreadSummary: !patchable && event.preRunCheckSucceeded === true,
       }, 'none', runPatch(event.scheduleId, event.runId, event.sessionId || null, 'terminal'));
-    case 'failed':
+    }
+    case 'failed': {
+      const silenced = event.silenced === true;
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
         scheduleList: false,
         sessionIndex: true,
-        unreadSummary: true,
-      }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId ?? null, 'terminal'));
+        unreadSummary: !silenced,
+      }, silenced ? 'none' : 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId ?? null, 'terminal'));
+    }
     case 'session-bound':
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
@@ -184,8 +228,6 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
     case 'silenced':
     case 'notified':
     case 'runtime-state':
-      // 纯运行诊断:不能落进 unknown 的全量刷新,否则每次 in-flight 变化都让消费方重拉
-      // schedule index / 列表 / runs。
       return projection(event, {
         runRefresh: { mode: 'none' },
         scheduleList: false,
@@ -235,6 +277,10 @@ function unknownEvent(rawType: string | null): NormalizedSchedulerEvent {
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function readFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

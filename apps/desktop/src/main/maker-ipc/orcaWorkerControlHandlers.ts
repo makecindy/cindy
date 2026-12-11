@@ -1,3 +1,4 @@
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -20,7 +21,6 @@ export interface OrcaWorkerControlHandlerDeps {
   logInfo(message: string, fields?: Record<string, unknown>): void;
 }
 
-/** WORKER_IDLE / WORKER_ARCHIVE 只做 IPC 参数校验和错误码翻译，业务归属检查留在 OrcaTeamService。 */
 export function registerOrcaWorkerControlHandlers(
   registry: IpcHandlerRegistry,
   deps: OrcaWorkerControlHandlerDeps,
@@ -44,8 +44,6 @@ export function registerOrcaWorkerControlHandlers(
   };
 
   registry.handle(MAKER_INVOKE.WORKER_IDLE, async (_e, body: unknown) => handleIdle(body));
-  // This separate channel is the compatibility gate for automatic done acks:
-  // pre-feature remote peers reject it instead of silently taking the old idle path.
   registry.handle(MAKER_INVOKE.WORKER_ACKNOWLEDGE_DONE, async (_e, body: unknown) =>
     handleIdle(body, 'done'));
 
@@ -77,6 +75,7 @@ export function registerOrcaWorkerControlHandlers(
         ...(b.label !== undefined ? { label: b.label } : {}),
       });
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
     }
     if (!result.ok) throwOrcaServiceFailure(result);
@@ -103,7 +102,7 @@ function readWorkerControlPayload(body: unknown): {
   };
 }
 
-function readWorkerUpdatePayload(body: unknown): {
+export function readWorkerUpdatePayload(body: unknown): {
   leadSessionId: string;
   workerId: string;
   role?: string;

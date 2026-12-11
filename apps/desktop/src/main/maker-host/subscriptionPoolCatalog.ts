@@ -1,9 +1,6 @@
-/**
- * Subscription provider publication and catalog projection shared by Desktop and
- * Node Host. Bodies moved from createDesktopProviderService.ts; platform readers
- * and the in-memory catalog publisher are ports. Runtime imports stay in bindings.
- */
 import type { Catalog } from '@cindy/model-providers';
+import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { isGeneratedSubscriptionProviderName, subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import type { readPool, readProviderBoundAccountIds } from '../subscription-accounts/store.js';
 import type { readMergedProviderAccount, accountProviderId, readCreatedSubscriptionProvidersIfReadable } from '../subscription-accounts/placement.js';
 import type { readSubscriptionPoolCodexModels, readSubscriptionPoolClaudeModels } from '../subscription-accounts/runtime.js';
@@ -24,23 +21,28 @@ export interface SubscriptionPoolCatalogPorts {
 export interface SubscriptionPoolPublisherPorts {
   readCreatedSubscriptionProvidersIfReadable: typeof readCreatedSubscriptionProvidersIfReadable;
   setSubscriptionPoolProviders: typeof setSubscriptionPoolProviders;
+  poolMembership?: (kind: SubscriptionProvider, providerId: string) => { count: number; identities?: readonly (string | undefined)[] };
   log: { warn(message: string, data: Record<string, unknown>): void };
 }
 
-/** Preserve the published list when the placement file is unreadable or the reader throws. */
 export function publishSubscriptionPoolProviders(ports: SubscriptionPoolPublisherPorts): void {
   try {
     const created = ports.readCreatedSubscriptionProvidersIfReadable();
     if (created === null) return;
     ports.setSubscriptionPoolProviders(Object.entries(created)
-      .map(([id, entry]) => ({ id, kind: entry.kind, name: entry.name })));
+      .map(([id, entry]) => {
+        const membership = ports.poolMembership?.(entry.kind, id);
+        const multiAccount = (membership?.count ?? 0) >= 2;
+        const name = multiAccount && isGeneratedSubscriptionProviderName(entry.name, membership?.identities)
+          ? subscriptionBrandName(entry.kind)
+          : entry.name;
+        return { id, kind: entry.kind, name };
+      }));
   } catch (err) {
-    // A thrown read also keeps the previous list; the next refresh retries.
     ports.log.warn('publishing subscription providers failed', { err: String(err) });
   }
 }
 
-/** Apply account membership to both selectable and full routing snapshots. */
 export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: SubscriptionPoolCatalogPorts,
   routingCatalog = false, include?: (provider: Catalog['providers'][number]) => boolean,
   includeLastConfirmed = false,
@@ -50,10 +52,7 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
   const aliases = pool?.legacyCodexAccounts;
   const originalProviders = catalog.providers;
   const selected = include ? originalProviders.filter(include) : originalProviders;
-  // A merged legacy connection lends its model membership to the provider its account belongs to
-  // now (OpenAI or another provider of the user's choice), while that provider can use it.
   const lenders = new Map<string, Catalog['providers']>();
-  // Providers an imported login placed there can serve now: signed in and not paused.
   const servedByImported = new Set<string>();
   if (aliases) {
     const selectedIds = include && new Set(selected.map(p => p.id));
@@ -72,9 +71,6 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
         lenders.set(owner, [...(lenders.get(owner) ?? []), provider]);
         servedByImported.add(owner);
       }
-      // Full routing keeps bound model metadata even while paused, so saved routes
-      // can reach the pre-send handoff. Allocation still rejects paused accounts;
-      // only the bound imported account lends membership, never the destination's pool.
       for (const [target, bound] of historicalAccounts ?? []) {
         if (target !== provider.id && target !== owner && bound.has(account.id))
           lenders.set(target, [...(lenders.get(target) ?? []), provider]);
@@ -87,10 +83,6 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
       if (models === null) return provider;
       const anthropic = ports.getActiveCatalogWithClaudeModels(models).providers.find(entry => entry.id === 'anthropic');
       if (!anthropic) return provider;
-      // Existing local sends, mobile views, group recovery and guest admission also
-      // read the ordinary catalog. Preserve its native metadata in both projections;
-      // discovery adds/refines this provider's models, never a new task admission gate.
-      // Connection checks and model/share permissions still apply later.
       const routingModels = new Map((provider.models['claude-code'] ?? []).map(model => [model.id, model]));
       for (const model of anthropic.models['claude-code'] ?? []) routingModels.set(model.id, model);
       return { ...provider, models: { ...provider.models, 'claude-code': [...routingModels.values()] } };
@@ -103,13 +95,6 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
     if (!openai) return provider;
     if (provider.id === 'openai') return openai;
     if (provider.subscriptionPool === 'openai') return { ...provider, models: openai.models };
-    // Preserve the imported login's configured membership only while it belongs here,
-    // or while this old id is a compatibility route for that login after a merge.
-    // With that login paused or signed out, the list stays while another imported login placed
-    // here can serve: allocation hands this provider's tasks to it and admits it for any model
-    // listed here, and its own saved list is not refreshed after the merge. Dropping the list
-    // showed running tasks "model unavailable" and blocked the send that performs the handoff
-    // (2026-11-24).
     const originalAccount = pool?.accounts.find(account => account.id === aliases![provider.id]);
     const keepOriginal = !!ports.readMergedProviderAccount(provider.id) || (
       ports.accountProviderId('openai', aliases![provider.id]) === provider.id
@@ -123,7 +108,6 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
     })) };
   }) };
   if (!lenders.size) return catalog;
-  // Reuse these accounts' existing membership; do not discover an unrelated default CLI login.
   return { ...catalog, providers: catalog.providers.map(provider => {
     const imported = lenders.get(provider.id);
     if (!imported) return provider;

@@ -1,8 +1,3 @@
-/**
- * outboundPolicy: 两个 bot 共用的 Telegram 失败判据。只认结构(errorCode + 渠道原文),
- * 不认具体错误类 —— 个人侧的 TelegramApiError 与官方 msg.op 映射出的错误走同一条。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { TelegramApiError } from '../api.js';

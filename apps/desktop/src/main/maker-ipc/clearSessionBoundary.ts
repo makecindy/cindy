@@ -1,7 +1,3 @@
-/**
- * Resolve the authoritative /clear boundary used by main-side queue guards and
- * controlled-host DB persistence.
- */
 export function resolveClearSessionBoundary(params: {
   clearedAt?: string;
   isRemoteInvoke: boolean;

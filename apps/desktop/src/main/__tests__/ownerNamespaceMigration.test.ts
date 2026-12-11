@@ -42,11 +42,6 @@ async function canCreateFileSymlink(): Promise<boolean> {
   }
 }
 
-/**
- * Chromium uses a relative file symlink for SingletonLock on macOS/Linux.
- * Windows local test hosts may not have file-symlink privileges, so use a
- * directory junction whose readlink target preserves the same trailing PID.
- */
 async function writeSingletonLock(root: string, pid: number): Promise<void> {
   const lockTarget = `myhost-${pid}`;
   if (process.platform === 'win32') {
@@ -137,7 +132,6 @@ describe('claimLegacyOwnerNamespace', () => {
       conflicts: 0,
       deferredReason: 'passive-shared-user-data',
     });
-    // 文件留在原地、marker 未创建:被动实例保持只读,不打断共享同一 userData 的旧版本实例。
     await expect(fs.readFile(path.join(root, 'slack-hook.json'), 'utf-8')).resolves.toBe('legacy-hook');
     await expect(fs.access(path.join(root, __testing.CLAIM_MARKER))).rejects.toThrow();
     await expect(
@@ -157,7 +151,7 @@ describe('claimLegacyOwnerNamespace', () => {
     const root = await tempRoot();
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
     await writeDevInstanceRecord(root, 4242);
-    await writeDevInstanceRecord(root, process.pid); // 自己的记录不算并发
+    await writeDevInstanceRecord(root, process.pid);
 
     const result = await claimLegacyOwnerNamespace(
       { mode: 'cloud', dataOwnerId: 'cloud-a', user: { id: 'cloud-a' } },
@@ -244,8 +238,6 @@ describe('claimLegacyOwnerNamespace', () => {
     );
 
     expect(result).toEqual({ status: 'migrated', moved: 0, conflicts: 0 });
-    // Omit the synchronous identity reader: this assertion must consume the
-    // proof produced by claimLegacyOwnerNamespace's async warm-up.
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(true);
   });
 
@@ -268,7 +260,7 @@ describe('claimLegacyOwnerNamespace', () => {
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(true);
   });
 
-  it('does not delete a registry record after proving that its PID was reused', async () => {
+  it('deletes a registry record after proving that its PID was reused', async () => {
     const root = await tempRoot();
     const startedAtMs = 1_000_000;
     const recordPath = path.join(root, '.dev-instances', '4242.json');
@@ -288,7 +280,28 @@ describe('claimLegacyOwnerNamespace', () => {
       }),
     );
 
+    await expect(fs.access(recordPath)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(true);
+  });
+
+  it('keeps a registry record when the provenance is incomplete', async () => {
+    const root = await tempRoot();
+    const recordPath = path.join(root, '.dev-instances', '4242.json');
+    await writeDevInstanceRecord(root, 4242, root, {
+      instanceId: 'stale-instance',
+      startedAtMs: 1_000_000,
+    });
+
+    await __testing.warmStaleProcessProvenance(
+      root,
+      realFsDeps(root, {
+        isPidAlive: (pid) => pid === 4242,
+        readProcessIdentity: () => {
+          throw new Error('process inspection denied');
+        },
+      }),
+    );
+
     await expect(fs.access(recordPath)).resolves.toBeUndefined();
   });
 
@@ -312,6 +325,7 @@ describe('claimLegacyOwnerNamespace', () => {
   it('keeps deferring when a reused pid now belongs to another Cindy process', async () => {
     const root = await tempRoot();
     const startedAtMs = 1_000_000;
+    const recordPath = path.join(root, '.dev-instances', '4242.json');
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
     await writeDevInstanceRecord(root, 4242, root, { startedAtMs });
 
@@ -330,6 +344,7 @@ describe('claimLegacyOwnerNamespace', () => {
       status: 'deferred',
       deferredReason: 'concurrent-live-instances',
     });
+    await expect(fs.access(recordPath)).resolves.toBeUndefined();
     await expect(fs.readFile(path.join(root, 'slack-hook.json'), 'utf-8')).resolves.toBe('legacy-hook');
   });
 
@@ -371,7 +386,6 @@ describe('claimLegacyOwnerNamespace', () => {
       }),
     );
 
-    // 读不到的记录后面可能藏着活实例:按独占迁移契约 fail closed,推迟而不是忽略。
     expect(result).toEqual({
       status: 'deferred',
       moved: 0,
@@ -479,11 +493,9 @@ describe('claimLegacyOwnerNamespace', () => {
 
   it('interrupts mid-claim when an instance registers during the move, then resumes next exclusive start', async () => {
     const root = await tempRoot();
-    // LEGACY_PATHS 顺序:ghost-cindy-prefs.json 在 slack-hook.json 之前。
     await fs.writeFile(path.join(root, 'ghost-cindy-prefs.json'), 'legacy-prefs');
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
     let scans = 0;
-    // 前两次扫描(入口 guard + 第一个存在 path 前)无并发;之后模拟窗口内新实例登记。
     const racedDeps = realFsDeps(
       root,
       { isPidAlive: (pid) => pid === 9999 },
@@ -510,11 +522,9 @@ describe('claimLegacyOwnerNamespace', () => {
     const targetRoot = path.join(root, 'owners', dataOwnerStorageKey('cloud-a'));
     expect(raced).toMatchObject({ status: 'partial', moved: 1 });
     await expect(fs.readFile(path.join(targetRoot, 'ghost-cindy-prefs.json'), 'utf-8')).resolves.toBe('legacy-prefs');
-    // 后续 path 未搬,留在 legacy 根;marker 保持未 complete。
     await expect(fs.readFile(path.join(root, 'slack-hook.json'), 'utf-8')).resolves.toBe('legacy-hook');
     expect(hasLegacyOwnerNamespaceClaim('cloud-a', root)).toBe(false);
 
-    // 下次独占启动续跑:剩余 path 补齐,claim 完成。
     const resumed = await claimLegacyOwnerNamespace(
       { mode: 'cloud', dataOwnerId: 'cloud-a', user: { id: 'cloud-a' } },
       realFsDeps(root),
@@ -551,7 +561,6 @@ describe('claimLegacyOwnerNamespace', () => {
   it('defers when a pre-patch packaged instance holds a live SingletonLock', async () => {
     const root = await tempRoot();
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
-    // 历史 packaged build 不写 .dev-instances,但持有 Chromium 单例锁 symlink。
     await writeSingletonLock(root, 4242);
 
     const result = await claimLegacyOwnerNamespace(
@@ -580,7 +589,6 @@ describe('claimLegacyOwnerNamespace', () => {
     const result = await claimLegacyOwnerNamespace(
       { mode: 'cloud', dataOwnerId: 'cloud-a', user: { id: 'cloud-a' } },
       realFsDeps(root, {}, { readlink: () => Promise.resolve('myhost-4242') }),
-      // isPidAlive 恒 false = 崩溃残留
     );
 
     expect(result).toMatchObject({ status: 'migrated' });
@@ -614,7 +622,6 @@ describe('claimLegacyOwnerNamespace', () => {
 
   it('interrupts a long directory merge when an instance registers mid-recursion', async () => {
     const root = await tempRoot();
-    // dialogues 目录与 target 同名目录并存 → 走逐子项合并递归(而非单次 rename)。
     await fs.mkdir(path.join(root, 'dialogues'), { recursive: true });
     await fs.writeFile(path.join(root, 'dialogues', 'a.json'), 'a');
     await fs.writeFile(path.join(root, 'dialogues', 'b.json'), 'b');
@@ -622,7 +629,6 @@ describe('claimLegacyOwnerNamespace', () => {
     await fs.mkdir(path.join(targetRoot, 'dialogues'), { recursive: true });
 
     let scans = 0;
-    // 前两次注册表扫描(入口 guard + dialogues per-path)无并发;递归内复查时出现。
     const racedDeps = realFsDeps(
       root,
       { isPidAlive: (pid) => pid === 9999 },
@@ -640,7 +646,6 @@ describe('claimLegacyOwnerNamespace', () => {
             : fs.readFile(file, 'utf-8'),
       },
     );
-    // 节流窗口 500ms:mock 时钟让每次取时前进 1s,保证递归内复查真实执行。
     let fakeNow = 1_000_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
       fakeNow += 1000;
@@ -655,7 +660,6 @@ describe('claimLegacyOwnerNamespace', () => {
     } finally {
       nowSpy.mockRestore();
     }
-    // 递归首个子项前中断:目录内容未搬,marker 未 complete,下次独占启动续跑。
     await expect(fs.readFile(path.join(root, 'dialogues', 'a.json'), 'utf-8')).resolves.toBe('a');
     expect(hasLegacyOwnerNamespaceClaim('cloud-a', root)).toBe(false);
 
@@ -672,7 +676,6 @@ describe('claimLegacyOwnerNamespace', () => {
     const root = await tempRoot();
     await fs.mkdir(path.join(root, 'dialogues'), { recursive: true });
     await fs.writeFile(path.join(root, 'dialogues', 'a.json'), 'a');
-    // dialogues 之后的 LEGACY_PATHS 条目:递归内扫描失败后必须 break,不得搬它。
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
     const targetRoot = path.join(root, 'owners', dataOwnerStorageKey('cloud-a'));
     await fs.mkdir(path.join(targetRoot, 'dialogues'), { recursive: true });
@@ -702,14 +705,12 @@ describe('claimLegacyOwnerNamespace', () => {
     } finally {
       nowSpy.mockRestore();
     }
-    // fail closed:注册表读不了时整个搬迁中断,后续 path 原封不动。
     await expect(fs.readFile(path.join(root, 'slack-hook.json'), 'utf-8')).resolves.toBe('legacy-hook');
     expect(hasLegacyOwnerNamespaceClaim('cloud-a', root)).toBe(false);
   });
 
   it('leaves an empty claim incomplete when a peer registers before completion', async () => {
     const root = await tempRoot();
-    // 没有任何 legacy 文件:搬迁循环全 continue,唯一的复查机会是写 complete 前。
     let scans = 0;
     const deps = realFsDeps(
       root,
@@ -764,8 +765,8 @@ describe('claimLegacyOwnerNamespace', () => {
   it('ignores stale registry records and records from other userData dirs', async () => {
     const root = await tempRoot();
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
-    await writeDevInstanceRecord(root, 4242); // isPidAlive=false → 已退出的残留
-    await writeDevInstanceRecord(root, 5353, '/somewhere/else'); // 异常拷贝进来的他库记录
+    await writeDevInstanceRecord(root, 4242);
+    await writeDevInstanceRecord(root, 5353, '/somewhere/else');
 
     const result = await claimLegacyOwnerNamespace(
       { mode: 'cloud', dataOwnerId: 'cloud-a', user: { id: 'cloud-a' } },
@@ -2392,8 +2393,6 @@ describe('legacy Ghost plugin recovery', () => {
         { mode: 'cloud', dataOwnerId: ownerId, user: { id: ownerId } },
         root,
       ),
-    // Legacy manual metadata is ignored only for compatibility. The manifest
-    // with an invalid known field remains visible as a fail-closed conflict.
     ).toEqual({ state: 'partial', legacyPluginCount: 3, canRetry: true });
 
     await expect(
@@ -2605,8 +2604,6 @@ describe('legacy Ghost plugin recovery', () => {
       JSON.stringify({ version: 1, ownerKey, pendingIds: ['queued-plugin'] }),
     );
     await writeGhostDir(root, 'brain', 'queued-plugin');
-    // readLegacyGhostRecoveryMarker now uses readBoundedFileNoFollow;
-    // inject EACCES at the bounded reader so the marker stays unreadable.
     const boundedModule = await import('../utils/readBoundedFile.js');
     const readerSpy = vi
       .spyOn(boundedModule, 'readBoundedFileNoFollow')
@@ -3074,7 +3071,6 @@ describe('legacy Ghost plugin recovery', () => {
 
 describe('hasLegacyOwnerNamespaceClaim', () => {
   beforeEach(() => {
-    // 防外部 shell 的 ambient env 污染断言(该函数直接读 env)。
     delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
   });
 
@@ -3140,10 +3136,7 @@ describe('hasLegacyOwnerNamespaceClaim', () => {
       JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey('cloud-a'), complete: true }),
     );
     await writeDevInstanceRecord(root, 4242);
-    // complete 于过去 ≠ 此刻独占:并发实例存活期间 legacy 导入必须等待
-    // (2026-07-23 safe-storage 事故形态:旧 build 后启动,secret 被搬走)。
     expect(hasLegacyOwnerNamespaceClaim('cloud-a', root, (pid) => pid === 4242)).toBe(false);
-    // 同一记录,进程已退出 → 恢复放行。
     expect(hasLegacyOwnerNamespaceClaim('cloud-a', root, () => false)).toBe(true);
   });
 
@@ -3293,6 +3286,155 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
 
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(false);
     await expect(fs.readFile(recordPath, 'utf-8')).resolves.toBe(replacementRaw);
+  });
+
+  it('never caches racy-window scans, caches aged steady-state checks, invalidates on expiry or clock rollback, and fails closed immediately on new peers', async () => {
+    const root = await tempRoot();
+    const ownerId = 'cloud-a';
+    const claimMarkerPath = path.join(root, __testing.CLAIM_MARKER);
+    const devInstancesDir = path.join(root, '.dev-instances');
+    await fs.writeFile(
+      claimMarkerPath,
+      JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey(ownerId), complete: true }),
+    );
+    await writeDevInstanceRecord(root, process.pid, root);
+    await writeDevInstanceRecord(root, 999_991, root);
+    await writeDevInstanceRecord(root, 999_992, root);
+
+    const past = new Date(Date.now() - 5_000);
+    await fs.utimes(devInstancesDir, past, past);
+
+    const dirStat = fsSync.statSync(devInstancesDir, { bigint: true });
+    const markerStat = fsSync.statSync(claimMarkerPath, { bigint: true });
+    const latestStampMs = Math.max(
+      Number(dirStat.mtimeNs / 1_000_000n),
+      Number(dirStat.ctimeNs / 1_000_000n),
+      Number(markerStat.mtimeNs / 1_000_000n),
+      Number(markerStat.ctimeNs / 1_000_000n),
+    );
+
+    const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(latestStampMs + 10);
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy.mock.calls.map(([p]) => String(p))).toEqual([claimMarkerPath]);
+
+      vi.setSystemTime(latestStampMs + 200);
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy.mock.calls.map(([p]) => String(p))).toEqual([claimMarkerPath]);
+
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      vi.setSystemTime(latestStampMs + 2_250);
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      vi.setSystemTime(latestStampMs + 1_000);
+      readdirSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+      expect(process.ppid).toBeGreaterThan(0);
+      expect(process.ppid).not.toBe(process.pid);
+      const livePeerPid = process.ppid;
+      const peerPath = path.join(devInstancesDir, `${livePeerPid}.json`);
+      await writeDevInstanceRecord(root, livePeerPid, root);
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(false);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      await fs.rm(peerPath, { force: true });
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+
+      await writeSingletonLock(root, livePeerPid);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      await fs.rm(path.join(root, 'SingletonLock'), { recursive: true, force: true });
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+
+      await fs.rm(claimMarkerPath, { force: true });
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('binds cached blocking results to the candidate registry record and invalidates on in-place overwrite', async () => {
+    const root = await tempRoot();
+    const devInstancesDir = path.join(root, '.dev-instances');
+    expect(process.ppid).toBeGreaterThan(0);
+    expect(process.ppid).not.toBe(process.pid);
+    const livePeerPid = process.ppid;
+    const peerPath = path.join(devInstancesDir, `${livePeerPid}.json`);
+    await writeDevInstanceRecord(root, livePeerPid, root);
+
+    const past = new Date(Date.now() - 5_000);
+    await fs.utimes(peerPath, past, past);
+    await fs.utimes(devInstancesDir, past, past);
+
+    const dirStat = fsSync.statSync(devInstancesDir, { bigint: true });
+    const peerStat = fsSync.lstatSync(peerPath, { bigint: true });
+    const latestStampMs = Math.max(
+      Number(dirStat.mtimeNs / 1_000_000n),
+      Number(dirStat.ctimeNs / 1_000_000n),
+      Number(peerStat.mtimeNs / 1_000_000n),
+      Number(peerStat.ctimeNs / 1_000_000n),
+    );
+
+    const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(latestStampMs + 200);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      const foreignDir = path.join(root, 'other-profile');
+      await fs.writeFile(
+        peerPath,
+        JSON.stringify({ schemaVersion: 1, pid: livePeerPid, userDataDir: foreignDir, passive: false }),
+        'utf-8',
+      );
+      const updated = new Date(latestStampMs + 250);
+      await fs.utimes(peerPath, updated, updated);
+
+      vi.setSystemTime(latestStampMs + 350);
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy).toHaveBeenCalledWith(peerPath, 'utf-8');
+
+      await fs.writeFile(
+        peerPath,
+        JSON.stringify({ schemaVersion: 1, pid: livePeerPid, userDataDir: root, passive: false }),
+        'utf-8',
+      );
+      const restored = new Date(latestStampMs + 360);
+      await fs.utimes(peerPath, restored, restored);
+
+      vi.setSystemTime(latestStampMs + 450);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

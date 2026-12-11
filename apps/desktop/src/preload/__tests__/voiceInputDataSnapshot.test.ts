@@ -5,9 +5,6 @@ const ipc = vi.hoisted(() => ({ sendSync: vi.fn(), on: vi.fn() }));
 vi.mock('electron', () => ({ ipcRenderer: ipc }));
 import { createVoiceInputDataSnapshot } from '../voiceInputDataSnapshot';
 
-// BWG3 unit regression: repeated settings reads on hover/render waited for Main.
-// Existing settings tests replace the whole bridge and cannot observe IPC or
-// account changes. This preload fixture isolates Electron, not the renderer DOM.
 const snapshot = (text: string) => ({ settings: { language: text }, history: [] }) as unknown as VoiceInputDataSnapshot;
 beforeEach(() => { ipc.sendSync.mockReset(); ipc.on.mockReset(); });
 describe('voice input data snapshot', () => {

@@ -3,7 +3,11 @@ import {
   type AgentTaskUpdate,
 } from '@cindy/maker-shared/agent-task';
 import type { MessageRenderOptions } from '@cindy/maker-shared/message-render';
-import { isPlanUserBoundary } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
+import {
+  answeredAsyncQuestionRequestId,
+  isAnsweredAsyncQuestionClientId,
+} from '@cindy/maker-shared/interaction';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { extractPayloadToolResultMedia } from '@cindy/maker-shared/payload-summary';
 import {
@@ -16,7 +20,13 @@ import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
 import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
 
+interface PrefixAsyncQuestionMetadata {
+  answeredAskRequestIds: ReadonlySet<string>;
+  hasOptimisticAsyncAnswer: boolean;
+}
+
 export interface MobileStreamingRenderPrefixCache {
+  asyncQuestionMeta?: PrefixAsyncQuestionMetadata;
   boundaryMessage?: RemoteMessage;
   cacheKey: string;
   items: readonly MobileMessageRenderItem[];
@@ -43,7 +53,6 @@ export interface MobileStreamingRenderPrefixCacheRef {
 }
 
 interface BuildMobileStreamingRenderWindowInput {
-  /** History outlines fold recovery work across assistant boundaries. */
   allowTruncatedTurn?: boolean;
   cacheKey: string;
   messages: readonly RemoteMessage[];
@@ -55,6 +64,7 @@ interface BuildMobileStreamingRenderWindowInput {
     sessionId?: string;
     sessionSource?: string | null;
     pendingQuestionIds?: ReadonlySet<string>;
+    keepHiddenTurnBoundaries?: boolean;
   };
   prefixCache?: MobileStreamingRenderPrefixCacheRef;
   previousPrefix?: MobileStreamingRenderPrefixCache | null;
@@ -68,11 +78,6 @@ export interface MobileStreamingRenderWindowResult {
   stablePrefixItemCount: number;
 }
 
-/**
- * Only a prefix that participated in the previous committed render can safely skip reconciliation.
- * A concurrently abandoned render may publish a newer speculative prefix into the cache; its rows
- * still need to be compared with the last committed rows before React can reuse them.
- */
 export function committedMobileStreamingPrefixItemCount(
   renderWindow: MobileStreamingRenderWindowResult,
   committedPrefix: MobileStreamingRenderPrefixCache | null | undefined,
@@ -82,7 +87,6 @@ export function committedMobileStreamingPrefixItemCount(
     : 0;
 }
 
-/** Keep a newly committed cache prefix on the exact row objects React received. */
 export function commitMobileStreamingPrefixItems(
   prefix: MobileStreamingRenderPrefixCache,
   committedItems: readonly MobileMessageRenderItem[],
@@ -91,15 +95,6 @@ export function commitMobileStreamingPrefixItems(
   prefix.items = committedItems.slice(0, prefix.items.length);
 }
 
-/**
- * Rebuild only the active turn while a session streams.
- *
- * The loaded history is immutable during ordinary text deltas. Normalizing and grouping that
- * entire window for every token creates a large allocation stream even though row reconciliation
- * later reuses the resulting React props. Prefer a real root-user boundary. Very large active
- * turns can push that row outside the retained window, so the fallback advances across an already
- * rendered assistant boundary and keeps explicit dependencies for late tool results/task updates.
- */
 export function buildMobileStreamingRenderWindow(
   input: BuildMobileStreamingRenderWindowInput,
 ): MobileStreamingRenderWindowResult {
@@ -113,8 +108,9 @@ export function buildMobileStreamingRenderWindow(
     previousPrefix = prefixCache?.current,
     taskUpdates,
   } = input;
-  const cacheKey = options.pendingQuestionIds === undefined ? baseCacheKey
-    : `${baseCacheKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
+  const projectionKey = options.keepHiddenTurnBoundaries ? `${baseCacheKey}:hidden-turn-boundaries` : baseCacheKey;
+  const cacheKey = options.pendingQuestionIds === undefined ? projectionKey
+    : `${projectionKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
   const sessionId = options.sessionId ?? messages[0]?.sessionId ?? '';
   const trustedPreviousBoundary = trustedStreamingBoundaryPrefix({
     changedIndexes: messageStructureChangedIndexes,
@@ -156,9 +152,14 @@ export function buildMobileStreamingRenderWindow(
         && previousPrefix.boundaryMessage === messages[stableAssistantBoundary]
         ? previousPrefix.markdownImageUrls
         : undefined,
+      trustedPreviousBoundary?.mode === 'truncated-turn'
+        && trustedPreviousBoundary.messages.length === stableAssistantBoundary + 1
+        && trustedPreviousBoundary.boundaryMessage === messages[stableAssistantBoundary]
+        ? trustedPreviousBoundary.asyncQuestionMeta
+        : undefined,
     )
   ) {
-    return buildTruncatedActiveTurnWindow({
+    const truncated = buildTruncatedActiveTurnWindow({
       boundaryIndex: stableAssistantBoundary,
       cacheKey,
       messages,
@@ -170,8 +171,16 @@ export function buildMobileStreamingRenderWindow(
       sessionId,
       taskUpdates,
     });
+    if (truncated.prefix !== null || activeTurnStart <= 0) return truncated;
   }
-  if (activeTurnStart <= 0) {
+  const cachedHistoryAsyncQuestionMeta = trustedPreviousBoundary?.mode === 'history'
+    && trustedPreviousBoundary.messages.length === activeTurnStart
+    ? trustedPreviousBoundary.asyncQuestionMeta
+    : undefined;
+  if (
+    activeTurnStart <= 0
+    || prefixHasRelocatedAsyncQuestion(messages, activeTurnStart, cachedHistoryAsyncQuestionMeta)
+  ) {
     const items = buildMobileMessageRenderItems(messages, options, taskUpdates);
     const result = {
       diffCount: countMobileRenderItemDiffs(items),
@@ -220,6 +229,7 @@ export function buildMobileStreamingRenderWindow(
   const prefix = canReusePrefix
     ? previousPrefix
     : {
+        asyncQuestionMeta: collectPrefixAsyncQuestionMetadata(prefixMessages, prefixMessages.length),
         cacheKey,
         diffCount: countMobileRenderItemDiffs(prefixItems),
         items: prefixItems,
@@ -241,10 +251,6 @@ export function buildMobileStreamingRenderWindow(
     prefix,
     stablePrefixItemCount: canReusePrefix ? prefixItems.length : 0,
   };
-  // Token updates may interrupt a concurrent render before it commits. Publishing this purely
-  // derived prefix only from a layout effect would then make every retry rebuild the full history.
-  // A speculative entry is safe: reuse still requires the same session, render options key, and
-  // exact message references, so a superseded render can affect performance but never output.
   if (prefixCache) prefixCache.current = prefix;
   return result;
 }
@@ -430,8 +436,10 @@ function buildTruncatedTurnPrefix(input: {
   const boundaryMessage = input.messages[boundaryIndex];
   const boundaryItemIndex = findTopLevelMessageItemIndex(input.items, boundaryMessage);
   if (boundaryItemIndex < 0) return null;
+  if (!input.items.slice(boundaryItemIndex + 1).some((item) => item.type === 'work_group')) return null;
   const prefixMessages = input.messages.slice(0, boundaryIndex + 1);
   return {
+    asyncQuestionMeta: collectPrefixAsyncQuestionMetadata(prefixMessages, prefixMessages.length),
     boundaryMessage,
     cacheKey: input.cacheKey,
     diffCount: countMobileRenderItemDiffs(input.items.slice(0, boundaryItemIndex + 1)),
@@ -524,23 +532,18 @@ function findLastStableAssistantBoundaryIndex(
   return -1;
 }
 
-/**
- * Some render transforms intentionally inspect a whole turn. Keep those messages together until
- * a later stable assistant moves the split past them; otherwise an independently rebuilt tail can
- * duplicate a plan/subagent row or miss cross-boundary media/tool-result reconciliation.
- */
 function stableAssistantBoundaryCanSplit(
   messages: readonly RemoteMessage[],
   boundaryIndex: number,
   cachedPrefixToolUseIds?: ReadonlySet<string>,
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
+  cachedPrefixAsyncQuestionMeta?: PrefixAsyncQuestionMetadata,
 ): boolean {
-  // The boundary assistant is rebuilt with the active tail and then discarded as a duplicate.
-  // If it contains an inline image, however, full-turn normalization may use it to remove an
-  // earlier tool-media row. Keep that boundary in the full build so cross-boundary image dedupe
-  // cannot diverge when the completed assistant and its following delta arrive in one batch.
+  const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
+  if (!isDeliveryProseText(boundaryText)) return false;
   if (
-    collectMobileMarkdownImages(contentToPreview(messages[boundaryIndex]?.content)).length > 0
+    collectMobileMarkdownImages(boundaryText).length > 0
+    || prefixHasRelocatedAsyncQuestion(messages, boundaryIndex + 1, cachedPrefixAsyncQuestionMeta)
   ) {
     return false;
   }
@@ -552,8 +555,6 @@ function stableAssistantBoundaryCanSplit(
 
   for (let index = boundaryIndex + 1; index < messages.length; index += 1) {
     const message = messages[index];
-    // A done seal folds the work before this split as well. Reusing an active prefix would
-    // keep those old rows expanded until a later idle update happened to rebuild the list.
     if (remoteMessageCompletesTurn(message)) return false;
     if (message.role === 'user') return false;
     if (typeof message.agentMeta?.parentUuid === 'string' && message.agentMeta.parentUuid) {
@@ -686,6 +687,65 @@ function remoteToolUseId(message: RemoteMessage): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function collectPrefixAsyncQuestionMetadata(
+  messages: readonly RemoteMessage[],
+  endExclusive: number,
+): PrefixAsyncQuestionMetadata {
+  const end = Math.min(messages.length, Math.max(0, endExclusive));
+  const prefixReplyRequestIds = new Set<string>();
+  const answeredAskRequestIds = new Set<string>();
+  const optimisticAskRequestIds = new Set<string>();
+  let hasAnonymousOptimisticAsk = false;
+  for (let index = 0; index < end; index += 1) {
+    const message = messages[index];
+    if (message.role === 'user') {
+      const requestId = answeredAsyncQuestionRequestId(message.clientId);
+      if (requestId) prefixReplyRequestIds.add(requestId);
+      continue;
+    }
+    if (message.role !== 'ask_user') continue;
+    const content = message.content && typeof message.content === 'object' && !Array.isArray(message.content)
+      ? (message.content as Record<string, unknown>)
+      : null;
+    const requestId = typeof content?.requestId === 'string' && content.requestId.length > 0
+      ? content.requestId
+      : null;
+    if (message.agentMeta?.optimisticAsyncAnswer === true) {
+      if (requestId) optimisticAskRequestIds.add(requestId);
+      else hasAnonymousOptimisticAsk = true;
+    }
+    if (content?.status === 'answered' && requestId) {
+      answeredAskRequestIds.add(requestId);
+    }
+  }
+  for (const requestId of prefixReplyRequestIds) {
+    answeredAskRequestIds.delete(requestId);
+    optimisticAskRequestIds.delete(requestId);
+  }
+  return {
+    answeredAskRequestIds,
+    hasOptimisticAsyncAnswer: hasAnonymousOptimisticAsk || optimisticAskRequestIds.size > 0,
+  };
+}
+
+function prefixHasRelocatedAsyncQuestion(
+  messages: readonly RemoteMessage[],
+  splitIndex: number,
+  cachedPrefixMeta?: PrefixAsyncQuestionMetadata,
+): boolean {
+  if (splitIndex <= 0 || splitIndex >= messages.length) return false;
+  const prefixMeta = cachedPrefixMeta ?? collectPrefixAsyncQuestionMetadata(messages, splitIndex);
+  if (prefixMeta.hasOptimisticAsyncAnswer) return true;
+  if (prefixMeta.answeredAskRequestIds.size === 0) return false;
+  for (let index = splitIndex; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message.role !== 'user') continue;
+    const requestId = answeredAsyncQuestionRequestId(message.clientId);
+    if (requestId && prefixMeta.answeredAskRequestIds.has(requestId)) return true;
+  }
+  return false;
+}
+
 function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includeSteering = true): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -694,6 +754,7 @@ function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includ
       && (includeSteering || message.agentMeta?.delivery !== 'steer')
       && isPlanUserBoundary(message)
       && !remoteUserMessageIsSynthetic(message.content)
+      && !isAnsweredAsyncQuestionClientId(message.clientId)
     ) {
       return index;
     }

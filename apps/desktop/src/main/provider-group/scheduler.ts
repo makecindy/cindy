@@ -1,101 +1,123 @@
-/**
- * 组策略：新任务选哪台组内电脑(docs/product-rules/provider-groups.md §5)。纯函数，不读任何状态。
- */
-import type { ProviderGroupStrategy } from '../../shared/providerGroup.js';
+import type { RouteStrategy } from '../../shared/routeStrategy.js';
 
 export interface SchedulableMember {
   key: string;
-  /** 在线、供应商可用、提供所选模型、不在冷却中。 */
   usable: boolean;
   paused: boolean;
   running: number;
-  /** Account-level comparison only. `running` still enforces the physical member limit. */
   selectionRunning?: number;
-  /** One turn per currently eligible account. Omitted on single-account/old peers. */
+  residentLoad?: number;
   roundSlots?: number;
-  /** 实际并发上限(effectiveConcurrencyLimit)；不限制为 Infinity。 */
   limit: number;
   weight: number;
-  /**
-   * 额度有多急着用(usage.ts：剩下的额度 ÷ 剩下的时间)。1 = 正好按时间用完，越大越该先用；读不到为 null。
-   */
   urgency?: number | null;
-  /** 5 小时配额快满、离重置还早(usage.ts)：先不分新任务，除非别的都不行。 */
   fiveHourTight?: boolean;
+  fiveHourLeft?: number | null;
+  quotaSpent?: boolean;
+  headroom?: number | null;
+  cost?: number | null;
 }
 
 export interface PickOptions {
-  /** 这一轮已经试过的组内电脑。 */
   exclude?: ReadonlySet<string>;
-  /** 轮询游标：上一次选中的键。 */
   lastPicked?: string | null;
-  /** Number of consecutive round picks already given to lastPicked. */
   roundPicks?: number;
-  /** [0, 1) 随机数，按权重时使用。 */
-  random?: () => number;
-  /**
-   * 读不到用量的成员是否与最急的那几台一起留给组策略。供应商组的电脑为 true(2026-11-19 用户裁决)；
-   * 账号池等其他调用方不传，仍只在全部读不到时才交给组策略。
-   */
+  weightCounters?: ReadonlyMap<string, number>;
   keepUnknownQuota?: boolean;
+  rotateTies?: boolean;
 }
 
-/** 不低于最急那台的这个比例算一样急，交给组策略挑：同时开的几个任务不全压到一台。 */
+export interface RouteWeightStep {
+  participants: { key: string; weight: number }[];
+  pickedKey: string;
+}
+
+export interface RoutePick {
+  key: string | null;
+  weightStep?: RouteWeightStep;
+  plain?: true;
+}
+
 export const PROVIDER_GROUP_SIMILAR_URGENCY = 0.9;
 
-/**
- * 只分给可用、未暂停、没试过、未达到并发上限的电脑(2026-11-11 用户裁决：满了就不再分，取代「并发上限只用来分摊」；
- * limit 传 effectiveConcurrencyLimit，不限制为 Infinity)。先按配额排(byQuota)，组策略只在剩下的几台里挑。
- * 没有可分的电脑返回 null；是否因为全部满载，用 providerGroupMembersFull 区分。
- */
-export function pickProviderGroupMember(
+export const ROUTE_FIVE_HOUR_SHARE_PERCENT = 15;
+
+export function fiveHourTightFor(member: Pick<SchedulableMember, 'fiveHourLeft' | 'fiveHourTight' | 'running'>): boolean {
+  if (typeof member.fiveHourLeft === 'number' && Number.isFinite(member.fiveHourLeft)) {
+    return member.fiveHourLeft / (Math.max(0, member.running) + 1) <= ROUTE_FIVE_HOUR_SHARE_PERCENT;
+  }
+  return member.fiveHourTight === true;
+}
+
+export function applyRouteWeightStep(
+  counters: ReadonlyMap<string, number> | undefined,
+  step: RouteWeightStep,
+): Map<string, number> {
+  const next = new Map(counters);
+  let total = 0;
+  for (const { key, weight } of step.participants) {
+    next.set(key, (next.get(key) ?? 0) + weight);
+    total += weight;
+  }
+  next.set(step.pickedKey, (next.get(step.pickedKey) ?? 0) - total);
+  return next;
+}
+
+export function pickRouteMember(
   members: readonly SchedulableMember[],
-  strategy: ProviderGroupStrategy,
+  strategy: RouteStrategy,
   options: PickOptions = {},
-): string | null {
-  const candidates = providerGroupSchedulingCandidates(members, options);
-  if (candidates.length === 0) return null;
+): RoutePick {
+  const open = routeSchedulingCandidates(members, strategy, options);
+  if (open.length === 0) return { key: null };
+  const lastIndex = options.lastPicked ? members.findIndex((m) => m.key === options.lastPicked) : -1;
+  const after = () => open.find((m) => members.indexOf(m) > lastIndex) ?? open[0];
   switch (strategy) {
     case 'order':
-      return candidates[0].key;
-    case 'round': {
-      const lastIndex = options.lastPicked ? members.findIndex((m) => m.key === options.lastPicked) : -1;
-      const last = candidates.find(m => m.key === options.lastPicked);
-      if (last && (options.roundPicks ?? 1) < (last.roundSlots ?? 1)) return last.key;
-      const next = candidates.find((m) => members.indexOf(m) > lastIndex) ?? candidates[0];
-      return next.key;
+      return { key: open[0].key };
+    case 'rotate': {
+      const last = open.find((m) => m.key === options.lastPicked);
+      if (last && (options.roundPicks ?? 1) < (last.roundSlots ?? 1)) return { key: last.key };
+      return { key: after().key };
     }
-    case 'weight': {
-      const total = candidates.reduce((sum, m) => sum + Math.max(1, m.weight), 0);
-      let point = (options.random ?? Math.random)() * total;
-      for (const member of candidates) {
-        point -= Math.max(1, member.weight);
-        if (point < 0) return member.key;
-      }
-      return candidates[candidates.length - 1].key;
+    case 'drain': {
+      const last = open.find((m) => m.key === options.lastPicked);
+      return { key: (last ?? after()).key };
     }
-    // 旧的「用量均衡」(usage)：配额排序已对所有策略生效，剩下的按最少占用挑。
-    case 'usage':
-    case 'least':
+    case 'weighted': {
+      const rows = open.map((m) => ({ key: m.key, weight: Math.max(1, m.weight) }));
+      const score = (row: (typeof rows)[number]) => (options.weightCounters?.get(row.key) ?? 0) + row.weight;
+      const best = rows.reduce((top, row) => (score(row) > score(top) ? row : top));
+      return { key: best.key, weightStep: { participants: rows, pickedKey: best.key } };
+    }
+    case 'headroom': {
+      const known = open.filter((m) => typeof m.headroom === 'number' && Number.isFinite(m.headroom));
+      if (known.length === 0) return { key: open[0].key, plain: true };
+      return { key: known.reduce((best, m) => (m.headroom! > best.headroom! ? m : best)).key };
+    }
+    case 'cheapest': {
+      const best = open.reduce((top, m) => (costOf(m) < costOf(top) ? m : top));
+      return Number.isFinite(costOf(best)) ? { key: best.key } : { key: best.key, plain: true };
+    }
+    case 'expiring':
     default:
-      return leastBusy(candidates).key;
+      return { key: leastBusy(open, members, lastIndex, options.rotateTies === true).key };
   }
 }
 
-/** The same admission/quota band used by actual selection and anonymous pool summaries. */
-export function providerGroupSchedulingCandidates(members: readonly SchedulableMember[], options: PickOptions = {}) {
-  return byQuota(eligibleMembers(members, options).filter(m => m.running < m.limit), options.keepUnknownQuota === true);
+export function routeSchedulingCandidates(
+  members: readonly SchedulableMember[],
+  strategy: RouteStrategy,
+  options: PickOptions = {},
+): readonly SchedulableMember[] {
+  const reachable = openMembers(members, options);
+  const withPlan = reachable.filter((m) => !m.quotaSpent);
+  const open = withPlan.length > 0 ? withPlan : reachable;
+  return strategy === 'expiring' ? byQuota(open, options.keepUnknownQuota === true) : open;
 }
 
-/**
- * 配额先比，对所有组策略生效(2026-10-21 用户裁决：快作废的额度最优先，其次各账号平均)：先避开 5 小时配额
- * 快满、离重置还早的(都是这样时不避开)，再在读得到用量的成员里只留最急的那几台(不低于最急那台的 90%)。
- * 读不到用量的成员：`keepUnknown` 时不筛掉，与留下的几台一起交给组策略(供应商组，2026-11-19 用户裁决：未开放额度的
- * 分享、尚未接入用量的订阅或 API 连接此前只要有一台读得到就分不到任务)；否则只有全部读不到时才原样交给组策略。
- * 保持组里的顺序。
- */
 function byQuota(open: readonly SchedulableMember[], keepUnknown: boolean): readonly SchedulableMember[] {
-  const roomy = open.filter((member) => !member.fiveHourTight);
+  const roomy = open.filter((member) => !fiveHourTightFor(member));
   const pool = roomy.length > 0 ? roomy : open;
   const known = (member: SchedulableMember) => typeof member.urgency === 'number' && Number.isFinite(member.urgency);
   const urgencies = pool.filter(known).map((member) => member.urgency!);
@@ -108,8 +130,11 @@ function eligibleMembers(members: readonly SchedulableMember[], options: Pick<Pi
   return members.filter((m) => m.usable && !m.paused && !options.exclude?.has(m.key));
 }
 
-/** 有能接的电脑(可用、未暂停、没试过)，但全部达到并发上限：调用方据此提示「已满载」，而不是「没有能用的」。 */
-export function providerGroupMembersFull(
+function openMembers(members: readonly SchedulableMember[], options: Pick<PickOptions, 'exclude'>) {
+  return eligibleMembers(members, options).filter((m) => m.running < m.limit);
+}
+
+export function routeMembersFull(
   members: readonly SchedulableMember[],
   options: Pick<PickOptions, 'exclude'> = {},
 ): boolean {
@@ -117,7 +142,45 @@ export function providerGroupMembersFull(
   return eligible.length > 0 && eligible.every((m) => m.running >= m.limit);
 }
 
-/** 正在运行最少的一台；相同时按组里的顺序。 */
-function leastBusy(members: readonly SchedulableMember[]): SchedulableMember {
-  return members.reduce((best, m) => ((m.selectionRunning ?? m.running) < (best.selectionRunning ?? best.running) ? m : best));
+function activeLoadOf(member: SchedulableMember): number {
+  const value = member.selectionRunning ?? member.running;
+  return Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
+}
+
+function residentOf(member: SchedulableMember): number {
+  return typeof member.residentLoad === 'number' && Number.isFinite(member.residentLoad) && member.residentLoad > 0
+    ? member.residentLoad
+    : 0;
+}
+
+function leastBusy(
+  open: readonly SchedulableMember[],
+  allMembers: readonly SchedulableMember[],
+  lastIndex: number,
+  rotateTies: boolean,
+): SchedulableMember {
+  let minRunning = Number.POSITIVE_INFINITY;
+  for (const m of open) {
+    const load = activeLoadOf(m);
+    if (load < minRunning) minRunning = load;
+  }
+  const leastRunning = open.filter((m) => activeLoadOf(m) === minRunning);
+
+  let minResident = Number.POSITIVE_INFINITY;
+  for (const m of leastRunning) {
+    const res = residentOf(m);
+    if (res < minResident) minResident = res;
+  }
+  const tied = leastRunning.filter((m) => residentOf(m) === minResident);
+
+  if (rotateTies && lastIndex >= 0 && tied.length > 1) {
+    return tied.find((m) => allMembers.indexOf(m) > lastIndex) ?? tied[0];
+  }
+  return tied[0];
+}
+
+function costOf(member: SchedulableMember): number {
+  return typeof member.cost === 'number' && Number.isFinite(member.cost) && member.cost >= 0
+    ? member.cost
+    : Number.POSITIVE_INFINITY;
 }

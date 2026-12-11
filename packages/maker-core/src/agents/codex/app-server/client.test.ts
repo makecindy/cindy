@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { AppServerClient, detectAuthInvalidationReason, type OversizedNotification } from './client.js';
+import {
+  AppServerClient,
+  classifyStderrLine,
+  detectAuthInvalidationReason,
+  type OversizedNotification,
+} from './client.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
 import { Method } from './protocol.js';
@@ -108,8 +113,6 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('maps structured cloudConfigBundle auth errors from config load failures', () => {
-    // codex-rs app-server config_errors.rs: thread/resume 等在配置加载阶段撞
-    // 鉴权失败时返回 -32600 + reason=cloudConfigBundle (detail 带 refresh 失败句)。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
@@ -159,14 +162,12 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('rejects config-load errors and bare refresh sentences that lack the paired signal', () => {
-    // 非鉴权的配置加载失败: 不能清凭证。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
         message: 'failed to load configuration: invalid TOML in config.toml',
       }),
     ).toBeNull();
-    // 孤立句子没有 config-load 包装也没有结构化 provenance: 保持窄门。
     expect(
       detectAuthInvalidationReason({
         code: -32000,
@@ -214,9 +215,35 @@ describe('detectAuthInvalidationReason', () => {
   });
 });
 
-// Log redaction: the timing trace line carries thread and response ids. It exists only for
-// the speed display and must never reach Cindy's logs, while other stderr stays logged as
-// before. Unit tier through the client's stderr entry point.
+describe('AppServerClient incoming envelopes', () => {
+  it('skips non-object JSON and keeps pending requests and notifications working', async () => {
+    const transport = new FakeTransport();
+    const warn = vi.fn();
+    const recording: Logger = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    const onNotification = vi.fn();
+    client.onNotification('thread/started', onNotification);
+    client.start();
+    try {
+      const response = client.request('model/list');
+      void response.catch(() => {});
+      const request = JSON.parse(transport.lines[0]!);
+      for (const line of ['42', 'null', 'true', '"private banner"', '[]', '[{"id":1,"result":{}}]']) {
+        expect(() => transport.emitLine(line)).not.toThrow();
+      }
+      expect(warn.mock.calls).toEqual(Array.from({ length: 6 }, () => ['invalid incoming message envelope']));
+      expect(onNotification).not.toHaveBeenCalled();
+
+      transport.emitLine({ id: request.id, result: { data: [] } });
+      transport.emitLine({ method: 'thread/started', params: { threadId: 'thread-1' } });
+      await expect(response).resolves.toEqual({ data: [] });
+      expect(onNotification).toHaveBeenCalledWith({ threadId: 'thread-1' });
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 describe('AppServerClient response timing', () => {
   it('hands the timing line to the speed and keeps it out of the log', () => {
     const transport = new FakeTransport();
@@ -235,15 +262,29 @@ describe('AppServerClient response timing', () => {
       response_id: 'resp_1', num_sampled_tokens_total: 51, critical_path: { sampling_and_stream_total_ms: 894 },
     } });
     transport.emitStderr(`TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" turn_id="u" warmup=false payload=${JSON.stringify(payload)}`);
-    // Unreadable timing lines are dropped too: they carry the same ids.
+    transport.emitStderr(`2026-12-02T00:00:00Z TRACE request{thread_id="outer"}:generate: codex_api::responses_websocket_timing: responses websocket timing thread_id="t" turn_id="u" warmup=false payload=${JSON.stringify(payload)}`);
+    const jsonTiming = (fields: Record<string, unknown>) => JSON.stringify({
+      level: 'TRACE',
+      fields,
+      target: 'codex_api::responses_websocket_timing',
+      span: { name: 'request', thread_id: 'outer' },
+    });
+    const validFields = { message: 'responses websocket timing', thread_id: 't', turn_id: 'u', warmup: false, payload };
+    transport.emitStderr(jsonTiming(validFields));
     transport.emitStderr('TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" payload="{"');
+    transport.emitStderr('TRACE request{thread_id="outer"}: codex_api::responses_websocket_timing: thread_id="t" payload="{"');
+    transport.emitStderr(jsonTiming({ ...validFields, turn_id: undefined }));
+    transport.emitStderr(jsonTiming({ ...validFields, warmup: true }));
+    transport.emitStderr(jsonTiming({ ...validFields, payload: 123 }));
+    transport.emitStderr('{"level":"TRACE","target":"codex_api::responses_websocket_timing","fields":{"thread_id":"t","payload":');
+    transport.emitStderr(jsonTiming({ ...validFields, payload: ' '.repeat(128 * 1024) + payload }));
     transport.emitStderr('WARN codex_core: something else');
 
-    expect(onResponseTiming).toHaveBeenCalledTimes(1);
-    expect(onResponseTiming).toHaveBeenCalledWith({
+    expect.soft(lines).toEqual(['WARN codex_core: something else']);
+    const sample = {
       threadId: 't', turnId: 'u', responseId: 'resp_1', sampledTokensTotal: 51, samplingMs: 894,
-    });
-    expect(lines).toEqual(['WARN codex_core: something else']);
+    };
+    expect(onResponseTiming.mock.calls).toEqual([[sample], [sample]]);
   });
 });
 
@@ -413,8 +454,6 @@ describe('AppServerClient close completion', () => {
 });
 
 describe('AppServerClient request timeout', () => {
-  // PR #9916: a renderer deadline cannot release a native request. Drive the
-  // quota reader through the real client with a transport that never replies.
   it.each([false, true])('settles stalled quota RPCs and permits a fresh read (renewed=%s)', async renewed => {
     vi.useFakeTimers();
     const transport = new FakeTransport();
@@ -438,7 +477,6 @@ describe('AppServerClient request timeout', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(outcome).toBeInstanceOf(Error);
       expect((outcome as Error).message).toContain('timed out');
-      // A late old reply cannot fulfill the next caller's request.
       const retry = readAccountRateLimitsWithRefresh((method, params, options) => client.request(method, params, options));
       const fresh = JSON.parse(transport.lines.at(-1)!);
       transport.emitLine({ id: stalled.id, result: { rateLimits: { planType: 'old' } } });
@@ -523,7 +561,6 @@ describe('AppServerClient request timeout', () => {
         const rejection = expect(request).rejects.toThrow(
           'codex app-server thread/start timed out after 100ms (execution environment answered 3/4 requests)',
         );
-        // 往来持续到 70ms 后停止：50ms 时顺延，最后一次往来后 30ms(100ms)结束。
         for (let elapsed = 0; elapsed < 70; elapsed += 10) {
           lastProgressAt = Date.now() + 10;
           await vi.advanceTimersByTimeAsync(10);
@@ -595,7 +632,6 @@ describe('AppServerClient server requests', () => {
 
 describe('AppServerClient oversized lines', () => {
   const LIMIT = 256;
-  // 大字段要比信封读取窗口 (行首 / 行尾各 4 KiB) 更长, 才是真实超限行的形态。
   const bulk = 'x'.repeat(8 * 1024);
 
   function setup(onOversizedNotification?: (notification: OversizedNotification) => boolean) {
@@ -694,7 +730,6 @@ describe('AppServerClient oversized lines', () => {
         item: {
           type: 'fileChange',
           id: 'patch-1',
-          // 大字段之后、item 内部的同名字段不能被当成路由。
           changes: [{ path: 'data.json', diff: bulk, meta: { kind: 'add', threadId: 'nested-thread' } }],
           status: 'completed',
         },
@@ -721,7 +756,6 @@ describe('AppServerClient oversized lines', () => {
     client.onNotification('item/completed', vi.fn());
     client.start();
 
-    // params 后面还有顶层成员: 行尾的层级对不上, 宁可读不到也不猜。
     transport.emitLine({
       method: 'item/completed',
       params: { item: { type: 'fileChange', content: bulk }, threadId: 'thread-1', turnId: 'turn-1' },
@@ -740,7 +774,6 @@ describe('AppServerClient oversized lines', () => {
     client.onNotification('turn/completed', vi.fn());
     client.start();
 
-    // 与 Codex 0.159.2 的 Turn 字段顺序一致: id, items, itemsView, status, error, ...
     const line = JSON.stringify({
       method: 'turn/completed',
       params: {
@@ -788,5 +821,124 @@ describe('AppServerClient oversized lines', () => {
     expect(onTransportError).toHaveBeenCalledTimes(1);
     expect(onTransportError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
     expect((onTransportError.mock.calls[0]?.[0] as Error).message).toMatch(/exceeds maxLineBytes/);
+  });
+});
+
+describe('AppServerClient stderr classification', () => {
+  it.each([
+    '2026-11-25T02:00:00Z  WARN codex_core::context_manager::normalize: Orphan function call output for call id: call_abc123',
+    'WARN codex_core::context_manager::normalize: Orphan custom tool call output for call id: call_custom_1',
+    'WARN codex_core::context_manager::normalize: Orphan tool search output for call id: call_search_9',
+    'WARN rmcp::transport::streamable_http_client: fail to delete session: HTTP 404 Unknown session',
+    'WARN rmcp::transport::streamable_http_client: Server does not support delete session',
+    'WARN rmcp::transport::worker: worker quit with reason: ClientClosed',
+  ])('downgrades expected normalize and session-404/client-closed rmcp noise during active runs: %s', (line) => {
+    expect(classifyStderrLine(line, { closing: false })).toBe('debug');
+  });
+
+  it.each([
+    ['WARN Orphan function call output for call id: unprefixed_tool_output', 'warn'],
+    ['WARN rmcp::transport::streamable_http_client: fail to delete session: HTTP 500 Internal Server Error', 'warn'],
+    ['WARN rmcp::transport::streamable_http_client: fail to delete session: HTTP 401 Unauthorized', 'warn'],
+    ['WARN rmcp::transport::streamable_http_client: fail to delete session: request timed out', 'warn'],
+    ['WARN rmcp::transport::streamable_http_client: session cleanup timed out after 2s', 'warn'],
+    ['WARN rmcp::transport::worker: worker quit with reason: TransportClosed', 'warn'],
+    ['ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed', 'error'],
+    ['WARN rmcp::service: Failed to close session: channel closed', 'warn'],
+    ['WARN rmcp::service: fail to close sink: broken pipe', 'warn'],
+    ['WARN codex_rmcp_client: Could not schedule remote MCP server process termination on drop', 'warn'],
+    ['ERROR codex_mcp::mcp_connection_manager: MCP startup failed: connection refused', 'error'],
+    ['WARN codex_rmcp_client: handshaking with MCP server failed: 502 Bad Gateway', 'warn'],
+    ['ERROR rmcp::service: Protocol error on incoming message: invalid json', 'error'],
+    ['ERROR rmcp::transport::sse_client: sse client event stream terminated with error: EOF', 'error'],
+    ['ERROR rmcp::transport::worker: worker quit with join error: task panicked', 'error'],
+    ['ERROR rmcp::transport::worker: worker quit with fatal: I/O error: connection reset by peer', 'error'],
+  ] as const)('keeps mid-run transport closes, 401/5xx delete failures, and genuine MCP errors loud while running (%s -> %s)', (line, expected) => {
+    expect(classifyStderrLine(line, { closing: false })).toBe(expected);
+  });
+
+  it('downgrades rmcp teardown transport closes only after AppServerClient enters close(), while keeping 401/5xx and I/O fatals loud', async () => {
+    const transport = new FakeTransport();
+    const spyLogger: Logger = {
+      trace: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      fatal: vi.fn(),
+      child: () => spyLogger,
+    };
+    const client = new AppServerClient({ createTransport: () => transport, logger: spyLogger });
+    client.start();
+
+    transport.emitStderr('WARN rmcp::transport::worker: worker quit with reason: TransportClosed');
+    expect(spyLogger.warn).toHaveBeenCalledTimes(1);
+
+    await client.close();
+    vi.mocked(spyLogger.warn).mockClear();
+    vi.mocked(spyLogger.error).mockClear();
+    vi.mocked(spyLogger.debug).mockClear();
+
+    for (const closingNoise of [
+      'WARN rmcp::transport::worker: worker quit with reason: TransportClosed',
+      'ERROR rmcp::transport::worker: worker quit with fatal: Transport [StreamableHttp] channel closed',
+      'WARN rmcp::service: Failed to close session: channel closed',
+      'WARN rmcp::service: fail to close sink: broken pipe',
+      'WARN rmcp::transport::streamable_http_client: session cleanup timed out after 2s',
+      'WARN rmcp::transport::streamable_http_client: fail to delete session: connection refused',
+      'WARN codex_rmcp_client: Could not schedule remote MCP server process termination on drop',
+    ]) {
+      transport.emitStderr(closingNoise);
+    }
+    expect(spyLogger.warn).not.toHaveBeenCalled();
+    expect(spyLogger.error).not.toHaveBeenCalled();
+    expect(spyLogger.debug).toHaveBeenCalledTimes(7);
+
+    transport.emitStderr('WARN rmcp::transport::streamable_http_client: fail to delete session: HTTP 502 Bad Gateway');
+    transport.emitStderr('WARN rmcp::transport::streamable_http_client: fail to delete session: HTTP 401 Unauthorized');
+    transport.emitStderr('ERROR rmcp::transport::worker: worker quit with fatal: I/O error: connection reset by peer');
+    expect(spyLogger.warn).toHaveBeenCalledTimes(2);
+    expect(spyLogger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters only confirmed cleanup noise in both tracing formats', async () => {
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const error = vi.fn();
+    const recording = { ...logger, debug, warn, error, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const stream = 'rmcp::transport::streamable_http_client';
+    const service = 'rmcp::service';
+    const json = (target: string, message: string, reason: object = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...reason }, target });
+    const deleteMessage = 'fail to delete session: unexpected server response: DELETE returned HTTP 404';
+    const delete404 = json(stream, deleteMessage, { session_id: 'fixture' });
+    const textDelete404 = 'ERROR ' + stream + ': ' + deleteMessage + ' session_id="fixture"';
+    const activeClose = json(service, 'fail to close sink', { e: 'broken pipe' }, 'WARN');
+    const tool404 = json(stream, 'tools/call failed: HTTP 404 Unknown session');
+    const orphan = json('codex_core::context_manager::normalize', 'Orphan function call output for call id: call_fixture', {}, 'WARN');
+    for (const line of [delete404, textDelete404, activeClose, tool404, orphan]) transport.emitStderr(line);
+
+    await client.close();
+    const expectedClose = json(service, 'Failed to close session', { error: 'channel closed' });
+    const textClose = 'ERROR rmcp::service: fail to close sink e=broken pipe';
+    const textJoinError = textClose + ' error=tokio join error: task panicked';
+    const joinError = json(service, 'Failed to close session', { e: 'tokio join error: task panicked' });
+    const ioError = json(service, 'fail to close sink', { e: 'broken pipe', error: 'I/O permission denied' });
+    const deleteForbidden = json(stream, 'fail to delete session', { error: 'DELETE returned HTTP 403' });
+    const mismatchedStatus = json(stream, 'fail to delete session: HTTP 404', { error: 'DELETE returned HTTP 400' });
+    const unknownClose = json(service, 'fail to close sink', { error: { kind: 'unexpected' } });
+    for (const line of [expectedClose, textClose, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]) {
+      transport.emitStderr(line);
+    }
+
+    const stderrLines = (log: typeof debug) =>
+      log.mock.calls.filter(([message]) => message === 'stderr').map(([, data]) => data.line);
+    expect.soft(stderrLines(debug)).toEqual([delete404, textDelete404, orphan, expectedClose, textClose]);
+    expect.soft(stderrLines(warn)).toEqual([activeClose]);
+    expect(stderrLines(error)).toEqual([tool404, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]);
   });
 });

@@ -35,7 +35,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-stage-', async (d
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-  // 测试内容显式用 LF 断言;屏蔽全局 autocrlf=true(Windows 默认)对 checkout/apply 的换行改写。
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'file.txt'), 'one\ntwo\nthree\n');
   await runGit(['add', 'file.txt'], { cwd: dir });

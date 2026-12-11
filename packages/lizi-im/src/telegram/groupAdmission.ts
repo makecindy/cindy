@@ -8,6 +8,16 @@ import {
   type TgChat,
 } from './api.js';
 
+export function removeTelegramSecret(secrets: IMHost['secrets'], key: string): boolean {
+  try {
+    if (secrets.removeConfirmed) return secrets.removeConfirmed(key);
+    secrets.remove(key);
+    return secrets.readResult?.(key).kind === 'missing';
+  } catch {
+    return false;
+  }
+}
+
 export class TelegramGroupAdmissionStorageError extends Error {}
 
 type GroupDecision = {
@@ -19,7 +29,6 @@ type GroupDecision = {
   membershipUpdateId?: number;
 };
 
-/** Connection-local, mandatory admission. No model or permission-mode decision can grant it. */
 export class TelegramGroupAdmission {
   private groups: Record<string, GroupDecision> = Object.create(null);
   private readonly noticeAttempts = new Map<string, number>();
@@ -51,12 +60,30 @@ export class TelegramGroupAdmission {
         }
       }
     } catch {
-      // Missing/unreadable state never grants access to existing groups.
     }
   }
 
   allows(chatId: number): boolean {
     return !!this.ownerId && this.groups[String(chatId)]?.status === 'approved';
+  }
+
+  statusOf(chatId: string): GroupDecision['status'] | null {
+    return this.groups[chatId]?.status ?? null;
+  }
+
+  setApproval(chatId: string, approved: boolean, title?: string | null): boolean {
+    if (!this.ownerId || !/^-\d+$/.test(chatId)) return false;
+    const previous = this.groups[chatId];
+    return this.save({
+      ...this.groups,
+      [chatId]: {
+        ...(previous ?? {}),
+        status: approved ? 'approved' : 'denied',
+        token: randomUUID(),
+        title: previous?.title ?? (title?.trim() || chatId),
+        notified: true,
+      },
+    });
   }
 
   private save(next: Record<string, GroupDecision>): boolean {
@@ -95,10 +122,8 @@ export class TelegramGroupAdmission {
       membershipUpdateId: updateId,
       inviter,
     };
-    // Rejoining requires a fresh invitation/approval; old buttons must not activate it.
     const next = { ...this.groups, [id]: entry };
     if (!this.save(next)) {
-      // Do not remember this update as committed: the same event must be retried after recovery.
       this.groups = {
         ...next,
         [id]: { ...entry, status: 'denied', membershipUpdateId: undefined },
@@ -112,12 +137,7 @@ export class TelegramGroupAdmission {
 
   clear(): boolean {
     this.groups = Object.create(null);
-    try {
-      this.secrets.remove(this.key);
-      return this.secrets.readResult?.(this.key).kind === 'missing';
-    } catch {
-      return false;
-    }
+    return removeTelegramSecret(this.secrets, this.key);
   }
 
   private call(
@@ -205,7 +225,6 @@ export class TelegramGroupAdmission {
           ),
         );
       }
-      // A later incoming event can retry a failed notice; no background polling.
     }
   }
 
@@ -263,7 +282,6 @@ export class TelegramGroupAdmission {
       return true;
     }
     const text = approved ? '已批准 / Approved' : '已拒绝 / Denied';
-    // Persist before acknowledging. Failed rendering never undoes the decision.
     const edited = this.call(
       api,
       'editMessageText',

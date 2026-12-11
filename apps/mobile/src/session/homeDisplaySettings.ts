@@ -1,54 +1,60 @@
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import type { RemoteSessionListItem } from './sessionList';
 import { formatRemoteMoney, resolveSessionTotalMoney } from './remoteMoney';
 
-/**
- * 首页「显示」菜单里与桌面侧栏对齐的设置(筛选 / 显示 / 任务信息)。
- * 语义逐项照搬桌面 SidebarFilterPopover:
- *   - 筛选包含项目 / 伙伴 / Harness / 最近活跃,不动任务状态;
- *   - 显示 = 文字(单行)/ 列表(带预览行);
- *   - 任务信息复选,行内渲染顺序 = 勾选先后。
- */
-export type HomeVendorFilter = 'all' | 'cc' | 'codex' | 'pi';
+export const BUILTIN_HOME_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
+export type BuiltinHomeHarnessKey = (typeof BUILTIN_HOME_HARNESS_KEYS)[number];
+export const PLUGIN_HARNESS_AGENT_KIND = 'acp' as const;
+export const PLUGIN_HARNESS_PROVIDER_PREFIX = 'acp-plugin:' as const;
+export type HomeVendorFilter = 'all' | readonly string[];
 export type HomeLastActivityFilter = '1d' | '3d' | '7d' | '30d' | 'all';
-/** 'all' = 不筛选;数组 = 只看这些项目(含对话占位键)。 */
 export type HomeProjectFilter = 'all' | readonly string[];
 export type HomeTeammateFilter = HomeProjectFilter | 'none';
 export interface HomeFilterSelection {
   projectFilter: HomeProjectFilter;
   teammateFilter: HomeTeammateFilter;
+  pluginFilter?: PluginSessionFilter;
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
+  hideTaskCreated?: boolean;
 }
 export const DEFAULT_HOME_FILTERS: HomeFilterSelection = {
-  projectFilter: 'all', teammateFilter: 'all', vendorFilter: 'all', lastActivityFilter: 'all',
+  projectFilter: 'all', teammateFilter: 'none', vendorFilter: 'all', lastActivityFilter: 'all',
 };
 
 export type HomeListViewMode = 'text' | 'list';
 export type HomePinnedView = HomeListViewMode | 'card';
 export type HomePinnedSort = 'manual' | 'activity';
-export const HOME_IDENTITY_FIELDS = ['harness', 'project', 'teammate'] as const;
-/**
- * 与桌面任务信息同序,但不含 worktree:产品规则(sidebar-redesign-plan §3.4)限定 worktree
- * 标识仅本机 Desktop 显示——它依赖本地登记与存活探测,SSH / device-link / Mobile 不显示。
- * 旧版本存下的 'worktree' 由 normalizeTaskInfoFields 丢弃。
- */
-export type HomeTaskInfoField = typeof HOME_IDENTITY_FIELDS[number] | 'time' | 'pr' | 'tokens' | 'cost';
+export const HOME_IDENTITY_FIELDS = [
+  'project',
+  'projectName',
+  'harness',
+  'automation',
+  'teammate',
+  'remote',
+] as const;
+export const HOME_META_INFO_FIELDS = ['time', 'pr', 'tokens', 'cost'] as const;
+export type HomeTaskInfoField = (typeof HOME_IDENTITY_FIELDS)[number] | (typeof HOME_META_INFO_FIELDS)[number];
 
 export interface HomeModeDisplayPreferences extends HomeFilterSelection {
   viewMode: HomeListViewMode;
   taskInfoFields: readonly HomeTaskInfoField[];
 }
 
-/** 项目筛选里「对话」的占位键;与真实项目 key 不会撞(项目 key 带设备 / 路径前缀)。 */
 export const HOME_DIALOGUE_FILTER_KEY = 'dialogue';
 
-export const HOME_VENDOR_FILTERS: readonly HomeVendorFilter[] = ['all', 'cc', 'codex', 'pi'];
 export const HOME_LAST_ACTIVITY_FILTERS: readonly HomeLastActivityFilter[] = ['1d', '3d', '7d', '30d', 'all'];
-/** 本表顺序 = 菜单里复选项的排列顺序(固定),与桌面一致。 */
-export const HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = [...HOME_IDENTITY_FIELDS, 'time', 'pr', 'tokens', 'cost'];
-export const DEFAULT_HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = ['time', ...HOME_IDENTITY_FIELDS];
+export const HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = [...HOME_IDENTITY_FIELDS, ...HOME_META_INFO_FIELDS];
+export const DEFAULT_HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = ['time', 'project'];
+export const LEGACY_V2_DEFAULT_HOME_TASK_INFO_SET: ReadonlySet<string> = new Set([
+  'time',
+  'harness',
+  'project',
+  'teammate',
+]);
 
 export const LAST_ACTIVITY_DAYS: Record<Exclude<HomeLastActivityFilter, 'all'>, number> = {
   '1d': 1,
@@ -60,15 +66,87 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface HomeContentFilters {
   hideAutomations?: boolean;
+  hideIm?: boolean;
+  hideTaskCreated?: boolean;
   projects: HomeProjectFilter;
   teammates?: HomeTeammateFilter;
+  plugins?: PluginSessionFilter;
   teammateKey?: (item: RemoteSessionListItem) => string | undefined;
+  isGroupAssistantSession?: (item: RemoteSessionListItem) => boolean;
   vendor: HomeVendorFilter;
   lastActivity: HomeLastActivityFilter;
 }
 
+export function isPluginHarnessKey(key: string): boolean {
+  return key === PLUGIN_HARNESS_AGENT_KIND
+    || (key.startsWith(PLUGIN_HARNESS_PROVIDER_PREFIX) && key.length > PLUGIN_HARNESS_PROVIDER_PREFIX.length);
+}
+
+function isValidHomeHarnessKey(key: string): boolean {
+  return (BUILTIN_HOME_HARNESS_KEYS as readonly string[]).includes(key) || isPluginHarnessKey(key);
+}
+
+export function sessionHarnessKey(session: {
+  source?: unknown;
+  agentKind?: unknown;
+  providerId?: unknown;
+}): string {
+  if (session.source === 'plugin-page') return '';
+  const kind = session.agentKind;
+  if (kind === 'codex' || kind === 'pi') return kind;
+  if (kind === PLUGIN_HARNESS_AGENT_KIND) {
+    const providerId = typeof session.providerId === 'string' ? session.providerId.trim() : '';
+    return providerId.startsWith(PLUGIN_HARNESS_PROVIDER_PREFIX) && providerId.length > PLUGIN_HARNESS_PROVIDER_PREFIX.length
+      ? providerId
+      : PLUGIN_HARNESS_AGENT_KIND;
+  }
+  return 'cc';
+}
+
+export function matchesVendorFilter(
+  session: { source?: unknown; agentKind?: unknown; providerId?: unknown },
+  vendor: HomeVendorFilter,
+): boolean {
+  if (vendor === 'all' || vendor.length === 0) return true;
+  const key = sessionHarnessKey(session);
+  if (!key) return false;
+  return vendor.includes(key)
+    || (vendor.includes(PLUGIN_HARNESS_AGENT_KIND) && isPluginHarnessKey(key))
+    || (key === PLUGIN_HARNESS_AGENT_KIND && vendor.some(isPluginHarnessKey));
+}
+
+export function isTaskCreatedSession(session: unknown): boolean {
+  return Boolean(session && typeof session === 'object' && (session as { createdBySession?: unknown }).createdBySession);
+}
+
 export function normalizeVendorFilter(value: unknown): HomeVendorFilter {
-  return HOME_VENDOR_FILTERS.includes(value as HomeVendorFilter) ? value as HomeVendorFilter : 'all';
+  if (value === 'all') return 'all';
+  if (typeof value === 'string') {
+    const key = value.trim();
+    return isValidHomeHarnessKey(key) ? [key] : 'all';
+  }
+  if (Array.isArray(value)) {
+    const keys = uniqueStrings(value).filter(isValidHomeHarnessKey);
+    return keys.length > 0 ? keys : 'all';
+  }
+  return 'all';
+}
+
+export function serializeVendorFilter(value: HomeVendorFilter): string | string[] | undefined {
+  if (value === 'all' || value.length === 0) return undefined;
+  if (value.length === 1 && (BUILTIN_HOME_HARNESS_KEYS as readonly string[]).includes(value[0])) {
+    return value[0];
+  }
+  return [...value];
+}
+
+export function toggleVendorFilter(prev: HomeVendorFilter, key: string): HomeVendorFilter {
+  if (prev === 'all') return [key];
+  if (prev.includes(key)) {
+    const next = prev.filter((item) => item !== key);
+    return next.length > 0 ? next : 'all';
+  }
+  return [...prev, key];
 }
 
 export function normalizeLastActivityFilter(value: unknown): HomeLastActivityFilter {
@@ -87,14 +165,12 @@ export function normalizeViewMode(value: unknown): HomeListViewMode {
   return value === 'text' ? 'text' : 'list';
 }
 
-/** 缺省(从未设置)给默认;显式存过空数组 = 用户全不选,保留。 */
 export function normalizeTaskInfoFields(value: unknown): HomeTaskInfoField[] {
   if (!Array.isArray(value)) return [...DEFAULT_HOME_TASK_INFO_FIELDS];
   return uniqueStrings(value).filter((field): field is HomeTaskInfoField =>
     HOME_TASK_INFO_FIELDS.includes(field as HomeTaskInfoField));
 }
 
-/** 勾选追加到末尾、取消原位删除:数组顺序即行内渲染顺序。 */
 export function toggleTaskInfoField(
   prev: readonly HomeTaskInfoField[],
   field: HomeTaskInfoField,
@@ -102,7 +178,6 @@ export function toggleTaskInfoField(
   return prev.includes(field) ? prev.filter((item) => item !== field) : [...prev, field];
 }
 
-/** 与桌面 nextProjectsAfterToggle 同语义:从「全部」点一项 = 只看这一项;取消最后一项回到「全部」。 */
 export function toggleProjectFilter(prev: HomeProjectFilter, key: string): HomeProjectFilter {
   if (prev === 'all') return [key];
   if (prev.includes(key)) {
@@ -116,12 +191,24 @@ export function projectFilterIncludes(filter: HomeProjectFilter, key: string): b
   return filter === 'all' || filter.includes(key);
 }
 
-export function activeContentFilterCount(filters: HomeContentFilters): number {
+export function activeNarrowFilterCount(filters: HomeContentFilters): number {
   return (filters.projects !== 'all' ? 1 : 0)
-    + (filters.teammates && filters.teammates !== 'all' ? 1 : 0)
-    + (filters.vendor !== 'all' ? 1 : 0)
-    + (filters.lastActivity !== 'all' ? 1 : 0)
-    + (filters.hideAutomations ? 1 : 0);
+    + (Array.isArray(filters.teammates) && filters.teammates.length > 0 ? 1 : 0)
+    + (filters.plugins && filters.plugins !== 'all' ? 1 : 0)
+    + (filters.vendor !== 'all' && filters.vendor.length > 0 ? 1 : 0)
+    + (filters.lastActivity !== 'all' ? 1 : 0);
+}
+
+export function activeHideCount(
+  filters: Pick<HomeContentFilters, 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'teammates'>,
+): number {
+  return (filters.hideAutomations ? 1 : 0)
+    + (filters.hideIm ? 1 : 0)
+    + (filters.hideTaskCreated ? 1 : 0);
+}
+
+export function activeContentFilterCount(filters: HomeContentFilters): number {
+  return activeNarrowFilterCount(filters) + activeHideCount(filters);
 }
 
 
@@ -143,10 +230,6 @@ export type HomeSessionInfoPiece =
   | { key: 'pr' }
   | { key: 'tokens' | 'cost'; text: string };
 
-/**
- * 按勾选顺序拼出任务行右侧的信息片段;无数据的项(Token 为 0、无费用)
- * 不占位。'pr' 只是占位,PR 号与状态由行内单独查询后替换,查不到时调用方跳过。
- */
 export function buildHomeSessionInfoPieces(
   session: {
     totalTokenUsage?: unknown;

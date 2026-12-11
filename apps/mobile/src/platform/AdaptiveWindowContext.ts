@@ -17,10 +17,7 @@ const readWindow = () => Dimensions.get('window');
 
 export function useAdaptiveWindow(): WindowGeometry {
   const value = useContext(GeometryContext);
-  // The provider already owns fallback Dimensions/insets. Do not wake every
-  // consumer for these independent broadcasts after a native snapshot arrives.
   const window = useSyncExternalStore(value ? noSubscription : subscribeWindow, value ? noWindow : readWindow, value ? noWindow : readWindow);
-  // React's `use` permits conditional context reads, unlike useContext/hooks.
   const insets = value ? null : use(SafeAreaInsetsContext);
   return useMemo(() => {
     if (value) return value;
@@ -31,8 +28,6 @@ export function useAdaptiveWindow(): WindowGeometry {
   }, [value, window, insets]);
 }
 
-/** Subscribe to the effective viewport, while retaining live font/display scale.
- * Raw window changes must not invalidate a pane whose dimensions are unchanged. */
 function useViewportDimensions(viewport: { width: number; height: number } | null) {
   const width = viewport?.width;
   const height = viewport?.height;
@@ -54,7 +49,6 @@ export function useAdaptiveWindowDimensions() {
   return useViewportDimensions(useAdaptiveWindow());
 }
 
-/** Descendants measure their pane, while independent export surfaces keep window dimensions. */
 export const PaneViewportProvider = PaneContext.Provider;
 export function usePaneViewport() {
   const pane = useContext(PaneContext);

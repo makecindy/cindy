@@ -7,6 +7,8 @@ import {
   Pencil,
   Trash2,
   Undo2,
+  Square,
+  Volume2,
   type LucideIcon,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,6 +19,8 @@ import type { MobileMessageMenuActionId, MobileMessageMenuItem } from '@/session
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 const ACTION_ICONS: Record<MobileMessageMenuActionId, LucideIcon> = {
+  'read-aloud': Volume2,
+  'stop-read-aloud': Square,
   'side-chat': MessageSquarePlus,
   'add-to-chat': MessageSquarePlus,
   'copy-link': Link2,
@@ -25,7 +29,6 @@ const ACTION_ICONS: Record<MobileMessageMenuActionId, LucideIcon> = {
   delete: Trash2,
 };
 
-/** Touch-first counterpart of desktop's compact More dropdown. */
 export function MessageActionSheet({
   disabledActions,
   items,
@@ -45,8 +48,6 @@ export function MessageActionSheet({
   const insets = useSafeAreaInsets();
   const pendingActionRef = useRef<MobileMessageMenuActionId | null>(null);
 
-  // A fade-out interrupted by a quick reopen must not replay the old choice
-  // when the later close eventually finishes.
   useEffect(() => {
     if (visible) pendingActionRef.current = null;
   }, [visible]);

@@ -1,5 +1,7 @@
 import { parseCodexAccountIdentity, type AccountIdentity } from './codex-auth-identity.js';
 export { parseCodexAccountIdentity } from './codex-auth-identity.js';
+import { openManagementAuthorization, attachManagementAuthorization } from '../host-settings/managementAuthorization.js';
+import { cloudManagementExecution } from '../host-settings/managementCalls.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,8 +17,6 @@ import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
 import { legacyCodexAccountHome } from './codex-account-path.js';
 
-/** Shared native CLI account lifecycle. The launcher supplies its vetted binary,
- * profile and notifications; credential staging and owner checks stay identical. */
 export function createCodexAccountAuth(ports: {
   getUserDataDir(): string;
   getCodexBinary(): string | null;
@@ -26,7 +26,6 @@ export function createCodexAccountAuth(ports: {
   accountHome?(providerId: string): string | undefined;
 }) {
 const { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } = ports;
-/** Native account homes never participate in system Codex credential reconciliation. */
 function isCodexAccountProvider(providerId?: string | null): boolean {
   return (
     !!providerId &&
@@ -45,7 +44,6 @@ function isOpenAiSubscriptionProviderId(providerId?: string | null): boolean {
 
 async function invalidateCodexAccount(providerId: string, reason: string, failedAccessToken: string): Promise<void> {
   if (!isCodexAccountProvider(providerId)) throw new Error('OpenAI account is unavailable');
-  // Compare and commit without an await: a late failure must not invalidate a newer login.
   const home = codexAccountHome(providerId);
   const current = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
   if (current.tokens?.access_token !== failedAccessToken) return;
@@ -53,7 +51,6 @@ async function invalidateCodexAccount(providerId: string, reason: string, failed
   await retireAccount(providerId);
 }
 
-/** 当前账号在 `codex-accounts/` 下的目录名(owner id 的 sha256);没有登录的账号时为 null。 */
 function codexAccountOwnerDir(): string | null {
   const ownerId = getActiveAppSession().dataOwnerId;
   return ownerId ? createHash('sha256').update(ownerId).digest('hex') : null;
@@ -68,7 +65,6 @@ function codexAccountHome(providerId: string): string {
   return home;
 }
 
-/** Legacy names have no customization flag; recognize only the generated shape. */
 function codexAccountLoginName(
   name: string,
   previousIdentity: string | undefined,
@@ -130,7 +126,6 @@ function cancelCodexAccountLogin(providerId: string): void {
   logins.get(codexAccountHome(providerId))?.cancel();
 }
 
-/** Whether a login for this connection is between its start and its final commit. */
 function isCodexAccountLoginActive(providerId: string): boolean {
   return logins.has(codexAccountHome(providerId));
 }
@@ -170,6 +165,7 @@ async function loginCodexAccount(
     },
   };
   logins.set(home, operation);
+  attachManagementAuthorization(operation.cancel);
   const current = () =>
     !cancelled && isCurrent() && getActiveAppSession().generation === owner.generation;
   const staging = path.join(home, `login-${randomUUID()}`);
@@ -185,14 +181,18 @@ async function loginCodexAccount(
     if (!current()) return { ok: false, reason: 'login_cancelled' };
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       proc = spawn(binary.binaryPath!, codexLoginArgs(options?.mode), {
-        env: { ...process.env, CODEX_HOME: staging },
+        env: {
+          ...process.env,
+          CODEX_HOME: staging,
+          ...(process.platform === 'linux' && cloudManagementExecution()
+            ? { BROWSER: '/bin/true' }
+            : {}),
+        },
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
         windowsHide: true,
       });
-      // The CLI opens the browser itself; its manual fallback message is unconditional.
-      // Keep one validated URL for an explicit user action, never a second auto-open.
       let published = false;
       let outputActive = true;
       for (const [streamName, stream] of [['stdout', proc.stdout], ['stderr', proc.stderr]] as const) {
@@ -214,6 +214,7 @@ async function loginCodexAccount(
                     !url.username && !url.password && !url.hash) {
                   published = true;
                   onBrowserUrl?.(url.href);
+                  if (cloudManagementExecution()) void openManagementAuthorization(url.href, async () => {}).catch(operation.cancel);
                 }
               }
             }
@@ -243,10 +244,7 @@ async function loginCodexAccount(
     try {
       previous = JSON.parse(await fsp.readFile(path.join(home, 'account.json'), 'utf8'));
     } catch {
-      /* first login */
     }
-    // An explicit login may replace this connection's account or workspace.
-    // Retire its old runtime before committing the newly authorized identity.
     broadcastCodexAccountAuthStarted(providerId);
     accountAuthTransitionStarted = true;
     await retireAccount(providerId);
@@ -269,8 +267,6 @@ async function loginCodexAccount(
           if (previous === null) fs.rmSync(path.join(home, file), { force: true });
           else fs.writeFileSync(path.join(home, file), previous, { mode: 0o600 });
         });
-        // The replacement's ready event may already have started a quota read.
-        // Invalidate those renderer reads, then resume from the restored identity.
         if (getActiveAppSession().generation === owner.generation) {
           broadcastCodexAccountAuthStarted(providerId);
           broadcastCodexAccountAuthReady(providerId);
@@ -280,10 +276,7 @@ async function loginCodexAccount(
         return false;
       }
     };
-    // Invalidation can fail (e.g. Windows delete sharing). Do it before changing
-    // credentials so failure leaves the original identity and grant intact.
     if (identityChanged) fs.rmSync(path.join(home, 'models_cache.json'), { force: true });
-    // Synchronous commit after the final ownership check; no other request can interleave.
     fs.writeFileSync(path.join(home, 'account.json'), JSON.stringify(identity), { mode: 0o600 });
     fs.writeFileSync(path.join(home, 'config.toml'), 'cli_auth_credentials_store = "file"\n', {
       mode: 0o600,
@@ -300,8 +293,6 @@ async function loginCodexAccount(
     try {
       await fsp.rm(staging, { recursive: true, force: true });
     } finally {
-      // If login was cancelled or failed after retirement, resume reads from the
-      // credentials that remain on disk. A successful commit already signaled above.
       if (accountAuthTransitionStarted && !accountAuthReadySent) {
         broadcastCodexAccountAuthReady(providerId);
       }

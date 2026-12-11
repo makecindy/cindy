@@ -1,0 +1,1 @@
+ALTER TABLE `sessions` ADD `inbox_handled_at` integer;

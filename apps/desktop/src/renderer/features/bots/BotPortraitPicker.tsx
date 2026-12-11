@@ -15,9 +15,8 @@ import {
   type AvatarSource,
 } from '@/components/settings/avatarCropImage';
 
-export const BOT_PORTRAIT_COUNT = 17;
+export const BOT_PORTRAIT_COUNT = 26;
 
-/** Cindy first, followed by the original 4×4 sheet in its existing order. */
 export async function galleryPortrait(index: number): Promise<string> {
   if (!Number.isInteger(index) || index < 0 || index >= BOT_PORTRAIT_COUNT) {
     throw new Error('Unknown portrait');
@@ -32,10 +31,10 @@ export async function galleryPortrait(index: number): Promise<string> {
   const cell = index - 1;
   ctx.drawImage(
     image,
-    index === 0 ? 0 : ((cell % 4) * image.width) / 4,
-    index === 0 ? 0 : (Math.floor(cell / 4) * image.height) / 4,
-    index === 0 ? image.width : image.width / 4,
-    index === 0 ? image.height : image.height / 4,
+    index === 0 ? 0 : ((cell % 5) * image.width) / 5,
+    index === 0 ? 0 : (Math.floor(cell / 5) * image.height) / 5,
+    index === 0 ? image.width : image.width / 5,
+    index === 0 ? image.height : image.height / 5,
     0,
     0,
     256,
@@ -57,10 +56,8 @@ export function BotPortraitPicker({
   token?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
-  /** Synchronous navigation guard while decoding a selection or reading a file. */
   onPreparingChange?: (pending: boolean) => void;
   trigger?: ReactElement;
-  /** Current avatar artwork or glyph when there is no image draft. */
   fallback?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -146,8 +143,6 @@ export function BotPortraitPicker({
     setError(false);
     setOpen(false);
     try {
-      // Bot source preparation shares account avatars' HDR conversion but is
-      // local-only: local-mode users do not need a Cindy account to pick a file.
       const result = await window.electronAPI.localDb.bots.chooseAvatarSource();
       if (request !== generation.current || result.canceled || !result.previewDataUrl) return;
       const source = await loadAvatarSource(result.previewDataUrl);
@@ -244,11 +239,11 @@ export function BotPortraitPicker({
                       className="aspect-square rounded-full outline-none ring-offset-2 ring-offset-[var(--confirm-bg)] hover:ring-1 hover:ring-[var(--border-default)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                       style={{
                         backgroundImage: `url(${index === 0 ? cindyPortrait : gallery})`,
-                        backgroundSize: index === 0 ? 'cover' : '400% 400%',
+                        backgroundSize: index === 0 ? 'cover' : '500% 500%',
                         backgroundPosition:
                           index === 0
                             ? 'center'
-                            : `${((cell % 4) * 100) / 3}% ${(Math.floor(cell / 4) * 100) / 3}%`,
+                            : `${((cell % 5) * 100) / 4}% ${(Math.floor(cell / 5) * 100) / 4}%`,
                       }}
                     />
                   </Tip>
@@ -292,9 +287,9 @@ export function BotPortraitPicker({
                   onChange(candidate);
                   setOpen(false);
                 }}
-                className="mt-2 w-full h-auto min-h-12 justify-start p-1 gap-3"
+                className="mt-2 w-full h-auto min-h-12 justify-start whitespace-normal text-left p-1 gap-3"
               >
-                <img src={candidate} alt="" className="h-10 w-10 rounded-full" />
+                <img src={candidate} alt="" className="h-10 w-10 shrink-0 rounded-full" />
                 <span>{t('bots.guided.useAvatar')}</span>
                 <Check size={14} />
               </Button>

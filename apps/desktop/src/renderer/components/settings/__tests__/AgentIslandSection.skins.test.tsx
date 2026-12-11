@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Character picker is a disclosure (owner request, 2026-11-07): the card shows only the
-// current character until opened, but a settings search that lands on a character must
-// never leave the list hidden. Unit tier: real component, settings hook mocked.
 
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';

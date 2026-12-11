@@ -1,16 +1,8 @@
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
-/**
- * dispatchWeakNetwork.test.ts — 被控端弱网收尾行为契约。
- * -------------------------------------------------------------------------
- * 三条不变量(2026-08-03 弱网实测暴露):
- *  1. link-accept 发送失败(WS 背压)不再静默放弃:短退避有限重试,重试前
- *     复验开关/连接,成功才提交订阅;耗尽/断线/新 open 都会终止旧重试。
- *  2. invoke-result outbox 在 relay 离线期间不自旋:不 trySend、不刷日志,
- *     只做慢速 TTL 出清;ws-online 事件触发立即投递。
- *  3. outbox 条目保留时长按 channel 的控制端等待预算收窄(×2,封顶全局
- *     120s):控制端早已超时放弃的回包不再白占两分钟配额。
- * mock 面与 dispatchSendSafety.test.ts 一致:只 mock electron + settings。
- */
+import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, routeSessionPeers, type SessionLane } from '@cindy/agent-net';
+import { projectScheduleEvent, type NormalizedSchedulerEvent } from '@cindy/maker-shared/schedule-events';
+import { LatestStatePushStage } from '../latestStatePushStage';
+import { ScheduleEventPushStage } from '../scheduleEventPushStage';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   DeviceLinkClient,
@@ -20,13 +12,26 @@ import {
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
+  MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  REMOTE_AGENT_CHANNEL,
+  REMOTE_DESKTOP_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   TASK_MIGRATION_CHANNEL,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   resolveRemoteInvokeTimeoutMs,
@@ -53,6 +58,11 @@ const deviceLinkSettings = vi.hoisted(() => ({
 const diagnosticLog = vi.hoisted(() => ({
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn(),
 }));
+const projectOwner = vi.hoisted(() => ({ current: undefined as { dataOwnerId: string; ownerGeneration: number } | undefined }));
+vi.mock('../../appSessionState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState')>();
+  return { ...actual, getActiveDataOwnerPushStamp: () => projectOwner.current ?? actual.getActiveDataOwnerPushStamp() };
+});
 vi.mock('../../logger', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../logger')>(),
   createLogger: () => diagnosticLog,
@@ -61,7 +71,6 @@ vi.mock('../../logger', async (importOriginal) => ({
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
-// Observe dispatch's teardown calls without loading the unrelated desktop runtime.
 vi.mock('../../remote-desktop', () => ({ remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
 const sharedTask = vi.hoisted(() => ({ refresh: vi.fn(), capture: vi.fn() }));
 vi.mock('../sharedTaskDispatch.js', async (original) => ({
@@ -72,6 +81,14 @@ vi.mock('../sharedTaskDispatch.js', async (original) => ({
 
 import {
   __testing,
+  attachDaemonInboundBridge,
+  dispatchDaemonBusinessInvoke,
+  noteDaemonEdgeOffline,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  pushToTopicSubscribers,
+  setRemoteDesktopDelegatedCheck,
+  setRemoteAgentHandler,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -89,8 +106,18 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { getDeviceLinkInvokeContext } from '../invoke-context.js';
+import { memberWriter } from '../memberWriteFence.js';
+import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
+import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
+import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
-import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
+import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
+import { beginAppSessionBoundary } from '../../appSessionState';
 import { remoteDesktop } from '../../remote-desktop';
 
 function mkClient(
@@ -120,9 +147,15 @@ function mkClient(
 const backpressure = () => new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
 const notConnected = () => new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
 
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 type LinkedWsHandler = (...args: never[]) => void;
 
-/** 只保留这轮回归需要的最小内存 relay:真实 DeviceLinkClient 互相建链,可按目的地注入离线。 */
 class DispatchTestWs {
   readonly sent: Envelope[] = [];
   readonly bufferedAmount = 0;
@@ -286,14 +319,491 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('commits embedded member writes only on the admitted controller and worker transaction', async () => {
+  vi.useRealTimers();
+  const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+  await runEmbeddedMemberLoopback();
+}, 30000);
+
+it.each(['owner', 'admission'] as const)('orders embedded member %s transitions', async scenario => {
+  vi.useRealTimers();
+  const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+  await runEmbeddedMemberLoopback(scenario);
+}, 30000);
+
+describe('daemon business dispatch', () => {
+  it('routes legacy daemon member writes with the original controller and arguments', async () => {
+    vi.useRealTimers();
+    const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+    await runEmbeddedMemberLoopback('bridge-ok');
+    deviceLinkSettings.value.revokedControllers = ['phone'];
+    await expect(dispatchDaemonBusinessInvoke('phone', 'maker:mark-orca-role', ['member', 'worker'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  }, 30000);
+
+  it('admits daemon project-context reads without a write fence and enforces read reply guards', async () => {
+    const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerDb, 'daemon-read-user');
+    attachDaemonInboundBridge({
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    });
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'phone',
+      connectionEpoch: 1,
+      linkGeneration: 1,
+      controllerName: 'phone',
+      capabilities: [],
+    });
+    let replyAllowed = true;
+    let replyChecked = 0;
+    let revokeMidFlight = false;
+    const seenContexts: Array<{ controllerDeviceId: string; channel: string; hasAccess: boolean; hasPrepare: boolean; hasFence: boolean }> = [];
+    invokeRegistry.register('maker:worker:project-context', async (_event, leadId, directory) => {
+      const context = getDeviceLinkInvokeContext();
+      seenContexts.push({
+        controllerDeviceId: context?.controllerDeviceId ?? '',
+        channel: context?.channel ?? '',
+        hasAccess: typeof context?.assertOrcaMemberAccess === 'function',
+        hasPrepare: typeof context?.prepareMemberReply === 'function',
+        hasFence: memberWriter.getStore() !== undefined,
+      });
+      context?.assertOrcaMemberAccess?.();
+      context?.prepareMemberReply?.(async () => () => {
+        replyChecked += 1;
+        if (!replyAllowed) throw new Error('[PERMISSION_DENIED] Project registration changed');
+      });
+      if (revokeMidFlight) bumpDeviceAccessGeneration('phone');
+      return { directory: directory ?? '/workspace/demo', leadId, exists: true };
+    });
+    try {
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .resolves.toEqual({ directory: '/workspace/demo', leadId: 'lead-1', exists: true });
+      expect(seenContexts).toEqual([{
+        controllerDeviceId: 'phone',
+        channel: 'maker:worker:project-context',
+        hasAccess: true,
+        hasPrepare: true,
+        hasFence: false,
+      }]);
+      expect(replyChecked).toBeGreaterThanOrEqual(1);
+
+      replyAllowed = false;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .rejects.toThrow('Project registration changed');
+
+      replyAllowed = true;
+      revokeMidFlight = true;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .rejects.toThrow('PERMISSION_DENIED');
+
+      revokeMidFlight = false;
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      const callsBeforeRevoked = seenContexts.length;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1']))
+        .rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(seenContexts.length).toBe(callsBeforeRevoked);
+    } finally {
+      attachDaemonInboundBridge(null);
+      invokeRegistry.reset();
+      clearCurrentDbClient(ownerDb);
+    }
+  });
+
+  it('transmits ACCESS_REVOKED and retries via outbox when member reply guard fails under backpressure', async () => {
+    vi.useRealTimers();
+    const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerDb, 'member-reply-user');
+    const relay = new DispatchTestRelay();
+    const host = makeDispatchTestClient(relay, 'host');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const unwire = wireInboundDispatch(host);
+    const sentPayloads: Array<{ dst: string; id: string; payload: unknown }> = [];
+    const originalSendInvokeResult = host.sendInvokeResult.bind(host);
+    let failFirstRevokedSend = false;
+    const sendSpy = vi.spyOn(host, 'sendInvokeResult').mockImplementation((dst, id, payload, guard, allowClosed) => {
+      sentPayloads.push({ dst, id, payload });
+      if (failFirstRevokedSend) {
+        failFirstRevokedSend = false;
+        throw new DeviceLinkError('BACKPRESSURE', 'wire busy');
+      }
+      return originalSendInvokeResult(dst, id, payload, guard, allowClosed);
+    });
+    let gate = Promise.withResolvers<void>();
+    let replyGuardAllows = true;
+    invokeRegistry.register('maker:worker:project-context', async () => {
+      const context = getDeviceLinkInvokeContext();
+      context?.assertOrcaMemberAccess?.();
+      context?.prepareMemberReply?.(async () => () => {
+        if (!replyGuardAllows) throw new Error('[PERMISSION_DENIED] Project registration changed');
+      });
+      await gate.promise;
+      return { directory: '/secret/project', exists: true };
+    });
+    try {
+      host.start();
+      phone.start();
+      await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+      await phone.openLink('host', {
+        controllerName: 'phone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      });
+
+      const revokedMidFlight = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      bumpDeviceAccessGeneration('phone');
+      gate.resolve();
+      await expect(revokedMidFlight).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads).toHaveLength(1);
+      expect(sentPayloads[0]?.payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+
+      gate = Promise.withResolvers<void>();
+      replyGuardAllows = true;
+      failFirstRevokedSend = true;
+      const queuedInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      replyGuardAllows = false;
+      gate.resolve();
+      await vi.waitFor(() => expect(sentPayloads.length).toBeGreaterThanOrEqual(2));
+      expect(sentPayloads[1]?.payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await expect(queuedInvoke).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads.some((item, idx) => idx >= 2 && (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED')).toBe(true);
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+
+      gate = Promise.withResolvers<void>();
+      replyGuardAllows = true;
+      failFirstRevokedSend = true;
+      const countBeforeAuthorizedBackpressure = sentPayloads.length;
+      const queuedAuthorized = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      gate.resolve();
+      await vi.waitFor(() => expect(sentPayloads.length).toBeGreaterThan(countBeforeAuthorizedBackpressure));
+      expect(sentPayloads[countBeforeAuthorizedBackpressure]?.payload).toMatchObject({
+        ok: true,
+        result: { directory: '/secret/project', exists: true },
+      });
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+      replyGuardAllows = false;
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await expect(queuedAuthorized).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads.slice(countBeforeAuthorizedBackpressure + 1).some(
+        item => (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED',
+      )).toBe(true);
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+    } finally {
+      sendSpy.mockRestore();
+      unwire();
+      host.stop();
+      phone.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(ownerDb);
+    }
+  }, 15000);
+
+  it.each(['authorized', 'revoked-before-backpressure'] as const)(
+    'drops %s queued member replies across link reopen without sending old request ids on the new link',
+    async scenario => {
+      vi.useRealTimers();
+      const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+      setCurrentDbClient(ownerDb, 'member-reopen-user');
+      const relay = new DispatchTestRelay();
+      const host = makeDispatchTestClient(relay, 'host');
+      const phone = makeDispatchTestClient(relay, 'phone');
+      const unwire = wireInboundDispatch(host);
+      const sentCalls: Array<{ dst: string; id: string; payload: unknown; gen: number }> = [];
+      const routedInvokeResults: Array<{ id: string | undefined; gen: number; payload: unknown }> = [];
+      const originalSendInvokeResult = host.sendInvokeResult.bind(host);
+      let failNextSend = false;
+      const sendSpy = vi.spyOn(host, 'sendInvokeResult').mockImplementation((dst, id, payload, guard, allowClosed) => {
+        sentCalls.push({ dst, id, payload, gen: host.getPeerLinkGeneration(dst) });
+        if (failNextSend) {
+          failNextSend = false;
+          throw new DeviceLinkError('BACKPRESSURE', 'wire busy');
+        }
+        return originalSendInvokeResult(dst, id, payload, guard, allowClosed);
+      });
+      const originalRoute = relay.route.bind(relay);
+      const routeSpy = vi.spyOn(relay, 'route').mockImplementation((senderId, socket, envelope) => {
+        if (senderId === 'host' && envelope.kind === 'invoke-result') {
+          routedInvokeResults.push({
+            id: envelope.id,
+            gen: host.getPeerLinkGeneration('phone'),
+            payload: envelope.payload,
+          });
+        }
+        return originalRoute(senderId, socket, envelope);
+      });
+      let gate = Promise.withResolvers<void>();
+      let replyGuardAllows = true;
+      invokeRegistry.register('maker:worker:project-context', async () => {
+        const context = getDeviceLinkInvokeContext();
+        context?.assertOrcaMemberAccess?.();
+        context?.prepareMemberReply?.(async () => () => {
+          if (!replyGuardAllows) throw new Error('[PERMISSION_DENIED] Project registration changed');
+        });
+        await gate.promise;
+        return { directory: '/secret/project', exists: true };
+      });
+      try {
+        host.start();
+        phone.start();
+        await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+        await phone.openLink('host', {
+          controllerName: 'phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [],
+        });
+        expect(host.getPeerLinkGeneration('phone')).toBe(1);
+
+        const abandonedInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+        abandonedInvoke.catch(() => {});
+        await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+        if (scenario === 'revoked-before-backpressure') replyGuardAllows = false;
+        failNextSend = true;
+        gate.resolve();
+        await vi.waitFor(() => expect(sentCalls).toHaveLength(1));
+        const oldRequestId = sentCalls[0]!.id;
+        expect(sentCalls[0]!.gen).toBe(1);
+        expect(sentCalls[0]!.payload).toMatchObject(
+          scenario === 'revoked-before-backpressure'
+            ? { ok: false, error: { code: 'ACCESS_REVOKED' } }
+            : { ok: true, result: { directory: '/secret/project', exists: true } },
+        );
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+
+        failNextSend = false;
+        replyGuardAllows = true;
+        const sentCountBeforeReopen = sentCalls.length;
+        const routedCountBeforeReopen = routedInvokeResults.length;
+        await phone.openLink('host', {
+          controllerName: 'phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [],
+        });
+        expect(host.getPeerLinkGeneration('phone')).toBe(2);
+        flushRemoteInvokeResultOutboxOnReconnect();
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+        expect(sentCalls.slice(sentCountBeforeReopen).filter(call => call.id === oldRequestId)).toEqual([]);
+        expect(routedInvokeResults.slice(routedCountBeforeReopen).filter(frame => frame.id === oldRequestId)).toEqual([]);
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+
+        gate = Promise.withResolvers<void>();
+        gate.resolve();
+        const freshInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+        await expect(freshInvoke).resolves.toMatchObject({
+          ok: true,
+          result: { directory: '/secret/project', exists: true },
+        });
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+      } finally {
+        routeSpy.mockRestore();
+        sendSpy.mockRestore();
+        unwire();
+        host.stop();
+        phone.stop();
+        invokeRegistry.reset();
+        clearCurrentDbClient(ownerDb);
+      }
+    },
+    15000,
+  );
+
+  it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    const listing = { collectionId: 'teammates', revision: '1', items: [] };
+    const list = vi.spyOn(remoteResourceRegistry, 'list').mockResolvedValue(listing);
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    try {
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request])).resolves.toEqual(listing);
+      expect(list).toHaveBeenCalledWith({ controllerDeviceId: 'phone' }, request);
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      invokeRegistry.reset();
+    }
+  });
+
+  it('holds the remote-invoke busy lease for the whole daemon-forwarded business call (#15119)', async () => {
+    const busy = vi.fn();
+    setRemoteInvokeBusyChangedListener(busy);
+    let finish!: () => void;
+    const list = vi.spyOn(remoteResourceRegistry, 'list')
+      .mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ collectionId: 'teammates', revision: '1', items: [] });
+      }));
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    try {
+      const pending = dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledOnce();
+      expect(busy.mock.calls).toEqual([[true]]);
+      finish();
+      await expect(pending).resolves.toEqual({ collectionId: 'teammates', revision: '1', items: [] });
+      expect(busy.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      invokeRegistry.reset();
+      setRemoteInvokeBusyChangedListener(null);
+    }
+  });
+
+  it('shares the per-controller execution budget with daemon-forwarded business calls (#15119)', async () => {
+    const resolvers: Array<() => void> = [];
+    const list = vi.spyOn(remoteResourceRegistry, 'list')
+      .mockImplementation(() => new Promise((resolve) => {
+        resolvers.push(() => resolve({ collectionId: 'teammates', revision: '1', items: [] }));
+      }));
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    try {
+      const pending = Array.from({ length: 16 }, () =>
+        dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledTimes(16);
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]))
+        .rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      expect(list).toHaveBeenCalledTimes(16);
+      for (const resolve of resolvers) resolve();
+      await expect(Promise.all(pending)).resolves.toHaveLength(16);
+      const recovered = dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+      await vi.advanceTimersByTimeAsync(0);
+      resolvers[16]();
+      await expect(recovered).resolves.toEqual({ collectionId: 'teammates', revision: '1', items: [] });
+    } finally {
+      invokeRegistry.reset();
+    }
+  });
+
+  it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
+    await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+  });
+
+  it('refuses duplicate Electron-local REMOTE_DESKTOP_CHANNEL invokes when delegated to independent daemon (#15119)', async () => {
+    const relay = new DispatchTestRelay(false);
+    const target = makeDispatchTestClient(relay, 'target-pc');
+    const controller = makeDispatchTestClient(relay, 'controller-phone');
+    const unwire = wireInboundDispatch(target);
+    setRemoteDesktopDelegatedCheck(() => true);
+    try {
+      target.start();
+      controller.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await controller.openLink('target-pc', {
+        controllerName: 'Phone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      });
+      const res = await controller.invoke('target-pc', {
+        channel: REMOTE_DESKTOP_CHANNEL,
+        args: [{ op: 'list-displays' }],
+      });
+      expect(res).toEqual({
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: 'DESKTOP_DELEGATED_TO_DAEMON',
+        },
+      });
+    } finally {
+      setRemoteDesktopDelegatedCheck(null);
+      target.stop();
+      controller.stop();
+      unwire();
+    }
+  });
+
+  it('installs and removes subscriptions only for a current push link (#15119)', async () => {
+    const client = mkClient();
+    const topics = [{ topics: ['sessions'] }];
+    __testing.setActiveClient(client as never);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+
+    __testing.handleLinkOpen(client as never, 'phone', 'open', {
+      controllerName: 'Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+    });
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).resolves.toEqual({ ok: true });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual(['phone']);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_UNSUBSCRIBE_CHANNEL, topics)).resolves.toEqual({ ok: true });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+
+    client.getPeerLinkGeneration.mockReturnValue(2);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+  });
+});
+
 describe('[1] link-accept 发送失败的有限重试', () => {
   const backgroundOpen = {
     controllerName: 'background catalog reader', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
     capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   };
-  // #8028 r4429989407 / unit: C sends empty catalog invalidations to B's
-  // already-accepted background link, without sessions/control subscriptions.
-  it.each(['maker:provider:changed', 'maker:agents:changed'])('notifies background catalog readers of %s without controlling C', async channel => {
+  it('forwards only a path-free project directory invalidation for the current owner', () => {
+    const stamp = { dataOwnerId: 'test-project-owner', ownerGeneration: 1 };
+    projectOwner.current = stamp;
+    try {
+      const client = mkClient();
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      __testing.setActiveClient(client as never);
+      __testing.handleLinkOpen(client as never, 'desktop', 'open-desktop', backgroundOpen);
+      subscriptions.subscribe('desktop', ['sessions'], 'Desktop', []);
+      subscriptions.subscribe(guest, ['sessions'], 'Guest', []);
+      const channel = RECENT_WORKDIRS_CHANGED_CHANNEL;
+      tapWindowBroadcast(channel, { path: '/private-project' }, { ...stamp, ownerGeneration: stamp.ownerGeneration - 1 });
+      tapWindowBroadcast(channel, { path: '/private-project' }, stamp);
+      expect(client.sendPush.mock.calls).toEqual([['desktop', channel, {}, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+  it('sends diagnostic cards only to the capable live target without offline replay', () => {
+    const status = vi.fn(() => 'online');
+    const client = mkClient({ getStatus: status });
+    __testing.setActiveClient(client as never);
+    const capability = CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1;
+    for (const peer of ['phone', 'other', 'legacy']) {
+      const capabilities = peer === 'legacy' ? [] : [capability];
+      __testing.handleLinkOpen(client as never, peer, 'open-' + peer, {
+        controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0', capabilities,
+      });
+      subscriptions.subscribe(peer, ['session:s1'], peer, capabilities);
+    }
+    const snapshot = { sessionId: 's1', request: { kind: 'phone_diagnostics', requestId: 'card', revision: 1 } };
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'phone' });
+    expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', snapshot, undefined]]);
+    client.sendPush.mockClear();
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'legacy' });
+    expect(client.sendPush).not.toHaveBeenCalled();
+    status.mockReturnValue('offline');
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'phone' });
+    expect(__testing.queuedPushesFor('phone')).toEqual([]);
+    status.mockReturnValue('online');
+    vi.runOnlyPendingTimers();
+    expect(client.sendPush).not.toHaveBeenCalled();
+  });
+
+  it.each(['maker:provider:changed', 'maker:agents:changed', PLUGIN_ENGINES_CHANGED_CHANNEL])('notifies background catalog readers of %s without controlling C', async channel => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'host-b', 'open-b', backgroundOpen);
@@ -314,7 +824,143 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(client.sendPush).not.toHaveBeenCalled();
   });
 
-  it('forwards C invalidation through B once, without source payloads or a C control subscription', () => {
+  it('retires Orca catalog facts over accepted links without subscriptions or duplicate pushes', async () => {
+    const capability = CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1;
+    const relay = new DispatchTestRelay(true);
+    const routed = vi.spyOn(relay, 'route');
+    const target = makeDispatchTestClient(relay, 'execution');
+    const lead = makeDispatchTestClient(relay, 'lead');
+    const desktop = makeDispatchTestClient(relay, 'desktop');
+    const older = makeDispatchTestClient(relay, 'older');
+    const clients = [target, lead, desktop, older];
+    const unwire = wireInboundDispatch(target);
+    const authority = createOrcaCatalogAuthority({ readClient: () => lead, targetAllowed: () => true });
+    const watch = (client: DeviceLinkClient) => {
+      const received: Array<{ channel: string; payload: unknown }> = [];
+      client.onFrame(frame => {
+        if (frame.kind === 'push') {
+          const { channel, payload } = frame.payload as typeof received[number];
+          received.push({ channel, payload });
+        }
+      });
+      return received;
+    };
+    const pushes = watch(lead), subscribedPushes = watch(desktop), legacyPushes = watch(older);
+    const pump = () => vi.advanceTimersByTimeAsync(1);
+    try {
+      clients.forEach(client => client.start());
+      await pump();
+      const opens = Promise.all([lead, desktop, older].map(client => client.openLink('execution', {
+        ...backgroundOpen,
+        capabilities: client === older ? [] : [...backgroundOpen.capabilities, capability],
+      })));
+      await pump();
+      await opens;
+      const subscribe = desktop.invoke('execution', { channel: DL_SUBSCRIBE_CHANNEL, args: [
+        { topics: ['sessions'], capabilities: [capability] },
+      ] });
+      await pump();
+      await expect(subscribe).resolves.toMatchObject({ ok: true });
+      expect(subscriptions.getControllersForTopic('sessions')).not.toContain('lead');
+      expect(subscriptions.getControlControllers().map(value => value.deviceId)).toEqual(['older']);
+      const before = routed.mock.calls.length;
+      const channels = ['maker:provider:changed', 'maker:agents:changed', 'maker:model-catalog:changed', PROVIDER_GROUP_CHANGED_CHANNEL];
+      for (const channel of channels) {
+        pushes.length = subscribedPushes.length = legacyPushes.length = 0;
+        const bindBeforeReply = authority.capture();
+        const observed = bindBeforeReply('execution');
+        expect(observed?.()).toBe(true);
+        tapWindowBroadcast(channel, channel === PROVIDER_GROUP_CHANGED_CHANNEL
+          ? { refreshProviders: true, providerId: 'local-only' } : {});
+        await pump();
+        expect(pushes).toEqual([{ channel, payload: {} }]);
+        expect(subscribedPushes).toEqual([{ channel, payload: {} }]);
+        expect(legacyPushes).toEqual([{ channel: channel === PROVIDER_GROUP_CHANGED_CHANNEL ? 'maker:provider:changed' : channel, payload: {} }]);
+        expect(observed?.()).toBe(false);
+        expect(bindBeforeReply('execution')).toBeNull();
+      }
+      pushes.length = subscribedPushes.length = legacyPushes.length = 0;
+      const bindForPluginPush = authority.capture();
+      const builtInProof = bindForPluginPush('execution');
+      expect(builtInProof?.()).toBe(true);
+      tapWindowBroadcast(PLUGIN_ENGINES_CHANGED_CHANNEL, {});
+      await pump();
+      expect(pushes).toEqual([{ channel: PLUGIN_ENGINES_CHANGED_CHANNEL, payload: {} }]);
+      expect(subscribedPushes).toEqual([{ channel: PLUGIN_ENGINES_CHANGED_CHANNEL, payload: {} }]);
+      expect(legacyPushes).toEqual([{ channel: PLUGIN_ENGINES_CHANGED_CHANNEL, payload: {} }]);
+      expect(builtInProof?.()).toBe(true);
+      expect(routed.mock.calls.slice(before).filter(([, , frame]) => ['invoke', 'link-open'].includes(frame.kind))).toEqual([]);
+
+      const modelResult = { agentDeviceId: null, modelCatalogInvalidations: true, codex: [] };
+      invokeRegistry.register(ORCA_REMOTE_WORKER_MODELS_CHANNEL, () => modelResult);
+      const replies = Promise.all([lead, desktop, older].map(client =>
+        client.invoke('execution', { channel: ORCA_REMOTE_WORKER_MODELS_CHANNEL, args: [{}] })));
+      await pump();
+      await expect(replies).resolves.toEqual([
+        { ok: true, result: { ...modelResult, backgroundCatalogInvalidations: true } },
+        { ok: true, result: { ...modelResult, backgroundCatalogInvalidations: true } },
+        { ok: true, result: modelResult },
+      ]);
+
+      const fillWindow = async (peer: string, depth: number) => {
+        relay.holdNext((src, frame) => src === 'execution' && frame.dst === peer && frame.kind === 'push');
+        for (let i = 0; i < depth; i++) target.sendPush(peer, 'maker:status-changed', {});
+        await pump();
+        expect(target.getReliableSendQueueDepth(peer)).toBe(depth);
+        expect(relay.heldCount()).toBe(1);
+      };
+      for (const [stalled, received, healthy, otherReceived] of [
+        [lead, pushes, desktop, subscribedPushes], [desktop, subscribedPushes, lead, pushes],
+      ] as const) {
+        const peer = stalled.getSelfDeviceId()!;
+        const healthyGeneration = healthy.getPeerLinkGeneration('execution');
+        const stalledAuthority = stalled === lead ? authority
+          : createOrcaCatalogAuthority({ readClient: () => stalled, targetAllowed: () => true });
+        const fact = stalledAuthority.capture()('execution');
+        expect(fact?.()).toBe(true);
+        received.length = otherReceived.length = 0;
+        const depth = stalled === lead ? MAX_TRANSPORT_PENDING_MESSAGES : __testing.sessionActivityWindowSoftCap;
+        await fillWindow(peer, depth);
+        const readModels = (client: DeviceLinkClient) =>
+          client.invoke('execution', { channel: ORCA_REMOTE_WORKER_MODELS_CHANNEL, args: [{}] });
+        for (const channel of [...channels, PROVIDER_GROUP_CHANGED_CHANNEL]) tapWindowBroadcast(channel, {});
+        const liveRead = readModels(healthy);
+        const stagedRead = stalled === desktop ? readModels(stalled) : undefined;
+        await pump();
+        await expect(liveRead).resolves.toMatchObject({ ok: true, result: { backgroundCatalogInvalidations: true } });
+        expect(otherReceived.map(push => push.channel)).toEqual([...channels, PROVIDER_GROUP_CHANGED_CHANNEL]);
+        expect(healthy.getPeerLinkGeneration('execution')).toBe(healthyGeneration);
+        relay.releaseHeld();
+        await vi.advanceTimersByTimeAsync(500);
+        if (stagedRead) await expect(stagedRead).resolves.toEqual({ ok: true, result: modelResult });
+        expect(received.filter(push => push.channel !== 'maker:status-changed')).toEqual(channels.map(channel => ({ channel, payload: {} })));
+        expect(fact?.()).toBe(false);
+      }
+
+      pushes.length = subscribedPushes.length = 0;
+      await fillWindow('lead', __testing.sessionActivityWindowSoftCap);
+      tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, { providerId: 'local-only' });
+      deviceLinkSettings.value.revokedControllers = ['lead'];
+      relay.releaseHeld();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(pushes.filter(push => push.channel !== 'maker:status-changed')).toEqual([]);
+      expect(subscribedPushes).toEqual([{ channel: 'provider-group:changed', payload: {} }]);
+      subscribedPushes.length = 0;
+      const finishBoundary = beginAppSessionBoundary();
+      try {
+        tapWindowBroadcast('provider-group:changed', {});
+        tapWindowBroadcast('maker:model-catalog:changed', {});
+        await pump();
+        expect(subscribedPushes).toEqual([]);
+      } finally { finishBoundary(); }
+    } finally {
+      clients.forEach(client => client.stop());
+      unwire();
+      invokeRegistry.reset();
+    }
+  });
+
+  it('forwards a routed catalog invalidation without echoing it to its source', () => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'controller-a', 'open-a', undefined);
@@ -324,18 +970,55 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(client.sendPush.mock.calls).toEqual([['controller-a', 'maker:model-catalog:changed', {}]]);
     expect(__testing.getActiveControllers().map(controller => controller.deviceId)).toEqual(['controller-a']);
     client.sendPush.mockClear();
+    tapRemoteModelCatalogChange('source-c', PLUGIN_ENGINES_CHANGED_CHANNEL, false);
+    expect(client.sendPush.mock.calls).toEqual([
+      ['controller-a', CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, { sourceDeviceId: 'source-c' }],
+    ]);
+    client.sendPush.mockClear();
+    tapRemoteModelCatalogChange('source-c', CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, false);
+    expect(client.sendPush).not.toHaveBeenCalled();
     tapRemoteModelCatalogChange('source-c', 'maker:model-catalog:changed', false);
     tapRemoteModelCatalogChange('source-c', 'maker:agents:changed', true);
     tapRemoteModelCatalogChange(sharedTaskGuestPeer('task', 'guest', 'pc'), 'maker:agents:changed', false);
     expect(client.sendPush).not.toHaveBeenCalled();
-    // PR #8814 review: once the minute-by-minute received poll stopped re-announcing
-    // catalogs, a same-region share host's real catalog change must reach controllers
-    // that read it through B; an inactive or unknown share still does not.
     const shareHost = providerShareHostPeer('share-1', 'owner-pc');
     tapRemoteModelCatalogChange(shareHost, 'maker:provider:changed', false);
     expect(client.sendPush).not.toHaveBeenCalled();
-    tapRemoteModelCatalogChange(shareHost, 'maker:provider:changed', false, true);
-    expect(client.sendPush.mock.calls).toEqual([['controller-a', 'maker:model-catalog:changed', {}]]);
+    tapRemoteModelCatalogChange(shareHost, PROVIDER_GROUP_CHANGED_CHANNEL, false, true);
+    expect(client.sendPush.mock.calls).toEqual([
+      ['source-c', 'maker:model-catalog:changed', {}],
+      ['controller-a', 'maker:model-catalog:changed', {}],
+    ]);
+  });
+
+  it('starts a fresh host catalog read after an invalidation arrives during an in-flight read', async () => {
+    const client = mkClient();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const read = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    invokeRegistry.register('maker:model-catalog:read', read);
+    __testing.setActiveClient(client as never);
+    setBroadcastTapListener(__testing.forwardPush);
+    try {
+      const payload = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+      const firstInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-1', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledOnce();
+
+      tapWindowBroadcast('maker:model-catalog:changed', {});
+      const secondInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-2', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      first.resolve({ version: 1 });
+      second.resolve({ version: 2 });
+      await Promise.all([firstInvoke, secondInvoke]);
+    } finally {
+      setBroadcastTapListener(null);
+      invokeRegistry.reset();
+    }
   });
 
   it('notifies only the successfully accepted ordinary peer after a failed inbound open', () => {
@@ -375,12 +1058,12 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
     expect(accepted).not.toHaveBeenCalled();
   });
-  it('declares history projection support in the host accept, including for legacy controllers', () => {
+  it('declares history projection and Worker activity support in the host accept, including for legacy controllers', () => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(client.sendLinkAccept).toHaveBeenCalledWith('ctrl-a', 'open-1', expect.objectContaining({
-      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1]),
+      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
     }));
   });
 
@@ -393,14 +1076,12 @@ describe('[1] link-accept 发送失败的有限重试', () => {
 
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(sendLinkAccept).toHaveBeenCalledTimes(1);
-    // 失败即返回:订阅未提交(幽灵订阅防护),留下一个待触发的重试
     expect(__testing.getActiveControllers()).toHaveLength(0);
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(1);
 
     vi.advanceTimersByTime(500);
     expect(sendLinkAccept).toHaveBeenCalledTimes(2);
     expect(sendLinkAccept).toHaveBeenLastCalledWith('ctrl-a', 'open-1', expect.anything());
-    // 第二次成功:订阅提交,无遗留重试
     expect(__testing.getActiveControllers().map((c) => c.deviceId)).toEqual(['ctrl-a']);
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(0);
   });
@@ -420,7 +1101,6 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(sendLinkAccept).toHaveBeenCalledTimes(3);
     vi.advanceTimersByTime(2_000);
     expect(sendLinkAccept).toHaveBeenCalledTimes(4);
-    // 耗尽:不再有排期
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(0);
     vi.advanceTimersByTime(60_000);
     expect(sendLinkAccept).toHaveBeenCalledTimes(4);
@@ -438,17 +1118,14 @@ describe('[1] link-accept 发送失败的有限重试', () => {
 
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-old', undefined);
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(1);
-    // 控制端超时重发:新 requestId 立即处理成功
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-new', undefined);
     expect(sendLinkAccept).toHaveBeenLastCalledWith('ctrl-a', 'open-new', expect.anything());
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(0);
-    // 旧重试不再触发
     vi.advanceTimersByTime(10_000);
     expect(sendLinkAccept).toHaveBeenCalledTimes(2);
   });
 
   it('重试触发时 relay 已断线 / 开关已关闭:放弃,不发 accept', () => {
-    // 首发路径不查询连接状态;第一次 getStatus 调用发生在重试回调的世代校验里
     const getStatus = vi.fn(() => 'connecting');
     const sendLinkAccept = vi.fn(() => {
       throw backpressure();
@@ -457,10 +1134,9 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(sendLinkAccept).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(500); // 触发时 getStatus() = 'connecting' → 放弃
+    vi.advanceTimersByTime(500);
     expect(sendLinkAccept).toHaveBeenCalledTimes(1);
 
-    // 开关关闭场景:重试走完整 handleLinkOpen,复验后拒绝
     __testing.reset();
     const sendLinkAccept2 = vi.fn(() => {
       throw backpressure();
@@ -470,15 +1146,12 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     __testing.handleLinkOpen(client2 as never, 'ctrl-b', 'open-2', undefined);
     deviceLinkSettings.value = { remoteControlEnabled: false, revokedControllers: [] };
     vi.advanceTimersByTime(500);
-    expect(sendLinkAccept2).toHaveBeenCalledTimes(1); // 复验失败,不再尝试发送
+    expect(sendLinkAccept2).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('[4] 多控制端隔离:两个控制端共享同一被控端,一个静默不波及另一个', () => {
   it('ctrl-a 停止收 accept(持续背压重试→耗尽)期间与之后,ctrl-b 建链/订阅/回包全程零感知', () => {
-    // 故障半径三问的被控端拓扑用例(remote-and-mobile-adaptation §3):被控端与
-    // relay 只有一条连接,ctrl-a 的 link 级故障(accept 送不出去 = peer 静默形态)
-    // 的全部恢复动作(有限重试→放弃)必须收在 ctrl-a 的 link 内。
     const sendLinkAccept = vi.fn((dst: string) => {
       if (dst === 'ctrl-a') throw backpressure();
     });
@@ -489,12 +1162,10 @@ describe('[4] 多控制端隔离:两个控制端共享同一被控端,一个静�
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-a', undefined);
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(1);
 
-    // a 的重试等待期间,b 建链立即成功、订阅提交
     __testing.handleLinkOpen(client as never, 'ctrl-b', 'open-b', undefined);
     expect(sendLinkAccept).toHaveBeenLastCalledWith('ctrl-b', 'open-b', expect.anything());
     expect(__testing.getActiveControllers().map((c) => c.deviceId)).toEqual(['ctrl-b']);
 
-    // b 的在途回包照常投递,不被 a 的重试状态牵连
     expect(
       __testing.sendInvokeResultSafe(
         client as never,
@@ -506,7 +1177,6 @@ describe('[4] 多控制端隔离:两个控制端共享同一被控端,一个静�
     ).toBe(true);
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
 
-    // a 重试耗尽(500ms/1s/2s)后放弃:b 的订阅仍在,恢复动作从未升级到连接层
     vi.advanceTimersByTime(4_000);
     expect(__testing.pendingLinkAcceptRetryCount()).toBe(0);
     expect(__testing.getActiveControllers().map((c) => c.deviceId)).toEqual(['ctrl-b']);
@@ -515,8 +1185,6 @@ describe('[4] 多控制端隔离:两个控制端共享同一被控端,一个静�
 });
 
 describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
-  // Unit: a group executor must return completed RPC results over the retained
-  // authenticated path; the relay-only case below must still avoid blind sends.
   it('flushes the retained group path while another offline controller stays queued', () => {
     const sendInvokeResult = vi.fn().mockImplementation(() => { throw notConnected(); });
     const client = mkClient({ getStatus: vi.fn(() => 'connecting'), sendInvokeResult,
@@ -544,7 +1212,6 @@ describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
     });
     __testing.setActiveClient(client as never);
 
-    // 首发失败入 outbox(此时 relay 离线)
     expect(
       __testing.sendInvokeResultSafe(
         client as never,
@@ -559,12 +1226,10 @@ describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
     expect(hasRemoteInvokeWorkForPeer('ctrl-a')).toBe(true);
     expect(hasRemoteInvokeWorkForPeer('ctrl-other')).toBe(false);
 
-    // 离线期间多轮慢扫描:不再尝试发送(无 NOT_CONNECTED 自旋)
     vi.advanceTimersByTime(20_000);
     expect(sendInvokeResult).toHaveBeenCalledTimes(1);
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // 上线事件:立即投递成功
     status = 'online';
     flushRemoteInvokeResultOutboxOnReconnect();
     expect(sendInvokeResult).toHaveBeenCalledTimes(2);
@@ -577,12 +1242,82 @@ describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
   });
 });
 
+describe('[2b] outbox 重试只在状态转换时记日志', () => {
+  const sendFailureLogs = () => diagnosticLog.warn.mock.calls
+    .filter(([message]) => String(message).startsWith('invoke-result send failed for fs:stat-path'));
+  const logsContaining = (calls: unknown[][], text: string) =>
+    calls.filter(([message]) => String(message).includes(text));
+  const peerWindowFull = () =>
+    new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full for peer ctrl-phone');
+  const statInvoke = { v: PROTOCOL_VERSION, kind: 'invoke', src: 'ctrl-phone', id: 'stat-1',
+    payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } };
+
+  function wireBackpressuredHost() {
+    let full = true;
+    const sendInvokeResult = vi.fn(() => { if (full) throw peerWindowFull(); });
+    const client = mkClient({ sendInvokeResult });
+    invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+    wireInboundDispatch(client as never);
+    const frame = client.onFrame.mock.calls[0][0] as (env: unknown) => void;
+    return { sendInvokeResult, frame, drain: () => { full = false; } };
+  }
+
+  afterEach(() => {
+    setRemoteBotSessionLookup(null);
+    invokeRegistry.reset();
+  });
+
+  it.each([
+    ['接了 Bot 会话边界（授权复核后重发）', true],
+    ['未接 Bot 会话边界（outbox 直接重发）', false],
+  ])('%s：持续背压只记一次发送失败，重试节奏不变，解除后记一次 flushed', async (_label, botBoundary) => {
+    if (botBoundary) setRemoteBotSessionLookup(async () => 'ordinary');
+    const host = wireBackpressuredHost();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+    expect(sendFailureLogs()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(host.sendInvokeResult).toHaveBeenCalledTimes(41);
+    expect(sendFailureLogs()).toHaveLength(1);
+    expect(logsContaining(diagnosticLog.warn.mock.calls, 'queued invoke-result after local send backpressure'))
+      .toHaveLength(1);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    host.drain();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+    expect(host.sendInvokeResult).toHaveBeenLastCalledWith(
+      'ctrl-phone', 'stat-1', expect.objectContaining({ ok: true }),
+    );
+    expect(logsContaining(diagnosticLog.info.mock.calls, 'flushed queued invoke-result for fs:stat-path'))
+      .toHaveLength(1);
+    expect(sendFailureLogs()).toHaveLength(1);
+  });
+
+  it('控制端重传仍在排队的同一请求：照常补发，不再逐次记发送失败', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    const host = wireBackpressuredHost();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 3; i += 1) host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.sendInvokeResult).toHaveBeenCalledTimes(4);
+    expect(sendFailureLogs()).toHaveLength(1);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    host.drain();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+    expect(logsContaining(diagnosticLog.info.mock.calls, 'flushed queued invoke-result for fs:stat-path'))
+      .toHaveLength(1);
+  });
+});
+
 describe('[5] outbox flush 的 presence 显式离线门禁', () => {
   it('presence 明确离线的控制端本轮跳过(条目保留),在线控制端照常投递;设备回归后可投', () => {
-    // 门禁要掐掉的是**同一连接代内**的稳态盲发:relay 在线时全量轮每 500ms 跑一次
-    // (REMOTE_INVOKE_RESULT_OUTBOX_RETRY_MS),对 presence 已明说离线的控制端就是
-    // 2 帧/秒的 DEVICE_OFFLINE 稳定输出,直到 TTL 出清——纯粹喂 relay 聚合背压。
-    // 门禁按 src 隔离:一个离线控制端不影响其它控制端本轮的投递。
     const offline = new Set(['ctrl-offline']);
     setDispatchPresenceOfflineCheck((id) => offline.has(id));
     const sendInvokeResult = vi.fn().mockImplementation(() => {
@@ -591,7 +1326,6 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
     const client = mkClient({ sendInvokeResult });
     __testing.setActiveClient(client as never);
 
-    // 两个控制端各一条 outbox 积压(首发失败入队)
     for (const src of ['ctrl-offline', 'ctrl-online']) {
       __testing.sendInvokeResultSafe(
         client as never,
@@ -603,16 +1337,13 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
     }
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
 
-    // ws-online 全量 flush:离线者被门禁跳过(不 trySend),在线者投递成功
     sendInvokeResult.mockImplementation(() => {});
     const callsBefore = sendInvokeResult.mock.calls.length;
     flushRemoteInvokeResultOutboxOnReconnect();
     const flushed = sendInvokeResult.mock.calls.slice(callsBefore);
     expect(flushed.map((c) => c[0])).toEqual(['ctrl-online']);
-    // 离线者的条目保留(TTL 照常),没有被丢弃
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // 设备回归(presence 翻转):下一次 flush 正常投递
     offline.clear();
     flushRemoteInvokeResultOutboxOnReconnect();
     expect(sendInvokeResult).toHaveBeenLastCalledWith(
@@ -624,9 +1355,7 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
   });
 
   it('定向 flush(link-open 触发)不受门禁约束:对端已主动建链是更强的在线证据', () => {
-    // review P2:presence 短暂滞后/误报为 offline 时,不得把「对端刚 link-open」
-    // 这条恢复事件一并拦死——定向轮(onlySrc)必须照常投递。
-    setDispatchPresenceOfflineCheck(() => true); // 极端:判据说所有设备都离线
+    setDispatchPresenceOfflineCheck(() => true);
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
       throw notConnected();
     });
@@ -641,20 +1370,15 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
     );
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // 全量轮:被门禁挡住(条目保留)
     flushRemoteInvokeResultOutboxOnReconnect();
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // 定向轮(link-open 路径):不看门禁,直接投递
     __testing.flushRemoteInvokeResultOutbox('ctrl-a');
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
   });
 
   it('presence 滞后为 offline 但控制端已 link-open 回归:全量轮不再拦它(定向轮失败后的无参重试照样投递)', () => {
-    // codex review 同族第 3 次指出的缺口:定向轮首发被 BACKPRESSURE 打回后,末尾排的
-    // 重试是**无参全量轮**、丢掉 onlySrc 证据 —— 判据若只看 presence,这个已建链的
-    // peer 会被持续跳过到 presence 更新或 TTL 丢结果。判据带上 accepted link 后 fail-open。
-    setDispatchPresenceOfflineCheck(() => true); // presence 停留在陈旧的 offline
+    setDispatchPresenceOfflineCheck(() => true);
     const sendInvokeResult = vi.fn().mockImplementation(() => {
       throw backpressure();
     });
@@ -669,18 +1393,14 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
     );
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // 还没有 accepted link:全量轮被门禁挡住(不 trySend)
     let calls = sendInvokeResult.mock.calls.length;
     flushRemoteInvokeResultOutboxOnReconnect();
     expect(sendInvokeResult.mock.calls.length).toBe(calls);
 
-    // 控制端 link-open 回归 → accepted link 成立;它触发的定向轮仍被背压打回,
-    // 条目保留、末尾排下无参全量重试。
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(__testing.getActiveControllers().map((c) => c.deviceId)).toEqual(['ctrl-a']);
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // 无参全量重试:presence 判据仍说离线,但 accepted link 是更新的可达证据 → 放行
     sendInvokeResult.mockImplementation(() => {});
     calls = sendInvokeResult.mock.calls.length;
     vi.advanceTimersByTime(500);
@@ -689,9 +1409,6 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
   });
 
   it('presence 宣告离线拆掉 accepted link 后:全量轮重新受门禁约束', () => {
-    // 可达证据不得比链路活得更久 —— presence 说离线时 index.ts 会调
-    // handleControllerOffline 拆掉该控制端的 accepted link 与订阅,此后必须回到
-    // 「presence 说了算」,否则一次历史建链会永久豁免门禁。
     setDispatchPresenceOfflineCheck(() => true);
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
       throw notConnected();
@@ -708,7 +1425,6 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
     );
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // accepted link 在场:全量轮放行
     sendInvokeResult.mockImplementation(() => {
       throw notConnected();
     });
@@ -716,7 +1432,6 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
     flushRemoteInvokeResultOutboxOnReconnect();
     expect(sendInvokeResult.mock.calls.length).toBeGreaterThan(calls);
 
-    // presence 宣告离线 → 拆链:证据随链路一起消失,门禁重新生效
     handleControllerOffline('ctrl-a');
     calls = sendInvokeResult.mock.calls.length;
     flushRemoteInvokeResultOutboxOnReconnect();
@@ -725,7 +1440,6 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
   });
 
   it('presence 判据未接线(null)时 fail-open:行为与门禁不存在时一致', () => {
-    // __testing.reset() 已把判据清空;不接线直接 flush,验证默认路径不受影响
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
       throw notConnected();
     });
@@ -746,11 +1460,6 @@ describe('[5] outbox flush 的 presence 显式离线门禁', () => {
 
 describe('[3] outbox 保留时长按 channel 收窄', () => {
   it('锁「预算 ×2」联动:表内 channel 跟随共享表,缺省 30s→60s', () => {
-    // 联动语义从共享表推导,不再硬编码结果值——此断言曾在 #1418/#1477 并行开发
-    // 时写死 60s(当时表里还没有 listing 条目),两 PR 各自 CI 都绿、先后合入后
-    // main 变红。表值本身(12s/300s)在下面单独锁定:它们是产品决策,变更时红在
-    // 这里提醒显式确认;而「×2」的联动对表变更免疫。worktree:create 2026-11-16 起
-    // 为 300s(Multibox 同步克隆整个工作区),×2 后仍低于全局上限。
     const listingBudget = INVOKE_TIMEOUT_OVERRIDES_MS['local-db:sessions:list'];
     const worktreeBudget = INVOKE_TIMEOUT_OVERRIDES_MS['worktree:create'];
     expect(listingBudget).toBe(12_000);
@@ -788,19 +1497,17 @@ describe('[3] outbox 保留时长按 channel 收窄', () => {
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
 
     vi.advanceTimersByTime(61_000);
-    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1); // listing 出清,worktree 保留
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
 
     const worktreeTtl = __testing.outboxEntryMaxAgeMs('worktree:create');
     vi.advanceTimersByTime(worktreeTtl - 61_000 - 1_000);
-    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1); // TTL 前一刻仍保留
-    vi.advanceTimersByTime(11_000); // 越过 TTL 且至少经过一次完整的 5s 离线扫描
-    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0); // worktree 也到期
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+    vi.advanceTimersByTime(11_000);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
   });
 });
 
 describe('[5] orphan 截止时间按 channel 收窄', () => {
-  // Unit, PR #9153: the orphan result can finish while the actual handler is
-  // still running. Existing deadline tests only checked budgets, not diagnostics.
   it('records execution completion only when the handler settles after the orphan deadline', async () => {
     const client = mkClient();
     const busy = vi.fn();
@@ -861,7 +1568,6 @@ describe('[5] orphan 截止时间按 channel 收窄', () => {
       ]);
     expect(orphan('estimate')).toBe(TASK_MIGRATION_ESTIMATE_TIMEOUT_MS * 2);
     expect(orphan('status')).toBe(60_000);
-    // A reply that could not be sent is kept for the same action-specific window.
     const outbox = (action: string) =>
       __testing.outboxEntryMaxAgeMs(TASK_MIGRATION_CHANNEL, [{ action, sessionId: 's' }]);
     expect(outbox('estimate')).toBe(TASK_MIGRATION_ESTIMATE_TIMEOUT_MS * 2);
@@ -888,10 +1594,6 @@ describe('[5] orphan 截止时间按 channel 收窄', () => {
 });
 
 describe('[6] active controller 生命周期与故障半径', () => {
-  // Unit, #8408 idle-retirement contract: transport ACKs do not cover the lifetime
-  // of fire-and-forget host execution. Previous RTC tests returned handler promises
-  // to transport, hiding this gap. One >5-minute compact, one idle neighbor and one
-  // waiter must retire only the idle neighbor; the active result stays on direct.
   it('protects a long-running inbound dispatch while reclaiming an idle neighbor for a waiter', async () => {
     const pairs = new Map<string, Array<{ events: DirectRuntimeEvents; closed: boolean }>>();
     const runtime = (maxPeers = 16): DirectRuntime => {
@@ -956,9 +1658,6 @@ describe('[6] active controller 生命周期与故障半径', () => {
       expect(target.getPeerPath('d-waiting')).toBe('direct');
     } finally { finish?.({ compacted: true }); await pump(); clients.forEach(client => client.stop()); unbind(); invokeRegistry.reset(); }
   });
-  // #8480 P1: the old mock omitted canSendPush and hid its relay-online gate.
-  // Unit: authenticated real clients + production dispatch must deliver activity,
-  // metadata, text batches and congestion-repair snapshots over the retained path.
   it.each(['activity', 'patch', 'text', 'snapshot'] as const)(
     'delivers retained group %s through real push admission while relay is offline', async (kind) => {
       const relay = new DispatchTestRelay(true);
@@ -1017,13 +1716,11 @@ describe('[6] active controller 生命周期与故障半径', () => {
         else if (kind === 'patch') tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's1', patch: { title: 'Retained task' } });
         else {
           if (kind === 'snapshot') {
-            // Fill the real reliable window; the skipped suffix must be repaired
-            // by a snapshot once ACKs drain it, even without relay recovery.
             hold = true;
             for (let i = 0; i < 2 * __testing.sessionActivityWindowSoftCap; i++) target.sendPush('group-owner', 'test:occupy', { i });
           }
           tapWindowBroadcast('maker:event', delta);
-          await vi.advanceTimersByTimeAsync(120); // Existing production text-batch window.
+          await vi.advanceTimersByTimeAsync(120);
           if (kind === 'snapshot') expect(delivered.some(p => p.channel === MAKER_EVENT_BATCH_CHANNEL)).toBe(false);
           hold = false;
           for (const text of held.splice(0)) handles[1].receive(text);
@@ -1092,8 +1789,6 @@ describe('[6] active controller 生命周期与故障半径', () => {
     });
     await vi.waitFor(() => expect(relay.heldCount()).toBe(1));
 
-    // 模拟 relay 对 target→A 的真实路由错误:DeviceLinkClient 先发 typed offline,
-    // 再由 host 接入唯一的 deactivateController 状态转换。
     relay.offline.add('ctrl-a');
     lost.mockClear();
     stop.mockClear();
@@ -1112,15 +1807,12 @@ describe('[6] active controller 生命周期与故障半径', () => {
 
     relay.releaseHeld();
     await expect(pendingFromB).resolves.toMatchObject({ ok: true });
-    // B 的 invoke 在 A 失活期间仍完成,证明同一 relay 上的 B 控制方向未被拆掉。
 
     target.stop();
     controllerA.stop();
     controllerB.stop();
   });
 
-  // Unit: only already-authenticated direct peers survive the host relay loss.
-  // Their catalog invalidations continue; no offline link-open is admitted.
   it('retains the group subscription and background catalog pushes without retaining unrelated controllers', () => {
     let status = 'online';
     const keep = (id: string) => id === 'group-owner';
@@ -1166,7 +1858,6 @@ describe('[6] active controller 生命周期与故障半径', () => {
     expect(changes.at(-1)).toEqual({ active: [], updateRelaunch: [] });
   });
 
-  // 故障半径:走自建中转时访客在官方连接上,自建中转断开不能让访客静默收不到推送(反之亦然)。
   it('跨账号控制端在独立连接上时,一条连接断开只清这条连接上的控制端', () => {
     const guest = sharedTaskGuestPeer('task-a', 'member-a', 'guest-device');
     const activeIds = () => __testing.getActiveControllers().map((controller) => controller.deviceId);
@@ -1261,10 +1952,6 @@ describe('被控浮窗读取控制端展示名', () => {
 });
 
 describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => {
-  // Bug(2026-11-10~14 Mac Studio 日志):手机网络一卡,每帧 ~1 KB 的调度运行诊断与
-  // 同账号用量快照逐帧灌进 64 帧可靠窗口,控制端在等的 invoke-result 被拒为
-  // `reliable transport buffer is full`(iPhone 345 次)。状态快照只需最新值:卡住时
-  // 不再入窗,恢复后每个键只发最新一帧;驱动刷新的调度事件仍逐帧即时转发。
   it('stages runtime-state and usage snapshots latest-wins for the busy peer only', async () => {
     let phoneDepth = 40;
     const sent: Array<{ dst: string; channel: string; payload: unknown }> = [];
@@ -1293,18 +1980,78 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       { channel: 'usage:codex-provider-account-changed', payload: { providerId: 'p1', snapshot: { used: 12 } } },
       { channel: 'usage:codex-provider-account-changed', payload: { providerId: 'p2', snapshot: null } },
     ];
-    // Refresh-driving schedule events stay immediate and ordered for every peer.
-    expect(to('phone')).toEqual([fired]);
+    expect(to('desk')).toEqual([fired]);
+    expect(to('phone')).toEqual([]);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(1);
     await vi.advanceTimersByTimeAsync(2_000);
-    // The healthy peer receives one latest frame per key; the busy peer admits none.
     expect(to('desk')).toEqual([fired, ...latest]);
-    expect(to('phone')).toEqual([fired]);
+    expect(to('phone')).toEqual([]);
     expect(__testing.latestStatePushStageSize('phone')).toBe(3);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(1);
 
     phoneDepth = 0;
     await vi.advanceTimersByTimeAsync(250);
     expect(to('phone')).toEqual([fired, ...latest]);
     expect(__testing.latestStatePushStageSize('phone')).toBe(0);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(0);
+  });
+
+  it('causally folds 38 congested schedule cycles without losing unread completion and retires only own read outbox entries', async () => {
+    let phoneDepth = 12;
+    const sent: Array<{ dst: string; channel: string; payload: unknown }> = [];
+    const failBackpressure = (): void => {
+      throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+    };
+    const client = {
+      ...mkClient(),
+      getReliableSendQueueDepth: vi.fn((dst: string) => (dst === 'phone' ? phoneDepth : 0)),
+      sendPush: vi.fn((dst: string, channel: string, payload: unknown) => {
+        sent.push({ dst, channel, payload });
+      }),
+      sendInvokeResult: vi.fn(failBackpressure),
+    };
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone');
+
+    for (let round = 1; round <= 38; round++) {
+      __testing.forwardPush('maker:schedule:event', { type: 'fired', scheduleId: 'hb-1', runId: `r-${round}` });
+      __testing.forwardPush('maker:schedule:event', { type: 'session-bound', scheduleId: 'hb-1', runId: `r-${round}`, sessionId: 's-hb' });
+      __testing.forwardPush('maker:schedule:event', { type: 'silenced', scheduleId: 'hb-1', runId: `r-${round}` });
+      if (round < 38) {
+        __testing.forwardPush('maker:schedule:event', {
+          type: 'completed',
+          scheduleId: 'hb-1',
+          runId: `r-${round}`,
+          sessionId: 's-hb',
+        });
+      }
+    }
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent).toEqual([]);
+    expect(__testing.latestStatePushStageSize('phone')).toBe(1);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(2);
+
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent.map((item) => item.payload)).toEqual([
+      { type: 'completed', scheduleId: 'hb-1', runId: 'r-37', sessionId: 's-hb' },
+      { type: 'session-bound', scheduleId: 'hb-1', runId: 'r-38', sessionId: 's-hb' },
+      { type: 'silenced', scheduleId: 'hb-1', runId: 'r-38' },
+    ]);
+
+    expect(__testing.sendInvokeResultSafe(client as never, 'phone', 'stale-read', { ok: true, result: ['big'] }, 'local-db:sessions:list', [], 'fp-1')).toBe(true);
+    expect(__testing.sendInvokeResultSafe(client as never, 'phone', 'keep-write', { ok: true, result: { ok: 1 } }, 'maker:send', ['s1', 'hi'], 'fp-2')).toBe(true);
+    expect(__testing.sendInvokeResultSafe(client as never, 'other', 'other-read', { ok: true, result: ['other'] }, 'local-db:sessions:list', [], 'fp-3')).toBe(true);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+
+    client.sendInvokeResult.mockImplementation(() => undefined);
+    await __testing.handleInvoke(client as never, 'phone', 'fresh-read', {
+      channel: 'device-link:unsubscribe',
+      args: [{ topics: ['sessions'] }],
+      transfer: { retired: ['stale-read', 'keep-write', 'other-read'] },
+    } as never);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
   });
 
   it('drops staged snapshots once the controller unsubscribes from sessions', async () => {
@@ -1318,4 +2065,1118 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
     expect(client.sendPush).not.toHaveBeenCalled();
     expect(__testing.latestStatePushStageSize('phone')).toBe(0);
   });
+
+  it('preserves read/all-read causal order, multi-round session-bound/failed bindings, and >256 distinct schedule terminal states', async () => {
+    const applyReceiverOracle = (events: readonly unknown[]) => {
+      const unreadSchedules = new Set<string>();
+      const boundSessionIds = new Set<string>();
+      const lastEventBySchedule = new Map<string, NormalizedSchedulerEvent>();
+      let sessionIndexRefreshes = 0;
+      for (const raw of events) {
+        const proj = projectScheduleEvent(raw);
+        const ev = proj.event;
+        if (ev.type === 'ready') {
+          boundSessionIds.clear();
+        }
+        if (proj.runPatch.sessionId) {
+          boundSessionIds.add(proj.runPatch.sessionId);
+        }
+        if (proj.refresh.sessionIndex) {
+          sessionIndexRefreshes += 1;
+        }
+        if (proj.unreadImpact === 'may-increase' && 'scheduleId' in ev) {
+          unreadSchedules.add(ev.scheduleId);
+        } else if (ev.type === 'read') {
+          unreadSchedules.delete(ev.scheduleId);
+        } else if (ev.type === 'all-read') {
+          unreadSchedules.clear();
+        }
+        if ('scheduleId' in ev) {
+          lastEventBySchedule.set(ev.scheduleId, ev);
+        }
+      }
+      return {
+        unreadSchedules: [...unreadSchedules].sort(),
+        boundSessionIds: [...boundSessionIds].sort(),
+        lastEventBySchedule,
+        hasSessionIndexRefresh: sessionIndexRefreshes > 0,
+      };
+    };
+
+    let phoneDepth = 12;
+    const sent: unknown[] = [];
+    const client = {
+      ...mkClient(),
+      getReliableSendQueueDepth: vi.fn((dst: string) => (dst === 'phone' ? phoneDepth : 0)),
+      sendPush: vi.fn((_dst: string, channel: string, payload: unknown) => {
+        if (channel === 'maker:schedule:event') sent.push(payload);
+      }),
+    };
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone');
+
+    const seqRead = [
+      { type: 'completed', scheduleId: 's-order-1', runId: 'run-A', sessionId: 'sess-order-1' },
+      { type: 'read', scheduleId: 's-order-1' },
+      { type: 'fired', scheduleId: 's-order-1', runId: 'run-B' },
+    ];
+    expect(applyReceiverOracle([seqRead[0]!]).unreadSchedules).toEqual(['s-order-1']);
+    for (const ev of seqRead) __testing.forwardPush('maker:schedule:event', ev);
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent).toEqual(seqRead);
+    expect(applyReceiverOracle(sent)).toEqual(applyReceiverOracle(seqRead));
+    expect(applyReceiverOracle(sent).unreadSchedules).toEqual([]);
+
+    sent.length = 0;
+    phoneDepth = 12;
+    const projectChange = { type: 'changed', scheduleId: 's-project', projectTeammateIds: ['buddy-a'] };
+    __testing.forwardPush('maker:schedule:event', projectChange);
+    __testing.forwardPush('maker:schedule:event', { type: 'changed', scheduleId: 's-project' });
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent).toEqual([projectChange]);
+
+    sent.length = 0;
+    phoneDepth = 12;
+    const seqAllRead = [
+      { type: 'completed', scheduleId: 's-order-2', runId: 'run-A', sessionId: 'sess-order-2' },
+      { type: 'all-read' },
+      { type: 'fired', scheduleId: 's-order-2', runId: 'run-B' },
+    ];
+    expect(applyReceiverOracle([seqAllRead[0]!]).unreadSchedules).toEqual(['s-order-2']);
+    for (const ev of seqAllRead) __testing.forwardPush('maker:schedule:event', ev);
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent).toEqual(seqAllRead);
+    expect(applyReceiverOracle(sent)).toEqual(applyReceiverOracle(seqAllRead));
+    expect(applyReceiverOracle(sent).unreadSchedules).toEqual([]);
+
+    sent.length = 0;
+    phoneDepth = 12;
+    const seqCrossRound = [
+      { type: 'fired', scheduleId: 's-fail', runId: 'r-1' },
+      { type: 'session-bound', scheduleId: 's-fail', runId: 'r-1', sessionId: 'sess-A' },
+      { type: 'failed', scheduleId: 's-fail', runId: 'r-1', error: 'boom-1' },
+      { type: 'fired', scheduleId: 's-fail', runId: 'r-2' },
+      { type: 'session-bound', scheduleId: 's-fail', runId: 'r-2', sessionId: 'sess-B' },
+      { type: 'failed', scheduleId: 's-fail', runId: 'r-2', error: 'boom-2' },
+    ];
+    for (const ev of seqCrossRound) __testing.forwardPush('maker:schedule:event', ev);
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(applyReceiverOracle(sent)).toEqual(applyReceiverOracle(seqCrossRound));
+    expect(applyReceiverOracle(sent).boundSessionIds).toEqual(['sess-A', 'sess-B']);
+    expect(applyReceiverOracle(sent).unreadSchedules).toEqual(['s-fail']);
+
+    sent.length = 0;
+    phoneDepth = 12;
+    const withinCapTerminals = Array.from({ length: 50 }, (_, idx) => ({
+      type: 'completed',
+      scheduleId: `sched-${idx + 1}`,
+      runId: `run-${idx + 1}`,
+      sessionId: `sess-${idx + 1}`,
+    }));
+    for (const ev of withinCapTerminals) __testing.forwardPush('maker:schedule:event', ev);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(50);
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(10 * 125);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(0);
+    expect(sent).toEqual(withinCapTerminals);
+
+    sent.length = 0;
+    phoneDepth = 12;
+    let writableChecks = 0;
+    client.getReliableSendQueueDepth.mockImplementation((dst: string) => {
+      if (dst === 'phone') writableChecks += 1;
+      return dst === 'phone' ? phoneDepth : 0;
+    });
+    const countsAt200400600: number[] = [];
+    const bytesAt200400600: number[] = [];
+    for (let round = 1; round <= 600; round++) {
+      __testing.forwardPush('maker:schedule:event', {
+        type: 'completed',
+        scheduleId: 'sched-loop',
+        runId: `r-${round}`,
+        sessionId: `sess-loop-${round}`,
+      });
+      __testing.forwardPush('maker:schedule:event', {
+        type: 'changed',
+        scheduleId: 'sched-loop',
+      });
+      if (round === 200 || round === 400 || round === 600) {
+        countsAt200400600.push(__testing.scheduleEventPushStageSize('phone'));
+        bytesAt200400600.push(__testing.scheduleEventPushStageBytes('phone'));
+      }
+    }
+    expect(countsAt200400600).toEqual([3, 3, 3]);
+    expect(Math.max(...bytesAt200400600)).toBeLessThan(1_024);
+
+    __testing.forwardPush('maker:schedule:event', {
+      type: 'failed',
+      scheduleId: 'sched-loop',
+      runId: 'r-601',
+      error: 'E'.repeat(12_000),
+      sessionId: 'sess-loop-601',
+    });
+    expect(__testing.scheduleEventPushStageSize('phone')).toBeLessThanOrEqual(4);
+    expect(__testing.scheduleEventPushStageBytes('phone')).toBeLessThanOrEqual(2_048);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(__testing.scheduleEventPushStageHasActiveTimer('phone')).toBe(false);
+    const checksBeforeHour = writableChecks;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(writableChecks).toBe(checksBeforeHour);
+
+    __testing.forwardPush('maker:schedule:event', {
+      type: 'completed',
+      scheduleId: 'sched-loop',
+      runId: 'r-602',
+      sessionId: 'sess-loop-602',
+    });
+    __testing.forwardPush('maker:schedule:event', {
+      type: 'changed',
+      scheduleId: 'sched-loop',
+    });
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(3);
+    expect(__testing.scheduleEventPushStageHasActiveTimer('phone')).toBe(false);
+
+    phoneDepth = 0;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(0);
+    expect(sent).toEqual([
+      { type: 'resync' },
+      { type: 'completed', scheduleId: 'sched-loop', runId: 'r-602', sessionId: 'sess-loop-602' },
+      { type: 'changed', scheduleId: 'sched-loop' },
+    ]);
+    const resyncProj = projectScheduleEvent(sent[0]);
+    expect(resyncProj.refresh).toEqual({
+      runRefresh: { mode: 'all' },
+      scheduleList: true,
+      sessionIndex: true,
+      unreadSummary: true,
+    });
+    expect(projectScheduleEvent(sent[1]).runPatch.sessionId).toBe('sess-loop-602');
+  });
+
+  it('delivers staged schedule events and latest-state snapshots on time during continuous 40ms ACK nudges without starvation', async () => {
+    const directScheduleSent: unknown[] = [];
+    const directLatestSent: unknown[] = [];
+    const scheduleStage = new ScheduleEventPushStage(
+      undefined,
+      () => true,
+      async (payload) => { directScheduleSent.push(payload); },
+      () => {},
+    );
+    const latestStage = new LatestStatePushStage(
+      undefined,
+      () => true,
+      async (item) => { directLatestSent.push(item); },
+      () => {},
+    );
+    try {
+      scheduleStage.enqueue({ type: 'changed', scheduleId: 's-direct' });
+      latestStage.enqueue('usage:claude-account-changed', {
+        channel: 'usage:claude-account-changed',
+        payload: { daily: 7 },
+      });
+
+      let scheduleDeliveredByMs: number | null = null;
+      let latestDeliveredByMs: number | null = null;
+      for (let elapsed = 40; elapsed <= 520; elapsed += 40) {
+        await vi.advanceTimersByTimeAsync(40);
+        scheduleStage.nudge();
+        latestStage.nudge();
+        if (scheduleDeliveredByMs === null && directScheduleSent.length > 0) {
+          scheduleDeliveredByMs = elapsed;
+        }
+        if (latestDeliveredByMs === null && directLatestSent.length > 0) {
+          latestDeliveredByMs = elapsed;
+        }
+      }
+
+      expect(directScheduleSent).toEqual([{ type: 'changed', scheduleId: 's-direct' }]);
+      expect(directLatestSent).toEqual([
+        { channel: 'usage:claude-account-changed', payload: { daily: 7 } },
+      ]);
+      expect(scheduleDeliveredByMs).toBe(160);
+      expect(latestDeliveredByMs).toBe(280);
+    } finally {
+      scheduleStage.dispose();
+      latestStage.dispose();
+    }
+
+    let phoneDepth = 12;
+    const sent: Array<{ channel: string; payload: unknown }> = [];
+    const client = {
+      ...mkClient(),
+      getReliableSendQueueDepth: vi.fn((dst: string) => (dst === 'phone' ? phoneDepth : 0)),
+      sendPush: vi.fn((_dst: string, channel: string, payload: unknown) => {
+        sent.push({ channel, payload });
+      }),
+    };
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone');
+
+    __testing.forwardPush('maker:schedule:event', { type: 'changed', scheduleId: 's-backoff' });
+    __testing.forwardPush('maker:schedule:event', { type: 'runtime-state', snapshot: { slotsInUse: 2 } });
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(sent).toEqual([]);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(1);
+    expect(__testing.latestStatePushStageSize('phone')).toBe(1);
+
+    phoneDepth = 0;
+    __testing.wakePeerPushStages('phone');
+    let prodScheduleDeliveredAt: number | null = null;
+    let prodLatestDeliveredAt: number | null = null;
+    for (let elapsed = 40; elapsed <= 520; elapsed += 40) {
+      await vi.advanceTimersByTimeAsync(40);
+      __testing.wakePeerPushStages('phone');
+      if (prodScheduleDeliveredAt === null && sent.some((x) => (x.payload as { type?: string })?.type === 'changed')) {
+        prodScheduleDeliveredAt = elapsed;
+      }
+      if (prodLatestDeliveredAt === null && sent.some((x) => (x.payload as { type?: string })?.type === 'runtime-state')) {
+        prodLatestDeliveredAt = elapsed;
+      }
+    }
+    expect(prodScheduleDeliveredAt).toBe(160);
+    expect(prodLatestDeliveredAt).toBe(280);
+    expect(__testing.scheduleEventPushStageSize('phone')).toBe(0);
+    expect(__testing.latestStatePushStageSize('phone')).toBe(0);
+  });
+
+  it('delivers final schedule-event and latest-state items across real routeSessionPeers when Agent-Net bufferedAmount drains silently or via onDrain', async () => {
+    const quietLog = { debug() {}, info() {}, warn() {}, error() {} };
+    const relay = new DispatchTestRelay();
+    const hostDl = new DeviceLinkClient({
+      getWsUrl: () => 'ws://test/api/device-link/ws',
+      getToken: async () => 'jwt-token',
+      getHello: () => ({
+        deviceName: 'host-node',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      createWebSocket: () => relay.makeWebSocket('host-node') as never,
+      timing: {
+        reconnectBaseMs: 5,
+        reconnectMaxMs: 20,
+        pingIntervalMs: 60_000,
+        pongMissLimit: 4,
+        requestTimeoutMs: 2_000,
+        transportRetryIntervalMs: 60_000,
+      },
+    });
+    const dlController = makeDispatchTestClient(relay, 'dl-peer');
+
+    type PeerId = 'an-silent' | 'an-drain';
+    const bufferedBytes: Record<PeerId, number> = { 'an-silent': 0, 'an-drain': 0 };
+    const drainHooks: Partial<Record<PeerId, () => void>> = {};
+    const hostSessions: Partial<Record<PeerId, SessionPeer>> = {};
+    const ctrlSessions: Partial<Record<PeerId, SessionPeer>> = {};
+
+    const hostLinks = new AgentNetSessionLinks({
+      session: (id) => (id === 'an-silent' || id === 'an-drain' ? hostSessions[id] ?? null : null),
+      connectionEpoch: () => 1,
+      selfDeviceId: () => 'host-node',
+      log: quietLog,
+    });
+
+    const makeControllerLinks = (peerId: PeerId, withDrainHook: boolean) => {
+      const ctrlLinks = new AgentNetSessionLinks({
+        session: (id) => (id === 'host-node' ? ctrlSessions[peerId] ?? null : null),
+        connectionEpoch: () => 1,
+        selfDeviceId: () => peerId,
+        log: quietLog,
+      });
+      let toHost: ((lane: SessionLane, data: Uint8Array) => void) | null = null;
+      let toCtrl: ((lane: SessionLane, data: Uint8Array) => void) | null = null;
+      hostSessions[peerId] = new SessionPeer({
+        wire: {
+          write: (lane, data) => {
+            const copy = data.slice();
+            queueMicrotask(() => toCtrl?.(lane, copy));
+          },
+          get bufferedAmount() { return bufferedBytes[peerId]; },
+          onData: (cb) => { toHost = cb; },
+          ...(withDrainHook ? { onDrain: (cb: () => void) => { drainHooks[peerId] = cb; } } : {}),
+        },
+        laneFor: agentNetSessionLane,
+        ...hostLinks.handlers(peerId),
+      });
+      ctrlSessions[peerId] = new SessionPeer({
+        wire: {
+          write: (lane, data) => {
+            const copy = data.slice();
+            queueMicrotask(() => toHost?.(lane, copy));
+          },
+          get bufferedAmount() { return 0; },
+          onData: (cb) => { toCtrl = cb; },
+        },
+        laneFor: agentNetSessionLane,
+        ...ctrlLinks.handlers('host-node'),
+      });
+      return ctrlLinks;
+    };
+
+    const anSilentCtrl = makeControllerLinks('an-silent', false);
+    const anDrainCtrl = makeControllerLinks('an-drain', true);
+    const routedHost = routeSessionPeers(hostDl, hostLinks);
+    const unbindDispatch = wireInboundDispatch(routedHost);
+
+    const received: Record<'an-silent' | 'an-drain' | 'dl-peer', Array<{ channel: string; payload: unknown }>> = {
+      'an-silent': [],
+      'an-drain': [],
+      'dl-peer': [],
+    };
+    const recordPush = (peer: 'an-silent' | 'an-drain' | 'dl-peer') => (env: Envelope) => {
+      if (env.kind !== 'push') return;
+      const p = env.payload as { channel: string; payload: unknown };
+      if (p.channel === 'maker:event') return;
+      received[peer].push({ channel: p.channel, payload: p.payload });
+    };
+    anSilentCtrl.onFrame(recordPush('an-silent'));
+    anDrainCtrl.onFrame(recordPush('an-drain'));
+    dlController.onFrame(recordPush('dl-peer'));
+
+    try {
+      hostDl.start();
+      dlController.start();
+      await vi.advanceTimersByTimeAsync(20);
+
+      const openPayload = {
+        controllerName: 'test-ctrl',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: ['explicit-subscribe-v1'],
+      };
+      await Promise.all([
+        anSilentCtrl.openLink('host-node', openPayload),
+        anDrainCtrl.openLink('host-node', openPayload),
+        dlController.openLink('host-node', openPayload),
+      ]);
+      await Promise.all([
+        anSilentCtrl.invoke('host-node', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] }),
+        anDrainCtrl.invoke('host-node', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] }),
+        dlController.invoke('host-node', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] }),
+      ]);
+      for (const peer of ['an-silent', 'an-drain', 'dl-peer'] as const) received[peer].length = 0;
+
+      expect(hostLinks.ownsInbound('an-silent')).toBe(true);
+      expect(hostLinks.ownsInbound('an-drain')).toBe(true);
+      expect(hostLinks.ownsInbound('dl-peer')).toBe(false);
+      expect(routedHost.hasReliableSendProgress('an-silent')).toBe(false);
+      expect(routedHost.hasReliableSendProgress('an-drain')).toBe(false);
+      expect(routedHost.hasReliableSendProgress('dl-peer')).toBe(true);
+
+      bufferedBytes['an-silent'] = 512 * 1024;
+      bufferedBytes['an-drain'] = 512 * 1024;
+      const heldDlAcks: Envelope[] = [];
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, socket, envelope) => {
+        if (senderId === 'dl-peer' && envelope.dst === 'host-node') {
+          heldDlAcks.push(envelope);
+          return;
+        }
+        origRoute(senderId, socket, envelope);
+      });
+      for (let i = 0; i < 10; i++) {
+        hostDl.sendPush('dl-peer', 'maker:event', { sessionId: 's-fill', idx: i });
+      }
+      expect(routedHost.getReliableSendQueueDepth('dl-peer')).toBeGreaterThanOrEqual(8);
+      expect(routedHost.getReliableSendQueueDepth('an-silent')).toBe(16);
+      expect(routedHost.getReliableSendQueueDepth('an-drain')).toBe(16);
+      received['dl-peer'].length = 0;
+
+      __testing.forwardPush('maker:schedule:event', {
+        type: 'completed',
+        scheduleId: 's-routed',
+        runId: 'r-1',
+        sessionId: 'sess-routed-1',
+      });
+      __testing.forwardPush('maker:schedule:event', { type: 'changed', scheduleId: 's-routed' });
+      __testing.forwardPush('usage:claude-account-changed', { daily: 1 });
+      __testing.forwardPush('usage:claude-account-changed', { daily: 99 });
+      __testing.forwardPush('maker:schedule:event', { type: 'runtime-state', snapshot: { slotsInUse: 4 } });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(received['an-silent']).toEqual([]);
+      expect(received['an-drain']).toEqual([]);
+      expect(received['dl-peer']).toEqual([]);
+
+      expect(__testing.scheduleEventPushStageHasActiveTimer('dl-peer')).toBe(false);
+      expect(__testing.latestStatePushStageHasActiveTimer('dl-peer')).toBe(false);
+      expect(__testing.scheduleEventPushStageHasActiveTimer('an-silent')).toBe(true);
+      expect(__testing.latestStatePushStageHasActiveTimer('an-silent')).toBe(true);
+
+      const expectedDelivered = [
+        {
+          channel: 'maker:schedule:event',
+          payload: { type: 'completed', scheduleId: 's-routed', runId: 'r-1', sessionId: 'sess-routed-1' },
+        },
+        { channel: 'maker:schedule:event', payload: { type: 'changed', scheduleId: 's-routed' } },
+        { channel: 'usage:claude-account-changed', payload: { daily: 99 } },
+        { channel: 'maker:schedule:event', payload: { type: 'runtime-state', snapshot: { slotsInUse: 4 } } },
+      ];
+
+      bufferedBytes['an-drain'] = 0;
+      drainHooks['an-drain']?.();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(received['an-drain']).toEqual(expectedDelivered);
+      expect(__testing.scheduleEventPushStageHasActiveTimer('an-drain')).toBe(false);
+      expect(__testing.latestStatePushStageHasActiveTimer('an-drain')).toBe(false);
+      expect(received['an-silent']).toEqual([]);
+
+      bufferedBytes['an-silent'] = 0;
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(received['an-silent']).toEqual(expectedDelivered);
+      expect(__testing.scheduleEventPushStageSize('an-silent')).toBe(0);
+      expect(__testing.latestStatePushStageSize('an-silent')).toBe(0);
+      expect(__testing.scheduleEventPushStageHasActiveTimer('an-silent')).toBe(false);
+      expect(__testing.latestStatePushStageHasActiveTimer('an-silent')).toBe(false);
+
+      expect(received['dl-peer']).toEqual([]);
+      vi.mocked(relay.route).mockRestore();
+      const lastAck = heldDlAcks.at(-1)!;
+      relay.route('dl-peer', { push() {} } as never, lastAck);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(received['dl-peer']).toEqual(expectedDelivered);
+      expect(__testing.scheduleEventPushStageHasActiveTimer('dl-peer')).toBe(false);
+      expect(__testing.latestStatePushStageHasActiveTimer('dl-peer')).toBe(false);
+    } finally {
+      unbindDispatch();
+      anSilentCtrl.stop();
+      anDrainCtrl.stop();
+      hostLinks.stop();
+      dlController.stop();
+      hostDl.stop();
+    }
+  });
+
+  it('preserves unconditional changed across skippedRunId follow-ups and keeps patchable skipped terminal state intact', async () => {
+    vi.useFakeTimers();
+    try {
+      let writable = false;
+      const sent: unknown[] = [];
+      const stage = new ScheduleEventPushStage(
+        undefined,
+        () => writable,
+        async (payload) => {
+          sent.push(payload);
+        },
+        () => {},
+      );
+
+      stage.enqueue({ type: 'changed', scheduleId: 'sched-edit' });
+      stage.enqueue({
+        type: 'skipped',
+        scheduleId: 'sched-edit',
+        runId: 'r2',
+        sessionId: '',
+        lastFiredAt: 1_000,
+        lastFinishedAt: 1_100,
+        nextFireAt: 61_100,
+      });
+      stage.enqueue({ type: 'changed', scheduleId: 'sched-edit', skippedRunId: 'r2' });
+
+      writable = true;
+      stage.nudge();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sent).toEqual([
+        {
+          type: 'skipped',
+          scheduleId: 'sched-edit',
+          runId: 'r2',
+          sessionId: '',
+          lastFiredAt: 1_000,
+          lastFinishedAt: 1_100,
+          nextFireAt: 61_100,
+        },
+        { type: 'changed', scheduleId: 'sched-edit' },
+      ]);
+
+      sent.length = 0;
+      writable = false;
+      stage.enqueue({
+        type: 'skipped',
+        scheduleId: 'sched-hb',
+        runId: 'hb-1',
+        sessionId: '',
+        lastFinishedAt: 2_000,
+        nextFireAt: 12_000,
+        preRunCheckSucceeded: true,
+      });
+      stage.enqueue({
+        type: 'skipped',
+        scheduleId: 'sched-hb',
+        runId: 'hb-2',
+        sessionId: '',
+        lastFinishedAt: 12_000,
+        nextFireAt: 22_000,
+      });
+      stage.enqueue({
+        type: 'skipped',
+        scheduleId: 'sched-hb',
+        runId: 'hb-3',
+        sessionId: '',
+        lastFinishedAt: 22_000,
+        nextFireAt: 32_000,
+      });
+
+      stage.enqueue({ type: 'fired', scheduleId: 'sched-guard', runId: 'g-1' });
+      stage.enqueue({
+        type: 'skipped',
+        scheduleId: 'sched-guard',
+        runId: 'g-1',
+        sessionId: '',
+        lastFinishedAt: 5_000,
+        nextFireAt: 65_000,
+      });
+      stage.enqueue({
+        type: 'deferred',
+        scheduleId: 'sched-guard',
+        runId: 'g-2',
+      });
+
+      writable = true;
+      stage.nudge();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sent).toEqual([
+        {
+          type: 'skipped',
+          scheduleId: 'sched-hb',
+          runId: 'hb-1',
+          sessionId: '',
+          lastFinishedAt: 2_000,
+          nextFireAt: 12_000,
+          preRunCheckSucceeded: true,
+        },
+        {
+          type: 'skipped',
+          scheduleId: 'sched-hb',
+          runId: 'hb-3',
+          sessionId: '',
+          lastFinishedAt: 22_000,
+          nextFireAt: 32_000,
+        },
+        { type: 'fired', scheduleId: 'sched-guard', runId: 'g-1' },
+        {
+          type: 'skipped',
+          scheduleId: 'sched-guard',
+          runId: 'g-1',
+          sessionId: '',
+          lastFinishedAt: 5_000,
+          nextFireAt: 65_000,
+        },
+        {
+          type: 'deferred',
+          scheduleId: 'sched-guard',
+          runId: 'g-2',
+        },
+      ]);
+      stage.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('routes inbound subscriptions and guarded pushes through the attached daemon bridge without an embedded client (#15119)', async () => {
+    const sendPush = vi.fn();
+    let online = true;
+    let epoch = 3;
+    const generations = new Map<string, number>();
+
+    attachDaemonInboundBridge({
+      isOnline: () => online,
+      getConnectionEpoch: () => epoch,
+      getPeerLinkGeneration: (peer) => generations.get(peer) ?? 0,
+      sendPush,
+    });
+
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions'], controllerName: 'Dash iPhone' },
+      ]),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    generations.set('iphone-daemon', 7);
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'iphone-daemon',
+      connectionEpoch: 3,
+      linkGeneration: 7,
+      controllerName: 'Dash iPhone',
+      capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1],
+    });
+
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions', 'session:sess-42'], controllerName: 'Dash iPhone' },
+      ]),
+    ).resolves.toEqual({ ok: true });
+
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-42' });
+    expect(sendPush).toHaveBeenCalledWith(
+      'iphone-daemon',
+      'maker:schedule:event',
+      { type: 'changed', scheduleId: 'sched-42' },
+      { connectionEpoch: 3, linkGeneration: 7 },
+    );
+
+    sendPush.mockClear();
+    noteDaemonInboundLinkClosed('iphone-daemon', 3, 6);
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-43' });
+    expect(sendPush).toHaveBeenCalledTimes(1);
+
+    sendPush.mockClear();
+    generations.delete('iphone-daemon');
+    noteDaemonInboundLinkClosed('iphone-daemon', 3, 7);
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-44' });
+    expect(sendPush).not.toHaveBeenCalled();
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions'], controllerName: 'Dash iPhone' },
+      ]),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    generations.set('iphone-daemon', 8);
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'iphone-daemon',
+      connectionEpoch: 3,
+      linkGeneration: 8,
+      controllerName: 'Dash iPhone',
+      capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1],
+    });
+    await dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+      { topics: ['sessions'], controllerName: 'Dash iPhone' },
+    ]);
+    online = false;
+    noteDaemonEdgeOffline();
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-45' });
+    expect(sendPush).not.toHaveBeenCalled();
+
+    epoch = 4;
+    attachDaemonInboundBridge(null);
+  });
+
+  it('flushes backpressured outbox results on peer ACK progress without 500ms blind spinning, keeps 3s fallback/TTL and cleans up listeners', async () => {
+    const relay = new DispatchTestRelay(true);
+    const target = makeDispatchTestClient(relay, 'desktop-target');
+    const controller = makeDispatchTestClient(relay, 'phone-ctrl');
+    const healthy = makeDispatchTestClient(relay, 'mac-healthy');
+    const unbind = wireInboundDispatch(target);
+    const sendSpy = vi.spyOn(target, 'sendInvokeResult');
+    try {
+      target.start();
+      controller.start();
+      healthy.start();
+      await vi.advanceTimersByTimeAsync(1);
+
+      await Promise.all([
+        controller.openLink('desktop-target', {
+          controllerName: 'Phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '0.0.0-test',
+          capabilities: [],
+        }),
+        healthy.openLink('desktop-target', {
+          controllerName: 'Healthy Mac',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '0.0.0-test',
+          capabilities: [],
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+
+      const heldAcks: Array<{ senderId: string; envelope: Envelope }> = [];
+      const origRoute = relay.route.bind(relay);
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'phone-ctrl'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) {
+          heldAcks.push({ senderId, envelope });
+          return;
+        }
+        origRoute(senderId, socket, envelope);
+      };
+
+      for (let i = 0; i < 64; i += 1) {
+        target.sendInvokeResult('phone-ctrl', `fill-${i}`, { ok: true, result: i });
+      }
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBe(64);
+
+      sendSpy.mockClear();
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'outbox-1',
+        { ok: true, result: { order: 1 } },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'outbox-2',
+        { ok: true, result: { order: 2 } },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'healthy-1',
+        { ok: true, result: 'ok' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+      const callsBeforeWait = sendSpy.mock.calls.length;
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(sendSpy.mock.calls.length).toBe(callsBeforeWait);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+
+      relay.route = origRoute;
+      const latestAck = heldAcks.at(-1)!;
+      expect(latestAck).toBeDefined();
+      const ackBody = (latestAck.envelope.payload as { payload?: { ackSeq?: number; a?: number } }).payload;
+      expect((ackBody?.ackSeq ?? ackBody?.a ?? 0)).toBeGreaterThanOrEqual(1);
+      origRoute(latestAck.senderId, undefined as never, latestAck.envelope);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBe(0);
+      const flushedPhoneIds = sendSpy.mock.calls
+        .slice(callsBeforeWait)
+        .filter(([dst]) => dst === 'phone-ctrl')
+        .map(([, reqId]) => reqId);
+      expect(flushedPhoneIds).toEqual(['outbox-1', 'outbox-2']);
+
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'phone-ctrl'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) {
+          return;
+        }
+        origRoute(senderId, socket, envelope);
+      };
+      target.sendInvokeResult('phone-ctrl', 'stalled-inflight', { ok: true, result: 'in-flight' });
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBe(1);
+
+      let failOnce = true;
+      sendSpy.mockImplementation((...args) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+        }
+        return DeviceLinkClient.prototype.sendInvokeResult.apply(target, args);
+      });
+      const fallbackStartCalls = sendSpy.mock.calls.length;
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'fallback-1',
+        { ok: true, result: 'fallback' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      await vi.advanceTimersByTimeAsync(__testing.remoteInvokeResultOutboxFallbackSweepMs - 1);
+      expect(sendSpy.mock.calls.length).toBe(fallbackStartCalls + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+
+      sendSpy.mockImplementation(() => {
+        throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+      });
+      const ttlStartCalls = sendSpy.mock.calls.length;
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'ttl-expire-1',
+        { ok: true, result: 'stale' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+      expect(sendSpy.mock.calls.length - ttlStartCalls).toBe(8);
+
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'mac-healthy'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) return;
+        origRoute(senderId, socket, envelope);
+      };
+      sendSpy.mockRestore();
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
+      let fastSocketBlocked = true;
+      const wsBackpressureSpy = vi.spyOn(target, 'sendInvokeResult').mockImplementation((...args) => {
+        if (args[1] === 'fallback-isolated') {
+          throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+        }
+        if (args[0] === 'mac-healthy' && fastSocketBlocked) {
+          throw new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
+        }
+        return DeviceLinkClient.prototype.sendInvokeResult.apply(target, args);
+      });
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBeGreaterThan(0);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'fallback-isolated',
+        { ok: true, result: 'slow' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'ws-backpressure-1',
+        { ok: true, result: 'fast' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'ws-backpressure-2',
+        { ok: true, result: 'fast too' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wsBackpressureSpy.mock.calls.map(([, id]) => id)).toEqual([
+        'fallback-isolated', 'ws-backpressure-1', 'ws-backpressure-2', 'ws-backpressure-1',
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+      fastSocketBlocked = false;
+      const beforeDrain = wsBackpressureSpy.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wsBackpressureSpy.mock.calls.slice(beforeDrain).filter(([dst]) => dst === 'mac-healthy')
+        .map(([, id]) => id)).toEqual(['ws-backpressure-1', 'ws-backpressure-2']);
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(2);
+      expect(wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'fallback-isolated')).toHaveLength(2);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      relay.route = origRoute;
+      wsBackpressureSpy.mockRestore();
+      __testing.flushRemoteInvokeResultOutbox('phone-ctrl');
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+
+      unbind();
+      const postUnbindSpy = vi.spyOn(target, 'sendInvokeResult').mockImplementation(() => {
+        throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+      });
+      __testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'after-unbind',
+        { ok: true, result: 'x' },
+        'local-db:sessions:list',
+      );
+      const callsAfterEnqueue = postUnbindSpy.mock.calls.length;
+      (target as unknown as { emitPeerSendProgress(peer: string): void }).emitPeerSendProgress('phone-ctrl');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(postUnbindSpy.mock.calls.length).toBe(callsAfterEnqueue);
+    } finally {
+      unbind();
+      target.stop();
+      controller.stop();
+      healthy.stop();
+    }
+  });
+});
+
+it('fences a delayed code package reply and never keeps its bytes in the completed cache', () => {
+  const channel = 'maker:mcp-apps:v1';
+  const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+  const sendInvokeResult = vi.fn<DeviceLinkClient['sendInvokeResult']>();
+  const client = { sendInvokeResult, hasReliableSendProgress: () => true, hasPendingInvokeResult: () => false } as unknown as DeviceLinkClient;
+  let active = true;
+  const result = { ok: true as const, result: guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => active) };
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'read', result, channel, args, 'read-fingerprint')).toBe(true);
+  const guard = sendInvokeResult.mock.calls[0]?.[3];
+  expect(sendInvokeResult.mock.calls[0]?.[2]).toBe(result);
+  expect(guard?.isAuthorized()).toBe(true);
+  expect(__testing.completedRemoteInvokeResultSnapshot('phone', 'read')).toBeUndefined();
+  active = false;
+  expect(guard?.isAuthorized()).toBe(false);
+  expect(guard?.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
+  expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+});
+
+it('returns the local-only hint for reads and mount checks on a route that cannot acknowledge blocks', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => false,
+  });
+  const packageOperation = vi.fn();
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, packageOperation);
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    for (const op of ['package-read', 'package-ready']) {
+      const args = ['task', { op, viewId: 'view', ticket: 'ticket', offset: 0 }];
+      frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone', id: op, payload: { channel, args } });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(packageOperation).not.toHaveBeenCalled();
+    const rejected = { ok: false, error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } };
+    expect(client.sendInvokeResult.mock.calls).toEqual([
+      ['phone', 'package-read', rejected],
+      ['phone', 'package-ready', rejected],
+    ]);
+  } finally {
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('holds the next device’s package read until the current reply is acknowledged while serving foreground calls', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let awaitingAck = true;
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: (_peer: string, id: string) => id === 'block-one' && awaitingAck,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, () => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(0);
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'stat',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat']);
+    expect(client.sendInvokeResult.mock.calls[0][2]).toMatchObject({ ok: true, result: { data: 'YWJj' } });
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat', 'block-two']);
+  } finally {
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(['abort', 'send'])('holds the next package block while a remote agent %s is executing', async (method) => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  const pending = Promise.withResolvers<{ acknowledged: true }>();
+  const handle = vi.fn(() => pending.promise);
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const operation = { op: 'call', method };
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'interactive',
+      payload: { channel: REMOTE_AGENT_CHANNEL, args: [operation] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handle).toHaveBeenCalledWith('phone-one', operation);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+    expect(client.sendInvokeResult).not.toHaveBeenCalled();
+
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(client.sendInvokeResult.mock.calls.map(([, id, result]) => [id, result])).toEqual([
+      ['interactive', { ok: true, result: { acknowledged: true } }],
+      ['block', { ok: true, result: { offset: 0, data: 'YWJj' } }],
+    ]);
+  } finally {
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    setRemoteAgentHandler(null);
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('shares socket pressure across devices but waits only for the target device’s foreground reply', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let firstDeviceBlocked = true;
+  let socketPressured = true;
+  const sendInvokeResult = vi.fn((_peer: string, id: string) => {
+    if (id === 'foreground' && firstDeviceBlocked) throw notConnected();
+  });
+  const client = Object.assign(mkClient({ sendInvokeResult }), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => socketPressured,
+  });
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    await vi.advanceTimersByTimeAsync(500);
+    const frame = client.onFrame.mock.calls[0][0];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'foreground',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['foreground', 'block-two']);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    firstDeviceBlocked = false;
+    flushRemoteInvokeResultOutboxOnReconnect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(readBlock).toHaveBeenCalledTimes(2);
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual([
+      'foreground', 'block-two', 'foreground', 'block-one',
+    ]);
+  } finally {
+    firstDeviceBlocked = false;
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
 });

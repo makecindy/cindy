@@ -6,10 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { applyPersonalPluginUpdates, personalPluginContentHash } from '../personalPluginUpdates.js';
 
-// Unit regression through bundle preparation -> actual Host reader. Before this
-// change local sources became public seeds and no local installation was updated.
-// Temp directories only; injected updater is the existing install transaction
-// boundary, not a second implementation of it. No credentials/network/Electron.
 const { prepareLocalPlugins } = await import(pathToFileURL(path.resolve(import.meta.dirname, '../../../../../../scripts/personal-build.mjs')).href);
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });

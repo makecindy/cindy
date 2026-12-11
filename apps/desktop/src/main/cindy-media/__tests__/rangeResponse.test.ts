@@ -1,18 +1,10 @@
-/**
- * rangeResponse.test.ts — cindy 系媒体协议 Range/206 组装(视频播放支持)。
- * 锁死三态:无 Range 头 → 200 全量 + Accept-Ranges(<video> 才知道能 seek);
- * 合法 Range → 206 精确分片;越界 → 416 带总长。图片路径(无 Range 头)行为
- * 与修复前一致由 200 分支保证。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
-// audioFileProtocol(parseRangeHeader 宿主)模块顶层 import electron。
 vi.mock('electron', () => ({ protocol: { handle: vi.fn() } }));
 
 const { buildRangedMediaResponse } = await import('../rangeResponse');
 
-const BUF = Buffer.from('0123456789'); // 10 字节
+const BUF = Buffer.from('0123456789');
 const base = { buffer: BUF, mimeType: 'video/mp4', cacheControl: 'no-cache' };
 
 describe('buildRangedMediaResponse', () => {

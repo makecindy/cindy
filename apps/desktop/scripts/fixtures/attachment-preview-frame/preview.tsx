@@ -1,10 +1,18 @@
 import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
+import { FileLightbox } from '../../../src/renderer/components/chat/FileLightbox';
 import { TextLightbox } from '../../../src/renderer/components/chat/TextLightbox';
 import { ImageLightbox } from '../../../src/renderer/components/chat/ImageLightbox';
+import { FileChangedBadge } from '../../../src/renderer/components/chat/FilePreviewLightboxHost';
+import { ChatSessionFileProvider } from '../../../src/renderer/components/chat/ChatSessionFileContext';
+import { LOCAL_FILE_ORIGIN } from '../../../src/renderer/lib/sessionFileOrigin';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 
-const ZIP = '/fixture/2026-11-03-八张信用卡发票与核对清单.zip';
+const ARCHIVE = '/fixture/2026-11-03-发票归档.zip';
+const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
+const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
+const CINDY_PACKAGE = '/fixture/example-theme.cindy';
 
 const markdown = [
   '# 发票核对说明',
@@ -33,7 +41,6 @@ function sampleImage() {
   return canvas.toDataURL('image/png');
 }
 
-/** 被预览窗盖住的对话,只用来看清遮罩后面还露出原界面。 */
 function Conversation() {
   const bubble = 'rounded-2xl bg-[var(--surface-chip)] px-4 py-3 text-14 leading-relaxed';
   return (
@@ -44,7 +51,7 @@ function Conversation() {
         已整理完成：八张发票按卡片分组，金额不一致的两条单独标出，核对清单和原始发票一起打包。
       </div>
       <div className="w-fit rounded-xl border border-[var(--border-default)] px-4 py-3 text-13">
-        2026-11-03-八张信用卡发票与核对清单.zip · 269.4 KB
+        2026-11-03-发票归档.zip · 59.7 KB
       </div>
       <div className="max-w-[640px] text-14 leading-relaxed text-[var(--text-secondary)]">
         需要的话，我可以再按月份拆分成单独的表格。
@@ -53,43 +60,81 @@ function Conversation() {
   );
 }
 
-function Fixture({ kind }: { kind: 'zip' | 'markdown' | 'image' }) {
+function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'cindy-package' }) {
   const [open, setOpen] = useState(true);
   const [image] = useState(sampleImage);
+  const remote = kind === 'stale';
   return (
-    <>
+    <ChatSessionFileProvider
+      value={{
+        sessionId: 'fixture-session',
+        workingDir: '/fixture',
+        origin: remote ? { kind: 'device', deviceId: 'device-1' } : LOCAL_FILE_ORIGIN,
+      }}
+    >
       <Conversation />
-      {open && kind === 'zip' && <TextLightbox filePath={ZIP} onClose={() => setOpen(false)} />}
+      <ToastContainer />
+      {open && kind === 'sheet' && <FileLightbox filePath={ARCHIVE_CACHE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />}
+      {open && kind === 'cindy-package' && <FileLightbox filePath={CINDY_PACKAGE} onClose={() => setOpen(false)} />}
       {open && kind === 'markdown' && (
         <TextLightbox filePath={MARKDOWN} onClose={() => setOpen(false)} />
+      )}
+      {open && kind === 'changed' && (
+        <TextLightbox
+          filePath={MARKDOWN}
+          onClose={() => setOpen(false)}
+          changedBadge={<FileChangedBadge onClick={() => {}} />}
+        />
+      )}
+      {open && kind === 'stale' && (
+        <FileLightbox filePath={ARCHIVE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />
       )}
       {open && kind === 'image' && (
         <ImageLightbox src={image} filename="示例图片.png" onClose={() => setOpen(false)} />
       )}
-    </>
+    </ChatSessionFileProvider>
   );
 }
 
 mountPage({
   route: '/',
   host: () => ({
+    platform: 'win32',
+    openSystemPreview: async () => true,
     fileBrowser: {
+      chatFetch: async () => ({
+        ok: true,
+        cachePath: CACHED_ARCHIVE,
+        size: 61_133,
+        stale: true,
+      }),
       readFile: async () => ({ ok: false, code: 'BINARY_FILE', message: 'binary' }),
       stat: async ({ relPath }: { relPath: string }) => ({
         relPath,
-        size: 275_866,
+        size: 61_133,
         mtimeMs: new Date('2026-11-03T18:33:00+08:00').getTime(),
         isDirectory: false,
       }),
       onEvent: subscription('file-browser'),
     },
     readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
-    showItemInFolder: async () => ({ success: true }),
+    showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
+    cindyFiles: { open: async (filePath: string) => {
+      if (filePath !== CINDY_PACKAGE) throw new Error('Unexpected package path');
+      document.body.dataset.cindyPackageOpened = 'true';
+      return { type: 'plugin' };
+    } },
+    ghosts: {
+      inspect: async () => ({ manifest: { id: 'example-plugin', name: 'Example plugin' }, packageSha256: 'a'.repeat(64) }),
+      listSync: () => ({ ghosts: [] }),
+      install: async () => ({ ghost: { manifest: { name: 'Example plugin' } } }),
+    },
   }),
   render: (ctx) => (
     <Fixture
-      kind={ctx.case === 'markdown' ? 'markdown' : ctx.case === 'image' ? 'image' : 'zip'}
+      kind={ctx.case === 'markdown' || ctx.case === 'image' || ctx.case === 'changed'
+        || ctx.case === 'stale' || ctx.case === 'cindy-package' ? ctx.case : 'sheet'}
     />
   ),
 });

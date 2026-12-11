@@ -5,12 +5,24 @@ export default {
   real: 'QuotaTray, its settings/detail/usage pages, shared presentation contract and buildMenubarView',
   notCovered: 'OS tray hover, native window positioning, persisted user settings and Swift rendering',
   cases: {
+    'usage-money': { about: 'Token-first usage totals and full currency precision on paid spend and fee-only task rows', viewport: { width: 320, height: 700 } },
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
+    'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
+    'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
+    devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
+    'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
+    routing: { about: 'Aggregated provider tubes with glass stack echoes, ×N badges, drill-down breadcrumbs, and All models tab', viewport: { width: 368, height: 700 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
+    if (ui.case === 'usage-money') return checkUsageMoney(page, ui);
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
+    if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
+    if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
+    if (ui.case === 'devices') return checkDevices(page, ui);
+    if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
+    if (ui.case === 'routing') return checkRouting(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -29,7 +41,6 @@ export default {
     await currency.selectOption('USD');
     await page.getByLabel(await ui.t('menubar.ui.usageScope')).selectOption('local');
     if (await currency.inputValue() !== 'USD') throw new Error('Changing scope reset the selected usage currency');
-    // #11277 review: the last visible source cannot be hidden (Swift panel parity); its switch shakes.
     const sourceSwitches = page.locator('.manage-source input[type=checkbox]');
     const sourceCount = await sourceSwitches.count();
     for (let i = 0; i < sourceCount - 1; i++) await sourceSwitches.nth(i).uncheck();
@@ -42,16 +53,31 @@ export default {
     await page.locator('.source').first().click();
     await page.locator('.rings').waitFor();
     await ui.capture('detail');
+    if (await page.locator('.detail h2[data-spare]').count() !== 0) throw new Error('A nearly empty account was invited to be used freely');
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
-    await page.getByRole('button', { name: await ui.t('menubar.ui.expandUsage'), exact: true }).click();
+    await page.locator('.source').nth(1).click();
+    const invitation = page.locator('.detail h2[data-spare]');
+    await invitation.waitFor();
+    const spare = await invitation.evaluate(element => {
+      const probe = document.createElement('i');
+      probe.style.color = 'var(--spare)';
+      element.append(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      const wedge = element.querySelector('.spare-pie circle:last-child');
+      return { color: getComputedStyle(element).color, expected, pie: wedge ? getComputedStyle(wedge).stroke : null };
+    });
+    if (spare.color !== spare.expected) throw new Error('The use-freely sentence is not in its teal: ' + spare.color);
+    if (spare.pie !== spare.expected) throw new Error('The use-freely sentence lost its pie: ' + spare.pie);
+    await ui.capture('detail-use-freely');
+    await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+    await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
     await ui.capture('usage');
-    await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
     await page.locator('.usage-page .task-row').click();
     if (await page.locator('html').getAttribute('data-opened-session') !== 'usage-task') {
       throw new Error('Usage task did not open its session');
     }
-    // Reopening must already have a measured overview, with no loading flash.
     await page.evaluate(() => {
       delete document.documentElement.dataset.quotaPainted;
       window.dispatchEvent(new Event('fixture-tray-hide'));
@@ -60,8 +86,6 @@ export default {
     if (!await page.locator('.open-app').isVisible() || await page.locator('progress').count()) {
       throw new Error('Hidden tray did not prewarm its overview');
     }
-    // A window reloaded while hidden never paints, so image decoding never settles there; the
-    // card must still report itself ready, or hovering cannot open it.
     await page.evaluate(() => {
       window.__decode = HTMLImageElement.prototype.decode;
       HTMLImageElement.prototype.decode = () => new Promise(() => {});
@@ -81,7 +105,6 @@ export default {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     const liquid = page.locator('.tube i').first();
     const animation = () => liquid.evaluate(el => getComputedStyle(el).animationName);
-    // The surface is drawn per frame like the Swift panel's: flat while hidden, sloshing on opening.
     const surfaceIs = (flat, same, failure) => page.waitForFunction(
       ([flat, same]) => (document.querySelector('.tube path')?.getAttribute('d') === flat) === same,
       [flat, same], { timeout: 3000 }).catch(() => { throw new Error(failure); });
@@ -97,10 +120,8 @@ export default {
       if (await animation() !== 'quota-rise') throw new Error('Liquid entrance missing');
       await surfaceIs(flat, false, 'Liquid surface stayed flat while opening');
     }
-    // Pages slide like the Swift panel's: the one being left stays until it has moved out.
     await page.locator('.source').first().click();
     await page.locator('.page[data-leaving][data-kind=main]').waitFor().catch(() => { throw new Error('Overview did not slide out'); });
-    // A fifth of the way in, the page being left must already be mostly gone, or the two overlap.
     const lingering = await page.locator('.page[data-leaving]').evaluate(el => {
       const [slide] = el.getAnimations();
       slide.pause();
@@ -126,23 +147,67 @@ export default {
   },
 };
 
-/**
- * Regression (Windows screenshot, 2026-11-22): with nine sources each column is about 34px, and
- * the 22px values wrapped ("100" over "%"), dropping that column's tube and labels, or ran into
- * the neighbour ("¥90.20" over "13%"); the fixed 40px tubes stuck out of their columns. Measures
- * the real panel in the browser, since jsdom has no layout.
- */
+async function checkUsageMoney(page, ui) {
+  const amount = (value, currency = 'CNY') => new Intl.NumberFormat(ui.locale, { style: 'currency', currency }).format(value);
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+  const usage = page.locator('.usage-page');
+  const total = usage.locator('.usage-total');
+  if (!(await total.innerText()).startsWith('75.6M')) throw new Error('Range total lost token-first summary: ' + await total.innerText());
+  for (const label of ['48.6M', '12.4M', '933K', '11.7M']) await usage.locator('.tile b', { hasText: label }).first().waitFor();
+  const auxiliary = await ui.t('usageHistory.auxiliary.label');
+  const auxiliaryRow = usage.locator('.tile .setting').filter({ has: page.getByText(auxiliary, { exact: true }) });
+  await auxiliaryRow.getByText('2.0M', { exact: true }).waitFor();
+  await usage.locator('small').filter({ hasText: '10.8M' }).first().waitFor();
+  await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
+  await ui.capture('usage-range');
+  const chart = await usage.locator('.chart').boundingBox();
+  await page.mouse.move(chart.x + 1, chart.y + chart.height / 2);
+  await auxiliaryRow.waitFor({ state: 'hidden' });
+  await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
+  await auxiliaryRow.getByText('2.0M', { exact: true }).waitFor();
+  await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
+  if (!(await total.innerText()).startsWith('75.6M')) throw new Error('Selected day lost token-first summary: ' + await total.innerText());
+  await ui.capture('usage-day');
+  await usage.getByText('12.4M', { exact: true }).first().waitFor();
+  await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();
+  await ui.capture('usage-task');
+}
+
 async function checkCrowdedRow(page, ui) {
   await page.evaluate(() => document.fonts.ready);
-  // The fit follows font loading through a ResizeObserver, a frame after the card is painted.
-  // Polled as a function: the page's CSP has no 'unsafe-eval', which a string expression needs.
   await page.waitForFunction(crowdedRowIssues, true, { timeout: 2000 }).catch(() => {});
   const issues = await page.evaluate(crowdedRowIssues, false);
   if (issues.length) throw new Error('Crowded source row is uneven: ' + issues.join('; '));
   await ui.capture('crowded', { locator: page.locator('.sources') });
 }
 
-/** Runs in the page: what keeps the source row from lining up, or only whether nothing does. */
+async function checkDetailFit(page, ui) {
+  await page.addStyleTag({ content: 'main { scrollbar-width: auto; scrollbar-color: auto; } main::-webkit-scrollbar { width: 10px; } main::-webkit-scrollbar-thumb { background: gray; }' });
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator('.source').first().click();
+  await page.locator('.rings').waitFor();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const requested = async () => Number(await page.locator('html').getAttribute('data-quota-natural-height'));
+  const failures = [];
+  for (let width = 320; width <= 380; width += 2) {
+    const heights = [];
+    let settled = false;
+    for (let round = 0; round < 6 && !settled; round++) {
+      const height = await requested();
+      heights.push(height);
+      await page.setViewportSize({ width, height: Math.ceil(height) });
+      await frames();
+      settled = await requested() === height;
+    }
+    const overflow = await page.locator('main').evaluate(element => element.scrollHeight - element.clientHeight);
+    if (!settled || overflow > 0) failures.push(`${width}px: asked for ${heights.join(' → ')}, overflow ${overflow}px`);
+  }
+  if (failures.length) throw new Error('Detail page never settled:\n' + failures.join('\n'));
+  await ui.capture('detail-fit');
+}
+
 function crowdedRowIssues(settled) {
   const issues = [];
   const columns = [...document.querySelectorAll('.source')];
@@ -152,7 +217,6 @@ function crowdedRowIssues(settled) {
   for (const column of columns) {
     const box = column.getBoundingClientRect();
     const name = column.querySelector('.source > span:not(.logo)').textContent;
-    // The value's drawn text, after any scaling, and the tube itself.
     const text = document.createRange();
     text.selectNodeContents(column.firstElementChild);
     const parts = { value: text.getBoundingClientRect(), tube: column.querySelector('.tube').getBoundingClientRect() };
@@ -161,4 +225,141 @@ function crowdedRowIssues(settled) {
     }
   }
   return settled ? issues.length === 0 : issues;
+}
+
+async function checkUsageLens(page, ui) {
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  const usage = page.locator('.usage-page');
+  const modelsTab = usage.getByRole('button', { name: await ui.t('menubar.ui.lensModels'), exact: true });
+  const enginesTab = usage.getByRole('button', { name: await ui.t('menubar.ui.lensEngines'), exact: true });
+  if (await modelsTab.getAttribute('aria-pressed') !== 'true') throw new Error('Usage chart did not open on models');
+  const split = usage.locator('.tile').first();
+  for (const name of ['Opus 5.5', 'GPT-6.2 Astra', await ui.t('menubar.ui.other')]) {
+    await split.locator('.setting').filter({ hasText: name }).first().waitFor();
+  }
+  await usage.locator('.list-title').filter({ hasText: await ui.t('menubar.ui.listTasks') }).waitFor();
+  if (await usage.locator('.setting').count() !== await split.locator('.setting').count()) throw new Error('Model list still under the chart');
+  const headline = usage.locator('.usage-total');
+  const rangeTotal = await headline.innerText();
+  await ui.capture('usage-models');
+  const chart = usage.locator('.chart');
+  const box = await chart.boundingBox();
+  const rangeHeight = await page.locator('html').getAttribute('data-quota-natural-height');
+  const pointerY = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * 28 / 29, pointerY);
+  await split.getByText(await ui.t('menubar.ui.noUsage'), { exact: true }).waitFor();
+  if (!/^0\s/.test(await headline.innerText())) throw new Error('Empty day did not show zero tokens');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  if (await page.locator('html').getAttribute('data-quota-natural-height') !== rangeHeight ||
+      (await chart.boundingBox()).y !== box.y) throw new Error('Empty day moved the bottom-anchored chart');
+  await page.mouse.move(box.x + box.width - 1, pointerY);
+  await split.getByText('Opus 5.5', { exact: true }).waitFor();
+  if (!(await headline.innerText()).startsWith('54.0M')) throw new Error('Adjacent day did not show its own usage');
+  await page.mouse.move(box.x, box.y - 2);
+  if (await headline.innerText() !== rangeTotal) throw new Error('Leaving the chart did not restore the range');
+  await enginesTab.click();
+  for (const name of ['Codex', 'Claude Code', 'Antigravity', 'DSH']) {
+    await split.locator('.setting').filter({ hasText: name }).first().waitFor();
+  }
+  if (await split.locator('.setting').filter({ hasText: await ui.t('menubar.harness.acp') }).count()) {
+    throw new Error('Engine tab fell back to the generic plugin engine');
+  }
+  if (await headline.innerText() !== rangeTotal) throw new Error('Engine tab changed the range total');
+  await ui.capture('usage-engines');
+
+  const today = async () => {
+    const chart = await usage.locator('.chart').boundingBox();
+    await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
+    const total = Number((await headline.innerText()).trim().split(/\s+/)[0].replace(/M$/, ''));
+    const parts = (await split.locator('.setting b').allTextContents()).map(value => Number(value.replace(/M$/, '')));
+    if (total !== parts.reduce((sum, value) => sum + value, 0)) throw new Error('Today’s legend does not add up to the headline');
+    return total;
+  };
+  const engineToday = await today();
+  if (engineToday !== 54) throw new Error('Today’s total does not match the fixture');
+  await modelsTab.click();
+  if (await today() !== engineToday) throw new Error('Switching usage tabs changed today’s total');
+  await usage.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+  if (await today() !== engineToday) throw new Error('Switching the range changed today’s total');
+  await usage.getByRole('button', { name: await ui.t('menubar.ui.range30'), exact: true }).click();
+  await enginesTab.click();
+}
+
+async function checkCapacityPlans(page, ui) {
+  await page.locator('.source').first().click();
+  await page.locator('.rings').waitFor();
+  const capacityFact = page.locator('.fact-card').first();
+  await capacityFact.waitFor();
+  await capacityFact.click();
+  await page.locator('.fact-detail').first().waitFor();
+  await ui.capture('detail-capacity');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  const plansTab = page.getByRole('button', { name: await ui.t('menubar.ui.listPlans'), exact: true });
+  await plansTab.click();
+  const rows = page.locator('.plan-row');
+  if (await rows.count() !== 4) throw new Error(`Expected 4 plan capacity rows, got ${await rows.count()}`);
+  await ui.capture('usage-plans');
+  await rows.first().click();
+  await page.locator('.rings').waitFor();
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.locator('.source').nth(1).click();
+  await page.locator('.detail-segments').waitFor();
+  await ui.capture('detail-antigravity');
+}
+
+async function checkDevices(page, ui) {
+  const button = page.getByRole('button', { name: await ui.t('menubar.ui.devicesTitle'), exact: true });
+  if ((await button.innerText()).trim() !== '3') throw new Error('Device button does not count the 3 other online devices');
+  if (await button.getAttribute('data-controlled') !== 'true') throw new Error('Device button lost the remote-control dot');
+  await ui.capture('devices-header', { locator: page.locator('header') });
+  await button.click();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  const rows = page.locator('.device-row');
+  if (await rows.count() !== 4) throw new Error(`Expected 4 online devices before opening Offline, got ${await rows.count()}`);
+  await rows.first().getByText(await ui.t('menubar.ui.deviceThisComputer'), { exact: true }).waitFor();
+  await rows.nth(1).getByText(await ui.t('menubar.ui.deviceControlling'), { exact: true }).waitFor();
+  const offline = page.locator('.devices-toggle');
+  await offline.click();
+  if (await offline.getAttribute('aria-expanded') !== 'true' || await rows.count() !== 6) throw new Error('Offline devices did not unfold');
+  await ui.capture('devices');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesManage') }).click();
+  if (await page.locator('html').getAttribute('data-opened-device-management') !== 'true') throw new Error('Device management did not open');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');
+  await button.click();
+  await page.locator('.devices').waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
+  await button.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
+  await button.waitFor();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  if (await page.locator('.devices').count()) throw new Error('The devices page reopened when the list came back');
+}
+
+async function checkRouting(page, ui) {
+  const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
+  await page.setViewportSize({ width: 368, height: Math.max(520, Math.ceil(natural)) });
+  await page.locator('.quota-scope-tabs').waitFor();
+  if (await page.locator('.source').count() !== 4) {
+    throw new Error(`Expected 4 aggregated top-level provider tubes, got ${await page.locator('.source').count()}`);
+  }
+  if (await page.locator('.tube-stage[data-stack="2"]').count() < 2) {
+    throw new Error('Expected 2-layer glass stack echoes for 3+ account providers');
+  }
+  if (await page.locator('.tube-stage[data-stack="1"]').count() !== 1) {
+    throw new Error('Expected 1-layer glass stack echo for 2-account provider');
+  }
+  await ui.capture('routing-providers');
+
+  await page.locator('.source').filter({ hasText: 'Anthropic' }).click();
+  await page.locator('.branch-rail').waitFor();
+  await page.locator('.quota-breadcrumb').waitFor();
+  await ui.capture('routing-drill');
+
+  await page.locator('.quota-crumb-btn').first().click();
+  await page.locator('.quota-scope-tabs button').last().click();
+  await page.locator('.all-models').waitFor();
+  await ui.capture('routing-all-models');
 }

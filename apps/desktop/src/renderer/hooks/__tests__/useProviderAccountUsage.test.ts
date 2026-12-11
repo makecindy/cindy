@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-// PR #7031: unit/jsdom coverage through the real hook. Existing service tests cannot
-// catch renderer results surviving an engine/connection change or a disabled query.
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
+import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 
 const provider = {
   id: 'deepseek',
@@ -40,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setDataOwnerGeneration(null);
   vi.useRealTimers();
 });
 
@@ -81,6 +81,111 @@ it.each([
   expect(hook.result.current.result).toBeNull();
   await act(async () => resolveNext({ status: 'unavailable', error: 'auth' }));
   expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'auth' });
+});
+
+it.each([
+  { outcome: 'new balance', response: { ...ready, snapshot: { ...ready.snapshot, fetchedAt: 99 } } },
+  { outcome: 'rejected credentials', response: { status: 'unavailable', error: 'auth' } as const },
+])('keeps the manual DeepSeek result ($outcome) when the polling interval elapses', async ({ response }) => {
+  let finishRefresh!: (result: ProviderAccountUsageResult) => void;
+  fetchUsage.mockResolvedValueOnce(ready)
+    .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }))
+    .mockResolvedValue(ready);
+  const hook = renderHook(() => useProviderAccountUsage(provider));
+  await act(async () => {});
+  await act(async () => vi.advanceTimersByTimeAsync(59_000));
+  act(() => hook.result.current.refresh());
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: true });
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.busy).toBe(true);
+  expect(hook.result.current.result).toEqual(ready);
+  await act(async () => finishRefresh(response));
+  expect(hook.result.current.result).toEqual(response);
+  expect(hook.result.current.busy).toBe(false);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: false });
+});
+
+it.each([undefined, 'claude-code'] as const)('drops the old DeepSeek balance on a provider change (engine: %s)', async (agent) => {
+  let providerChanged = () => {};
+  let finishOld!: (result: ProviderAccountUsageResult) => void;
+  let finishNew!: (result: ProviderAccountUsageResult) => void;
+  const onProvidersChanged = vi.fn((callback: () => void) => {
+    providerChanged = callback;
+    return () => { providerChanged = () => {}; };
+  });
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  fetchUsage.mockResolvedValueOnce(ready)
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+
+  const connection = { ...provider, connected: true };
+  const hook = renderHook(() => useProviderAccountUsage(connection, agent));
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual(ready);
+  act(() => hook.result.current.refresh());
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+  act(() => providerChanged());
+  expect(hook.result.current.result).toBeNull();
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: connection.id, forceRefresh: false, ...(agent ? { agent } : {}) });
+  await act(async () => finishOld(ready));
+  expect(hook.result.current.result).toBeNull();
+  expect(hook.result.current.busy).toBe(true);
+  const newResult = { status: 'unavailable', error: 'auth' } as const;
+  await act(async () => finishNew(newResult));
+  expect(hook.result.current.result).toEqual(newResult);
+  expect(hook.result.current.busy).toBe(false);
+});
+
+const zhipuReady: ProviderAccountUsageResult = {
+  status: 'ready',
+  agent: 'claude-code',
+  stale: false,
+  snapshot: {
+    kind: 'zhipu-coding-plan-quota', noPlan: false, level: null,
+    fiveHour: { usedPercent: 21, resetsAt: null }, weekly: null, fetchedAt: 1,
+  },
+};
+
+it.each([
+  { agent: 'claude-code' as const, quota: zhipuReady },
+  { agent: undefined, quota: zhipuReady },
+  { agent: undefined, quota: { status: 'unavailable', error: 'server', usageKind: 'zhipu-coding-plan-quota' } as const },
+])('keeps unrelated quota on a mixed DeepSeek connection (agent: $agent, status: $quota.status)', async ({ agent, quota }) => {
+  let providerChanged = () => {};
+  Object.assign(window.electronAPI.maker, {
+    onProvidersChanged: (callback: () => void) => {
+      providerChanged = callback;
+      return () => { providerChanged = () => {}; };
+    },
+  });
+  const mixed = { ...provider, connected: true, routing: {
+    ...provider.routing,
+    'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic' },
+  } } as ProviderView;
+  fetchUsage.mockResolvedValueOnce(quota);
+  const hook = renderHook(() => useProviderAccountUsage(mixed, agent));
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual(quota);
+  act(() => providerChanged());
+  expect(hook.result.current.result).toEqual(quota);
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
+});
+
+it('does not reload a proxied DeepSeek connection on local provider changes', async () => {
+  const proxy = { ...provider, routing: { pi: { upstream: 'https://proxy.example.test/v1' } } } as ProviderView;
+  const onProvidersChanged = vi.fn();
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  const hook = renderHook(() => useProviderAccountUsage(proxy, 'pi'));
+  await act(async () => {});
+  expect(hook.result.current.supported).toBe(false);
+  expect(onProvidersChanged).not.toHaveBeenCalled();
+  expect(fetchUsage).not.toHaveBeenCalled();
 });
 
 it('supports the official Zhipu Anthropic upstream with a trailing slash and fetches usage', async () => {
@@ -135,8 +240,6 @@ const opencodeGoReady: ProviderAccountUsageResult = {
   status: 'ready', stale: false, snapshot: { kind: 'opencode-go-quota', fetchedAt: 10,
     windows: [{ id: 'weekly', usedPercent: 35, limited: false, resetsAt: null }] },
 };
-// Unit/jsdom: same provider id on two computers must not borrow local quota or trust
-// malformed remote values. No live network or credentials are used.
 it('reads only the selected remote Kimi account and rejects malformed remote quota', async () => {
   const invoke = vi.fn().mockResolvedValueOnce(kimiReady).mockResolvedValueOnce({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: 10, windows: [{ id: 'limit_5h', usedPercent: 'bad' }] } });
   Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -166,8 +269,47 @@ it('reads OpenCode Go quota from the selected computer on its own allowlisted ch
   expect(fetchUsage).not.toHaveBeenCalled();
 });
 
-// Unit r4480935567: pooling automatic live reads must not change explicit
-// refresh's existing newer-request-wins behavior for a mounted observer.
+it.each(['provider-group:changed', 'maker:provider:changed'])(
+  'reloads remote quota once for a burst of %s notifications from the current host',
+  async channel => {
+    setDataOwnerGeneration('usage-owner', 5);
+    const currentStamp = { dataOwnerId: 'usage-owner', ownerGeneration: 5 };
+    type Listener = (push: { deviceId: string; channel: string }, stamp: unknown) => void;
+    const subscribers = new Set<Listener>();
+    const send = (deviceId: string, stamp: unknown) => {
+      for (const receive of [...subscribers]) receive({ deviceId, channel }, stamp);
+    };
+    let finish!: (value: ProviderAccountUsageResult) => void;
+    const fresh = { status: 'unavailable', error: 'auth' } as const;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(fresh);
+    Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: (fn: Listener) => {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    } } });
+    const remoteProvider = { ...opencodeGoProvider, routing: {}, opencodeGoUsageAgents: ['codex'] } as unknown as ProviderView;
+    const hook = renderHook(() => useProviderAccountUsage(remoteProvider, 'codex', 'usage-host', { live: true }));
+    await act(async () => {});
+    await act(async () => {
+      send('other-host', currentStamp);
+      send('usage-host', { ...currentStamp, ownerGeneration: 4 });
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      send('usage-host', currentStamp);
+      send('usage-host', currentStamp);
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.result).toEqual(fresh);
+    await act(async () => finish(opencodeGoReady));
+    expect(hook.result.current.result).toEqual(fresh);
+    setDataOwnerGeneration('next-owner', 6);
+    await act(async () => send('usage-host', currentStamp));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('keeps an explicit OpenCode refresh newer than an automatic pending read', async () => {
   let finish!: (value: ProviderAccountUsageResult) => void;
   const fresh = { ...opencodeGoReady, snapshot: { ...opencodeGoReady.snapshot, fetchedAt: 99 } } as ProviderAccountUsageResult;
@@ -194,9 +336,6 @@ it('clears Kimi quota when the host broadcasts a credential change on the same c
   expect(fetchUsage).toHaveBeenCalledTimes(2);
 });
 
-// Unit: live pending coalescing must survive StrictMode's observation replay;
-// ordinary cancellation tests do not retain the first pending request. Minimal
-// input: one pending read during replay, followed by a successful fresh read.
 it('settles live Kimi quota after StrictMode replays the observation', async () => {
   let finish!: (result: ProviderAccountUsageResult) => void;
   fetchUsage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

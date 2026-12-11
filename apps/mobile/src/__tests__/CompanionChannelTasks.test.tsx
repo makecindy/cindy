@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Regression: IM records were inaccessible on both mobile presentations. Exercise the
-// shared record picker with the real request envelope; opening must not reset a lane. Unit tier.
 import { act, createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -54,8 +52,6 @@ it('explains offline, unsupported hosts and logical failures instead of an empty
   await act(async () => host.querySelector('button')!.click()); expect(h.requests.length).toBeGreaterThan(attempts);
 });
 
-// Review #7105: the real query catch previously erased UNSUPPORTED_CAPABILITY.
-// Empty ops did not exercise rejected transport promises. One rejected caps read is the failure input; unit tier.
 it.each([
   Object.assign(new Error("Unknown buddy action"), { code: 'UNSUPPORTED_CAPABILITY' }),
   new Error('[UNSUPPORTED_CAPABILITY] Unknown teammate action'),

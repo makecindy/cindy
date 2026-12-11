@@ -1,14 +1,5 @@
-/**
- * xdt-helper/index.ts
- *
- * Bundle export for the xdt-helper tool family. lizi_xdtHelperMcpServer.ts imports
- * from here and registers everything in one go (mirrors scheduler/index.ts).
- *
- * Note: handoff 工具 send_to_session 注册在 cindy_helper 的 handoff 类目(走 call_tool,essential 常开)。
- * 协同 team 工具由 cindy_orca server(src/orca/)托管,通过本目录的 register*Tool 注册。
- */
-
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
 export { registerInputHandoffTool, type InputHandoffCallbacks, type InputHandoffToolRequest, type InputHandoffToolResult } from './input_handoff.js';
@@ -22,6 +13,13 @@ export {
   type SetCurrentSessionTitleDeps,
   type SetCurrentSessionTitleResult,
 } from './set_current_session_title.js';
+export {
+  registerTurnNotificationTools,
+  type SetCurrentTurnNotificationResult,
+  type TurnNotificationCallbacks,
+  type TurnNotificationDeps,
+  type TurnNotificationMode,
+} from './turn_notification.js';
 export {
   registerRenameSessionsTool,
   type RenameSessionChange,
@@ -37,6 +35,8 @@ export {
 export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
+  registerPinSessionsTools,
+  type PinSessionsDeps,
   registerSnoozeSessionsTool,
   type ArchiveSessionsDeps,
   type SnoozeSessionsDeps,
@@ -53,7 +53,6 @@ export {
   type SessionImportDeps,
 } from './session_import.js';
 export type { SessionShareCallbacks } from './session_share.js';
-// multi-worker Phase 1 control tools
 export {
   registerStartTeamTool,
   type StartTeamDeps,
@@ -107,6 +106,10 @@ export {
   type MoveQueuedMessageDeps,
 } from './move_queued_message.js';
 export {
+  registerHoldQueuedMessageTool,
+  type HoldQueuedMessageDeps,
+} from './hold_queued_message.js';
+export {
   registerIdleWorkerTool,
   type IdleWorkerDeps,
 } from './idle_worker.js';
@@ -131,7 +134,6 @@ export {
   type ListAvailableModelsDeps,
   type ModelDescriptor,
 } from './list_available_models.js';
-// history tools (split out from xdt-helper but kept exports here)
 export { registerHistoryDevicesTool, historyPayload } from './_history_devices.js';
 export type { HistoryRemoteDeps, HistoryDevice, HistoryQueryTool } from './_history_devices.js';
 export {
@@ -153,13 +155,23 @@ export {
   registerSteerSessionTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
+  registerGetSessionContextWindowTool,
+  registerSetSessionContextWindowTool,
+  type SessionContextWindowRequest,
+  type SessionContextWindowSnapshot,
   type SessionControlDeps,
   type SessionQueueControlErrorCode,
   type SessionQueueSteerReason,
   type SessionRuntimeProfile,
+  type SessionRuntimeRouteChange,
+  type SessionRuntimeRouteChangeActor,
+  type SessionRuntimeRouteEndpoint,
+  type SessionRuntimeRouteSource,
   type SessionRuntimeSnapshot,
   type SessionSteerErrorCode,
   type SessionStopErrorCode,
@@ -184,13 +196,25 @@ export {
   type TeammateProjectToolDeps,
 } from './teammate_projects.js';
 export {
+  registerListDispatchedTasksTool,
+  boundDispatchedTasks,
+  toDispatchedTaskWire,
+  DISPATCHED_TASKS_MAX_ROWS,
+  type DispatchedTaskHostRow,
+  type DispatchedTaskWire,
+  type ListDispatchedTasksToolDeps,
+} from './list_dispatched_tasks.js';
+export {
   registerGetTaskDigestTool,
   boundTaskDigest,
   TASK_DIGEST_MAX_BYTES,
   TASK_DIGEST_TEXT_MAX,
   type GetTaskDigestToolDeps,
+  type TaskDigestCurrentRoute,
   type TaskDigestPhase,
   type TaskDigestRoute,
+  type TaskDigestRouteChange,
+  type TaskDigestRouteEndpoint,
   type TaskDigestWire,
 } from './get_task_digest.js';
 export {

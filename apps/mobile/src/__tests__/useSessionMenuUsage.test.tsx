@@ -192,7 +192,6 @@ describe("menu usage refresh lifecycle", () => {
       agentKind: "pi" as const,
       model: "chatgpt/gpt-5",
     };
-    // A providerless non-bridge Pi model has no confirmed account route.
     const unresolved = { ...task, providerId: null, model: "gpt-5" };
     await h.render(task);
     await h.render(unresolved);
@@ -247,7 +246,6 @@ describe("menu usage refresh lifecycle", () => {
   });
 });
 
-// 远程 Agent:Agent 在另一台电脑上用那台的登录运行,账号余量读那台;任务价值仍读被控电脑。
 describe("menu usage with a remote Agent account", () => {
   async function renderWith(
     host: SessionMenuUsageReader,

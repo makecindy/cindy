@@ -48,13 +48,35 @@ const oidcManifest = {
 } as const;
 
 describe('plugin delivery contract', () => {
-  // unit：新读取契约不能把页长当总数、信任自称官方的条目或接受错目标的清理通告。
-  // 旧 list/detail parser 覆盖不到这些新增边界；最小输入为一页、一条候选或一个目标。
   const candidate = { id: pluginId, ghostId: validManifest.id, name: validManifest.name,
     description: null, author: 'Cindy', publisherKind: 'official', scope: 'public', namespace: null,
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  it('keeps the organization-adopted mark only when it is true on a public plugin', () => {
+    const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null });
+    expect(parseListPluginsResponse(page(candidate)).plugins[0]).not.toHaveProperty('organizationAdopted');
+    expect(parseListPluginsResponse(page({ ...candidate, organizationAdopted: true })).plugins[0]).toMatchObject({
+      scope: 'public', organizationId: null, organizationAdopted: true,
+    });
+    for (const value of [false, 'true', 1, null, {}]) {
+      expect(parseListPluginsResponse(page({ ...candidate, organizationAdopted: value })).plugins[0]).not.toHaveProperty('organizationAdopted');
+    }
+    const organization = { ...candidate, publisherKind: undefined, scope: 'organization', namespace: 'acme', organizationId: 'org-1' };
+    expect(parseListPluginsResponse(page({ ...organization, organizationAdopted: true })).plugins[0]).not.toHaveProperty('organizationAdopted');
+    const resolved = parsePluginResolveResponse({ schemaVersion: 2, removals: [],
+      results: [{ key: 'a', status: 'available', matchesQuery: true, plugin: { ...candidate, organizationAdopted: true } }] },
+      [{ key: 'a', pluginId }]);
+    expect(resolved.results[0]).toMatchObject({ status: 'available', plugin: { organizationAdopted: true } });
+  });
+  it('validates the optional official model filter acknowledgement', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null, counts: null };
+    expect(parsePluginCatalogPage(page)).not.toHaveProperty('filterApplied');
+    expect(parsePluginCatalogPage({ ...page, filterApplied: 'official-model-engines' }).filterApplied).toBe('official-model-engines');
+    expect(() => parsePluginCatalogPage({ ...page, filterApplied: 'unknown' })).toThrow();
+    expect(() => parsePluginCatalogPage({ ...page, filterApplied: 'official-model-engines',
+      plugins: [{ ...candidate, publisherKind: 'personal' }] })).toThrow();
+  });
   it('keeps full catalog counts independent of the page size and rejects legacy removals on read pages', () => {
     const page = { schemaVersion: 2, plugins: [candidate], nextCursor: 'next',
       counts: { all: 200, public: 200, organization: 0, personal: 0 } };
@@ -66,15 +88,46 @@ describe('plugin delivery contract', () => {
     expect(() => parsePluginCatalogPage({ ...page, removals: [] })).toThrow();
     expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, all: 1 } })).toThrow();
   });
-  it('accepts only a unique public official recommendation pool with a rolling 24h window', () => {
+  it('reads the separate count of marketplace plugins an organization added as a subset of public', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null,
+      counts: { all: 4, public: 3, organization: 1, personal: 0 } };
+    expect(parsePluginCatalogPage(page).counts).not.toHaveProperty('organizationAdopted');
+    for (const organizationAdopted of [0, 3])
+      expect(parsePluginCatalogPage({ ...page, counts: { ...page.counts, organizationAdopted } }).counts)
+        .toEqual({ ...page.counts, organizationAdopted });
+    for (const organizationAdopted of [-1, 1.5, '1', null, 4])
+      expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, organizationAdopted } })).toThrow();
+  });
+  it('reads all eligible public recommendations only with public publisher opt-in', () => {
     const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
-    expect(parsePluginRecommendations(response).plugins).toHaveLength(1);
+    const community = { ...candidate, id: `c${'q'.repeat(24)}`, ghostId: 'community-helper', publisherKind: 'personal' };
+    const unattributed = { ...candidate, id: `c${'u'.repeat(24)}`, ghostId: 'unattributed-helper', publisherKind: null };
+    const omitted = { ...candidate, id: `c${'o'.repeat(24)}`, ghostId: 'legacy-helper', publisherKind: undefined };
+    const mixed = { ...response, plugins: [candidate, community, unattributed, omitted] };
+    expect(parsePluginRecommendations(response).plugins.map(item => item.id)).toEqual([candidate.id]);
+    expect(() => parsePluginRecommendations(mixed)).toThrow();
+    const parsed = parsePluginRecommendations(mixed, { publishers: 'public' }).plugins;
+    expect(parsed.map(item => item.id)).toEqual([candidate.id, community.id, unattributed.id, omitted.id]);
+    expect(parsed[2]?.publisherKind).toBeNull();
+    expect(parsed[3]).not.toHaveProperty('publisherKind');
+  });
+  it('rejects invalid recommendations even when public publishers are enabled', () => {
+    const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
+    const pool = Array.from({ length: 13 }, (_, i) => ({ ...candidate, id: `c${String(i).padStart(24, '0')}` }));
+    expect(parsePluginRecommendations({ ...response, plugins: pool.slice(0, 12) }, { publishers: 'public' }).plugins).toHaveLength(12);
     for (const change of [
-      { plugins: [{ ...candidate, publisherKind: 'personal' }] },
       { plugins: [candidate, candidate] },
+      { plugins: pool },
+      { plugins: [{ ...candidate, publisherKind: 'unknown' }] },
+      { plugins: [{ ...candidate, publisherKind: '' }] },
+      { plugins: [{ ...candidate, scope: 'personal', publisherKind: null }] },
+      { plugins: [{ ...candidate, scope: 'organization', organizationId: 'org-1', publisherKind: null }] },
+      { plugins: [{ ...candidate, scope: 'custom' }] },
       { windowStart: '2026-11-02T08:35:00.000Z' },
-      { nextCursor: 'more' },
-    ]) expect(() => parsePluginRecommendations({ ...response, ...change })).toThrow();
+      { windowEnd: '2026-11-09' },
+      { nextCursor: null },
+      { schemaVersion: 1 },
+    ]) expect(() => parsePluginRecommendations({ ...response, ...change }, { publishers: 'public' })).toThrow();
   });
   it('rejects a logical target response for another namespace or plugin', () => {
     const targets = [{ key: 'wanted', ghostId: candidate.ghostId, namespace: null }];
@@ -89,8 +142,6 @@ describe('plugin delivery contract', () => {
     expect(() => parsePluginResolveResponse(response, [{ key: 'wanted', pluginId }])).toThrow();
   });
 
-  // #7408 P1: published schemas can exceed UTF-8 16KB while satisfying the old
-  // UTF-16 limit. Unit: read through the real release parser, retaining old bounds.
   it('reads historical parameter sizes without accepting invalid release manifests', () => {
     const schema = (description: string) => ({ type: 'object', description });
     const overhead = JSON.stringify(schema('')).length;
@@ -150,6 +201,7 @@ describe('plugin delivery contract', () => {
   });
 
   it('parses a paginated visible Plugin summary without requiring a manifest', () => {
+    const listingIcon = { ...validIcon, thumbnailUrl: 'https://plugins.example.test/icon.png?x-oss-process=resize' };
     const response = parseListPluginsResponse({
       schemaVersion: PLUGIN_API_SCHEMA_VERSION,
       plugins: [
@@ -168,7 +220,7 @@ describe('plugin delivery contract', () => {
             sha256: 'a'.repeat(64),
             sizeBytes: 1024,
             publishedAt: '2026-07-19T00:00:00.000Z',
-            icon: validIcon,
+            icon: listingIcon,
           },
         },
       ],
@@ -176,7 +228,7 @@ describe('plugin delivery contract', () => {
     });
     expect(response.plugins[0]?.name).toBe(validManifest.name);
     expect(response.plugins[0]?.currentRelease.version).toBe(validManifest.version);
-    expect(response.plugins[0]?.currentRelease.icon).toEqual(validIcon);
+    expect(response.plugins[0]?.currentRelease.icon).toEqual(listingIcon);
     expect(response.nextCursor).toBe(pluginId);
   });
 
@@ -638,9 +690,7 @@ describe('plugin delivery contract', () => {
     expect(withRemovals([{ ...removal, organizationId: null }])).toThrow(PluginProtocolError);
     expect(withRemovals([{ ...removal, scope: 'public' }])).toThrow(PluginProtocolError);
     expect(withRemovals([{ ...removal, action: 42 }])).toThrow(PluginProtocolError);
-    // action 的结构形状是 1–64 字符:超长按坏帧拒绝,不落入"未知取值跳过"分支。
     expect(withRemovals([{ ...removal, action: 'x'.repeat(65) }])).toThrow(PluginProtocolError);
-    // 动作未知但其余字段不合法的通告仍然整体拒绝:跳过只发生在结构校验通过之后。
     expect(withRemovals([{ ...removal, action: 'disable', removedAt: 'soon' }])).toThrow(
       PluginProtocolError,
     );
@@ -910,8 +960,6 @@ describe('plugin delivery contract', () => {
   });
 });
 
-// Unit: an immutable historical Release may carry formerly unknown mcpApps.
-// Real delivery parsing must preserve its tools/data; unrelated errors still fail.
 it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://help', file: '../page.html' }], tools: { help: {} } } }])(
   'reads historical release mcpApps without granting UI: %j', mcpApps => {
     const plugin = { id: pluginId, ghostId: validManifest.id, name: validManifest.name, description: null, author: null,
@@ -928,8 +976,6 @@ it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://help', file: '../p
 );
 
 describe('Plugin detail readme', () => {
-  // 协议(PluginReadmeDelivery):详细介绍只用于展示,格式不合法时整体丢弃,详情其余部分照常可用;
-  // 若改成抛错,一个作者写坏的介绍会让整个插件详情打不开。
   const manifest = { ...validManifest, readme: { en: 'README.md' } };
   const detail = (readme: unknown) =>
     parseGetPluginResponse({

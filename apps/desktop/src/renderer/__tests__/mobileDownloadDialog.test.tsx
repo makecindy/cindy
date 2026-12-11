@@ -145,8 +145,6 @@ describe('resolveMobileDownloadUrl', () => {
   });
 
   it('maps the shipped endpoint hosts onto the canonical download pages', () => {
-    // 打包配置的真实取值:CN 是 config/endpoint.json 的 cindy.com.cn(官网 302 到
-    // cindy.cn),Global 是 cindy.app。二维码直接给最终地址,手机上少一跳。
     const shipped = (configPath: string) =>
       JSON.parse(readFileSync(resolve(__dirname, configPath), 'utf8')).websiteUrl as string;
 
@@ -159,8 +157,6 @@ describe('resolveMobileDownloadUrl', () => {
   });
 
   it('accepts the loopback http endpoint used by the dev manifest', () => {
-    // config/endpoint.dev.json.example 的 websiteUrl 是 http://localhost:3000,
-    // 开发机不该看到一个禁用的二维码。
     expect(resolveMobileDownloadUrl('http://localhost:3000')).toBe(
       'http://localhost:3000/download/',
     );
@@ -349,8 +345,6 @@ describe('MobileDownloadDialog', () => {
   });
 
   it('retries QR generation when the dialog is reopened after a failure', async () => {
-    // 用独立站点绕开模块级二维码缓存(缓存按 URL 命中,复用 cindy.cn 会直接拿到
-    // 前面用例生成好的结果,失败路径根本走不到)。
     window.electronAPI.clientEndpoints.websiteUrl = 'https://qr-retry.example.com';
     toDataURL.mockRejectedValueOnce(new Error('canvas busy'));
     const props = {
@@ -368,6 +362,59 @@ describe('MobileDownloadDialog', () => {
     view.rerender(<MobileDownloadDialog open {...props} />);
 
     expect(await screen.findByAltText('sidebar.mobileDownload.qrAlt')).toBeTruthy();
+  });
+
+  it('falls back to the download QR when the login code image cannot be generated', async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const authQrHandoffState = vi.fn(async () => ({ success: true as const, status: 'pending' as const }));
+    Object.assign(window.electronAPI, {
+      authQrHandoffCreate: vi.fn(async () => ({
+        success: true as const,
+        handoffId: 'handoff-render-fail',
+        payload: 'https://cindy.cn/download/?cindy_login=render-fail',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      })),
+      authQrHandoffState,
+      authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
+    });
+    toDataURL.mockImplementation(async (...args: unknown[]) => {
+      if (String(args[0]).includes('cindy_login=')) throw new Error('canvas busy');
+      return 'data:image/png;base64,mobile-download';
+    });
+    render(
+      <MobileDownloadDialog
+        open
+        onOpenChange={vi.fn()}
+        remoteAvailable
+        onOpenRemoteSettings={vi.fn()}
+        onOpenDevices={vi.fn()}
+        triggerRef={detachedTriggerRef}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(toDataURL).toHaveBeenCalledWith(
+        'https://cindy.cn/download/?cindy_login=render-fail',
+        expect.anything(),
+      ),
+    );
+    const qr = await screen.findByAltText('sidebar.mobileDownload.qrAlt');
+    expect(qr.getAttribute('src')).toBe('data:image/png;base64,mobile-download');
+    expect(screen.queryByText('sidebar.mobileDownload.preparing')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(130_000);
+    });
+    expect(authQrHandoffState).not.toHaveBeenCalled();
+    expect(screen.queryByText('sidebar.mobileDownload.qrExpired')).toBeNull();
+    expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe(
+      'data:image/png;base64,mobile-download',
+    );
+    vi.useRealTimers();
+    toDataURL.mockImplementation(async () => 'data:image/png;base64,mobile-download');
   });
 
   it('subscribes to Device Link pushes only while the dialog is open', async () => {
@@ -389,8 +436,6 @@ describe('MobileDownloadDialog', () => {
   });
 
   it('re-reads the remote state every time the dialog reopens', async () => {
-    // 设置页改权限、重命名/删除设备都不经过 presence/status/connection-issue 推送,
-    // 重新打开必须自己重读一次。
     const props = {
       onOpenChange: vi.fn(),
       remoteAvailable: true,
@@ -432,6 +477,44 @@ describe('MobileDownloadDialog', () => {
     expect(onOpenDevices).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /sidebar\.mobileDownload\.allowControl/ }));
     expect(onOpenRemoteSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps offering scan-to-login with the login code when a phone is already linked', async () => {
+    Object.assign(window.electronAPI, {
+      authQrHandoffCreate: vi.fn(async () => ({
+        success: true as const,
+        handoffId: 'handoff-linked',
+        payload: 'https://cindy.cn/download/?cindy_login=linked',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      })),
+      authQrHandoffState: vi.fn(async () => ({ success: true as const, status: 'pending' as const })),
+      authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
+    });
+    toDataURL.mockImplementation(async (...args: unknown[]) => {
+      if (!String(args[0]).includes('cindy_login=')) return 'data:image/png;base64,mobile-download';
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return 'data:image/png;base64,login-code';
+    });
+    render(
+      <MobileDownloadDialog
+        open
+        onOpenChange={vi.fn()}
+        remoteAvailable
+        onOpenRemoteSettings={vi.fn()}
+        onOpenDevices={vi.fn()}
+        triggerRef={detachedTriggerRef}
+      />,
+    );
+
+    expect(await screen.findByText('sidebar.mobileDownload.scanAnotherToLogin', {}, { timeout: 5_000 })).toBeTruthy();
+    expect(screen.getByText('sidebar.mobileDownload.scanToLogin')).toBeTruthy();
+    expect(screen.queryByText('sidebar.mobileDownload.scanAnother')).toBeNull();
+    expect(screen.getByTestId('mobile-download-qr-card').dataset.compact).toBe('true');
+    await waitFor(
+      () => expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe('data:image/png;base64,login-code'),
+      { timeout: 5_000 },
+    );
+    toDataURL.mockImplementation(async () => 'data:image/png;base64,mobile-download');
   });
 
   it('preserves the linked layout when a later device-list refresh fails', async () => {
@@ -556,7 +639,6 @@ describe('MobileDownloadDialog', () => {
     });
 
     expect(await screen.findByText('sidebar.mobileDownload.remoteAction.unavailable')).toBeTruthy();
-    // 陈旧的 enabled 快照不能和「暂不可用」文案同时出现。
     expect(readyDot()).toBeNull();
   });
 
@@ -626,21 +708,16 @@ describe('MobileDownloadDialog', () => {
   });
 
   it('keeps the QR card flat with no brand edge', () => {
-    // 二维码卡回到 DESIGN.md 的中性处理:没有品牌描边、没有阴影、没有指针 3D 倾斜,
-    // 也没有常驻动画(§14.4 红线);唯一动效是 linked ↔ onboarding 的尺寸补间。
     expect(source).not.toMatch(/perspective\(|scale3d\(|onPointerMove|requestAnimationFrame/);
     expect(source).not.toMatch(/mobile-download-qr-shadow/);
     expect(globalStyles).not.toMatch(/--mobile-download-qr-shadow/);
     expect(themeColors).not.toMatch(/mobile-download-qr-shadow/);
-    // 不自写品牌渐变/色值。
     expect(source).not.toMatch(/linear-gradient|conic-gradient|#[0-9a-fA-F]{3,8}\b/);
 
-    // 折射边整层撤除:组件、keyframes、周期 token 都不该再留残骸。
     expect(source).not.toMatch(/mobile-download-qr-edge/);
     expect(globalStyles).not.toMatch(
       /mobile-download-qr-edge|mobile-download-edge-turn|--mobile-download-edge-cycle/,
     );
-    // 官方 icon 只剩弹窗头部这一处(import + 一次使用)。
     expect(source.match(/cindyIconUrl/g)).toHaveLength(2);
 
     const cardStart = globalStyles.indexOf('.mobile-download-qr-card {');
@@ -670,5 +747,46 @@ describe('MobileDownloadDialog', () => {
     const images = card.querySelectorAll('img');
     expect(images).toHaveLength(1);
     expect(images[0]?.getAttribute('alt')).toBe('sidebar.mobileDownload.qrAlt');
+  });
+
+  it('skips listDevices when getState reports stopped and resets PERMISSION_DENIED suppression when reopened', async () => {
+    getState.mockResolvedValueOnce({
+      remoteControlEnabled: false,
+      keepAwake: false,
+      linkStatus: 'stopped',
+      connectionIssue: null,
+      standby: false,
+      controlledBy: [],
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      unresponsiveDeviceIds: [],
+    });
+    const props = {
+      onOpenChange: vi.fn(),
+      remoteAvailable: true,
+      onOpenRemoteSettings: vi.fn(),
+      onOpenDevices: vi.fn(),
+      triggerRef: detachedTriggerRef,
+    };
+    const view = render(<MobileDownloadDialog open {...props} />);
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(1));
+    expect(listDevices).not.toHaveBeenCalled();
+
+    listDevices.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    await act(async () => {
+      presenceChangedHandler?.();
+    });
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      presenceChangedHandler?.();
+    });
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(3));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    view.rerender(<MobileDownloadDialog open={false} {...props} />);
+    view.rerender(<MobileDownloadDialog open {...props} />);
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('My iPhone')).toBeTruthy();
   });
 });

@@ -3,12 +3,8 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-/**
- * Regression guards for the market Node-authorization/session-switch race.
- * cindy-brain/index.ts depends on Electron process state and is not safe to
- * import in the Node test environment, so this follows the repository's
- * established source-contract test pattern for main-process auth boundaries.
- */
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+
 describe('market Ghost session boundary', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/main/cindy-brain/index.ts'),
@@ -54,7 +50,7 @@ describe('market Ghost session boundary', () => {
     const afterCommitBody = installBody.slice(afterCommitStart, afterCommitEnd);
     expect(afterCommitBody).toContain('this.withCapturedLedgerMutation(ledger, () => {');
     expect(afterCommitBody).not.toContain('requireSameMarketOwner(');
-    expect(automaticBody).toContain("          { mode: 'automatic' },\n          owner,\n        );");
+    expect(automaticBody).toContain("        { mode: 'automatic' },\n        owner,\n      );");
   });
 
   it('releases the custom-source cache lease before waiting for install consent', () => {
@@ -91,15 +87,16 @@ describe('market Ghost session boundary', () => {
     expect(firstAfterCommit).toBeGreaterThan(-1);
     expect(updateAfterCommit).toBeGreaterThan(firstAfterCommit);
     expect(release).toBeGreaterThan(updateAfterCommit);
-    const serverCommitStart = marketServiceSource.indexOf(
-      'afterCommitInLock: async (_committed, evidence) => {',
-    );
+    const downloadedPackageStart = marketServiceSource.indexOf('  private async commitDownloadedPackage(');
+    expect(downloadedPackageStart).toBeGreaterThan(-1);
+    const serverCommitStart = marketServiceSource.indexOf('afterCommitInLock: async (', downloadedPackageStart);
     const serverCommitEnd = marketServiceSource.indexOf('\n        },\n      }).catch', serverCommitStart);
+    expect(serverCommitStart).toBeGreaterThan(downloadedPackageStart);
+    expect(serverCommitEnd).toBeGreaterThan(serverCommitStart);
     const serverCommitBody = marketServiceSource.slice(serverCommitStart, serverCommitEnd);
     expect(serverCommitBody).toContain('this.withCapturedLedgerMutation(ledger, () => {');
     expect(serverCommitBody).not.toContain('requireSameMarketOwner(');
   });
-
 
   it('requires the pre-approval session generation when acquiring the mutation lease', () => {
     const captureStart = source.indexOf(
@@ -136,9 +133,8 @@ describe('market Ghost session boundary', () => {
     const captureIndex = body.indexOf(
       'const mutationOwner = captureGhostMutationOwner();',
     );
-    // PR #7924 adds a stored-release source argument; the owner/consent order is unchanged.
     const inspectIndex = body.indexOf('await manager.inspect(cindyFilePath,');
-    const consentIndex = body.indexOf('assertGhostInstallConsent(');
+    const consentIndex = body.indexOf('verifyGhostPackageApproval(');
     const leaseIndex = body.indexOf(
       'releaseMutation = beginGhostMutation(mutationOwner);',
     );
@@ -152,8 +148,6 @@ describe('market Ghost session boundary', () => {
   });
 
   it('fails owner-scoped plugin reads closed while an account boundary is pending', () => {
-    // availableGhosts and findGhostForInstanceId delegate to ghostAvailability.ts
-    // (shared with the Node Host); their bodies are checked there.
     expect(source).toContain('return availableGhostsIn(getGhostManager);');
     expect(source).toContain(
       'return findGhostForInstanceIdIn({ getGhostManager, isGhostAvailableForActiveSession, availableGhosts }, id, namespace);',
@@ -170,8 +164,6 @@ describe('market Ghost session boundary', () => {
     expect(resolverBody.match(/availableGhosts\(\)/g)).toHaveLength(1);
     expect(resolverBody).toContain('resolvePluginInstanceQuery(lookup.availableGhosts(), id, namespace)');
     expect(resolverBody).not.toContain('findInstalledGhostByInstanceId');
-    // The exact-key fast path fails closed at an account boundary and keeps the
-    // active-session availability filter that availableGhosts() applies.
     const fastPathStart = resolverBody.indexOf('if (namespace === undefined) {');
     expect(fastPathStart).toBeGreaterThanOrEqual(0);
     const fastPath = resolverBody.slice(fastPathStart, resolverBody.indexOf('\n  }', fastPathStart));
@@ -183,7 +175,9 @@ describe('market Ghost session boundary', () => {
     expect(resolverBody).toContain(
       "return resolved.status === 'unique' ? resolved.ghost : null;",
     );
-    expect(source).toContain('availableByInstanceId.get(entry.ghostId)');
+    const projectionSource = readFileSync(resolve(process.cwd(), 'src/main/cindy-brain/ghostUnreadProjection.ts'), 'utf8');
+    expect(source).toContain('projectVisibleGhostUnread(entries, availableGhosts())');
+    expect(projectionSource).toContain('availableByInstanceId.get(entry.ghostId)');
     expect(source).toContain('hasCardSlot: (ghostId) => {');
     expect(source).toContain('const g = findGhostForPhysicalStoragePart(ghostId);');
     expect(source).toContain(
@@ -220,25 +214,78 @@ describe('market Ghost session boundary', () => {
     expect(source).toContain('if (expected.sourceChanged) assertGhostRelocationIdle(installedGhostStoragePart(installed));');
   });
 
-  // Codex 4431200348: a handoff stored but not yet dispatched must hold off a
-  // source change, or its copies move to the archive key under the call. Unit, real gate.
   it('blocks relocation while a stored handoff has not finished dispatch', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { assertGhostRelocationIdle } = createGhostProductionCallbacks<{ assertGhostRelocationIdle(part: string): void }>(
       { functions: ['assertGhostRelocationIdle'] },
     )({
       hasPendingGhostCalls: () => false, hasRunningGhostErrand: () => false, hasRunningGhostCindyWork: () => false,
+      hasRunningPluginEngineTurn: (part: string) => part === 'harness-busy',
       fsSlotSingleton: null, networkSlotSingleton: null,
       isGhostHandoffBusy: (part: string) => part === 'busy',
     });
     expect(() => assertGhostRelocationIdle('busy')).toThrow('Ghost relocation is waiting for active work to finish');
+    expect(() => assertGhostRelocationIdle('harness-busy')).toThrow('Ghost relocation is waiting for active work to finish');
     expect(() => assertGhostRelocationIdle('idle')).not.toThrow();
   });
 
-  // Codex 4431230310: the idle check passes before awaits inside the move, so new
-  // handoffs must be refused for the whole source change. Unit, real wrapper + store.
+  it('restores via spawnIfResident after stop timeout only while owner, enabled state and approval stay unchanged', async () => {
+    const { ghostInstallApprovalToken } = await import('../../../shared/ghost.js');
+    const expectedOwner = { mode: 'cloud', dataOwnerId: 'u1', generation: 1 };
+    let currentOwner = { ...expectedOwner };
+    let boundaryPending = false;
+    const expectedGhost = {
+      dir: '/plugins/agy',
+      enabled: true,
+      manifest: { version: '1.2.0' },
+      approval: { state: 'approved', revision: 'r1', packageSha256: 'sha-old' },
+    };
+    let currentGhost: typeof expectedGhost | null = { ...expectedGhost };
+    const waiters: Array<() => void> = [];
+    const spawnIfResident = vi.fn();
+    const { stopGhostNodeRuntimeForUpdate } = createGhostProductionCallbacks<{
+      stopGhostNodeRuntimeForUpdate(ghost: unknown, owner: unknown): Promise<void>;
+    }>({ functions: ['isSameGhostMutationOwner', 'stopGhostNodeRuntimeForUpdate'] })({
+      isAppSessionBoundaryPending: () => boundaryPending,
+      getActiveAppSession: () => currentOwner,
+      getGhostNodeRuntimeBroker: () => ({
+        stopAndWait: vi.fn().mockRejectedValue(new Error('stop timed out')),
+        whenProcessesExited: (_id: string, cb: () => void) => { waiters.push(cb); },
+      }),
+      installedGhostStoragePart: () => '_root__agy',
+      findGhostForInstanceId: () => currentGhost,
+      log: { info: vi.fn() },
+      ghostInstallApprovalToken,
+      spawnIfResident,
+    });
+
+    await expect(stopGhostNodeRuntimeForUpdate(expectedGhost, expectedOwner)).rejects.toThrow('stop timed out');
+    waiters.pop()!();
+    expect(spawnIfResident).toHaveBeenCalledTimes(1);
+
+    await expect(stopGhostNodeRuntimeForUpdate(expectedGhost, expectedOwner)).rejects.toThrow('stop timed out');
+    currentOwner = { mode: 'cloud', dataOwnerId: 'u2', generation: 2 };
+    waiters.pop()!();
+    expect(spawnIfResident).toHaveBeenCalledTimes(1);
+    currentOwner = { ...expectedOwner };
+
+    await expect(stopGhostNodeRuntimeForUpdate(expectedGhost, expectedOwner)).rejects.toThrow('stop timed out');
+    boundaryPending = true;
+    waiters.pop()!();
+    expect(spawnIfResident).toHaveBeenCalledTimes(1);
+    boundaryPending = false;
+
+    currentGhost = { ...expectedGhost, enabled: false };
+    await expect(stopGhostNodeRuntimeForUpdate(expectedGhost, expectedOwner)).rejects.toThrow('stop timed out');
+    waiters.pop()!();
+    expect(spawnIfResident).toHaveBeenCalledTimes(1);
+
+    currentGhost = { ...expectedGhost, approval: { state: 'approved', revision: 'r2', packageSha256: 'sha-new' } };
+    await expect(stopGhostNodeRuntimeForUpdate(expectedGhost, expectedOwner)).rejects.toThrow('stop timed out');
+    waiters.pop()!();
+    expect(spawnIfResident).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses new handoff holds from before the idle check until relocation ends', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { GhostHandoffStore } = await import('../handoffStore.js');
     const store = new GhostHandoffStore({ root: () => '/unused' });
     const during: Array<unknown> = [];
@@ -257,10 +304,7 @@ describe('market Ghost session boundary', () => {
     expect(store.hold('old')).toBeTypeOf('function');
   });
 
-  // Codex 4431705287: a settings delete must not race the folder move of a source change.
-  // Unit, real IPC callback + real store on a temp root.
   it('holds the instance for a settings delete and refuses one during a source change', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { GhostHandoffStore } = await import('../handoffStore.js');
     const { GHOST_HANDOFF_REF_RE } = await import('../../../shared/ghost.js');
     const nodeFs = await import('node:fs');
@@ -301,9 +345,10 @@ describe('market Ghost session boundary', () => {
     const updateBody = source.slice(updateStart, updateEnd);
     const helperStart = source.indexOf('async function updateLocalGhostPackageLocked(');
     const helperEnd = source.indexOf(
-      '\n}\n\n/**\n * Forge 的显式安装入口。',
+      '\n}\n\nexport async function installOrUpdateLocalGhostPackageFromForge(',
       helperStart,
     );
+    expect(helperEnd).toBeGreaterThan(helperStart);
     const helperBody = source.slice(helperStart, helperEnd);
 
     const ledgerReadIndex = helperBody.indexOf(
@@ -323,7 +368,7 @@ describe('market Ghost session boundary', () => {
       'runtime.stop(instanceId)',
     );
     const stopAndWaitIndex = helperBody.indexOf(
-      'await getGhostNodeRuntimeBroker().stopAndWait(instanceId);',
+      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);",
     );
     const oauthLockIndex = helperBody.indexOf(
       'withCredentialMutation: sourceChanged ? undefined : run => withActiveOwnerGhostOauthMutationLock(',
@@ -342,15 +387,11 @@ describe('market Ghost session boundary', () => {
     expect(ledgerReadIndex).toBeGreaterThan(ledgerBindIndex);
     expect(ledgerReadIndex).toBeLessThan(runtimeStopIndex);
     expect(detachDecisionIndex).toBeGreaterThan(ledgerReadIndex);
-    expect(stopAndWaitIndex).toBeGreaterThan(runtimeStopIndex);
-    // 只有确认旧进程退出，才切断旧市场的自动更新路由；等待失败时保留原路由，
-    // 也不会尝试恢复第二份 resident 进程。
+    expect(stopAndWaitIndex).toBeLessThan(runtimeStopIndex);
     expect(detachIndex).toBeGreaterThan(stopAndWaitIndex);
     expect(helperBody.indexOf('if (isCurrent?.() === false)')).toBeGreaterThan(-1);
     expect(helperBody.indexOf('if (isCurrent?.() === false)')).toBeLessThan(stopAndWaitIndex);
     expect(oauthLockIndex).toBeGreaterThan(detachIndex);
-    // The manager lane now precedes credential acquisition; source archival
-    // takes/releases its source lock before migrating incoming references.
     expect(oauthLockIndex).toBeGreaterThan(managerUpdateIndex);
     expect(helperBody).toContain('marketLedger.restoreInstallation(');
     expect(helperBody).toContain('...deliveryNamespaceFields(previousGhost)');
@@ -359,10 +400,29 @@ describe('market Ghost session boundary', () => {
       .toBeGreaterThan(helperBody.indexOf('manager.update(cindyFilePath,'));
     expect(helperBody).not.toContain('marketLedger.isDefaultInstallSuppressed(');
     expect(helperBody).not.toContain('marketInstallSubject');
-    expect(helperBody).toContain('用户显式卸载，不得产生 default-install opt-out');
+    expect(helperBody.match(/marketLedger\.markRemovedRecord\(/g)).toHaveLength(1);
+    expect(helperBody).toContain('marketLedger.markRemovedRecord(marketRecord, null)');
+    const ledgerSource = readFileSync(
+      resolve(process.cwd(), 'src/main/plugin-market/ledger.ts'),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const markRemovedStart = ledgerSource.indexOf(
+      'markRemovedRecord(record: PluginMarketInstallationRecord, userId: string | null): void {',
+    );
+    const markRemovedEnd = ledgerSource.indexOf('\n  }\n', markRemovedStart);
+    expect(markRemovedStart).toBeGreaterThan(-1);
+    expect(markRemovedEnd).toBeGreaterThan(markRemovedStart);
+    const markRemovedBody = ledgerSource.slice(markRemovedStart, markRemovedEnd);
+    expect(markRemovedBody).toContain('this.publishRemoval(record, userId)');
+    const publishStart = ledgerSource.indexOf('private publishRemoval(');
+    expect(publishStart).toBeGreaterThan(-1);
+    const publishBody = ledgerSource.slice(publishStart, ledgerSource.indexOf('\n  }\n', publishStart));
+    const optOutGuard = publishBody.indexOf('if (userId) {');
+    const optOutWrite = publishBody.indexOf('data.defaultInstallOptOuts[userId]');
+    expect(optOutGuard).toBeGreaterThan(-1);
+    expect(optOutWrite).toBeGreaterThan(optOutGuard);
     expect(helperBody).toContain('onPackagePlaced: () => {');
     expect(helperBody).toContain('packagePlaced = true;');
-    // The rollback condition and first action are the contract, not nesting indentation.
     expect(helperBody).toMatch(/if \(!packagePlaced\) \{\n[ \t]+restoreMarketRecord\(\);/);
     expect(updateBody).toContain('releaseMutation();');
     expect(helperBody).not.toContain('GHOST_SOURCE_CONFLICT');
@@ -382,7 +442,6 @@ describe('market Ghost session boundary', () => {
       body.indexOf('const runtime = getGhostRuntime();'),
     );
 
-    // plugin-security-and-authoring §3: check cancellation at the actual transaction hooks.
     const placement = initialBranch.indexOf('beforePackagePlacement: () => {');
     expect(placement).toBeGreaterThan(-1);
     const placementHook = initialBranch.slice(placement, initialBranch.indexOf('},', placement));
@@ -394,7 +453,7 @@ describe('market Ghost session boundary', () => {
     expect(body.slice(commit, body.indexOf('},', commit))).toContain('expected.assertCurrent?.();');
 
     const waitIndex = body.indexOf(
-      'await getGhostNodeRuntimeBroker().stopAndWait(',
+      'await stopGhostNodeRuntimeForUpdate(',
     );
     const oauthLockIndex = body.indexOf(
       ': run => withActiveOwnerGhostOauthMutationLock(installedGhostStoragePart(installed)',
@@ -406,17 +465,38 @@ describe('market Ghost session boundary', () => {
     expect(oauthLockIndex).toBeGreaterThan(updateIndex);
     expect(body).toContain('runtime.stop(installedGhostStoragePart(installed));');
     expect(body).toContain(
-      'await getGhostNodeRuntimeBroker().stopAndWait(installedGhostStoragePart(installed));',
+      "await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');",
     );
+    const finalBusyCheck = body.indexOf('expected.beforeRuntimeStopInLock?.();');
+    const interruptionCheck = body.indexOf('assertGhostEngineInterruptionConsent(expected.consent, installed);');
+    const runtimeStop = body.indexOf('runtime.stop(installedGhostStoragePart(installed));');
+    const nodeStop = body.indexOf("await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');");
+    const appStop = body.indexOf('await stopPluginAppInstance(installedGhostStoragePart(installed));');
+    expect(finalBusyCheck).toBeGreaterThan(-1);
+    expect(finalBusyCheck).toBeLessThan(interruptionCheck);
+    expect(interruptionCheck).toBeLessThan(nodeStop);
+    expect(nodeStop).toBeLessThan(runtimeStop);
+    expect(runtimeStop).toBeLessThan(appStop);
+    expect(body.slice(finalBusyCheck, nodeStop)).not.toMatch(/await/);
     expect(body).toContain('runtime.resetFuse(installedGhostStoragePart(result.ghost));');
     expect(body).toContain('...(!previousRelId ? { expectedInstalledInstanceId: installedGhostStoragePart(installed) } : {}),');
     const confirmNamespace = body.indexOf('await manager.confirmUpdatedInstanceNamespace(result.ghost,');
     expect(confirmNamespace).toBeGreaterThan(body.indexOf('await expected.afterCommitInLock?.(result.ghost, commitEvidence)'));
-    expect(confirmNamespace).toBeLessThan(body.indexOf('spawnIfResident(result.ghost)'));
+    const clearStaleActivity = body.indexOf('await clearStalePluginPageActivityOnKeyChange(');
+    const pageSource = body.indexOf('const previousPageSourceKey = getPluginSessionCleanupKey(installed);');
+    const updateCommitCheck = body.indexOf('expected.beforeCommitInLock?.();', pageSource);
+    expect(pageSource).toBeGreaterThan(-1);
+    expect(updateCommitCheck).toBeGreaterThan(pageSource);
+    expect(updateCommitCheck).toBeLessThan(finalBusyCheck);
+    expect(body).toContain('const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};');
+    expect(body).toContain('archivedPluginId: archiveUpdateOption.sourceStateArchiveId');
+    expect(clearStaleActivity).toBeGreaterThan(confirmNamespace);
+    expect(clearStaleActivity).toBeLessThan(body.indexOf('resumeAfterUpdate(result.ghost)'));
+    expect(body).toContain('const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };');
     expect(body).not.toContain(
       'pluginStoragePart(createPluginLogicalIdentity(expected.namespace ?? null, expected.ghostId))',
     );
-    const restoreIndex = body.indexOf('spawnIfResident(installed);');
+    const restoreIndex = body.lastIndexOf('resumeAfterUpdate(installed);');
     expect(restoreIndex).toBeGreaterThan(updateIndex);
   });
 
@@ -426,30 +506,26 @@ describe('market Ghost session boundary', () => {
     const updateBody = source.slice(updateStart, updateEnd);
     const helperStart = source.indexOf('async function updateLocalGhostPackageLocked(');
     const helperEnd = source.indexOf(
-      '\n}\n\n/**\n * Forge 的显式安装入口。',
+      '\n}\n\nexport async function installOrUpdateLocalGhostPackageFromForge(',
       helperStart,
     );
+    expect(helperEnd).toBeGreaterThan(helperStart);
     const helperBody = source.slice(helperStart, helperEnd);
 
     const waitIndex = helperBody.indexOf(
-      'await getGhostNodeRuntimeBroker().stopAndWait(instanceId);',
+      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);",
     );
     const oauthLockIndex = helperBody.indexOf(
       'withCredentialMutation: sourceChanged ? undefined : run => withActiveOwnerGhostOauthMutationLock(',
     );
     const updateIndex = helperBody.indexOf('manager.update(cindyFilePath');
     const restoreIndex = helperBody.indexOf(
-      'spawnIfResident(previousGhost);',
+      'resumeAfterUpdate(previousGhost);',
     );
 
-    // stopAndWait must be called before manager.update (safe directory
-    // replacement on Windows). The owner lease is outside the per-id lock
-    // per the documented invariant (owner lease → per-id lock).
     expect(waitIndex).toBeGreaterThan(-1);
     expect(waitIndex).toBeLessThan(oauthLockIndex);
     expect(oauthLockIndex).toBeGreaterThan(updateIndex);
-    // spawnIfResident is in the market-provenance catch block, after
-    // stopAndWait (rollback if provenance check fails).
     expect(restoreIndex).toBeGreaterThan(waitIndex);
     expect(updateBody).toContain('finally {\n      releaseMutation();');
     const provenanceStart = source.indexOf('function readLocalGhostUpdateSource(');
@@ -461,6 +537,21 @@ describe('market Ghost session boundary', () => {
     expect(helperBody).toContain("throwIpcError('INTERNAL', 'Unable to detach the installed Plugin source');");
   });
 
+  it.each([undefined, 'plugin-update'] as const)('forwards only explicit update context (%s)', async (reason) => {
+    const stopAndWait = vi.fn(async () => {});
+    const owner = { mode: 'local', dataOwnerId: 'fixture', generation: 1 };
+    const { stopGhostNodeRuntimeForUpdate } = createGhostProductionCallbacks<{
+      stopGhostNodeRuntimeForUpdate(ghost: unknown, owner: unknown, reason?: 'plugin-update'): Promise<void>;
+    }>({ functions: ['stopGhostNodeRuntimeForUpdate'] })({
+      getActiveAppSession: () => owner,
+      getGhostNodeRuntimeBroker: () => ({ stopAndWait }),
+    });
+    await stopGhostNodeRuntimeForUpdate({
+      manifest: { id: 'fixture', version: '1.0.0' }, namespace: null, dir: '/plugins/fixture',
+    }, owner, reason);
+    expect(stopAndWait).toHaveBeenCalledWith('fixture', reason);
+  });
+
   it('Ghost 媒体在途守卫只依赖当前进程的 AppSession owner 边界', () => {
     const helperStart = source.indexOf('function isGhostBoundaryPending(): boolean {');
     expect(helperStart).toBeGreaterThan(-1);
@@ -468,15 +559,12 @@ describe('market Ghost session boundary', () => {
     const helperBody = source.slice(helperStart, helperEnd);
     expect(helperBody).toContain('isAppSessionBoundaryPending()');
     expect(helperBody).not.toContain('isGhostSkillProjectionBoundaryStableForOwner');
-    // 两处 Ghost 专属消费点(xAI 通道与 GhostCindySlot)都必须走 helper。
     const injections =
       source.match(/isOwnerBoundaryPending: \(\) => isGhostBoundaryPending\(\)/g)?.length ?? 0;
     expect(injections).toBeGreaterThanOrEqual(2);
   });
 
   it('Ghost 媒体持久化写入守卫也绑定当前进程的 owner scope', () => {
-    // 这两处是 GhostCindySlot 的源图读取与结果挂引用 deps。
-    // 跨 await 的守卫必须同时检查本进程边界与 scope generation。
     const resolveStart = source.indexOf('resolveOwnedMedia: async (ghostId, hash, ownerScopeKey)');
     const saveStart = source.indexOf('saveGhostMedia: async ({ ghostId, media, ownerScopeKey');
     expect(resolveStart).toBeGreaterThan(-1);
@@ -486,15 +574,10 @@ describe('market Ghost session boundary', () => {
     const combinedGuard = 'isGhostBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey';
     expect(resolveBody).toContain(combinedGuard);
     expect(saveBody).toContain(combinedGuard);
-    // generation 不能退化成只看 pending 位。
     expect(source).not.toContain('isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey');
   });
 
   it('networkSlot 的 saveGhostMedia(as:media fetch 落仓)也绑定本地 owner scope', () => {
-    // networkSlot 与 cindy 槽是两个独立实现,签名不带 ownerScopeKey(在函数体开头
-    // 捕获)。它的落仓路径(ghost-gallery 作品归属 + recordGhostCallMedia)必须同样
-    // 有本地 owner 守卫 + assertStillValid + 补偿 journal,否则账号切换期间的
-    // as:'media' fetch 仍可能落仓到错误 owner 的画廊。
     const networkStart = source.indexOf('saveGhostMedia: async ({ ghostId, buffer, mimeType, label, callId, assertStillValid }) =>');
     expect(networkStart).toBeGreaterThan(-1);
     const networkBody = source.slice(networkStart, networkStart + 1800);
@@ -508,8 +591,6 @@ describe('market Ghost session boundary', () => {
   });
 
   it('depositMedia(ghost-deposit 寄存器落仓)也绑定本地 owner scope', () => {
-    // 寄存器引用按 ghostId 落到 owner 作用域账本(originKind:'user' 但 refId 仍是意识),
-    // 本进程账号切换时必须 fail closed,与 saveGhostMedia 同口径。
     const depositStart = source.indexOf('depositMedia: async ({ ghostId, buffer, mimeType, label }) =>');
     expect(depositStart).toBeGreaterThan(-1);
     const depositBody = source.slice(depositStart, depositStart + 1800);

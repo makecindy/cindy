@@ -6,8 +6,6 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import type { TFunction } from 'i18next';
 
-// #8010: quota reads also consult the controller identity. These component
-// fixtures have no auth host; keep its app bootstrap outside the mocked i18n.
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
   useOptionalAuthDeviceId: () => null,
@@ -52,8 +50,6 @@ afterEach(() => {
 });
 
 describe('settings subscription card', () => {
-  // F13 unit: the settings hook previously returned null after a cold failed
-  // Codex read, leaving no card in which the user could retry.
   it('keeps a failed Codex card visible even before the first quota arrives', () => {
     const refresh = vi.fn();
     mocks.rates.mockReturnValue({ snapshot: null, failed: true, refreshing: false, refresh });

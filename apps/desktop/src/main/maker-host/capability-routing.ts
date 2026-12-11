@@ -1,7 +1,17 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type {
   CapabilityRouteOverride,
   CapabilityRoutingPolicy,
 } from '@cindy/maker-core';
+import {
+  LEGACY_FEISHU_PLUGIN_ID,
+  PUBLIC_FEISHU_PLUGIN_ID,
+  resolveFeishuPluginId,
+  type FeishuPluginId,
+  type FeishuPluginState,
+} from '@cindy/maker-shared/feishu-plugin';
 
 const CODEX_COMPUTER_USE_REPLACEMENT_ROUTE = {
   capabilityId: 'computer-use',
@@ -19,17 +29,6 @@ const CODEX_COMPUTER_USE_REPLACEMENT_ROUTE = {
   reason: 'Cindy owns desktop-control enablement, permissions, and execution.',
 } as const satisfies CapabilityRouteOverride;
 
-/**
- * The user's own registrations of the same desktop driver that `cindy_computer`
- * wraps. Claude Code reads them from `~/.claude.json`; left visible they win the
- * model's choice (long server instructions) and skip every Cindy guard: target
- * window, secure fields, remote-input and user-activity yield, result
- * verification (2026-10-31 audit: 26 of 45 desktop sessions went this way).
- * Applied unconditionally: Cindy's Computer Use setting is the one switch for
- * whether an Agent may drive this desktop, and a raw driver server would bypass
- * it exactly when it is off (2026-10-31 sandbox run: Computer Use off, the
- * user's cua-driver connected with all 60 tools).
- */
 const CLAUDE_USER_DESKTOP_DRIVER_SERVER_IDS = ['cua-driver', 'cua'] as const;
 
 const CLAUDE_USER_DESKTOP_DRIVER_ROUTES = CLAUDE_USER_DESKTOP_DRIVER_SERVER_IDS.map((id) => ({
@@ -68,16 +67,6 @@ function claudeSkillOutputOverride(
   } as const satisfies CapabilityRouteOverride;
 }
 
-/**
- * Harness surfaces that deliver results to a vendor UI Cindy cannot show.
- * Leaving them visible makes the model pick them over Cindy's own delivery
- * (managed media, local file preview, Cindy plugins), and their long tool
- * instructions also cost context on every request.
- *
- * Only names owned by the harness are listed here. Claude's generic `design`
- * Skill is left alone: skill overrides match by name and would also disable a
- * user's own `design` Skill.
- */
 const HARNESS_OUTPUT_SURFACE_OVERRIDES = [
   ...['SendUserFile', 'Artifact'].map((id) => ({
     capabilityId: 'output-delivery',
@@ -96,8 +85,6 @@ const HARNESS_OUTPUT_SURFACE_OVERRIDES = [
       kind: 'harness-builtin',
       harness: 'claude-code',
       surface: 'mcp',
-      // claude.ai account connector. Its instructions direct the model to the
-      // Artifact tool, so it is unusable once Artifact is disabled.
       id: 'claude.ai Claude Docs',
     },
     invocation: 'disabled',
@@ -106,7 +93,6 @@ const HARNESS_OUTPUT_SURFACE_OVERRIDES = [
   ...['artifact-design', 'artifact-diagramming', 'artifact-capabilities'].map(
     (id) => claudeSkillOutputOverride('harness-builtin', id),
   ),
-  // Skill synced from the claude.ai account; it drives the Claude Docs connector.
   claudeSkillOutputOverride('harness-plugin', 'anthropic-skills:docs'),
   {
     capabilityId: 'output-delivery',
@@ -121,13 +107,6 @@ const HARNESS_OUTPUT_SURFACE_OVERRIDES = [
   },
 ] as const satisfies CapabilityRoutingPolicy['overrides'];
 
-/**
- * Product-level arbitration for capability sources that collide inside Cindy.
- *
- * User/project Skills and normal plugin capabilities remain available. Only a
- * named overlapping downstream source is narrowed, and explicit selectors keep
- * that source reachable when the user deliberately chooses it.
- */
 export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
   overrides: [
     {
@@ -146,7 +125,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'Natural-language Feishu requests should use the Cindy-connected account.',
     },
@@ -167,7 +146,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'Natural-language Feishu requests should use the Cindy-connected account.',
     },
@@ -186,7 +165,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'The downstream Feishu account must not be used without an explicit source choice.',
     },
@@ -196,11 +175,6 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
         kind: 'harness-plugin',
         harness: 'codex',
         surface: 'mcp',
-        // Codex does not expose plugin provenance in the MCP approval request
-        // itself. Give the plugin server a Cindy-only runtime name in the
-        // isolated overlay, then verify its owning pluginId from the preceding
-        // mcpToolCall item. A user MCP may legally reuse either server name and
-        // must remain unaffected.
         id: 'cindy-routed-feishu-delegate',
         artifactId: 'feishu-delegate',
         containerId: 'feishu-delegate@personal',
@@ -212,13 +186,10 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'The downstream Feishu account must not be used without an explicit source choice.',
     },
-    // The bundled Skill requires node_repl, which Cindy's Codex host does not
-    // expose. Keep this compatibility restriction independent from whether the
-    // user enabled Cindy's own Computer Use replacement.
     {
       capabilityId: 'computer-use',
       source: {
@@ -236,6 +207,36 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
     ...CLAUDE_USER_DESKTOP_DRIVER_ROUTES,
   ],
 } as const satisfies CapabilityRoutingPolicy;
+
+function withFeishuReplacement(
+  policy: CapabilityRoutingPolicy,
+  feishuPluginId: FeishuPluginId,
+): CapabilityRoutingPolicy {
+  return {
+    overrides: policy.overrides.map((route) =>
+      route.capabilityId === 'feishu' && route.replacement?.kind === 'cindy-plugin'
+        ? { ...route, replacement: { kind: 'cindy-plugin', id: feishuPluginId } }
+        : route,
+    ),
+  };
+}
+
+const DESKTOP_CAPABILITY_ROUTING_POLICY_BY_FEISHU_PLUGIN: Record<
+  FeishuPluginId,
+  CapabilityRoutingPolicy
+> = {
+  [PUBLIC_FEISHU_PLUGIN_ID]: withFeishuReplacement(
+    DESKTOP_CAPABILITY_ROUTING_POLICY,
+    PUBLIC_FEISHU_PLUGIN_ID,
+  ),
+  [LEGACY_FEISHU_PLUGIN_ID]: DESKTOP_CAPABILITY_ROUTING_POLICY,
+};
+
+export function desktopCapabilityRoutingPolicyFor(
+  plugins: readonly FeishuPluginState[],
+): CapabilityRoutingPolicy {
+  return DESKTOP_CAPABILITY_ROUTING_POLICY_BY_FEISHU_PLUGIN[resolveFeishuPluginId(plugins)];
+}
 
 const CODEX_IN_APP_BROWSER_UNAVAILABLE_OVERRIDE = {
   capabilityId: 'browser-use',
@@ -291,22 +292,6 @@ const CODEX_CHROME_USE_UNAVAILABLE_OVERRIDES = CODEX_CHROME_USE_OVERRIDES.map(
   }),
 ) satisfies CapabilityRoutingPolicy['overrides'];
 
-/**
- * codex 0.145.0's config loader requires every `mcp_servers` entry to carry a
- * complete transport even when disabled, and thread/start validates per-thread
- * overrides against the same loader. The spawn config defines a node_repl
- * entry only when the verified Browser companion was provisioned; without it,
- * the per-thread `mcp_servers.node_repl.enabled=false` override synthesizes a
- * transport-less entry and every thread/start fails with "invalid transport"
- * (-32600). Emit the node_repl MCP route only when the spawn transport exists
- * — when it does not, the capability is already absent and fail-closed holds
- * without the directive.
- *
- * The gate is spawn-time provisioning, NOT session-time availability: a
- * provisioned companion whose Chrome readiness probe failed still has the
- * full node_repl transport in its spawn config, so the disable both merges
- * cleanly and is required to keep the privileged surface off.
- */
 function withoutUnprovisionedNodeReplRoute(
   overrides: readonly CapabilityRouteOverride[],
   codexBrowserUseProvisioned: boolean | undefined,
@@ -318,24 +303,11 @@ function withoutUnprovisionedNodeReplRoute(
   );
 }
 
-/** Freeze workspace-scoped capability arbitration for one new runtime. */
 export function buildDesktopCapabilityRoutingPolicy(opts: {
-  /**
-   * Whether Cindy's Computer Use host is applied to this runtime: the Codex
-   * bridge exposes it, or (Claude) the Computer Use plugin is enabled.
-   */
   cindyComputerAvailable?: boolean;
-  /** Workspace-scoped Cindy Browser ownership snapshot. */
   cindyBrowserEnabled?: boolean;
-  /** Session-time snapshot: companion provisioned AND Chrome currently ready. */
   codexBrowserUseAvailable?: boolean;
-  /**
-   * Spawn-time snapshot: the verified companion supplied a full node_repl
-   * transport to this app-server. Gates the mcp node_repl route (a per-thread
-   * disable is only valid — and only needed — when the entry exists).
-   */
   codexBrowserUseProvisioned?: boolean;
-  /** Remote Codex cannot invoke the local Cindy Browser plugin bridge. */
   remoteHostId?: string | null;
 }): CapabilityRoutingPolicy {
   const cindyBrowserEnabled = opts.remoteHostId
@@ -372,4 +344,58 @@ export function buildDesktopCapabilityRoutingPolicy(opts: {
       ...chromeOverrides,
     ],
   };
+}
+
+export const DESKTOP_DRIVER_SKILL_NAME = 'cua-driver';
+
+export interface HostSuppressedSkillOptions {
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+async function hasSkillEntryFile(dir: string): Promise<boolean> {
+  for (const name of ['SKILL.md', 'skill.md']) {
+    const entry = await fs.stat(path.join(dir, name)).catch(() => null);
+    if (entry?.isFile()) return true;
+  }
+  return false;
+}
+
+export async function resolveHostSuppressedSkillPaths(
+  opts: HostSuppressedSkillOptions = {},
+): Promise<string[]> {
+  const homeDir = opts.homeDir ?? os.homedir();
+  const env = opts.env ?? process.env;
+  const customCuaHome = env.CUA_DRIVER_RS_HOME?.trim();
+  const customClaudeDir = env.CLAUDE_CONFIG_DIR?.trim();
+  const customCodexHome = env.CODEX_HOME?.trim();
+  const cuaHomes = [
+    ...(customCuaHome && path.isAbsolute(customCuaHome) ? [customCuaHome] : []),
+    path.join(homeDir, '.cua-driver'),
+    path.join(homeDir, '.cua-driver-rs'),
+  ];
+  const candidateRoots = [
+    ...cuaHomes.map((root) => path.join(root, 'skills')),
+    path.join(homeDir, '.agents', 'skills'),
+    path.join(homeDir, '.claude', 'skills'),
+    ...(customClaudeDir && path.isAbsolute(customClaudeDir) ? [path.join(customClaudeDir, 'skills')] : []),
+    path.join(homeDir, '.codex', 'skills'),
+    ...(customCodexHome && path.isAbsolute(customCodexHome) ? [path.join(customCodexHome, 'skills')] : []),
+    path.join(homeDir, '.pi', 'agent', 'skills'),
+  ];
+  const discovered = await Promise.all([...new Set(candidateRoots)].map(async (root) => {
+    const candidate = path.join(root, DESKTOP_DRIVER_SKILL_NAME);
+    if (!await hasSkillEntryFile(candidate)) return [];
+    return [candidate, await fs.realpath(candidate).catch(() => candidate)];
+  }));
+  return [...new Set(discovered.flat())];
+}
+
+export async function withHostSuppressedSkillPaths(
+  disabledPaths: readonly string[],
+  opts: HostSuppressedSkillOptions = {},
+): Promise<readonly string[]> {
+  const suppressed = await resolveHostSuppressedSkillPaths(opts);
+  if (suppressed.length === 0) return disabledPaths;
+  return [...new Set([...disabledPaths, ...suppressed])];
 }

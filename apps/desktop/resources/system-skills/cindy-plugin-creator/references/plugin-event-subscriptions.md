@@ -30,6 +30,66 @@
 首次连接先分页读取所需历史；事件顺序号只属于当次宿主运行，不能用作跨重启游标。
 停用、卸载、移除声明、更新安装或账号切换后，旧缓冲不会继续投递给新安装或新账号。
 
+### 输入区快照（Desktop）
+
+在清单声明 `subscribe.topics: ["composer-state"]` 和 `mcpApps.host.capabilities: ["draft","context"]`。
+安装或更新确认会列出此订阅。整版批准且已启用后，通过 `onHostMessage` 接收
+`{ type: "event", topic: "composer-state", name: "did-composer-state-changed", seq, ts, data }`。
+
+`data` 包含 `{ sessionId, draftText, draftRevision, attachments, runtimeConfig, contextTokens }`。
+`draftText` 是输入或粘贴的纯文本。一次观察期间，文本、待发附件或运行配置任一变更都会递增 `draftRevision`。仅上下文计数变化时沿用当前修订号。
+`attachments` 的每项仅有 `{ kind, mimeType?, sizeBytes?, name? }`。名称是文件名，快照不含文件字节或路径。
+`runtimeConfig` 取待生效配置，缺省取当前有效配置，字段为
+`{ agentKind, model, providerId?, effort, fastMode, permissionMode }`。`providerId` 只返回供应商标识，
+未选定时可为 `null`，旧宿主或无法安全投影时可缺省。`contextTokens` 是输入区对应任务的当前上下文计数。
+
+本机已有任务的输入区开始被观察时推送初值，包括订阅启用或切换任务。变化合并约 250 毫秒后推送当前值。
+新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。
+快照不会写入历史或参与发送裁决。处理异步结果时按 `sessionId` 和 `draftRevision` 核对是否仍适用。
+
+### 查询会话状态（Desktop）
+
+重启、错过归档事件或收到 `dropped` 后，电子脑可用 `cindy.sessionStates({ sessionIds })`
+对账，对应管子消息 `{ type: 'session-state-request', sessionIds }`。插件须已安装、已启用、
+整体安装批准有效，且 `subscribe.topics` 包含 `session`。不需要 `control` 或 `history`，
+也没有额外确认。
+
+- 每次传 1–100 个 id；每个 id 由 1–64 个 ASCII 字母、数字或连字符组成。任一项不合法就拒绝整批。
+- 成功返回 `{ ok: true, sessions: [{ sessionId, status }] }`。顺序和重复项与请求一致，每项只有这两个键。
+- `active` 表示在用，`archived` 表示已归档，`deleted` 表示本机仍留有已删除记录。
+  未知 id（包括已清除的删除记录）与范围外统一返回 `out_of_scope`，不能据此推断是否删除。
+- 只读当前账号的本机会话记录，沿用 `did-session-created`／`did-session-archived` 的用户主会话资格。
+  SSH 远端执行或 Agent 在同账号另一台电脑上执行，不改变本机记录的查询资格。协同会话（含 Orca Lead
+  和 Worker）、后台自动化和本机没有记录的会话均返回 `out_of_scope`，不会向其他设备取数。
+- 失败返回 `{ ok: false, errorCode, message }`，没有 `sessions`。错误码：
+  `PERMISSION_DENIED`（未获资格或查询期间被撤权）、`INVALID_REQUEST`（参数无效）、
+  `HOST_NOT_READY`（账号或数据库尚未就绪／在途上下文已切换）、`INTERNAL`（状态读取失败）。
+  调用通道拒绝、传输失败也不是会话状态。
+
+旧版 Desktop 没有 `cindy.sessionStates`，调用前检查该方法。方法存在时，不能把拒绝或查询
+失败当成旧版，也不能把失败当成 `active`。该接口仅支持 Desktop，独立 Node Host 未接入。
+
+```js
+async function reconcileSessionStates(sessionIds) {
+  if (typeof cindy.sessionStates !== 'function') return { outcome: 'unsupported' };
+  try {
+    const result = await cindy.sessionStates({ sessionIds });
+    if (!result.ok) return { outcome: 'failed', errorCode: result.errorCode };
+    return { outcome: 'ok', sessions: result.sessions };
+  } catch {
+    return { outcome: 'failed' };
+  }
+}
+```
+
+### 元数据旁听与消息钩子
+
+`did-turn-end` 的 `endReason` 区分正常完成 `completed`、中断 `interrupted`（包括用户主动停止）和异常 `error`。
+成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
+
+`did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
+[`ui-consumers` 活跃集合](plugin-host-ui-sdk.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
+
 以下为原有元数据旁听与消息钩子，行为保持：一种事件模型,两个类型:
 - **监听(`did-`)** = 纯数据通知,事后告诉你发生了什么,你改变不了流程——适合做
   统计面板、成本记账、工作流水、"跟随用户正在看的会话"联动等纯观察型能力;

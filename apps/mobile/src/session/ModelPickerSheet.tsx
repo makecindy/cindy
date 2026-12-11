@@ -1,11 +1,8 @@
 import type { ScrollViewInstance, TextInputInstance } from 'react-native';
 import { modelNeedsReselection } from './modelReselection';
-/**
- * Shared model and permission selection for new and existing tasks.
- * iOS presents native Form pages inside one system sheet; options and permissions
- * replace its content. Android retains the existing layered SheetSurface flow.
- * Selected-model options apply live; other models retain their remembered options.
- */
+import {
+  NATIVE_SHEET_DISMISS_FALLBACK_MS,
+} from './nativeModalPresentation';
 import { UnifiedModelPickerSheet, type UnifiedMobilePickerOptions } from './UnifiedModelPickerSheet';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -53,31 +50,23 @@ import {
   type MobileSessionAgentKind,
 } from '@/session/sessionAgentSwitch';
 
-/** 二级 Surface 是重浮层:入场 enter / 退场 exit(DESIGN.md §14.4);减弱动态效果直接到位。 */
 const SECONDARY_SLIDE_IN_EASING = Easing.bezier(...motionEasing.out);
 const SECONDARY_SLIDE_OUT_EASING = Easing.bezier(...motionEasing.in);
 
-/** provider-aware 模式下传给列表的空 flat 集(身份稳定,防无谓重渲)。 */
 const EMPTY_FLAT_OPTIONS: readonly MobileModelOption[] = [];
 
 export interface ModelPickerSheetProps {
-  /** Host-owned context, such as the plugin requesting this selection. */
   title?: string;
   unified: UnifiedMobilePickerOptions;
   visible: boolean;
   onClose(): void;
   onClosed?(): void;
-  // —— 模型目录(与旧 drop-up 面板同口径) ——
   providers: readonly ProviderView[];
-  /** 被控端「模型显示/隐藏」override 快照(useDeviceProviders 透传);undefined = 不过滤。 */
   modelVisibilityOverrides?: Record<string, boolean>;
   flatOptions: readonly MobileModelOption[];
-  /** A successfully loaded empty catalog must not revive cached capability rows. */
   providersReady?: boolean;
-  /** True only when the host explicitly lacks provider:list. */
   providersUnsupported?: boolean;
   agentKind: AgentKind;
-  /** 已建会话可选：先浏览 Agent，再选模型登记下一条消息的切换意图。 */
   agentSwitch?: {
     currentAgentKind: MobileSessionAgentKind;
     browsingAgentKind: MobileSessionAgentKind;
@@ -86,11 +75,8 @@ export interface ModelPickerSheetProps {
   };
   capabilities: MobileAgentCapabilities | null;
   activeModelId: string;
-  /** 已建会话的选择器传 true:当前来源按实际路由口径解析(见 buildMobileModelSections)。 */
   existingSessionRoute?: boolean;
-  /** Existing task binding on the directory host; omitted for configuration/new tasks. */
   subscriptionTaskId?: string;
-  /** 显式选中的来源 id(null = 跟随被控端默认路由;内部据此算高亮来源)。 */
   selectedProviderId: string | null;
   selectedEffort: string;
   selectedFastMode: boolean | 'ultrafast';
@@ -98,7 +84,6 @@ export interface ModelPickerSheetProps {
   disabled?: boolean;
   emptyHint?: string;
   loadingHint?: string;
-  /** 选行(调用方负责落草稿/写穿并关浮窗,与旧 drop-up 语义一致)。 */
   onSelectProviderRow(row: ProviderModelRow): void;
   onSelectFlatModel(option: MobileModelOption): void;
   onChangeSelectedEffort?(effort: string): void;
@@ -106,27 +91,44 @@ export interface ModelPickerSheetProps {
   modelMemory?: MobileModelMemoryAccessors;
   pricing?: MobileModelPricingMap | null;
   apiKeyStatus?: DeviceApiKeyStatus;
-  // —— 权限(合并进本浮窗) ——
   permissionOptions: readonly MobileChoiceOption[];
-  /** 权限行展示的当前模式(会话页 plan 激活时传底层权限档)。 */
   activePermissionMode: string;
-  /** 选权限(调用方落草稿/写穿);浮窗内部自动回一级,不关浮窗。 */
   onSelectPermissionMode(mode: string): void;
   permissionDisabled?: boolean;
-  /**
-   * 隐藏 header 右侧权限入口(新建页已把权限提为 composer 独立选择器,浮窗只留模型;
-   * 默认 false —— 会话页行为不变)。
-   */
   hidePermissionTrigger?: boolean;
   keyboardAvoidingBehavior: 'height' | 'padding' | undefined;
   testID?: string;
 }
 
+const CLOSED_UNMOUNT_FALLBACK_MS = NATIVE_SHEET_DISMISS_FALLBACK_MS + 100;
+
 export function ModelPickerSheet(props: ModelPickerSheetProps) {
   if (props.unified && !props.providersUnsupported) return <UnifiedModelPickerSheet {...props} unified={props.unified} />;
   return <LegacyModelPickerSheet {...props} />;
 }
-function LegacyModelPickerSheet({
+
+function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
+  const [mounted, setMounted] = useState(props.visible);
+  if (props.visible && !mounted) setMounted(true);
+  const visibleRef = useRef(props.visible);
+  visibleRef.current = props.visible;
+  const onClosedRef = useRef(props.onClosed);
+  onClosedRef.current = props.onClosed;
+  useEffect(() => {
+    if (props.visible || !mounted) return;
+    const timer = setTimeout(() => {
+      if (!visibleRef.current) setMounted(false);
+    }, CLOSED_UNMOUNT_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [props.visible, mounted]);
+  const handleClosed = useCallback(() => {
+    if (!visibleRef.current) setMounted(false);
+    onClosedRef.current?.();
+  }, []);
+  if (!props.visible && !mounted) return null;
+  return <LegacyModelPickerSheetBody {...props} onClosed={handleClosed} />;
+}
+function LegacyModelPickerSheetBody({
   visible,
   title,
   onClose,
@@ -176,19 +178,14 @@ function LegacyModelPickerSheet({
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const searchInputRef = useRef<TextInputInstance>(null);
   const didAutoScrollRef = useRef(false);
-  // 二级 Surface 滑入/滑出动画(0 = 就位;windowHeight = 屏下)。动画期间锁交互防连点。
   const secondaryTranslate = useRef(new Animated.Value(windowHeight)).current;
   const secondaryAnimatingRef = useRef(false);
 
-  // Android adjustResize 会在键盘开合时改变 windowHeight。重置 effect 只应由一次新的
-  // visible 周期触发；否则浮窗打开期间的缩窗会把二级视图、snap 和搜索状态全部重置，
-  // 并与 SheetSurface 对新高度的正常吸附动画叠加。最新高度只供下次打开时初始化位移。
   const windowHeightRef = useRef(windowHeight);
   useEffect(() => {
     windowHeightRef.current = windowHeight;
   }, [windowHeight]);
 
-  // 每次重新打开重置(view 回一级、snap 回 half、清搜索、允许再次自动滚到选中行)。
   useEffect(() => {
     if (!visible) return;
     setView({ kind: 'models' });
@@ -219,7 +216,6 @@ function LegacyModelPickerSheet({
     [providers, modelVisibilityOverrides, agentKind, activeModelId, selectedProviderId, query, existingSessionRoute],
   );
   const providerRows = useMemo(() => flattenProviderSections(sections.sections), [sections]);
-  // 二级 options 目标行按**未过滤**行集现查(搜索 query 不应让已打开的二级视图失效)。
   const allSections = useMemo(
     () =>
       buildMobileModelSections({
@@ -239,8 +235,6 @@ function LegacyModelPickerSheet({
   );
   const browsingOtherAgent = !!agentSwitch
     && agentSwitch.browsingAgentKind !== agentSwitch.currentAgentKind;
-  // Disconnected/disabled routes and an authoritative empty catalog must stay empty.
-  // Only hosts without a provider catalog retain the capabilities fallback.
   const allowFlatFallback = canUseFlatModelFallback({ providers, providersReady, providersUnsupported, browsingOtherAgent, loading });
   const availableFlatOptions = allowFlatFallback ? flatOptions : EMPTY_FLAT_OPTIONS;
   const effectiveFlatOptions = allowFlatFallback ? filteredFlatOptions : EMPTY_FLAT_OPTIONS;
@@ -248,7 +242,6 @@ function LegacyModelPickerSheet({
   const hasQuery = query.trim().length > 0;
   const noResults = hasQuery && providerRows.length === 0 && effectiveFlatOptions.length === 0;
 
-  // —— 二级视图开合(translateY 滑入滑出,动画期间锁重复触发) ——
   const reduceMotion = useReduceMotionEnabled();
   const animateSecondary = reduceMotion === false;
   const openSecondary = useCallback(
@@ -270,8 +263,6 @@ function LegacyModelPickerSheet({
     },
     [animateSecondary, secondaryTranslate, windowHeight],
   );
-  // 行内配置图标 → 二级「模型选项」:useCallback 稳定引用,避免每次 render 都给
-  // MobileModelPickerList 递新函数(破坏其下行组件的 memo 短路)。
   const handleOpenOptions = useCallback(
     (target: ModelOptionsOpenTarget) =>
       openSecondary({ kind: 'options', providerId: target.providerId, modelId: target.modelId }),
@@ -292,7 +283,6 @@ function LegacyModelPickerSheet({
     });
   }, [animateSecondary, secondaryTranslate, windowHeight]);
 
-  // Android 返回键 / iOS 关闭手势:两段式(二级先回一级,一级才关浮窗)。
   const handleRequestClose = useCallback(() => {
     const settled = settleModelPickerSheetBack(view);
     if (settled.close) {
@@ -302,7 +292,6 @@ function LegacyModelPickerSheet({
     backToModels();
   }, [view, onClose, backToModels]);
 
-  // options 目标行现查:providers 目录热更新后目标消失 → 自动回一级,绝不渲染悬空数据。
   const optionsTarget = useMemo(
     () => findOptionsTarget(view, allRows, availableFlatOptions),
     [view, allRows, availableFlatOptions],
@@ -311,10 +300,6 @@ function LegacyModelPickerSheet({
     if (view.kind === 'options' && !optionsTarget) backToModels();
   }, [view, optionsTarget, backToModels]);
 
-  // Android:搜索聚焦(→full,键盘开)后再把面板拖回 half,列表会重新被键盘挤成一条,
-  // 而 onFocus 不会再触发(见搜索框注释)。把「拖到 half」当作用户想收起键盘——blur 搜索框
-  // 让键盘落下,adjustResize 恢复窗高后 half 即正常半屏,不再被遮挡。iOS 无此路径(不吸 full、
-  // 由 KAV 处理),原样透传。blur 对未聚焦输入是 no-op,故无需额外跟踪聚焦态。
   const handlePrimarySnapChange = useCallback((next: ContextSheetSnap) => {
     if (next === 'half' && Platform.OS === 'android') searchInputRef.current?.blur();
     setPrimarySnap(next);
@@ -324,15 +309,12 @@ function LegacyModelPickerSheet({
     (y: number): void => {
       if (didAutoScrollRef.current || hasQuery) return;
       didAutoScrollRef.current = true;
-      // 留一行余量,让选中行上方能看到相邻行(对齐桌面「滚动到选中行」的观感)。
       scrollRef.current?.scrollTo({ y: Math.max(0, y - 44), animated: false });
     },
     [hasQuery],
   );
 
   const secondaryTitle = modelPickerSheetTitle(view, allRows, availableFlatOptions);
-  // 权限行文案:已知模式用 permissionPresentation 的中文标签(与二级权限列表一致),
-  // 未知模式回退被控端 capabilities 给的 label(presentation 内部兜底)。
   const permission = permissionPresentation(
     activePermissionMode,
     permissionOptions.find((o) => o.id === activePermissionMode)?.label,
@@ -346,11 +328,6 @@ function LegacyModelPickerSheet({
         accessibilityLabel={t('models.picker.searchAccessibility')}
         autoCapitalize="none"
         autoCorrect={false}
-        // Android 靠原生 adjustResize 避让键盘(SheetModal 在 Android 不套 KAV,见其头注释):
-        // 停在 half 档时键盘一开,面板缩成「0.56 ×(屏高−键盘)」的一小条,列表几乎没了。
-        // 聚焦搜索时吸到 full,铺满键盘上方全部可用高度,边打字边看列表。失焦不收回(留 full,
-        // 少一次跳动)。iOS 走 KAV padding 把 half 面板顶到键盘上方即可,吸 full 反而会把面板
-        // 顶部(含搜索框)推出屏幕外,故不在 iOS 触发。
         onFocus={Platform.OS === 'android' ? () => setPrimarySnap('full') : undefined}
         onChangeText={setQuery}
         placeholder={t('models.picker.searchPlaceholder')}
@@ -410,8 +387,6 @@ function LegacyModelPickerSheet({
     </View>
   );
 
-  // 权限入口:与 iOS ModelPickerNativeHeader 同构的独立「权限」行(标题 + 副标题为当前模式),
-  // 位于搜索之后、模型列表之前;点开二级权限选择。Android 外观沿用 RN 自绘行 + chevron。
   const permissionRowDisabled = permissionDisabled || browsingOtherAgent;
   const permissionRow = hidePermissionTrigger ? null : (
     <Pressable
@@ -481,15 +456,12 @@ function LegacyModelPickerSheet({
                 disabled={disabled}
                 displayName={optionsTarget.displayName}
                 fastEditable={optionsTarget.provider
-                  // provider-aware 行:agent gate × 该 (来源, 模型) 目录条目的 supportsFastMode。
                   ? rowFastEditable({
                       provider: optionsTarget.provider,
                       modelId: optionsTarget.model.id,
                       agentKind,
                       hasFastModeCap: capabilities?.hasFastMode === true,
                     })
-                  // flat 回退无供应商结构:退化为模型自述(与列表行口径一致)。不能走
-                  // rowFastEditable —— 它对 undefined provider 恒 false,会把开关吞掉。
                   : capabilities?.hasFastMode === true &&
                     optionsTarget.model.supportsFastMode === true}
                 model={optionsTarget.model}
@@ -535,24 +507,30 @@ function LegacyModelPickerSheet({
       onRequestClose={handleRequestClose}
       visible={visible}
     >
-      <SheetSurface
-        bottomInset={insets.bottom}
-        heights={heights}
-        onClose={onClose}
-        onSnapChange={handlePrimarySnapChange}
-        pinnedTop={primaryPinnedTop}
-        scrollRef={scrollRef}
-        snap={primarySnap}
-        testID={testID}
-        title={title ?? t('models.picker.title')}
+      <View
+        accessibilityElementsHidden={view.kind !== 'models'}
+        importantForAccessibility={view.kind !== 'models' ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={view.kind !== 'models' ? 'none' : 'auto'}
       >
-        {permissionRow}
-        {noResults ? (
-          <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
-        ) : (
-          modelList
-        )}
-      </SheetSurface>
+        <SheetSurface
+          bottomInset={insets.bottom}
+          heights={heights}
+          onClose={onClose}
+          onSnapChange={handlePrimarySnapChange}
+          pinnedTop={primaryPinnedTop}
+          scrollRef={scrollRef}
+          snap={primarySnap}
+          testID={testID}
+          title={title ?? t('models.picker.title')}
+        >
+          {permissionRow}
+          {noResults ? (
+            <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
+          ) : (
+            modelList
+          )}
+        </SheetSurface>
+      </View>
       {view.kind !== 'models' ? (
         <Animated.View
           style={[styles.secondaryLayer, { transform: [{ translateY: secondaryTranslate }] }]}
@@ -586,8 +564,6 @@ function LegacyModelPickerSheet({
 
 function makeStyles(colors: ThemeColors) {
   return {
-    // Modal 外壳(背板/内容层/键盘规避)样式已随 SheetModal 抽出。
-    // 二级层铺满内容层区域,底部吸附;自带一层 overlay 色 backdrop = 视觉加深一档。
     secondaryLayer: {
       bottom: 0,
       justifyContent: 'flex-end' as const,
@@ -649,7 +625,6 @@ function makeStyles(colors: ThemeColors) {
       lineHeight: lineHeight.caption,
       paddingHorizontal: spacing.xs,
     },
-    // 独立「权限」行:行标题 body 500 + 当前模式副标题(短元数据),整行可点。
     permissionRow: {
       alignItems: 'center' as const,
       borderBottomColor: colors.border,

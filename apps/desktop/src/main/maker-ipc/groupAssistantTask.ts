@@ -1,27 +1,20 @@
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { BOT_GROUP_ASSISTANT_NAME } from '../../shared/botGroupChat.js';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
+import { formatGroupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
 import type { GroupRepository } from '../../shared/botGroupChat.js';
 import type { ChatAssistantSessionRecord } from './chatServerWorkspaces.js';
 import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder.js';
 
-/**
- * The group's Cindy on this computer (bot-group-chat.md §9): one ordinary visible task per
- * conversation (main group or Thread). The project is selected on
- * the executing device. Requests the owner makes to Cindy in the group arrive in it as ordinary
- * messages, so anything that blocks (a permission, a sign-in, a question) is handled right there.
- *
- * The task follows the project folder: once the folder appears or changes, the next request opens
- * a new task there and the old one stays as it is. A task that was deleted or archived is replaced too.
- */
 export interface GroupAssistantTask {
   sessionId: string;
+  sessionChanged?: boolean;
   topicName?: { initialTitle?: string; topic: GroupTaskTopic };
-  /** The group's newest message already delivered into the task, per conversation (`main` or a Thread's root ID). */
   delivered: Record<string, string>;
+  modelFallback?: { name?: string };
 }
 
-/** Keep the legacy room key for the main group. Threads never inherit its mixed history. */
+const MAX_PREVIOUS_ASSISTANT_SESSION_IDS = 50;
+
 function taskKey(roomId: string, threadRootId?: string): string {
   return threadRootId ? `${roomId}:thread:${threadRootId}` : roomId;
 }
@@ -30,11 +23,10 @@ export function createGroupAssistantTasks(deps: {
   current: () => boolean;
   store: () => { read(): Record<string, ChatAssistantSessionRecord>; save(value: Record<string, ChatAssistantSessionRecord>): void };
   folders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
-  /** The given task when it is still usable, else a new ordinary task in `projectDir` (null: under 「对话」). */
+  groupChannel: () => string;
   ensureSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
-    Promise<{ ok: true; sessionId: string; created?: boolean } | { ok: false; errorCode: string; message: string }>;
+    Promise<{ ok: true; sessionId: string; created?: boolean; modelFallback?: GroupAssistantTask['modelFallback'] } | { ok: false; errorCode: string; message: string }>;
 }) {
-  // One lookup per conversation at a time, so two requests arriving together share the same task.
   const lookups = new Map<string, Promise<GroupAssistantTask>>();
 
   async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
@@ -46,21 +38,39 @@ export function createGroupAssistantTasks(deps: {
     if (folder.continueConversation && saved?.resolved && saved.projectDir
       && await deps.folders.registered(saved.projectDir)) folder.dir = saved.projectDir;
     if (!isCurrent() || !deps.current()) throw new Error('OWNER_CHANGED');
-    const name = groupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, threadRootId ? subject ?? '' : undefined);
+    const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), subject ?? '');
     const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
       title: name.title, projectDir: folder.dir });
     if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));
     if (!deps.current()) throw new Error('OWNER_CHANGED');
     const all = deps.store().read();
-    const record = all[key]?.sessionId === ensured.sessionId ? all[key]! : { sessionId: ensured.sessionId, resolved: true, projectDir: folder.dir };
+    const existing = all[key];
+    const sessionChanged = existing?.sessionId !== ensured.sessionId;
+    let record: ChatAssistantSessionRecord;
+    if (!sessionChanged && existing) {
+      record = existing;
+    } else {
+      const previousSessionIds = [
+        ...(existing?.sessionId ? [existing.sessionId] : []),
+        ...(existing?.previousSessionIds ?? []),
+      ].filter((id, index, list) => id !== ensured.sessionId && list.indexOf(id) === index)
+        .slice(0, MAX_PREVIOUS_ASSISTANT_SESSION_IDS);
+      record = {
+        sessionId: ensured.sessionId,
+        resolved: true,
+        projectDir: folder.dir,
+        ...(previousSessionIds.length ? { previousSessionIds } : {}),
+      };
+    }
     all[key] = record;
     deps.store().save(all);
     return { sessionId: record.sessionId, delivered: record.deliveredSeq ?? {},
+      ...(sessionChanged ? { sessionChanged: true } : {}),
+      ...(ensured.created && ensured.modelFallback ? { modelFallback: ensured.modelFallback } : {}),
       ...(name.topic ? { topicName: { initialTitle: ensured.created ? name.title : undefined, topic: name.topic } } : {}) };
   }
 
   return {
-    /** The group's task for a request made now. `isCurrent`: the request is still wanted. */
     forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
       const key = taskKey(room.id, threadRootId);
       const lookup = (lookups.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => find(room, isCurrent, threadRootId, request, subject));
@@ -68,7 +78,6 @@ export function createGroupAssistantTasks(deps: {
       void lookup.catch(() => undefined).finally(() => { if (lookups.get(key) === lookup) lookups.delete(key); });
       return lookup;
     },
-    /** The task has the conversation's messages up to `seq`; the next request carries only newer ones. */
     noteDelivered(roomId: string, sessionId: string, scope: string, seq: string) {
       if (!deps.current()) return;
       const all = deps.store().read();
@@ -84,10 +93,6 @@ export function createGroupAssistantTasks(deps: {
   };
 }
 
-/**
- * A group request as its task shows it: the requester's words, the host's note when there is one,
- * then the group's messages under their heading. All of it is visible; there is no hidden envelope.
- */
 export function formatGroupRequest(parts: { words: string; note?: string; heading: string; background: string[] }): string {
   return [parts.words, ...(parts.note ? [parts.note] : []),
     ...(parts.background.length ? [`${parts.heading}\n${parts.background.join('\n')}`] : [])].join('\n\n');

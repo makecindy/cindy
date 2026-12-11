@@ -1,14 +1,15 @@
 import type { SessionMeta } from '@cindy/maker-core';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import type { ModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
 import type { GhostAgentTurnRunner, GhostAgentTurnRunResult } from '../cindy-brain/agentSlot.js';
 
 type GhostAgentSendResult =
-  | { ok: true; targetSessionId: string; wakeKind: 'created' | 'resumed' | 'already-active' | 'queued' }
+  | { ok: true; targetSessionId: string; wakeKind: 'created' | 'resumed' | 'already-active' | 'queued' | 'provisioning' }
   | Extract<GhostAgentTurnRunResult, { ok: false }>;
 
 export interface GhostAgentTurnRunnerDeps {
   readSessionMeta(id: string): Promise<Pick<SessionMeta, 'remoteHostId' | 'agentDeviceId'> | null>;
-  admitLocalSession(id: string): Promise<unknown>;
+  admitLocalSession(id: string): Promise<ModelGroupSessionBinding | void>;
   readPluginName(id: string): string | null | undefined;
   send(params: {
     sourcePlugin: { pluginId: string; name?: string };
@@ -21,11 +22,49 @@ export interface GhostAgentTurnRunnerDeps {
     title?: string;
   }): Promise<GhostAgentSendResult>;
   readLatestAssistant(id: string): Promise<{ clientId: string | null } | undefined>;
-  forkSessionAtMessage(sessionId: string, messageId: string): Promise<{ id: string }>;
+  forkSessionAtMessage(sessionId: string, messageId: string, fallbackBinding?: ModelGroupSessionBinding): Promise<{ id: string }>;
   broadcastSessionCreated(id: string): void;
 }
 
-/** Host runner after the plugin slot has validated the request and click ticket. */
+export type LocalGhostSessionMeta = Pick<
+  SessionMeta,
+  'agentKind' | 'model' | 'providerId' | 'effort' | 'remoteHostId' | 'agentDeviceId'
+>;
+
+export function createLocalGhostSessionAdmission(deps: {
+  captureOwner(): () => void;
+  readSessionMeta(id: string): Promise<LocalGhostSessionMeta | null>;
+  hasPendingAgentSwitch(id: string): boolean;
+  admitBuiltinSession(id: string): Promise<unknown>;
+  admitPluginEngineSession(source: LocalGhostSessionMeta): unknown;
+  readSmartRouteFallback?(id: string): Promise<ModelGroupSessionBinding | null>;
+}): GhostAgentTurnRunnerDeps['admitLocalSession'] {
+  return async (sessionId) => {
+    const assertOwner = deps.captureOwner();
+    assertOwner();
+    const meta = await deps.readSessionMeta(sessionId);
+    assertOwner();
+    try {
+      if (meta?.agentKind === 'acp') {
+        if (deps.hasPendingAgentSwitch(sessionId)) {
+          throw new Error('发起任务正在切换模型，请稍后重试');
+        }
+        deps.admitPluginEngineSession(meta);
+      } else {
+        await deps.admitBuiltinSession(sessionId);
+      }
+    } catch (error) {
+      assertOwner();
+      if (meta && !deps.hasPendingAgentSwitch(sessionId)) {
+        const fallbackBinding = await deps.readSmartRouteFallback?.(sessionId);
+        assertOwner();
+        if (fallbackBinding && !deps.hasPendingAgentSwitch(sessionId)) return fallbackBinding;
+      }
+      throw error;
+    }
+  };
+}
+
 export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): GhostAgentTurnRunner {
   return async (request) => {
     const dispositionForWakeKind = (
@@ -33,6 +72,7 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
     ): 'created' | 'resumed' | 'active' | 'queued' => {
       switch (wakeKind) {
         case 'created':
+        case 'provisioning':
           return 'created';
         case 'resumed':
           return 'resumed';
@@ -43,18 +83,16 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
       }
     };
 
-    // This surface acts on the user's task, so keep its own route/permissions.
-    // Admission is shared with plugin-owned tasks; their defaults must not replace it.
+    let fallbackBinding: ModelGroupSessionBinding | void = undefined;
     try {
-      // SSH and remote Agent routes belong to their execution host's catalog.
-      // Let the normal send path restore/queue the task and report remote failures.
       const source = await deps.readSessionMeta(request.sourceSessionId);
-      if (!source?.remoteHostId && !source?.agentDeviceId) await deps.admitLocalSession(request.sourceSessionId);
+      if (!source?.remoteHostId && !source?.agentDeviceId) {
+        fallbackBinding = await deps.admitLocalSession(request.sourceSessionId);
+      }
     }
     catch (error) { return { ok: false, errorCode: 'MODEL_UNAVAILABLE',
       message: error instanceof Error ? error.message : '任务模型不可用，请在任务中重新选择' }; }
 
-    // agent.run 的真正发送方是插件(来源任务只是它运行的地方):三种模式都盖插件来源。
     const agentRunPluginName = sanitizeSourceName(deps.readPluginName(request.ghostId));
     const agentRunSourcePlugin = {
       pluginId: request.ghostId,
@@ -84,7 +122,6 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
         targetSessionId: request.sourceSessionId,
         message: request.prompt,
         persistedContent: request.persistedContent,
-        // Cold tasks must keep their saved permissions, just like live tasks.
         resumeWithStoredPermissionMode: true,
       });
       if (!result.ok) return result;
@@ -95,8 +132,6 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
       };
     }
 
-    // fork 必须基于一条已经完成的 assistant 回复。这里固定选择当前有效历史里
-    // 最新一条回复，让插件只能表达“从现在这里分叉”，不能偷偷挑更早的消息。
     const latestAssistant = await deps.readLatestAssistant(request.sourceSessionId);
     if (!latestAssistant?.clientId) {
       return {
@@ -108,7 +143,9 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
 
     let forkedSessionId: string;
     try {
-      const forked = await deps.forkSessionAtMessage(request.sourceSessionId, latestAssistant.clientId);
+      const forked = await deps.forkSessionAtMessage(
+        request.sourceSessionId, latestAssistant.clientId, fallbackBinding ?? undefined,
+      );
       forkedSessionId = forked.id;
       deps.broadcastSessionCreated(forked.id);
     } catch (err) {

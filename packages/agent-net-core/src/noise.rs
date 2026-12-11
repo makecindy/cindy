@@ -1,37 +1,15 @@
-//! Noise 握手，IK 模式，按 Noise 规范第 34 版实现：
-//!
-//! ```text
-//! IK:
-//!   <- s
-//!   ...
-//!   -> e, es, s, ss
-//!   <- e, ee, se
-//! ```
-//!
-//! 发起方事先知道响应方的长期公钥，一个来回完成握手。发起方的身份加密传输，被动监听看不到。
-//! 传输密钥混入了两端一次性密钥的 DH（`ee`），长期私钥日后泄露也解不开录下的通信。
-//! 第一条消息附带的数据只受响应方长期密钥保护：响应方的长期私钥泄露后可以解开，也能被重放，不要放秘密。
-//!
-//! 这是底层模块，一般用 [`crate::SecureConnection`]。直接使用时要自己处理丢包、重传和重放。
-
 use alloc::vec::Vec;
 
 use crate::crypto::{Crypto, HASH_LEN, PUBLIC_KEY_LEN, TAG_LEN};
 
-/// 握手失败的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeError {
-    /// 消息长度不对，或者在错误的阶段调用。
     Malformed,
-    /// 认证失败：消息被篡改，或者对方不持有对应的私钥。
     Decrypt,
-    /// 对端公钥无效，DH 结果全零。
     InvalidKey,
-    /// 附带数据放不进一个包。
     PayloadTooLarge,
 }
 
-/// 32 字节的秘密值，丢弃前清零。不用 unsafe 做不到保证，`black_box` 让编译器不能把清零当成无用写入删掉。
 #[derive(Clone)]
 struct Secret([u8; HASH_LEN]);
 
@@ -47,7 +25,6 @@ fn wipe(bytes: &mut [u8; HASH_LEN]) {
     core::hint::black_box(bytes);
 }
 
-/// Noise 的 HKDF，输出两个值。
 fn hkdf<C: Crypto>(crypto: &C, chaining_key: &[u8; HASH_LEN], input: &[u8]) -> (Secret, Secret) {
     let mut temp = crypto.hmac(chaining_key, &[input]);
     let first = crypto.hmac(&temp, &[&[1]]);
@@ -56,7 +33,6 @@ fn hkdf<C: Crypto>(crypto: &C, chaining_key: &[u8; HASH_LEN], input: &[u8]) -> (
     (Secret(first), Secret(second))
 }
 
-/// 对称状态：链式密钥、握手哈希和当前的握手密钥。密钥只存字节，用到时才导入，所以失败的尝试可以整体丢弃。
 #[derive(Clone)]
 struct SymmetricState {
     chaining_key: Secret,
@@ -92,7 +68,6 @@ impl SymmetricState {
         self.nonce = 0;
     }
 
-    /// 握手里的每个密钥只加密一两次，所以每次现导入。
     fn encrypt_and_hash<C: Crypto>(&mut self, crypto: &C, plaintext: &[u8], out: &mut Vec<u8>) {
         let start = out.len();
         out.extend_from_slice(plaintext);
@@ -149,27 +124,20 @@ fn take_key(message: &[u8], at: usize) -> Result<[u8; PUBLIC_KEY_LEN], Handshake
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    /// 发起方还没写第一条消息，或者响应方还没读。
     Start,
-    /// 第一条消息已经处理，等第二条。
     SentFirst,
     Done,
 }
 
-/// 第一条消息的固定部分：一次性公钥、加密的长期公钥。后面跟加密的附带数据。
 pub const FIRST_MESSAGE_FIXED_LEN: usize = PUBLIC_KEY_LEN + PUBLIC_KEY_LEN + TAG_LEN + TAG_LEN;
-/// 第二条消息的固定部分：一次性公钥。后面跟加密的附带数据。
 pub const SECOND_MESSAGE_FIXED_LEN: usize = PUBLIC_KEY_LEN + TAG_LEN;
 
-/// 握手完成后的传输密钥。每个方向一个，nonce 由调用方保证同一个密钥下永不重复。
 pub struct TransportKeys<C: Crypto> {
     pub send: C::Key,
     pub recv: C::Key,
-    /// 握手哈希，两端相同，可以用来把上层的认证绑定到这次握手。
     pub handshake_hash: [u8; HASH_LEN],
 }
 
-/// 一次 IK 握手。
 pub struct Handshake<C: Crypto> {
     symmetric: SymmetricState,
     initiator: bool,
@@ -180,7 +148,6 @@ pub struct Handshake<C: Crypto> {
 }
 
 impl<C: Crypto> Handshake<C> {
-    /// 发起方。`remote_static` 是事先知道的响应方长期公钥，`prologue` 两端必须完全一致。
     pub fn initiator(crypto: &C, prologue: &[u8], remote_static: &[u8; PUBLIC_KEY_LEN]) -> Self {
         let mut symmetric = SymmetricState::new(crypto);
         symmetric.mix_hash(crypto, prologue);
@@ -195,7 +162,6 @@ impl<C: Crypto> Handshake<C> {
         }
     }
 
-    /// 响应方。
     pub fn responder(crypto: &C, prologue: &[u8]) -> Self {
         let mut symmetric = SymmetricState::new(crypto);
         symmetric.mix_hash(crypto, prologue);
@@ -210,17 +176,14 @@ impl<C: Crypto> Handshake<C> {
         }
     }
 
-    /// 对端长期公钥。响应方读完第一条消息后才有。
     pub fn remote_static(&self) -> &[u8; PUBLIC_KEY_LEN] {
         &self.remote_static
     }
 
-    /// 对端一次性公钥。
     pub fn remote_ephemeral(&self) -> &[u8; PUBLIC_KEY_LEN] {
         &self.remote_ephemeral
     }
 
-    /// 发起方写第一条消息：`e, es, s, ss` 和加密的附带数据，追加到 `out`。
     pub fn write_first(&mut self, crypto: &C, payload: &[u8], out: &mut Vec<u8>) -> Result<(), HandshakeError> {
         if !self.initiator || self.stage != Stage::Start {
             return Err(HandshakeError::Malformed);
@@ -249,7 +212,6 @@ impl<C: Crypto> Handshake<C> {
         Ok(())
     }
 
-    /// 响应方读第一条消息，解出的附带数据追加到 `payload`。失败时状态不变。
     pub fn read_first(&mut self, crypto: &C, message: &[u8], payload: &mut Vec<u8>) -> Result<(), HandshakeError> {
         if self.initiator || self.stage != Stage::Start || message.len() < FIRST_MESSAGE_FIXED_LEN {
             return Err(HandshakeError::Malformed);
@@ -276,7 +238,6 @@ impl<C: Crypto> Handshake<C> {
         Ok(())
     }
 
-    /// 响应方写第二条消息：`e, ee, se` 和加密的附带数据。之后就可以 `finish`。
     pub fn write_second(&mut self, crypto: &C, payload: &[u8], out: &mut Vec<u8>) -> Result<(), HandshakeError> {
         if self.initiator || self.stage != Stage::SentFirst {
             return Err(HandshakeError::Malformed);
@@ -293,7 +254,6 @@ impl<C: Crypto> Handshake<C> {
             state.mix_key(crypto, &se.0);
             Ok(())
         })();
-        // 响应方的一次性私钥到这里就用完了。
         drop(ephemeral);
         if let Err(error) = result {
             out.truncate(start);
@@ -305,7 +265,6 @@ impl<C: Crypto> Handshake<C> {
         Ok(())
     }
 
-    /// 发起方读第二条消息。失败时状态不变，可以继续等真正的回复。
     pub fn read_second(&mut self, crypto: &C, message: &[u8], payload: &mut Vec<u8>) -> Result<(), HandshakeError> {
         if !self.initiator || self.stage != Stage::SentFirst || message.len() < SECOND_MESSAGE_FIXED_LEN {
             return Err(HandshakeError::Malformed);
@@ -325,13 +284,11 @@ impl<C: Crypto> Handshake<C> {
         }
         self.symmetric = state;
         self.remote_ephemeral = remote_ephemeral;
-        // 发起方的一次性私钥到这里就用完了。
         self.ephemeral = None;
         self.stage = Stage::Done;
         Ok(())
     }
 
-    /// 握手完成，导出传输密钥。没完成时返回 `None`。
     pub fn finish(self, crypto: &C) -> Option<TransportKeys<C>> {
         if self.stage != Stage::Done {
             return None;

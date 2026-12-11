@@ -36,8 +36,6 @@ describe('active catalog verified aliases and user metadata', () => {
     expect(actual().models.codex!.map((m) => m.contextWindow)).toEqual([1_048_576, 1_000_000]);
     expect(actual().models.codex!.every((m) => m.supportsImageInput && m.maxOutput === 393_216)).toBe(true);
   });
-  // #11298 review P1: the refresh bookkeeping marker on only one member is not a user
-  // override; before excluding it the pair stopped merging and lost its correction.
   it('still merges when only one member carries the upstream listing marker', () => {
     setup([current]);
     expect(actual().models.codex!.map((m) => m.selectionAliasKey)).toEqual([current, current]);

@@ -13,8 +13,9 @@ const BUILTIN_FUNCTIONS_NAMESPACE = "functions";
 function routedCustomToolPassesThrough(
   name: string,
   supportsResponsesCustomTools: boolean | undefined,
+  passthroughNames: ReadonlySet<string> = ROUTED_CUSTOM_TOOL_PASSTHROUGH,
 ): boolean {
-  return supportsResponsesCustomTools !== false && ROUTED_CUSTOM_TOOL_PASSTHROUGH.has(name);
+  return supportsResponsesCustomTools !== false && passthroughNames.has(name);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -57,7 +58,6 @@ function toolChoiceAllowsRoutedCustomTool(
   return false;
 }
 
-/** Final upstream identity of a call, including a namespace restored by an earlier rewrite. */
 export function routedCustomToolWireName(value: unknown): string | undefined {
   if (!isPlainObject(value) || typeof value.name !== "string") return undefined;
   return customToolWireName(
@@ -66,7 +66,6 @@ export function routedCustomToolWireName(value: unknown): string | undefined {
   );
 }
 
-/** Resolve a provider-emitted wire name to the routed custom tool the client declared. */
 export function routedCustomToolTargetName(
   value: unknown,
   names: ReadonlySet<string>,
@@ -80,14 +79,11 @@ export function routedCustomToolTargetName(
   return normalized !== wireName && names.has(normalized) ? normalized : undefined;
 }
 
-/**
- * Names of custom declarations after namespace lowering. The selection flag separates converted
- * names from native passthrough names while keeping same-named function and custom children distinct.
- */
 function collectRoutedCustomToolWireNames(
   body: unknown,
   supportsResponsesCustomTools?: boolean,
   passthrough = false,
+  passthroughNames?: ReadonlySet<string>,
 ): Set<string> {
   const names = new Set<string>();
   const groups = collectResponsesToolGroups(body);
@@ -108,7 +104,7 @@ function collectRoutedCustomToolWireNames(
       if (
         tool.type === "custom"
         && typeof tool.name === "string"
-        && routedCustomToolPassesThrough(tool.name, supportsResponsesCustomTools) === passthrough
+        && routedCustomToolPassesThrough(tool.name, supportsResponsesCustomTools, passthroughNames) === passthrough
       ) {
         names.add(tool.name);
         continue;
@@ -121,7 +117,7 @@ function collectRoutedCustomToolWireNames(
           isPlainObject(child)
           && child.type === "custom"
           && typeof child.name === "string"
-          && routedCustomToolPassesThrough(child.name, supportsResponsesCustomTools) === passthrough
+          && routedCustomToolPassesThrough(child.name, supportsResponsesCustomTools, passthroughNames) === passthrough
           && (!passthrough || tool.name === BUILTIN_FUNCTIONS_NAMESPACE)
           && !(tool.name === BUILTIN_FUNCTIONS_NAMESPACE && bareWireNames.has(child.name))
         ) names.add(customToolWireName(tool.name, child.name));
@@ -138,6 +134,7 @@ export function customToolItemId(id: unknown): unknown {
 export function collectRoutedCustomToolNames(
   body: unknown,
   supportsResponsesCustomTools?: boolean,
+  passthroughNames?: ReadonlySet<string>,
 ): Set<string> {
   const names = new Set<string>();
   const visit = (value: unknown): void => {
@@ -149,12 +146,10 @@ export function collectRoutedCustomToolNames(
     if (
       value.type === "custom"
       && typeof value.name === "string"
-      && !routedCustomToolPassesThrough(value.name, supportsResponsesCustomTools)
+      && !routedCustomToolPassesThrough(value.name, supportsResponsesCustomTools, passthroughNames)
     ) {
       names.add(value.name);
     }
-    // Only protocol containers contain declarations; schemas, metadata and tool payloads
-    // can legitimately contain {type: "custom", name: ...} as literal user data.
     for (const key of ["tools", "input", "tool_choice"]) visit(value[key]);
   };
   visit(body);
@@ -247,13 +242,14 @@ function rewriteForUpstream(
 export function rewriteRoutedCustomToolsForUpstream(
   body: unknown,
   supportsResponsesCustomTools?: boolean,
+  passthroughNames?: ReadonlySet<string>,
 ): {
   body: unknown;
   names: Set<string>;
   repairNames: Set<string>;
 } {
-  const conversionNames = collectRoutedCustomToolNames(body, supportsResponsesCustomTools);
-  const names = collectRoutedCustomToolWireNames(body, supportsResponsesCustomTools);
+  const conversionNames = collectRoutedCustomToolNames(body, supportsResponsesCustomTools, passthroughNames);
+  const names = collectRoutedCustomToolWireNames(body, supportsResponsesCustomTools, false, passthroughNames);
   const repairNames = collectRoutedCustomToolWireNames(body, supportsResponsesCustomTools, true);
   for (const name of repairNames) {
     if (!toolChoiceAllowsRoutedCustomTool(body, name, repairNames)) repairNames.delete(name);
@@ -285,13 +281,9 @@ export function restoreRoutedCustomCalls(
       const sourceInput = item.type === "function_call" ? item.arguments : item.input;
       const aliased = targetName !== wireName;
       const itemNamespace = typeof item.namespace === "string" ? item.namespace : undefined;
-      // Name-based alias first; otherwise let a raw patch envelope submitted as the `exec`
-      // body resolve to the same apply_patch helper (devlog/_plan/260905_apply_patch_envelope_gap).
       const helper = aliased && sourceInput !== ""
         ? item.name
         : resolveCodeModeHelperName(undefined, targetName, sourceInput, itemNamespace, declaredNames);
-      // Native custom input is already the tool's raw grammar. Only a recognized
-      // helper/envelope may reinterpret it; a JSON-looking native body is not a wrapper.
       if (item.type === "custom_tool_call" && !aliased && !helper) {
         const input = repairNames.has(wireName) && typeof sourceInput === "string"
           ? normalizeApplyPatchDelimiters(sourceInput)

@@ -1,3 +1,4 @@
+import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.js';
 import { addProviderSecretsClearedListener } from '../secrets/providerSecretStore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { subscriptionAccountKind } from '../maker-host/subscription-account-auth.js';
@@ -12,6 +13,10 @@ import {
 } from './xaiSubscriptionUsage.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
+import {
+  clearXaiAccountCapacity,
+  observeXaiCapacityQuota,
+} from './subscriptionCapacityQuota.js';
 
 type Snapshot = ClaudeSubscriptionUsageSnapshot | XaiSubscriptionUsageSnapshot;
 let broadcast: (providerId: string, snapshot: Snapshot | null) => void = () => {};
@@ -24,8 +29,6 @@ export function setSubscriptionAccountUsageBroadcaster(
   clearInstantUsage = clear ?? (() => {});
 }
 
-// These are display caches. Credentials stay in the host credential store, and
-// existing reader factories retain their throttle, retry and stale-response rules.
 const readers = new Map<string, ReturnType<typeof createReader>>();
 addProviderSecretsClearedListener(() => readers.clear());
 function createReader(providerId: string) {
@@ -35,6 +38,11 @@ function createReader(providerId: string) {
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
     snapshot = value;
+    if (value && 'creditUsagePercent' in value) {
+      observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
+    } else if (value === null) {
+      clearXaiAccountCapacity(providerId);
+    }
     broadcast(providerId, value);
   };
   const common = {
@@ -44,6 +52,7 @@ function createReader(providerId: string) {
     onRefreshError: () => {},
   };
   return createXaiSubscriptionUsageReader({
+    captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
     readCredentials: async () => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
@@ -64,7 +73,6 @@ function createReader(providerId: string) {
   });
 }
 function reader(providerId: string) {
-  // 独立 Claude 账号已停用:没有凭证可用,也就没有余量可查。
   if (subscriptionAccountKind(providerId) !== 'xai') return null;
   const key = `${activeOwnerScopeKey()}:${providerId}`;
   let value = readers.get(key);
@@ -79,8 +87,16 @@ export function readSubscriptionAccountUsage(providerId: string) {
     throw new Error('Provider credentials are being updated');
   return reader(providerId)?.read() ?? Promise.resolve(null);
 }
-export function triggerSubscriptionAccountUsage(providerId: string): void {
-  if (!isProviderRouteMutationInProgress(providerId)) reader(providerId)?.triggerRefresh();
+export function triggerSubscriptionAccountUsage(
+  providerId: string,
+  options?: { source?: 'turn' | 'poll' | 'manual' },
+): void {
+  if (!isProviderRouteMutationInProgress(providerId)) {
+    const source = options?.source ?? 'turn';
+    reader(providerId)?.triggerRefresh(
+      source === 'manual' ? { manual: true } : { activity: source === 'turn' },
+    );
+  }
 }
 export async function syncSubscriptionAccountUsage(providerId: string): Promise<void> {
   if (subscriptionAccountKind(providerId) === 'xai') clearInstantUsage(providerId);

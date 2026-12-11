@@ -1,12 +1,3 @@
-/**
- * Manual end-to-end test for parallelDownload resume behavior.
- *
- * 1. Full download → capture baseline size + sha256
- * 2. Truncate to 30%, rename to .tmp  (simulates a crashed/interrupted download)
- * 3. Re-invoke parallelDownload  → should send Range, append, finish
- * 4. Compare sha256 against baseline + verify first progress tick reflects
- *    the resume offset (not zero)
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -24,7 +15,7 @@ const TMP = DEST + '.tmp';
 
 function cleanup() {
   for (const p of [DEST, TMP]) {
-    try { fs.unlinkSync(p); } catch { /* ignore */ }
+    try { fs.unlinkSync(p); } catch { }
   }
 }
 

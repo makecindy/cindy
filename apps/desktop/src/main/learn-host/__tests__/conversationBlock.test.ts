@@ -24,7 +24,6 @@ describe('formatConversationBlock', () => {
     const block = formatConversationBlock(items);
     expect(block.length).toBeLessThanOrEqual(CONVERSATION_TOTAL_CHAR_BUDGET + 200);
     expect(block).toContain('earlier message(s) omitted');
-    // 最新一条必在,最早一条必不在
     expect(block).toContain('msg-39');
     expect(block).not.toContain('msg-0 ');
   });

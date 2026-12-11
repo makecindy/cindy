@@ -4,8 +4,6 @@ import { ProvidersSection } from '../../../src/renderer/components/settings/Prov
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context randomUUID. These are only
-// correlation IDs for mock login/cancel commands; no credential is generated.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -18,7 +16,7 @@ const provider = (id: string, name?: string) => ({
 });
 const providers = [provider('openai'), provider('anthropic')];
 const group = {
-  strategy: 'least', autoSwitch: true,
+  strategy: 'expiring', autoSwitch: true,
   members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'fixture-executor', providerId: 'anthropic' }],
 };
 const entries = [provider('anthropic', 'Team Anthropic'), provider('openai', 'Private OpenAI')];
@@ -33,7 +31,6 @@ const snapshot = {
 };
 const refreshControl = { defer: false, pending: false, release: (): void => {} };
 const keySaveControl = { pending: false, release: (): void => {} };
-// Example quota snapshots in the host's own formats: 5 hours, weekly and one model-specific window.
 const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   const now = Date.now();
   const window = (utilization: number, hours: number) => ({ utilization, resetsAt: Math.floor(now / 1000) + hours * 3600 });
@@ -77,13 +74,10 @@ mountPage({
     if (ctx.case.startsWith('local-management')) snapshot.providers[0] = { ...snapshot.providers[0], connected: false, subscriptionAccountPool: 'openai', runLocation: 'mbp' } as typeof snapshot.providers[0];
     if (ctx.case === 'empty-pool') Object.assign(snapshot.providers[0], { connected: false, removed: false, subscriptionAccountPool: 'openai' });
     if (ctx.case === 'borrowing') snapshot.providers[0] = { ...snapshot.providers[0], connected: false };
-    // Anthropic was never signed in here (no removed flag): it must still be listed, borrowed from another computer.
     if (ctx.case === 'never-signed-in') snapshot.providers[1] = { ...snapshot.providers[1], connected: false };
-    // provider-own-computers 页：OpenAI 在 own-provider / own-remote-off 场景打开了「允许被远程调用」。
     if (ctx.page === 'provider-own-computers') {
       snapshot.providers[0] = { ...snapshot.providers[0], remoteInvocationEnabled: ctx.case === 'own-provider' || ctx.case === 'own-remote-off' };
     }
-    // provider-own-computers 页：并进 OpenAI 账号池、仍有分享的旧连接，开关跟随账号池且不可在这里改。
     if (ctx.case === 'merged-shared') {
       snapshot.providers.push({
         ...provider('openai', 'OpenAI · old connection'), id: 'openai-old', remoteInvocationEnabled: true,
@@ -125,7 +119,7 @@ mountPage({
           if (ctx.case === 'empty-pool' && command.providerId === 'openai') {
             if (!subscriptionControl.connected) {
               if (command.action === 'login') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
-              return { providerId: 'openai', configured, strategy: 'least', accounts: [] };
+              return { providerId: 'openai', configured, strategy: 'expiring', accounts: [] };
             }
             if (command.action === 'add') (window as any).__uiPage.emit('subscriptionAccountsChanged', { providerId: 'openai' });
           }
@@ -134,13 +128,13 @@ mountPage({
             plan: command.providerId === 'anthropic' ? 'Max' : 'Plus', status: ctx.case.startsWith('recovery-') && !(window as any).providerSourcesFixture.snapshot.providers[0].connected ? 'signed-out' : 'ready', directory,
             running: 0, paused: false, limit: 4, weight: 1 };
           if (ctx.case.startsWith('local-management') && command.providerId === 'openai') {
-            return { providerId: 'openai', configured: true, strategy: 'least', accounts: Array.from({ length: 5 }, (_, index) => ({
+            return { providerId: 'openai', configured: true, strategy: 'expiring', accounts: Array.from({ length: 5 }, (_, index) => ({
               ...defaultAccount, id: index === 0 ? 'default' : `account-${index}`,
               identity: `account${index + 1}@example.com`,
               status: index === 1 ? 'unavailable' : 'signed-out',
             })) };
           }
-          return { providerId: command.providerId, configured, strategy: 'least', accounts: configured ? [
+          return { providerId: command.providerId, configured, strategy: 'expiring', accounts: configured ? [
             { ...defaultAccount, usage: accountUsage(command.providerId, [12, 34, 8]) },
           ] : command.action === 'preview' ? [defaultAccount] : [] };
         },

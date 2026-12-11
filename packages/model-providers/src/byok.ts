@@ -1,10 +1,17 @@
 import type { ModelCatalogEntry as ModelAccessGatewayModel } from "./modelAccessBean.js";
 import { parseListModelsResponse } from "./modelAccessValidator.js";
 
+export const BYOK_PROVIDERS_V3_PATH =
+  "/api/model-access/byok/providers?schemaVersion=3";
 export const BYOK_PROVIDERS_PATH =
   "/api/model-access/byok/providers?schemaVersion=2";
 export const BYOK_PROVIDERS_V1_PATH =
   "/api/model-access/byok/providers?schemaVersion=1";
+export const BYOK_PROVIDERS_PATHS = [
+  BYOK_PROVIDERS_V3_PATH,
+  BYOK_PROVIDERS_PATH,
+  BYOK_PROVIDERS_V1_PATH,
+] as const;
 export const BYOK_CREDENTIALS_PATH =
   "/api/model-access/byok/credentials?schemaVersion=1";
 
@@ -31,12 +38,17 @@ export type ByokModel = Omit<ModelAccessGatewayModel, "perAgent"> & {
   >;
 };
 
+export interface ByokUpstreamAccess {
+  state: "requires_application";
+  reason: "not_listed" | "revoked";
+  applyUrl?: string;
+}
+
 export interface ByokProvider {
   id: string;
   name: string;
   connectionRevision: number;
   models: ByokModel[];
-  /** Server-sanitized SVG, supplied only by the v2 directory. */
   icon?: string;
   imageBinding?: {
     enabled: true;
@@ -46,9 +58,10 @@ export interface ByokProvider {
     wireModel: string;
     litellmModel: string;
   };
+  upstreamAccess?: ByokUpstreamAccess;
 }
 export interface ByokProvidersResponse {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   organizationId: string;
   revision: string;
   providers: ByokProvider[];
@@ -68,7 +81,6 @@ export type ByokCredential =
       status: "error";
       code: "UNAVAILABLE" | "REVOKED";
     };
-/** Main-process HTTP payload. Never publish this object through IPC or a catalog. */
 export interface ByokCredentialsResponse {
   schemaVersion: 1;
   organizationId: string;
@@ -91,6 +103,24 @@ export const isByokProviderId = (value: unknown): value is string =>
 const fields = (value: Record<string, unknown>, allowed: string[]) =>
   Object.keys(value).every((key) => allowed.includes(key));
 
+function upstreamAccess(value: unknown): value is ByokUpstreamAccess {
+  if (
+    !record(value) ||
+    !fields(value, ["state", "reason", "applyUrl"]) ||
+    value.state !== "requires_application" ||
+    (value.reason !== "not_listed" && value.reason !== "revoked")
+  )
+    return false;
+  if (!Object.hasOwn(value, "applyUrl")) return true;
+  if (typeof value.applyUrl !== "string" || value.applyUrl.length > 1024)
+    return false;
+  try {
+    return new URL(value.applyUrl).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function envelope(
   value: unknown,
 ): value is Record<string, unknown> & { organizationId: string } {
@@ -104,7 +134,9 @@ export function parseByokProvidersResponse(
 ): Parsed<ByokProvidersResponse> {
   if (
     !record(value) ||
-    (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
+    (value.schemaVersion !== 1 &&
+      value.schemaVersion !== 2 &&
+      value.schemaVersion !== 3) ||
     !text(value.organizationId) ||
     !text(value.revision, 256) ||
     !Array.isArray(value.providers) ||
@@ -126,6 +158,12 @@ export function parseByokProvidersResponse(
       item.models.length > 2000
     ) {
       return fail("Invalid or duplicate BYOK provider");
+    }
+    if (
+      Object.hasOwn(item, "upstreamAccess") &&
+      (value.schemaVersion !== 3 || !upstreamAccess(item.upstreamAccess))
+    ) {
+      return fail("Invalid BYOK upstream access");
     }
     const modelInputs = item.models;
     const transports = new Map<string, ByokWireProtocol>();
@@ -197,17 +235,12 @@ export function parseByokProvidersResponse(
           transports.set(agent + ":" + model.id, protocol as ByokWireProtocol);
       }
     }
-    // Reuse legacy metadata validation without changing its fixed Pi transport contract.
-    // Restore the independently validated BYOK protocol after parsing.
     const models = parseListModelsResponse({
       schemaVersion: 4,
       models: modelInputs.map((value, index) => {
         const model = value as Record<string, unknown>;
         const perAgent = record(model.perAgent) ? model.perAgent : {};
         const { nativeApi: _nativeApi, ...metadata } = model;
-        // The shared catalog contract caps ids at 256 characters. BYOK ids may contain both a
-        // provider namespace and a full upstream id, so validate that id above and use a local
-        // surrogate while reusing the shared metadata validator.
         return {
           ...metadata,
           id: `byok-model-${index}`,
@@ -270,7 +303,10 @@ export function parseByokProvidersResponse(
         litellmModel: binding.litellmModel,
       };
     }
-    const icon = value.schemaVersion === 2 ? readByokIcon(item.icon) : undefined;
+    const icon = value.schemaVersion !== 1 ? readByokIcon(item.icon) : undefined;
+    const access = upstreamAccess(item.upstreamAccess)
+      ? item.upstreamAccess
+      : undefined;
     providers.push({
       ...(icon ? { icon } : {}),
       id: item.id,
@@ -278,6 +314,17 @@ export function parseByokProvidersResponse(
       connectionRevision: item.connectionRevision,
       models: parsedModels,
       ...(imageBinding ? { imageBinding } : {}),
+      ...(access
+        ? {
+            upstreamAccess: {
+              state: access.state,
+              reason: access.reason,
+              ...(access.applyUrl !== undefined
+                ? { applyUrl: access.applyUrl }
+                : {}),
+            },
+          }
+        : {}),
     });
   }
   return {

@@ -3,7 +3,7 @@ import { readCustomMcpToken } from '../secrets/providerSecretStore.js';
 import { createAppServerProxy } from '../mcp-apps/serverProxy.desktop.js';
 import { registerAppServer, resetAppServers, clearAppServerConfigs } from '../mcp-apps/runtime.js';
 import { createCustomMcpRegistry } from './custom-mcp-registry.js';
-export const { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, __resetCustomMcpRegistryForTest } = createCustomMcpRegistry({
+export const { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, __resetCustomMcpRegistryForTest } = createCustomMcpRegistry({
   listCustomMcpServers: (...args) => listCustomMcpServers(...args),
   readCustomMcpToken: (...args) => readCustomMcpToken(...args),
   createAppServerProxy: (...args) => createAppServerProxy(...args),

@@ -1,14 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * 添加插件市场对话框：添加表单（来源 / Git 引用 / 稀疏路径）+ 已添加市场的
- * 管理入口（新开 MarketplaceSourcesDialog，避免本对话框被列表撑长）。
- *
- * 视觉规格遵循 DESIGN.md §4 Dialog & Modal：遮罩与面板用共享的 modal-scrim / modal-panel，
- * 表单对话框放宽到 460px；
- * 单行输入 pill、多行输入 8px 内层 radius，按钮全部 pill。
- */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -26,11 +18,9 @@ import { MarketplaceSourcesDialog } from './MarketplaceSourcesDialog';
 export interface AddMarketplaceDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 来源增删 / 刷新成功后通知父级重拉市场快照。 */
   onSourcesChanged: () => void;
 }
 
-/** 与 main 侧 parse.ts 同形状的前置判断：仅用于决定 Git 不可用时要不要禁用添加。 */
 function looksLikeLocalPath(input: string): boolean {
   const trimmed = input.trim();
   return (
@@ -51,26 +41,22 @@ export function AddMarketplaceDialog({
   onSourcesChanged,
 }: AddMarketplaceDialogProps) {
   const { t } = useTranslation();
-  // 账号/模式作为来源列表的作用域键:切号必须清掉上一账号的来源摘要。
   const { mode, dataOwnerId } = useAuth();
   const [sources, setSources] = useState<MarketSourceSummary[] | null>(null);
   const [gitReady, setGitReady] = useState<boolean | null>(null);
   const [sourceInput, setSourceInput] = useState('');
+  const sourceInputRef = useRef<HTMLInputElement>(null);
   const [refInput, setRefInput] = useState('');
   const [sparseInput, setSparseInput] = useState('');
   const [adding, setAdding] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
-  // 添加/刷新失败的内联错误：本地化引导 + git 原始详情（与 Codex 同级信息量）。
   const [operationError, setOperationError] = useState<{
     key: string;
     detail: string | null;
   } | null>(null);
-  // 添加成功的发现回执:插件数 + 跳过/暂不可读提示(与错误互斥,新一轮操作前清空)。
   const [addedSummary, setAddedSummary] = useState<MarketSourceSummary | null>(null);
 
-  // 只有 git 克隆类错误码的 detail 是消毒后的 stderr 摘录,值得原文展示;
-  // 其它错误码的 message 是内部英文文案,展示反而会和本地化引导重复。
   const GIT_DETAIL_CODES = new Set([
     'MARKET_CLONE_AUTH_FAILED',
     'MARKET_CLONE_FAILED',
@@ -89,19 +75,14 @@ export function AddMarketplaceDialog({
       const list = await window.electronAPI.pluginMarket.listSources();
       setSources(list);
     } catch {
-      // 会话切换中等场景下读取失败：保持上一次列表，下次打开再试。
       setSources((current) => current ?? []);
     }
   }, []);
 
-  // 来源摘要里有私有仓库 URL 与本地绝对路径,属于上一账号的数据。Main 的返回前
-  // generation 校验只能拒掉新请求,撤不回 Renderer 已经缓存并正在展示的列表——
-  // 所以账号/模式一变就立刻清空本地状态并关掉来源管理子对话框,再按新账号重载。
   useEffect(() => {
     setSources(null);
     setSourcesOpen(false);
     setOperationError(null);
-    // 回执含上一账号的市场名与计数,作用域同来源列表:切号/重开一并清空。
     setAddedSummary(null);
     if (!open) return;
     void loadSources();
@@ -130,9 +111,6 @@ export function AddMarketplaceDialog({
     setOperationError(null);
     setAddedSummary(null);
     try {
-      // 本地目录的授权必须来自 Main 原生目录选择器(选择即授权):Renderer 直传
-      // 绝对路径在 IPC 层会被拒——XSS 控制下的自报路径不构成用户授权。输入的
-      // 路径只作为原生框的初始定位提示;用户取消则静默结束。
       let summary: MarketSourceSummary;
       if (sourceIsLocal) {
         const picked = await window.electronAPI.pluginMarket.pickLocalSource(sourceInput.trim());
@@ -182,34 +160,28 @@ export function AddMarketplaceDialog({
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         />
         <Dialog.Content
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            sourceInputRef.current?.focus({ preventScroll: true });
+          }}
           onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
-            'flex max-h-[85vh] w-full select-none flex-col p-4',
+            'modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[70vh] w-[calc(100%-2rem)] max-w-[440px] select-none flex-col overflow-hidden p-6',
           )}
           style={
             {
               WebkitAppRegion: 'no-drag',
-              maxWidth: 'min(460px, 100vw - 32px)',
             } as React.CSSProperties
           }
         >
-          <Dialog.Title className="shrink-0 text-lg font-medium text-[var(--confirm-title)]">
+          <Dialog.Title className="shrink-0 text-18 font-medium text-[var(--confirm-title)]">
             {t('settings.ghosts.market.sources.dialogTitle')}
           </Dialog.Title>
-          <Dialog.Description className="mt-2 shrink-0 text-12 text-[var(--confirm-desc)]">
-            {t('settings.ghosts.market.sources.dialogDescription')}{' '}
-            <button
-              type="button"
-              onClick={() => setGuideOpen(true)}
-              className="cursor-pointer bg-transparent p-0 text-12 text-[var(--settings-source-link)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              {t('settings.ghosts.market.sources.learnMore')}
-            </button>
-          </Dialog.Description>
+          <div className="-mx-1 mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1">
+            <Dialog.Description className="mb-4 text-pretty text-13 leading-[1.54] text-[var(--confirm-desc)]">
+              {t('settings.ghosts.market.sources.dialogDescription')}
+            </Dialog.Description>
 
-          {/* 负 margin + 内边距补偿：滚动容器不裁掉输入框向外渲染的 focus ring。 */}
-          <div className="-mx-1 mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1">
             {gitReady === false ? (
               <p className="mb-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3 text-12 text-[var(--text-secondary)]">
                 {t('settings.ghosts.market.sources.gitUnavailable')}
@@ -222,6 +194,7 @@ export function AddMarketplaceDialog({
                   {t('settings.ghosts.market.sources.sourceLabel')}
                 </span>
                 <input
+                  ref={sourceInputRef}
                   value={sourceInput}
                   onChange={(event) => setSourceInput(event.target.value)}
                   placeholder={t('settings.ghosts.market.sources.sourcePlaceholder')}
@@ -272,6 +245,14 @@ export function AddMarketplaceDialog({
               </label>
             </div>
 
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="mt-3 cursor-pointer bg-transparent p-0 text-12 text-[var(--settings-source-link)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              {t('settings.ghosts.market.sources.learnMore')}
+            </button>
+
             {operationError ? (
               <ErrorNotice
                 role="alert"
@@ -292,7 +273,7 @@ export function AddMarketplaceDialog({
                 type="button"
                 onClick={() => setSourcesOpen(true)}
                 className={cn(
-                  'mt-5 flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3',
+                  'mt-4 flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] px-3 py-3',
                   'transition-colors hover:bg-[var(--surface-hover-soft)]',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 )}
@@ -308,9 +289,10 @@ export function AddMarketplaceDialog({
             ) : null}
           </div>
 
-          <div className="mt-6 flex shrink-0 justify-end gap-2.5">
+          <div className="mt-4 flex shrink-0 flex-wrap justify-end gap-2">
             <Button
               variant="secondary"
+              palette="confirmation"
               size="lg"
               type="button"
               disabled={adding}
@@ -320,7 +302,8 @@ export function AddMarketplaceDialog({
               {t('settings.ghosts.market.sources.close')}
             </Button>
             <Button
-              variant="cta"
+              variant="primary"
+              palette="confirmation"
               size="lg"
               loading={adding}
               type="button"

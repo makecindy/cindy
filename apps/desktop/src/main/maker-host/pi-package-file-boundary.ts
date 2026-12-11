@@ -23,10 +23,6 @@ function sameResolvedPath(left: string, right: string): boolean {
     : normalizedLeft === normalizedRight;
 }
 
-/**
- * Resolves one package path without allowing a replacement during realpath to
- * silently redefine the object that subsequent confinement checks trust.
- */
 export async function resolveStablePackagePath(
   rawPath: string,
   changedMessage: string,
@@ -50,6 +46,86 @@ export async function resolveStablePackagePath(
   return { canonicalPath, stat: canonicalStat };
 }
 
+export async function assertStableTreeParent(
+  confinementRoot: string,
+  parentCanonicalPath: string,
+  expectedStat: Stats,
+  changedMessage: string,
+): Promise<void> {
+  if (!isWithinConfinement(confinementRoot, parentCanonicalPath)) {
+    throw new Error('Pi extension tree parent escaped its confinement root');
+  }
+  const current = await fs.lstat(parentCanonicalPath);
+  if (!current.isDirectory() || !sameStableFileIdentity(expectedStat, current)) {
+    throw new Error(changedMessage);
+  }
+}
+
+export async function resolveStableTreeEntry(
+  confinementRoot: string,
+  parentCanonicalPath: string,
+  name: string,
+  changedMessage: string,
+  escapedMessage: string,
+): Promise<{ canonicalPath: string; stat: Stats }> {
+  const candidate = path.join(parentCanonicalPath, name);
+  const before = await fs.lstat(candidate);
+  if (!isWithinConfinement(confinementRoot, candidate)) {
+    throw new Error(escapedMessage);
+  }
+  if (!before.isSymbolicLink()) {
+    return { canonicalPath: candidate, stat: before };
+  }
+  const canonicalPath = await fs.realpath(candidate);
+  if (!isWithinConfinement(confinementRoot, canonicalPath)) {
+    throw new Error(escapedMessage);
+  }
+  const [after, resolvedAgain] = await Promise.all([
+    fs.lstat(candidate),
+    fs.realpath(candidate),
+  ]);
+  if (!sameStableFileIdentity(before, after) || !sameResolvedPath(canonicalPath, resolvedAgain)) {
+    throw new Error(changedMessage);
+  }
+  const [canonicalStat, followedStat] = await Promise.all([
+    fs.stat(canonicalPath),
+    fs.stat(candidate),
+  ]);
+  if (!sameStableFileIdentity(canonicalStat, followedStat)) {
+    throw new Error(changedMessage);
+  }
+  return { canonicalPath, stat: canonicalStat };
+}
+
+export async function openCanonicalRegularFile(
+  confinementRoot: string,
+  canonicalPath: string,
+  expectedStat: Stats,
+  escapedMessage: string,
+  changedMessage: string,
+): Promise<Awaited<ReturnType<typeof fs.open>>> {
+  if (!isWithinConfinement(confinementRoot, canonicalPath)) {
+    throw new Error(escapedMessage);
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await fs.open(canonicalPath, flags);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) throw new Error(changedMessage);
+    const reboundStat = await fs.lstat(canonicalPath);
+    if (
+      !sameStableFileIdentity(expectedStat, opened)
+      || !sameStableFileIdentity(reboundStat, opened)
+    ) {
+      throw new Error(changedMessage);
+    }
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function openConstrainedRegularFile(
   confinementRoot: string,
   rawPath: string,
@@ -64,9 +140,6 @@ export async function openConstrainedRegularFile(
   if (!isWithinConfinement(confinementRoot, canonicalPath)) {
     throw new Error(escapedMessage);
   }
-  // O_NOFOLLOW closes the final-component swap on POSIX. Windows does not
-  // consistently expose that flag, so the post-open path/handle proof below
-  // remains mandatory on every platform.
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   const handle = await fs.open(canonicalPath, flags);
   try {

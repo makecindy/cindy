@@ -1,4 +1,3 @@
-/* Answer primitives inherit the host theme and typography. No generated CSS or HTML. */
 .rich-answer {
   display: flex;
   flex-direction: column;
@@ -16,6 +15,7 @@
   font-size: var(--rich-fontSize, var(--text-lg));
   font-weight: var(--rich-fontWeight, 500);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .rich-answer-layout {
   display: flex;
@@ -33,11 +33,6 @@
   flex: 1;
   min-width: 0;
 }
-/* Side-by-side send actions have captions of different lengths: the last one
-   * in a (stretched) column takes the spare height and keeps its button on the
-   * column's bottom edge; earlier actions in the same column stay compact.
-   * Wrapping stacks, groups and send forms on that last-child path pass the
-   * spare height down, so a column like [heading, stack[send]] aligns too. */
 .rich-answer-send:last-child,
 :is(.rich-answer-stack, .rich-answer-group):last-child:has(.rich-answer-send) {
   flex-grow: 1;
@@ -45,12 +40,74 @@
 .rich-answer-send > button {
   margin-top: auto;
 }
+.rich-answer-send[data-choice] {
+  gap: var(--space-1);
+}
+.rich-answer-send[data-choice] > button {
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-xl);
+  text-align: start;
+  text-wrap: pretty;
+}
+.rich-answer-send[data-choice] > button svg {
+  color: var(--text-secondary);
+}
+.rich-answer-choice-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline: var(--space-3);
+}
+.rich-answer-choice-details:empty {
+  display: none;
+}
+.rich-answer .rich-answer-button {
+  height: auto;
+  min-height: var(--space-8);
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+  padding-block: var(--space-1_5);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.rich-answer-button-label {
+  min-width: 0;
+}
 .rich-answer-grid {
   display: grid;
   grid-template-columns: var(--rich-ratio, repeat(var(--rich-columns, 2), minmax(0, 1fr)));
 }
 .rich-answer-aside {
   grid-template-columns: var(--rich-ratio, minmax(100px, 0.7fr) minmax(0, 1.8fr));
+}
+@container (width > 600px) {
+  .rich-answer-grid[data-choice-layout="fixed"] > *,
+  .rich-answer-grid[data-choice-layout="fixed"] > .rich-answer-expandable > .rich-answer-send {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
+  [data-choice-layout="flow"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--rich-gap, var(--space-3));
+  }
+  [data-choice-layout="flow"] > .rich-answer-send {
+    flex: 1 1 max-content;
+    max-width: 100%;
+  }
+  .rich-answer-grid[data-choice-layout="flow"] > .rich-answer-send {
+    min-width: calc((100% + var(--rich-gap, var(--space-3))) / var(--rich-columns) - var(--rich-gap, var(--space-3)));
+  }
+  [data-choice-layout="flow"] > .rich-answer-send > .rich-answer-choice-details {
+    contain: inline-size;
+  }
 }
 .rich-answer-content {
   min-width: 0;
@@ -63,6 +120,7 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
   font-weight: 400;
+  overflow-wrap: anywhere;
 }
 .rich-answer-stat {
   border-top: 1px solid var(--border-default);
@@ -99,6 +157,8 @@
   background: var(--surface);
   color: var(--text-primary);
   min-height: 36px;
+  min-width: 0;
+  max-width: 100%;
 }
 .rich-answer-select:focus-visible,
 .rich-answer-check input:focus-visible {
@@ -151,7 +211,6 @@
   height: 100%;
   background: var(--text-secondary);
 }
-/* Two readable chart columns need more room than a phone-sized answer. */
 @container (max-width:600px) {
   .rich-answer-row {
     flex-direction: column;
@@ -200,7 +259,6 @@
   fill: var(--text-primary);
   font-size: var(--text-xs);
 }
-/* Model styles are inherited by the text inside compound primitives. */
 .rich-answer-caption {
   color: var(--rich-color, var(--text-secondary));
   font-size: var(--rich-fontSize, var(--text-xs));
@@ -218,8 +276,6 @@
   line-height: var(--rich-lineHeight, 1.5);
 }
 
-/* Apply media dimensions to the image itself; limiting only its wrapper makes
-   a tall image overlap subsequent text. Host preview defaults remain fallbacks. */
 .rich-answer-media img,
 .rich-answer-media video {
   width: var(--rich-width, auto) !important;
@@ -231,10 +287,406 @@
   object-fit: contain;
 }
 
-/* Inside a teammate's reply bubble (already the elevated surface), tracks and fields step down a level. */
 [data-bot-reply-bubble] .rich-answer-track {
   background: var(--surface);
 }
 [data-bot-reply-bubble] .rich-answer-control input {
   background: var(--surface);
+}
+
+.rich-answer-table-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.rich-answer-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--rich-fontSize, var(--text-sm));
+  line-height: 1.5;
+}
+.rich-answer-table th {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-align: start;
+  padding: var(--space-2) var(--space-3) var(--space-2) 0;
+  border-bottom: 1px solid var(--border-default);
+}
+.rich-answer-table td {
+  padding: var(--space-2) var(--space-3) var(--space-2) 0;
+  border-bottom: 1px solid var(--border-default);
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+.rich-answer-table [data-numeric] {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.rich-answer-table[data-editable] td {
+  padding-block: var(--space-1);
+}
+.rich-answer-table .rich-answer-table-action {
+  width: 1%;
+  padding-inline-end: 0;
+  text-align: end;
+}
+.rich-answer-table-add {
+  align-self: flex-start;
+  gap: var(--space-1);
+}
+@container (max-width: 480px) {
+  .rich-answer-table thead {
+    display: none;
+  }
+  .rich-answer-table,
+  .rich-answer-table tbody,
+  .rich-answer-table tr,
+  .rich-answer-table td {
+    display: block;
+    width: 100%;
+  }
+  .rich-answer-table tr {
+    padding-block: var(--space-2);
+    border-bottom: 1px solid var(--border-default);
+  }
+  .rich-answer-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    border-bottom: 0;
+    padding: var(--space-1) 0;
+    text-align: end;
+  }
+  .rich-answer-table td::before {
+    content: attr(data-label);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    text-align: start;
+    flex-shrink: 0;
+  }
+  .rich-answer-table td.rich-answer-table-action {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .rich-answer-table td.rich-answer-table-action::before {
+    content: none;
+  }
+  .rich-answer-table td > * {
+    min-width: 0;
+    max-width: 65%;
+  }
+}
+
+.rich-answer-steps-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.rich-answer-steps-figure figcaption {
+  font-weight: 500;
+}
+.rich-answer-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rich-answer-steps li {
+  position: relative;
+  display: flex;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+}
+.rich-answer-steps li:last-child {
+  padding-bottom: 0;
+}
+.rich-answer-steps li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 9.5px;
+  top: 22px;
+  bottom: 2px;
+  border-left: 1px solid var(--border-default);
+}
+.rich-answer-step-mark {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-default);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+.rich-answer-steps li[data-status='done'] .rich-answer-step-mark {
+  border-color: var(--text-secondary);
+}
+.rich-answer-steps li[data-status='current'] .rich-answer-step-mark {
+  border-color: var(--text-primary);
+}
+.rich-answer-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--text-primary);
+}
+.rich-answer-steps li[data-status='failed'] .rich-answer-step-mark {
+  border-color: var(--error-fg);
+  color: var(--error-fg);
+}
+.rich-answer-steps li[data-status='pending'] .rich-answer-step-label {
+  color: var(--text-secondary);
+}
+.rich-answer-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.5;
+}
+.rich-answer-step-label {
+  font-weight: 500;
+}
+.rich-answer-steps li[data-status='current'] .rich-answer-step-label {
+  font-weight: 600;
+}
+.rich-answer .rich-answer-badge {
+  align-self: flex-start;
+  color: var(--rich-color, var(--text-secondary));
+  max-width: 100%;
+  flex-shrink: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rich-answer-steps[data-direction='row'] {
+  flex-direction: row;
+  align-items: flex-start;
+}
+.rich-answer-steps[data-direction='row'] li {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding-bottom: 0;
+  gap: var(--space-1);
+}
+.rich-answer-steps[data-direction='row'] li:not(:last-child)::before {
+  left: calc(50% + 14px);
+  right: calc(-50% + 14px);
+  top: 11px;
+  bottom: auto;
+  border-left: 0;
+  border-top: 1px solid var(--border-default);
+}
+.rich-answer-steps[data-direction='row'] .rich-answer-step-body {
+  align-items: center;
+}
+@container (max-width: 480px) {
+  .rich-answer-steps[data-direction='row'] .rich-answer-step-body .rich-answer-caption {
+    display: none;
+  }
+}
+
+.rich-answer-repeat {
+  gap: var(--space-4);
+}
+
+.rich-answer-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.rich-answer-expandable {
+  position: relative;
+}
+.rich-answer-expand {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+.rich-answer-expandable:hover > .rich-answer-expand,
+.rich-answer-expand:focus-visible {
+  opacity: 1;
+}
+.rich-answer-expanded {
+  width: calc(100vw - 64px);
+  height: calc(100vh - 64px);
+  max-width: none;
+}
+.rich-answer-expanded-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+}
+.rich-answer-expanded-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.rich-annotate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  outline: none;
+}
+.rich-annotate:focus-visible .rich-annotate-stage {
+  border-color: var(--text-secondary);
+}
+.rich-annotate-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.rich-annotate-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.rich-annotate-tools [aria-pressed='true'] {
+  border-color: var(--text-primary);
+}
+.rich-annotate-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.rich-annotate-stage {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+.rich-annotate-stage[data-tool='pan'] {
+  cursor: grab;
+}
+.rich-annotate-stage[data-tool='select'] {
+  cursor: default;
+}
+.rich-answer-expanded-body .rich-annotate-stage {
+  height: calc(100vh - 200px);
+}
+.rich-annotate-image {
+  position: relative;
+  flex-shrink: 0;
+}
+.rich-annotate-image img,
+.rich-annotate-image svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.rich-annotate-image img {
+  object-fit: fill;
+  pointer-events: none;
+}
+.rich-annotate-image svg {
+  overflow: visible;
+}
+.rich-annotate-mark,
+.rich-annotate-mark line,
+.rich-annotate-mark polyline {
+  stroke: var(--text-primary);
+  stroke-width: 2px;
+}
+.rich-annotate-halo,
+.rich-annotate-halo line,
+.rich-annotate-halo polyline {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+circle.rich-annotate-halo {
+  fill: var(--surface);
+}
+.rich-annotate-halo[data-selected] {
+  stroke-width: 6px;
+}
+circle.rich-annotate-mark {
+  fill: var(--text-primary);
+}
+.rich-annotate-mark[data-selected] {
+  stroke-width: 3px;
+}
+.rich-annotate-label {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 6px));
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rich-annotate-label[data-selected] {
+  border-color: var(--text-primary);
+}
+
+.rich-answer-send-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+.rich-answer-more {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.rich-answer-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rich-answer-more:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.rich-answer-send-preview > .rich-answer-caption {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rich-answer-send-preview > .rich-answer-caption[data-folded] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
 }

@@ -1,15 +1,7 @@
-/**
- * 新建会话 worktree 纯决策逻辑测试(newSessionWorktree):
- *  - 资格判定:detect-cwd 回包按 gitInstalled → isGitRepo → isInsideWorktree 短路,
- *    eligible 携带 baseRepo(repoRoot 缺失回落 workingDir)与 sourceBranch(detached 回落 HEAD);
- *  - 探测与显式分支选择都绑定 device/cwd,切目标后的同步 render 不暴露旧仓库状态;
- *  - 探测抛错归并:CHANNEL_NOT_ALLOWED→ unsupported，瞬时断连→ recovering，其余 detect-failed;
- *  - 播种归并:只接受工作端明确 boolean,缺字段/异常形状保留当前镜像;
- *  - 两步流第一步入参:suggest-name 结果归一(空/非法走兼容 auto-* 兜底);
- *  - 失败展示:message + hint 拼装。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { MobileWorktreeDetectCwdResult } from '@/device-link/mobileMakerTransport';
+import { worktreeBranchGroups } from '@/session/worktreeBranchGroups';
+import { parseReleasedMobileWorktreeCreateResult } from './releasedMobileWorktreeCreateParser';
 import {
   applyWorktreePreferenceOnHost,
   buildWorktreeCreateRequest,
@@ -22,6 +14,7 @@ import {
   isWorktreeChannelNotAllowedError,
   normalizeSuggestedWorktreeName,
   parseWorktreeCreateResult,
+  probeExactRemoteSessionClaim,
   resolveWorktreeEligibility,
   seedWorktreeEnabled,
   shouldBlockNewSessionCreateForWorktree,
@@ -33,6 +26,7 @@ import {
   worktreeSourceBranchFromPreference,
   worktreeSourceBranchForTarget,
   settleWorktreeEligibilityForDisplay,
+  settleWorktreeSourceBranchForDisplay,
   type NewSessionWorktreeEligibility,
   type NewSessionWorktreeSettledEligibility,
 } from '@/session/newSessionWorktree';
@@ -219,6 +213,12 @@ describe('worktreeSourceBranchFromPreference', () => {
 });
 
 describe('isExactRemoteSessionClaimed', () => {
+  it.each(['active', 'archived', 'deleted'] as const)('distinguishes %s from absence without allowing ID reuse', async (status) => {
+    const getSession = async () => ({ id: 'session-1', status });
+    await expect(probeExactRemoteSessionClaim('session-1', getSession))
+      .resolves.toBe(status === 'deleted' ? 'deleted' : 'claimed');
+    await expect(isExactRemoteSessionClaimed('session-1', getSession)).resolves.toBe(true);
+  });
   it('accepts only the exact pre-generated id', async () => {
     await expect(isExactRemoteSessionClaimed(
       'session-1',
@@ -328,18 +328,14 @@ describe('shouldAcceptWorktreeBranchListResult', () => {
 
 describe('worktreeEligibilityFromError', () => {
   it('CHANNEL_NOT_ALLOWED(老被控端)→ unsupported(由 UI 按镜像状态决定隐藏或退出入口)', () => {
-    // 真实 wire 形状:DeviceLinkError 的 code 在 .code 字段,message **不含**该字面量
-    // (被控端 dispatch 回 "channel '...' not allowed remotely")——必须靠结构化 code 命中。
     expect(worktreeEligibilityFromError(
       Object.assign(new Error("channel 'worktree:detect-cwd' not allowed remotely"), {
         code: 'CHANNEL_NOT_ALLOWED',
       }),
     )).toEqual({ status: 'unsupported' });
-    // relay 层包装变体同样命中(先例 sessionReferences 对 DEVICE_LINK_ 前缀的容忍)。
     expect(worktreeEligibilityFromError(
       Object.assign(new Error('remote rejected'), { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' }),
     )).toEqual({ status: 'unsupported' });
-    // 字符串/文本内嵌 code 的兜底路径仍然保留。
     expect(worktreeEligibilityFromError('IPC_ERROR CHANNEL_NOT_ALLOWED'))
       .toEqual({ status: 'unsupported' });
   });
@@ -539,10 +535,8 @@ describe('shouldShowWorktreeToggle / caption key', () => {
       expect(show({ status: 'ineligible', reason }, true)).toBe(false);
       expect(show({ status: 'ineligible', reason }, false)).toBe(false);
     }
-    // 探测失败 / 恢复中 ≠ 确认不合格:已 ON 时显示(fail closed 需要可见原因与关闭入口)。
     expect(show({ status: 'detect-failed' }, true)).toBe(true);
     expect(show({ status: 'recovering' }, true)).toBe(true);
-    // 未勾选时不拦创建，无需提前露出开关。
     expect(show({ status: 'detect-failed' }, false)).toBe(false);
     expect(show({ status: 'recovering' }, false)).toBe(false);
   });
@@ -555,6 +549,105 @@ describe('shouldShowWorktreeToggle / caption key', () => {
     expect(settleWorktreeEligibilityForDisplay({ status: 'detect-failed' }, target, settled)).toBe(settled);
     expect(settleWorktreeEligibilityForDisplay({ status: 'probing' }, { deviceId: 'd1', workingDir: '/other' }, settled)).toBeNull();
     expect(settleWorktreeEligibilityForDisplay({ status: 'probing' }, { deviceId: 'd2', workingDir: '/repo' }, settled)).toBeNull();
+  });
+
+  it('settleWorktreeSourceBranchForDisplay:重探与偏好重拉期间保留同目标定论分支，切目标或确认不合格不泄漏', () => {
+    const target = { deviceId: 'd1', workingDir: '/repo' };
+    const settled = settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'main',
+      preferenceReady: true,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: true,
+      previous: null,
+    });
+    expect(settled).toEqual({ target, sourceBranch: 'main' });
+
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'probing' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBe(settled);
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'recovering' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBe(settled);
+
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'feat/checkout',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBe(settled);
+
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'release',
+      preferenceReady: true,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: true,
+      previous: settled,
+    })).toEqual({ target, sourceBranch: 'release' });
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'hotfix',
+      preferenceReady: false,
+      preferenceSaving: true,
+      hasExplicitSelection: true,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toEqual({ target, sourceBranch: 'hotfix' });
+
+    expect(settleWorktreeSourceBranchForDisplay({
+      target: { deviceId: 'd1', workingDir: '/other' },
+      eligibility: { status: 'probing' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBeNull();
+    expect(settleWorktreeSourceBranchForDisplay({
+      target: { deviceId: 'd2', workingDir: '/repo' },
+      eligibility: { status: 'probing' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBeNull();
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'ineligible', reason: 'notGitRepo' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBeNull();
   });
 
   it('caption key 覆盖探测中 / 三种不合格原因 / 探测失败;eligible 无 caption', () => {
@@ -625,8 +718,6 @@ describe('shouldBlockNewSessionCreateForWorktree', () => {
         preferenceSaving: false,
       })).toBe(false);
     }
-    // 偏好写入在途也不应拦截 ineligible——确认不合格目录不创建 worktree,
-    // preference 写入在途不该卡住普通会话创建。
     expect(shouldBlockNewSessionCreateForWorktree({
       applicable: true,
       enabled: true,
@@ -688,7 +779,10 @@ describe('worktree 名与 create 入参', () => {
     expect(request.name).toBe(fallbackWorktreeName(1_750_000_000_000));
   });
 
-  it('only accepts complete request-matching worktree:create responses', () => {
+  it.each([
+    ['production parser', parseWorktreeCreateResult],
+    ['released copy the Host lifecycle tests replay', parseReleasedMobileWorktreeCreateResult],
+  ] as const)('the %s only accepts complete request-matching worktree:create responses', (_label, parse) => {
     const request = {
       sessionId: 'session-1',
       baseRepo: '/repo',
@@ -708,14 +802,16 @@ describe('worktree 名与 create 入参', () => {
         recoveryKey: 'recovery-1',
       },
     };
-    expect(parseWorktreeCreateResult(success, request)).toEqual(success);
-    expect(parseWorktreeCreateResult({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } }, request))
+    expect(parse(success, request)).toEqual(success);
+    expect(parse({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } }, request))
       .toEqual({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } });
     for (const malformed of [
       null,
       {},
       { ok: false, error: { kind: 'CONFLICT' } },
       { ok: false, error: { kind: 'CONFLICT', message: 'exists' }, meta: success.meta },
+      { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true,
+        meta: { ...success.meta, generation: 'kept', backgroundCheckoutPending: true } },
       { ok: true, meta: success.meta, error: { kind: 'CONFLICT', message: 'exists' } },
       { ...success, meta: { ...success.meta, path: '' } },
       { ...success, meta: { ...success.meta, sessionId: 'other' } },
@@ -724,7 +820,7 @@ describe('worktree 名与 create 入参', () => {
       { ...success, meta: { ...success.meta, recoveryKey: undefined } },
       { ...success, meta: { ...success.meta, recoveryKey: 'other' } },
     ]) {
-      expect(parseWorktreeCreateResult(malformed, request)).toBeNull();
+      expect(parse(malformed, request)).toBeNull();
     }
   });
 });
@@ -735,5 +831,54 @@ describe('formatWorktreeCreateFailure', () => {
     expect(formatWorktreeCreateFailure({ message: '分支已存在 ', hint: ' 换个名字重试 ' }))
       .toBe('分支已存在\n换个名字重试');
     expect(formatWorktreeCreateFailure({ message: '失败', hint: '' })).toBe('失败');
+  });
+});
+
+describe('deferred offline worktree queuing', () => {
+  it('unblocks probing and recovering when allowDeferred is true while still blocking unsupported, detect-failed, and preferenceSaving', () => {
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'probing' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(false);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'recovering' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(false);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'unsupported' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(true);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'detect-failed' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(true);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'recovering' }, preferenceSaving: true, allowDeferred: true,
+    })).toBe(true);
+  });
+
+  it('classifies BACKPRESSURE and FILE_PEER_TIMEOUT errors as recovering', () => {
+    expect(worktreeEligibilityFromError(new Error('[BACKPRESSURE] request expired before socket write within 10000ms')))
+      .toEqual({ status: 'recovering' });
+    expect(worktreeEligibilityFromError(Object.assign(new Error('peer timed out'), { code: 'FILE_PEER_TIMEOUT' })))
+      .toEqual({ status: 'recovering' });
+  });
+});
+
+describe('worktree source branch options', () => {
+  const defaultRef = 'refs/remotes/origin/main';
+  const featureRef = 'refs/remotes/upstream/feature/example';
+
+  it('searches the remote display name and keeps the full ref distinct from a local branch', () => {
+    const local = ['main', 'upstream/feature/example'];
+    const groups = worktreeBranchGroups(local, defaultRef, [featureRef, defaultRef], 'UPSTREAM/feature');
+    expect(groups).toEqual({
+      count: 4, hasRemote: true, remoteBranches: [featureRef], localBranches: ['upstream/feature/example'],
+    });
+  });
+
+  it('preserves the default and local choices on old hosts with either response shape', () => {
+    expect(worktreeBranchGroups(['main'], defaultRef, undefined, '')).toEqual({
+      count: 2, hasRemote: true, remoteBranches: [defaultRef], localBranches: ['main'],
+    });
+    expect(worktreeBranchGroups(['main'], undefined, undefined, '')).toEqual({
+      count: 1, hasRemote: false, remoteBranches: [], localBranches: ['main'],
+    });
   });
 });

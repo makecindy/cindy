@@ -51,32 +51,25 @@ describe('cjkSeg', () => {
 
 describe('buildSnippetFromContent', () => {
   it('插入空格不出现在 snippet，原文空格原样保留（P1 回归）', () => {
-    // 中英相邻：不得多出假空格。
     expect(buildSnippetFromContent('foo登录bar', ['foo登录bar'])).toBe('<mark>foo登录bar</mark>');
-    // 原文真实空格：不得被吞。
     expect(buildSnippetFromContent('登录 报错', ['登录'])).toBe('<mark>登录</mark> 报错');
-    // 多命中区间分开高亮；英文 token 独立命中。
     expect(buildSnippetFromContent('foo登录bar后 login 失败', ['foo登录bar', 'login'])).toBe(
       '<mark>foo登录bar</mark>后 <mark>login</mark> 失败',
     );
     expect(buildSnippetFromContent('纯英文 hello world', ['hello'])).toBe(
       '纯英文 <mark>hello</mark> world',
     );
-    // 星光面字符在命中位置之前：必须按码点下标定位，不能用 UTF-16 indexOf。
     expect(buildSnippetFromContent('😀登录报错', ['登录'])).toBe('😀<mark>登录</mark>报错');
     expect(buildSnippetFromContent('😀😀甲乙', ['甲乙'])).toBe('😀😀<mark>甲乙</mark>');
-    // 英文大小写折叠：召回不区分大小写，高亮也应跟上。
     expect(buildSnippetFromContent('please login now', ['Login'])).toBe(
       'please <mark>login</mark> now',
     );
-    // 原文里的真 <mark> 必须转义，不能被消费端当成控制标记。
     expect(buildSnippetFromContent('see <mark>here</mark> 登录', ['登录'])).toBe(
       'see &lt;mark&gt;here&lt;/mark&gt; <mark>登录</mark>',
     );
     expect(buildSnippetFromContent('a & b < c', ['a'])).toBe(
       '<mark>a</mark> &amp; b &lt; c',
     );
-    // 窗边缘空格是原文的一部分，不能在生成端丢掉。
     expect(buildSnippetFromContent('  登录  ', ['登录'])).toBe(
       '  <mark>登录</mark>  ',
     );
@@ -98,7 +91,6 @@ describe('buildSnippetFromContent', () => {
     expect(snippet.endsWith('…')).toBe(true);
     expect(buildSnippetFromContent('', [])).toBe('');
     expect(buildSnippetFromContent(null, ['任意'])).toBe('');
-    // 未命中不打高亮、不截出假空格。
     expect(buildSnippetFromContent('很长的原文内容'.repeat(10), ['不存在词'])).not.toContain('<mark>');
     expect(buildSnippetFromContent('短文本', ['任意'])).toBe('短文本');
   });
@@ -153,12 +145,9 @@ describe('buildSnippetFromContent', () => {
 
       for (const [query, id, orig, expectSnippet] of [
         ['foo登录bar', 'm1', 'foo登录bar', '<mark>foo登录bar</mark>'],
-        // 「登录 报错」拆成两个 token，命中区间各自高亮。
         ['登录 报错', 'm2', '登录 报错了', '<mark>登录</mark> <mark>报错</mark>了'],
-        // 单 token 整段命中：mark 覆盖整个相邻 run（含其中的原文空格）。
         ['登录报错了', 'm2', '登录 报错了', '<mark>登录 报错了</mark>'],
       ] as const) {
-        // 真 MATCH 命中该行 —— 证明 snippet 用的正是召回链路的同一份 token 口径。
         const hit = db
           .prepare('SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?')
           .all(buildMessagesFtsMatch(query))

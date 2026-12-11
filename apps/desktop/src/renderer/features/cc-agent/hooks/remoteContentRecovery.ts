@@ -1,7 +1,5 @@
 export type RemoteContentRecoveryState = 'syncing' | 'ready';
 
-/** A view's recovery is complete only after its subscription ACK and a snapshot
- * actually applied. The existing transport owns reconnect; this owns no links. */
 export function createRemoteContentRecovery(deps: {
   subscribe(): Promise<unknown>;
   reconcile(): Promise<boolean>;
@@ -44,8 +42,6 @@ export function createRemoteContentRecovery(deps: {
         deps.changed('ready');
         deps.completed(Math.max(0, now() - startedAt));
       } catch {
-        // Errors stay visible through the existing connection/error surfaces.
-        // Failure must never be translated into a successful content recovery.
       } finally {
         inFlight = null;
         if (disposed || !available || ready) return;
@@ -64,9 +60,6 @@ export function createRemoteContentRecovery(deps: {
     })();
   };
   return {
-    // A new external trigger may resume a cleared recovery using current
-    // eligibility. Internal retries retain the gate set by invalidate(), so a
-    // stale completion cannot reopen recovery after cleanup on its own.
     request(availableNow = available) {
       if (disposed) return;
       available = availableNow;

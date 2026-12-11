@@ -2,19 +2,11 @@ import { useSyncExternalStore } from 'react';
 import { Alert } from 'react-native';
 import type { DeviceLinkConnectionIssue } from '@cindy/device-link';
 import { ApiError } from '@/api/client';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
 import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 
-/**
- * 「重新加入」：在官方网络上被移除的这台手机，由本机的人点一下就回来（2026-11-23 用户定：不重新登录，
- * 也不要别的设备批准）。服务端契约：`POST /api/device-link/rejoin` 只清掉 token 自己这台设备的删除记录；
- * 官方 Agent-Net 入网带 `rejoin: true` 时给被撤销的设备号重新发证书，移除前的证书继续作废。
- *
- * 一次点击只发一轮请求，不自动重试、不轮询。恢复动作只重建本机自己的连接：它已经被 4410 停掉，
- * 其他对端和其他连接不受影响。自建中转仍走原来的重新配对（remoteStatus.ts 的 isSelfHostedRelayRemoval）。
- */
-
-export type MobileDeviceRejoinErrorCode = 'DEVICE_REJOIN_UNSUPPORTED' | 'AGENT_NET_REJOIN_UNSUPPORTED';
+export type MobileDeviceRejoinErrorCode = 'DEVICE_REJOIN_UNSUPPORTED' | 'AGENT_NET_REJOIN_UNSUPPORTED' | 'AGENT_NET_REJOIN_UNAVAILABLE';
 export class MobileDeviceRejoinError extends Error {
   constructor(readonly code: MobileDeviceRejoinErrorCode) {
     super(code);
@@ -23,23 +15,16 @@ export class MobileDeviceRejoinError extends Error {
 }
 
 export interface MobileDeviceRejoinResult {
-  /** `unavailable`: the Agent-Net service predates rejoin and still refuses; this phone runs on Device Link. */
   agentNet: 'rejoined' | 'not-used' | 'unavailable';
 }
 
 export interface MobileDeviceRejoinPorts {
-  /** `POST /api/device-link/rejoin` on the official Device Link service, with the account token. */
   rejoinDeviceLink(): Promise<void>;
-  /** The Agent-Net switch is on, or this account already enrolled an official Agent-Net identity on this phone. */
   agentNetInvolved(): Promise<boolean>;
-  /** 「仅使用加密连接」: there is no Device Link connection to fall back to. */
   agentNetRequired(): boolean;
-  /** Official enrollment with `rejoin: true`, also while the stored (revoked) certificate is unexpired. */
   rejoinAgentNet(): Promise<void>;
-  /** Forget that Agent-Net refused this identity, so the rebuilt connection tries it again. */
   clearAgentNetRefusal(): void;
-  /** Rebuild this phone's own connection: the shared client stays stopped after 4410 and ignores connectNow. */
-  restartConnection(): void;
+  restartConnection(agentNetRejoined: boolean): void;
 }
 
 const keepsRevocation = (error: unknown): boolean =>
@@ -49,11 +34,10 @@ export async function rejoinRemovedMobileDevice(ports: MobileDeviceRejoinPorts):
   try {
     await ports.rejoinDeviceLink();
   } catch (error) {
-    // A service without the route: nothing changed, so nothing is restarted.
     if (error instanceof ApiError && error.status === 404) throw new MobileDeviceRejoinError('DEVICE_REJOIN_UNSUPPORTED');
     throw error;
   }
-  // Device Link has this phone back. Whatever Agent-Net answers, its own connection is rebuilt exactly once.
+  let agentNetRejoined = false;
   try {
     if (!(await ports.agentNetInvolved())) return { agentNet: 'not-used' };
     try {
@@ -61,19 +45,28 @@ export async function rejoinRemovedMobileDevice(ports: MobileDeviceRejoinPorts):
     } catch (error) {
       if (!keepsRevocation(error)) throw error;
       if (ports.agentNetRequired()) throw new MobileDeviceRejoinError('AGENT_NET_REJOIN_UNSUPPORTED');
-      // The remembered refusal stays: the rebuilt connection goes straight to Device Link.
       return { agentNet: 'unavailable' };
     }
     ports.clearAgentNetRefusal();
+    agentNetRejoined = true;
     return { agentNet: 'rejoined' };
   } finally {
-    ports.restartConnection();
+    ports.restartConnection(agentNetRejoined);
   }
 }
 
-// ─── The action the banners show, registered by DeviceLinkProvider ─────────────────────────────────────────────────
+export interface MobileRejoinConnection {
+  getStatus(): string;
+  start(): void;
+  restartConnection(reason?: string): void;
+}
 
-type RejoinHandler = () => Promise<MobileDeviceRejoinResult>;
+export function restartMobileConnectionAfterRejoin(connection: MobileRejoinConnection, reconnect: boolean): void {
+  if (connection.getStatus() === 'stopped') connection.start();
+  else if (reconnect) connection.restartConnection('agent-net-rejoin');
+}
+
+type RejoinHandler = (options?: { agentNet?: boolean; reconnect?: boolean }) => Promise<MobileDeviceRejoinResult>;
 let handler: RejoinHandler | null = null;
 let busy = false;
 let snapshot = { registered: false, busy: false };
@@ -88,7 +81,6 @@ function subscribe(listener: () => void): () => void {
 }
 const getSnapshot = () => snapshot;
 
-/** DeviceLinkProvider supplies the handler for the signed-in account; the returned disposer removes only its own. */
 export function registerMobileDeviceRejoin(next: RejoinHandler): () => void {
   handler = next;
   publish();
@@ -99,19 +91,21 @@ export function registerMobileDeviceRejoin(next: RejoinHandler): () => void {
   };
 }
 
-/** Only this phone's own removal on the official network; a self-hosted relay keeps its re-pairing path. */
 export function canRejoinRemovedMobileDevice(issue: DeviceLinkConnectionIssue | null | undefined): boolean {
   return issue?.kind === 'device-removed' && getActiveSelfHostedRelay() === null;
 }
 
+const REJOIN_MESSAGES: Record<MobileDeviceRejoinErrorCode, string> = {
+  DEVICE_REJOIN_UNSUPPORTED: 'deviceLink.rejoin.unsupported',
+  AGENT_NET_REJOIN_UNSUPPORTED: 'deviceLink.rejoin.agentNetUnsupported',
+  AGENT_NET_REJOIN_UNAVAILABLE: 'deviceLink.rejoin.agentNetUnavailable',
+};
+
 function failureMessage(error: unknown): string {
-  if (error instanceof MobileDeviceRejoinError) {
-    return i18n.t(error.code === 'DEVICE_REJOIN_UNSUPPORTED' ? 'deviceLink.rejoin.unsupported' : 'deviceLink.rejoin.agentNetUnsupported');
-  }
+  if (error instanceof MobileDeviceRejoinError) return i18n.t(REJOIN_MESSAGES[error.code]);
   return i18n.t('deviceLink.rejoin.failed');
 }
 
-/** One tap, one attempt; a second tap while it runs does nothing. */
 export async function runMobileDeviceRejoin(): Promise<void> {
   const run = handler;
   if (!run || busy) return;
@@ -128,6 +122,78 @@ export async function runMobileDeviceRejoin(): Promise<void> {
     busy = false;
     publish();
   }
+}
+
+export function isMobileAgentNetRevocation(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED';
+}
+
+async function runForAgentNet(reconnect: boolean): Promise<MobileDeviceRejoinResult> {
+  const run = handler;
+  if (!run) throw new Error('DEVICE_REJOIN_UNAVAILABLE');
+  if (busy) throw new Error('DEVICE_REJOIN_BUSY');
+  busy = true;
+  publish();
+  try {
+    return await run({ agentNet: true, reconnect });
+  } finally {
+    busy = false;
+    publish();
+  }
+}
+
+export function rejoinMobileDeviceForAgentNet(): Promise<MobileDeviceRejoinResult> {
+  return runForAgentNet(false);
+}
+
+export async function retryMobileAgentNetAfterRefusal(): Promise<MobileDeviceRejoinResult> {
+  try {
+    const result = await runForAgentNet(true);
+    mobileDebugLog('info', 'device-link', 'agent-net rejoin after refusal', { agentNet: result.agentNet });
+    return result;
+  } catch (error) {
+    const code = error instanceof MobileDeviceRejoinError ? error.code
+      : error instanceof ApiError ? 'HTTP_' + error.status : error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'FAILED';
+    mobileDebugLog('warn', 'device-link', 'agent-net rejoin after refusal failed', { code });
+    throw error;
+  }
+}
+
+export function mobileAgentNetRejoinFailureKey(error: unknown): string {
+  return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.rejoinFailed';
+}
+
+export interface MobileAgentNetEnablePorts<Identity> {
+  identity(): Promise<Identity>;
+  refreshDirectory(identity: Identity): Promise<void>;
+  hasLocalDirectory(identity: Identity): Promise<boolean>;
+  official(): boolean;
+  listed(): Promise<boolean | null>;
+  rejoin(): Promise<MobileDeviceRejoinResult>;
+}
+
+export async function prepareMobileAgentNetEnable<Identity>(ports: MobileAgentNetEnablePorts<Identity>): Promise<void> {
+  const prepare = async () => {
+    const identity = await ports.identity();
+    try { await ports.refreshDirectory(identity); }
+    catch (error) { if (isMobileAgentNetRevocation(error) || !(await ports.hasLocalDirectory(identity))) throw error; }
+  };
+  const rejoin = async () => {
+    const { agentNet } = await ports.rejoin();
+    if (agentNet !== 'rejoined') throw new MobileDeviceRejoinError('AGENT_NET_REJOIN_UNAVAILABLE');
+    await prepare();
+  };
+  if (ports.official() && (await ports.listed()) === false) return rejoin();
+  try {
+    await prepare();
+  } catch (error) {
+    if (!ports.official() || !isMobileAgentNetRevocation(error)) throw error;
+    await rejoin();
+  }
+}
+
+export function mobileAgentNetEnableFailureKey(error: unknown): string {
+  return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.failed';
 }
 
 export function useMobileDeviceRejoin(issue: DeviceLinkConnectionIssue | null | undefined): {

@@ -1,10 +1,3 @@
-/**
- * i18next catalog 平价门:全部 locale 的组装后 catalog(locales/<locale>/index.ts)
- * key 结构必须完全一致,叶子非空,{{占位符}} 集合逐 key 一致。
- * 与根 scripts/check-i18n.mjs(desktop 专用)对应的 mobile 侧强制门,
- * 随 pnpm test:unit 阻断。直接从组装模块取数,新增区域文件自动纳入校验。
- */
-
 import { describe, expect, it } from "vitest";
 import { createInstance } from "i18next";
 
@@ -13,6 +6,7 @@ import frCommon from "@/i18n/locales/fr";
 import deCommon from "@/i18n/locales/de";
 import ptPTCommon from "@/i18n/locales/pt-PT";
 import ptBRCommon from "@/i18n/locales/pt-BR";
+import idCommon from "@/i18n/locales/id";
 import enCommon from "@/i18n/locales/en";
 import zhCNCommon from "@/i18n/locales/zh-CN";
 import jaCommon from "@/i18n/locales/ja";
@@ -29,6 +23,7 @@ const CATALOGS: Record<string, unknown> = {
   de: deCommon,
   "pt-PT": ptPTCommon,
   "pt-BR": ptBRCommon,
+  "id": idCommon,
   "zh-CN": zhCNCommon,
   ja: jaCommon,
   ko: koCommon,
@@ -37,7 +32,6 @@ const CATALOGS: Record<string, unknown> = {
   "zh-Hans-x-lzh": lzhHansCommon,
 };
 
-/** 展平嵌套 catalog 为 dot-path → 叶子字符串。遇到非 string 叶子直接失败。 */
 function flatten(
   node: unknown,
   prefix: string,
@@ -98,16 +92,16 @@ describe("mobile i18n catalog parity", () => {
     },
   );
 
-  // #8142: CLDR requires language-specific plural categories (e.g. fr/es/pt many).
-  // Compare the same semantic keys and require every category, rather than rejecting valid forms.
+  const phoneRuntimeCategories = ["one", "other"];
   const pluralSuffix = /_(zero|one|two|few|many|other)$/;
   const families = new Set(enKeys.filter((key) => key.endsWith("_one") && flat.get("en")!.has(key.replace(/_one$/, "_other"))).map((key) => key.replace(/_one$/, "")));
   const canonicalKey = (key: string) => families.has(key.replace(pluralSuffix, "")) ? key.replace(pluralSuffix, "") : key;
-  it.each(locales)("%s 与 en 的 key 全集及本语言复数类别一致", (locale) => {
+  it.each(locales)("%s 与 en 的 key 全集一致，复数类别覆盖本语言与手机运行时", (locale) => {
     const keys = flat.get(locale)!;
     expect([...new Set([...keys.keys()].map(canonicalKey))].sort()).toEqual([...new Set(enKeys.map(canonicalKey))].sort());
+    const categories = new Set([...new Intl.PluralRules(locale).resolvedOptions().pluralCategories, ...phoneRuntimeCategories]);
     for (const family of families) {
-      for (const category of new Intl.PluralRules(locale).resolvedOptions().pluralCategories) {
+      for (const category of categories) {
         expect(keys.has(`${family}_${category}`), `${locale}:${family}_${category}`).toBe(true);
       }
     }

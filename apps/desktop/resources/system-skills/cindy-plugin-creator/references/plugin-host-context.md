@@ -1,12 +1,13 @@
 ## 4.1 宿主公开上下文(request,无需额外能力声明)
 
 电子脑需要按宿主构建身份或当前语言选择公开配置/界面文案时,走只读 request。公开字段为
-`region: 'cn' | 'global'`、兼容字段 `locale: 'zh-CN' | 'en' | 'ja' | 'ko'`，以及新版宿主的可选 `uiLocale`，
-不含登录态、路径、设备信息或凭证:
+`region: 'cn' | 'global'`、兼容字段 `locale: 'zh-CN' | 'en' | 'ja' | 'ko'`、新版宿主的可选 `uiLocale`，
+以及组织身份下的可选 `organization: { id }`，不含邮箱、姓名、组织名称、路径、设备信息或凭证:
 
 ```js
 const r = await cindy.request({ kind: 'app-context' });
 // → { ok:true, context:{ region:'global', locale:'en', uiLocale:'fr' } }
+// 组织身份下 → context 另带 organization:{ id:'<组织 ID>' }
 ```
 
 `settingsHtml` / panel 没有 preload 桥,读取同一份上下文走同源只读端点:
@@ -22,9 +23,33 @@ region 只适合选择**已在 manifest 声明过**的公开配置。例如 brok
 `clientId` 放进 `/oauth/<key>/connect` body;主机会做清单白名单复验。
 不要用 region 推断用户位置、语言或数据归属。
 
+### 当前组织标识（`organization.id`，未验证）
+
+用户以组织身份登录时，上下文带 `organization: { id }`：`id` 是 Cindy 组织的不透明标识，
+只有这一个字段，不含组织名称、slug、成员或邮箱。个人身份、未登录、本地模式、账号切换
+尚未落定时没有该字段；旧宿主也不返回它。插件一律按“字段可能不存在”处理：
+
+```js
+const r = await (await fetch('/app-context')).json();
+const organizationId = r.context.organization?.id ?? null;
+if (!organizationId) {
+  // 不展示组织相关入口，保留个人使用路径
+}
+```
+
+- **未验证**：该值与 `login-email` 同级，来自本机登录态，没有签名。只能用来**查找公开信息或
+  选择入口**（例如向自己的服务查询“这个组织是否提供了共享应用”）。服务端不得凭它授予权限、
+  返回组织私有数据或代替登录；真正的准入必须由后续的用户授权把关（例如第三方 OAuth 登录）。
+- 需要服务端可验签的组织成员身份时，使用组织范围插件的 `source: "oidc-token"`
+  （见 plugin-network.md），不要在公开插件里用本字段冒充。
+- 只发给 manifest `network.hosts` 已声明、且确实需要它的自有服务；不要写入日志、卡片或发给
+  无关的第三方。
+- 同一份插件安装始终属于同一个登录身份，切换身份后宿主会换成另一套插件数据，所以运行中
+  读到的组织不会变成别的组织；不需要监听变更，按需重新读取即可。
+
 `uiLocale ?? locale` 是插件语言的唯一事实来源。设置页、panel 和电子脑都只使用它；
 不要读取 `navigator.language`。宿主切换语言时，运行中的电子脑会收到
-`{ type:'host-context-changed', ok:true, context:{ region, locale, uiLocale } }`，可用
+`{ type:'host-context-changed', ok:true, context:{ region, locale, uiLocale } }`（组织身份下同样带 `organization`），可用
 `BroadcastChannel` 通知同插件的设置页/panel 重新读取 `/app-context` 并换文案。
 未运行的插件会在下次启动或页面重新装载时直接读到新语言。
 `uiLocale` 支持 `zh-CN / zh-TW / en / ja / ko / es / fr / de / pt-PT / pt-BR`。
@@ -81,3 +106,38 @@ interface GhostResourceUsageResult {
 读数时，可通过已有 `/wake` 唤醒自己的电子脑，再用同插件分区的 `BroadcastChannel`
 与电子脑交换请求和结果。电子脑调用上面的 request；不要在面板直接调用 `cindy.request`。
 宿主不识别该 `kind` 时会拒绝请求；插件应明确显示无法读取，并将自己的估算值标为估算。
+
+### 统一宿主能力协商（`cindy.host.capabilities()`，免权限声明）
+
+电子脑应优先通过统一能力协商接口查询当前执行宿主（Desktop 或无头 Node Host）真实支持的交互面、特性开关与**本插件已声明**的 `hostTools` 服务状态，不要靠 `minCindyVersion` 或正则解析工具报错文案猜测：
+
+```js
+const caps = typeof cindy.host?.capabilities === 'function'
+  ? await cindy.host.capabilities()
+  : null;
+// caps = {
+//   ok: true,
+//   protocolVersion: 1,
+//   hostVersion: '0.1.xxx',
+//   hostKind: 'desktop' | 'headless',
+//   surfaces: { card, mcpApps, nativeUi, pick, form, mobileRelay },
+//   features: {
+//     'task.autoRenameGuard': true,
+//     'task.contextSnapshot': true,
+//     'scheduler.dedicatedSession': true,
+//     'scheduler.modelGroup': true,
+//     'scheduler.prTrigger': true,
+//     'models.remoteRoutes': true,
+//     'tasks.hiddenTasks': true,
+//     'tasks.pluginDefaultModel': true,
+//     'card.liveSlots': true,
+//     'card.taskArchive': true,
+//     'card.copyLink': true,
+//   },
+//   hostTools: [{ group: 'scheduler', server: 'cindy_scheduler', available: true, tools: [...] }],
+// }
+```
+
+- **免声明、零用户数据**：不要求声明 `agent.hostTools: ["discovery"]`；`hostTools` 仅列出**本插件 manifest 已声明**的分组，不暴露用户是否启用了其他未声明的宿主服务。
+- **按特性分别判断**：无头 Node Host 即使接入了调度器，`features['scheduler.prTrigger']` 仍为 `false`；不要根据调度服务可用或其他调度特性为 `true` 推断它支持 PR/MR 事件触发。
+- **旧宿主兼容**：旧宿主没有 `cindy.host.capabilities` 或不识别 `{ type: 'host-request', kind: 'capabilities' }` 时返回错误／缺失；插件应先检查 `typeof cindy.host?.capabilities === 'function'` 并在失败时走既有兼容降级。

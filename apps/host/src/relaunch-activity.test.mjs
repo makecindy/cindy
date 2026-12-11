@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { createHostRelaunchActivity } from './relaunch-activity.ts';
+import { createHostServer } from './server.mjs';
+import { createHostService } from './service.mjs';
+
+function makeSources(overrides = {}) {
+  return {
+    anySessionInTurn: () => false,
+    listClaudeBackgroundSessions: () => [],
+    anyGhostSessionBusy: () => false,
+    anyBackgroundBashRunning: () => false,
+    anyCindySlotJobRunning: () => false,
+    anyPiSubagentRunning: () => false,
+    anySchedulerRunRunning: async () => false,
+    ...overrides,
+  };
+}
+
+test('createHostRelaunchActivity preserves busy/silent/excludeTurns/summary/status parity with Desktop', async () => {
+  const logs = [];
+  let inTurn = false;
+  let bash = false;
+  let piAsync = false;
+  let scheduler = false;
+  let inTurnIds = [];
+
+  const svc = createHostRelaunchActivity({
+    resolveSources: () => makeSources({
+      anySessionInTurn: () => inTurn,
+      anyBackgroundBashRunning: () => bash,
+      anySchedulerRunRunning: async () => scheduler,
+    }),
+    listInTurnSessionIds: () => inTurnIds,
+    describeTurns: async () => ({
+      companions: [{ name: 'Alice' }],
+      conversation: true,
+    }),
+    readPiActivityForBanner: async () => piAsync,
+    logInfo: (message, fields) => { logs.push({ message, fields }); },
+  });
+
+  assert.deepEqual(await svc.blockingActivity(), { busy: false });
+  assert.deepEqual(await svc.blockingSummary(), { busy: false, categories: [], companionNames: [] });
+  assert.deepEqual(await svc.status(), {
+    busy: false,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: false,
+  });
+  assert.equal(logs.length, 0);
+
+  inTurn = true;
+  inTurnIds = ['sess-1', 'sess-2'];
+  const manualTurn = await svc.blockingActivity();
+  assert.deepEqual(manualTurn, { busy: true });
+  assert.equal('reasons' in manualTurn, false, 'internal reasons must never leak to response');
+  assert.equal(logs.length, 1);
+
+  assert.deepEqual(await svc.blockingActivity({ silent: true }), { busy: true });
+  assert.equal(logs.length, 1, 'silent probe must not log manual relaunch INFO');
+  assert.deepEqual(await svc.blockingActivity({ excludeTurns: true }), { busy: false });
+
+  const summary = await svc.blockingSummary();
+  assert.deepEqual(summary, {
+    busy: true,
+    categories: ['companion', 'conversation'],
+    companionNames: ['Alice'],
+  });
+
+  const status = await svc.status();
+  assert.deepEqual(status, {
+    busy: true,
+    activeTaskCount: 2,
+    hasNonResumableBackgroundWork: false,
+  });
+
+  inTurn = false;
+  inTurnIds = [];
+  piAsync = true;
+  assert.deepEqual(await svc.blockingActivity({ silent: true }), { busy: true });
+  piAsync = false;
+
+  bash = true;
+  scheduler = true;
+  assert.deepEqual(await svc.blockingActivity({ excludeTurns: true }), { busy: true });
+  assert.deepEqual(await svc.status(), {
+    busy: true,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: true,
+  });
+});
+
+test('/api/relaunch/* admits only trusted native clients, works while profile is held, and rejects web cookies & device-link callers', async (t) => {
+  const token = 'test-host-relaunch-bearer-0123456789';
+  const instanceId = 'inst-relaunch-1';
+  let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: desktop holds profile';
+
+  const relaunchActivity = createHostRelaunchActivity({
+    resolveSources: () => makeSources({ anyBackgroundBashRunning: () => true }),
+    listInTurnSessionIds: () => [],
+  });
+
+  const service = createHostService({
+    profileHold: () => held,
+    relaunchActivity,
+  });
+  for (const route of ['/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status']) {
+    await assert.rejects(
+      service(route, {}, { caller: 'device:remote-1', trustedNativeClient: false }),
+      (err) => err?.code === 'PERMISSION_DENIED',
+      `remote device caller must be rejected on ${route}`,
+    );
+    const okWhileHeld = await service(route, {}, { caller: `local-api:${instanceId}`, trustedNativeClient: true });
+    assert.equal(okWhileHeld.status, 200, `trusted native client read ${route} must succeed while held`);
+  }
+
+  const server = createHostServer({
+    token,
+    instanceId,
+    profileHold: () => held,
+    relaunchActivity,
+    webAuth: {
+      accepts: (cookieHeader) => typeof cookieHeader === 'string' && cookieHeader.includes('cindy_host_web=valid'),
+      caller: () => 'web:test-session',
+      pair: () => 'pair',
+      exchange: () => 'valid',
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  for (const route of ['/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status']) {
+    const webRes = await fetch(`${baseUrl}${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: 'cindy_host_web=valid' },
+      body: '{}',
+    });
+    assert.equal(webRes.status, 403, `web cookie must be rejected on ${route}`);
+
+    const unpinnedRes = await fetch(`${baseUrl}${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: '{}',
+    });
+    assert.equal(unpinnedRes.status, 403, `unpinned bearer must be rejected on ${route}`);
+
+    const crossOriginRes = await fetch(`${baseUrl}${route}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+        'x-cindy-host-instance': instanceId,
+        origin: 'http://evil.example',
+      },
+      body: '{}',
+    });
+    assert.equal(crossOriginRes.status, 403, `Origin header must be rejected on ${route}`);
+
+    const okRes = await fetch(`${baseUrl}${route}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+        'x-cindy-host-instance': instanceId,
+      },
+      body: '{}',
+    });
+    assert.equal(okRes.status, 200, `trusted native client must succeed on ${route}`);
+    const data = await okRes.json();
+    assert.equal(data.busy, true);
+  }
+});
+
+test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-out idle and 409 during startup/pause/logout', async (t) => {
+  const token = 'test-host-relaunch-idle-bearer-0123456789';
+  const instanceId = 'inst-relaunch-idle-1';
+  let ownerReady = false;
+  let cleanlySignedOutIdle = false;
+  let unavailableReason = null;
+
+  const relaunchActivity = createHostRelaunchActivity({
+    resolveSources: () => makeSources(),
+    listInTurnSessionIds: () => [],
+  });
+
+  let releaseLogout;
+  let logoutStartedResolve;
+  const logoutStarted = new Promise((resolve) => { logoutStartedResolve = resolve; });
+
+  const server = createHostServer({
+    token,
+    instanceId,
+    relaunchActivity,
+    isOwnerReady: () => ownerReady,
+    isCleanlySignedOutIdle: () => cleanlySignedOutIdle,
+    ownerUnavailableReason: () => unavailableReason,
+    logout: async () => {
+      logoutStartedResolve();
+      await new Promise((resolve) => { releaseLogout = resolve; });
+      return { ok: true };
+    },
+    webAuth: {
+      accepts: (cookieHeader) => typeof cookieHeader === 'string' && cookieHeader.includes('cindy_host_web=valid'),
+      caller: () => 'web:test-session',
+      pair: () => 'pair',
+      exchange: () => 'valid',
+      clear: () => {},
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const trustedHeaders = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${token}`,
+    'x-cindy-host-instance': instanceId,
+  };
+
+  const startupRes = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(startupRes.status, 409);
+  assert.deepEqual(await startupRes.json(), {
+    error: 'owner_runtime_unavailable',
+    reason: 'HOST_RUNTIME_TRANSITIONING',
+  });
+
+  unavailableReason = { reason: 'HOST_DATABASE_LOCKED' };
+  const errRes = await fetch(`${baseUrl}/api/relaunch/status`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(errRes.status, 409);
+  assert.deepEqual(await errRes.json(), {
+    error: 'owner_runtime_unavailable',
+    reason: 'HOST_DATABASE_LOCKED',
+  });
+  unavailableReason = null;
+
+  cleanlySignedOutIdle = true;
+  const webSignedOut = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: 'cindy_host_web=valid' },
+    body: '{}',
+  });
+  assert.equal(webSignedOut.status, 403);
+  const originSignedOut = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
+    method: 'POST',
+    headers: { ...trustedHeaders, origin: 'http://evil.example' },
+    body: '{}',
+  });
+  assert.equal(originSignedOut.status, 403);
+
+  const idleBlocking = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(idleBlocking.status, 200);
+  assert.deepEqual(await idleBlocking.json(), { busy: false });
+
+  const idleSummary = await fetch(`${baseUrl}/api/relaunch/blocking-summary`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(idleSummary.status, 200);
+  assert.deepEqual(await idleSummary.json(), { busy: false, categories: [], companionNames: [] });
+
+  const idleStatus = await fetch(`${baseUrl}/api/relaunch/status`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(idleStatus.status, 200);
+  assert.deepEqual(await idleStatus.json(), {
+    busy: false,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: false,
+  });
+
+  const logoutReq = fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  await logoutStarted;
+  const duringLogoutRes = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(duringLogoutRes.status, 409);
+  releaseLogout();
+  const logoutRes = await logoutReq;
+  assert.equal(logoutRes.status, 200);
+
+  await server.pauseOwnerRequests();
+  const pausedRes = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
+    method: 'POST',
+    headers: trustedHeaders,
+    body: '{}',
+  });
+  assert.equal(pausedRes.status, 409);
+});

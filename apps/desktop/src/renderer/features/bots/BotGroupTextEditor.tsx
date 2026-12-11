@@ -15,6 +15,7 @@ import {
   applyPastedTextChipEdit,
   replacePastedTextChipWithPlainText,
 } from '@/components/new-chat/PastedTextChipNode';
+import { composerDocIsMultiline } from '@/components/new-chat/composerDocState';
 import {
   countPasteLines,
   isLongPasteText,
@@ -48,7 +49,6 @@ function locateTextPosition(doc: PMNode, offset: number): TextPosition {
   let start = 0;
   doc.forEach((paragraph, paragraphPos) => {
     if (result) return;
-    // Even an empty paragraph has a valid caret before its closing boundary.
     if (offset <= start) {
       result = { pos: paragraphPos + 1 };
       return;
@@ -66,7 +66,7 @@ function locateTextPosition(doc: PMNode, offset: number): TextPosition {
       }
       start += text.length;
     });
-    start++; // textOf inserts one newline between paragraphs.
+    start++;
   });
   return result ?? { pos: Math.max(1, doc.content.size - 1) };
 }
@@ -182,8 +182,6 @@ export function BotGroupTextEditor({
         'aria-multiline': 'true',
         'aria-disabled': String(disabled),
         'aria-readonly': String(readOnly),
-        // Tiptap removes its default tab stop in read-only mode, but the
-        // keyboard still needs to reach the composer to stop dictation.
         ...(disabled ? {} : { tabindex: '0' }),
         class: `${BOT_GROUP_COMPOSER_INPUT} whitespace-pre-wrap`,
       },
@@ -261,6 +259,7 @@ export function BotGroupTextEditor({
       get maxLength() {
         return latest.current.maxLength;
       },
+      isMultiline: () => composerDocIsMultiline(editor.state.doc),
       focus: () => editor.view.dom.focus(),
       setSelectionRange: (start, end) =>
         editor.view.dispatch(
@@ -309,9 +308,6 @@ export function BotGroupTextEditor({
         isLongPasteText(text)
           ? [chipNode(text)]
           : plainNodes(text);
-      // A plain-text edit can cut through a chip (for example, choosing a
-      // mention at the end of a restored draft). Replace the whole atom and
-      // keep its unaffected text, folding the remaining long parts again.
       const replacement = [
         ...keepChipText(from.insideChip?.text.slice(0, from.insideChip.offset) ?? ''),
         ...plainNodes(value.slice(start, value.length - tail)),

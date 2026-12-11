@@ -1,10 +1,3 @@
-/**
- * createMemoryReviewOneShot — memory_review 的共享辅助模型链接入口回归。
- *
- * 契约: maker 未就绪 / 链失败 / 链产出为空 → 一律返回 null(不抛), 由
- * MakerMemoryManager 回退 review agent 默认路由; 链有产出 → 原文返回。
- */
-
 import type { Maker } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 

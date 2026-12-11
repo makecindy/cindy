@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
-import { getScheduleIndexInvalidationVersion, loadSessionScheduleIndexThrottled, resetScheduleIndexThrottleForTesting } from '@/session/scheduleIndex';
+import {
+  applyRemoteScheduleTimingsToIndex,
+  remoteScheduleEventStore,
+} from '@/scheduler/remoteScheduleEvents';
+import {
+  getScheduleIndexInvalidationVersion,
+  loadSessionScheduleIndexThrottled,
+  loadSharedSessionScheduleIndex,
+  resetScheduleIndexThrottleForTesting,
+} from '@/session/scheduleIndex';
 
 describe('remote schedule event store', () => {
   beforeEach(() => {
@@ -54,7 +62,6 @@ describe('remote schedule event store', () => {
     expect(remoteScheduleEventStore.getSnapshot('dev-1')).toMatchObject({
       runsVersion: 2,
       scheduleListVersion: 1,
-      // changed 与 fired 都会重拉侧栏索引(fired:认领清空了下次运行时间并插入运行中)。
       sessionIndexVersion: 2,
       unreadVersion: 1,
       version: 2,
@@ -62,7 +69,6 @@ describe('remote schedule event store', () => {
     expect(remoteScheduleEventStore.getSnapshot('dev-2')).toMatchObject({
       runsVersion: 0,
       scheduleListVersion: 1,
-      // ready:宿主冷启 / 切账号后重标中断、重算下次运行,索引一并重拉。
       sessionIndexVersion: 1,
       unreadVersion: 0,
       version: 1,
@@ -100,14 +106,11 @@ describe('remote schedule event store', () => {
 
     remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
 
-    // 整波只 notify 一轮,而不是逐台 N 轮——逐台通知在设备数超过 React 嵌套
-    // 更新上限时致命退出(2026-09-10 Android 冷启动,40/80 台隔离复现)。
     expect(sub).toHaveBeenCalledTimes(1);
     const snapshot = remoteScheduleEventStore.getMirrorInvalidationSnapshot();
     expect(snapshot.size).toBe(count);
     for (const deviceId of deviceIds) expect(snapshot.get(deviceId)).toBeGreaterThan(0);
 
-    // Repeated offline verdicts without fresh data are not new transitions.
     remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
     expect(sub).toHaveBeenCalledTimes(1);
     expect(remoteScheduleEventStore.getMirrorInvalidationSnapshot()).toBe(snapshot);
@@ -194,7 +197,6 @@ describe('remote schedule event store', () => {
       expect(remoteScheduleEventStore.getSnapshot('dev-1')).toBe(before);
       expect(getScheduleIndexInvalidationVersion('dev-1')).toBe(invalidationVersion);
 
-      // 未知的新类型仍走保守的全量刷新。
       remoteScheduleEventStore.apply('dev-1', { type: 'future-event' });
       expect(sub).toHaveBeenCalledTimes(1);
       expect(getScheduleIndexInvalidationVersion('dev-1')).toBe(invalidationVersion + 1);
@@ -208,7 +210,6 @@ describe('remote schedule event store', () => {
   });
 
   it('unreadClearVersion 只随未读清除类事件(read / all-read)递增', () => {
-    // fired / completed 属非清除类(none / may-increase),不 bump。
     remoteScheduleEventStore.apply('dev-1', { type: 'fired', scheduleId: 'sched-1', runId: 'run-1' });
     remoteScheduleEventStore.apply('dev-1', {
       type: 'completed', scheduleId: 'sched-1', runId: 'run-1', sessionId: 'chat-1',
@@ -233,5 +234,225 @@ describe('remote schedule event store', () => {
     remoteScheduleEventStore.clearAll();
     expect(remoteScheduleEventStore.getVersion('dev-2')).toBe(0);
     expect(remoteScheduleEventStore.getMirrorInvalidationSnapshot().size).toBe(0);
+  });
+
+  it('eliminates sessions:list and duplicate compat-changed reads across >=2 60s skip ticks while preserving legacy reconciliation, dropped-frame, first-load, and failure recovery', async () => {
+    remoteScheduleEventStore.apply('unseeded-host', {
+      type: 'skipped',
+      scheduleId: 'sched-first',
+      runId: 'r-first',
+      sessionId: '',
+      lastFiredAt: 1_000,
+      lastFinishedAt: 1_020,
+      nextFireAt: 61_020,
+    });
+    expect(remoteScheduleEventStore.getSnapshot('unseeded-host')).toMatchObject({
+      sessionIndexVersion: 1,
+      sessionListVersion: 0,
+      scheduleListVersion: 0,
+    });
+
+    remoteScheduleEventStore.apply('old-host', {
+      type: 'skipped',
+      scheduleId: 'sched-legacy',
+      runId: 'r-old',
+      sessionId: '',
+    });
+    expect(remoteScheduleEventStore.getSnapshot('old-host')).toMatchObject({
+      sessionIndexVersion: 1,
+      sessionListVersion: 0,
+    });
+
+    let hostNextFireAt = 60_000;
+    let hostRunning = false;
+    let hostFailedRun: { id: string; firedAt: number; finishedAt: number; errorMsg: string } | null = null;
+
+    let modernSessionsListCalls = 0;
+    let modernScheduleListCalls = 0;
+    let modernIndexRunsCalls = 0;
+    const maker = {
+      schedule: {
+        list: vi.fn(async () => {
+          modernScheduleListCalls += 1;
+          return [
+            {
+              id: 'sched-1',
+              name: 'Follow PR',
+              status: 'active',
+              source: 'user',
+              targetSessionId: 'sess-1',
+              nextFireAt: hostRunning ? undefined : hostNextFireAt,
+            },
+          ] as never;
+        }),
+        listSidebarIndexRuns: vi.fn(async () => {
+          modernIndexRunsCalls += 1;
+          const runs: Array<Record<string, unknown>> = [
+            {
+              runId: 'r-init',
+              scheduleId: 'sched-1',
+              scheduleName: 'Follow PR',
+              scheduleStatus: 'active',
+              sessionId: 'sess-1',
+              status: hostRunning ? 'running' : 'success',
+              firedAt: 1_000,
+              finishedAt: hostRunning ? undefined : 1_050,
+              readAt: 1_050,
+              nextFireAt: hostRunning ? undefined : hostNextFireAt,
+            },
+          ];
+          if (hostFailedRun) {
+            runs.push({
+              runId: hostFailedRun.id,
+              scheduleId: 'sched-1',
+              scheduleName: 'Follow PR',
+              scheduleStatus: 'active',
+              sessionId: 'sess-1',
+              status: 'failed',
+              firedAt: hostFailedRun.firedAt,
+              finishedAt: hostFailedRun.finishedAt,
+              errorMsg: hostFailedRun.errorMsg,
+              nextFireAt: hostRunning ? undefined : hostNextFireAt,
+            });
+          }
+          return { runs } as never;
+        }),
+        listRuns: vi.fn(async () => []),
+      },
+    } as unknown as Parameters<typeof loadSharedSessionScheduleIndex>[1];
+
+    let modernRawIndex = await loadSharedSessionScheduleIndex('modern-dev', maker);
+    modernSessionsListCalls += 1;
+    let prevSnap = remoteScheduleEventStore.getSnapshot('modern-dev');
+    const syncModernScreen = async () => {
+      const snap = remoteScheduleEventStore.getSnapshot('modern-dev');
+      if (snap.sessionListVersion > prevSnap.sessionListVersion) {
+        modernSessionsListCalls += 1;
+      }
+      if (
+        snap.sessionIndexVersion > prevSnap.sessionIndexVersion ||
+        snap.scheduleListVersion > prevSnap.scheduleListVersion ||
+        snap.unreadClearVersion > prevSnap.unreadClearVersion
+      ) {
+        modernRawIndex = await loadSharedSessionScheduleIndex('modern-dev', maker);
+      }
+      prevSnap = snap;
+    };
+    const modernEffectiveIndex = () =>
+      applyRemoteScheduleTimingsToIndex(
+        modernRawIndex,
+        remoteScheduleEventStore.getSnapshot('modern-dev').scheduleTimings,
+      );
+
+    let legacySessionsListCalls = 0;
+    let legacyChangedReconciles = 0;
+    let legacyNextFireAt = 60_000;
+    const applyLegacyEvent = (event: { type: string }) => {
+      if (event.type === 'fired' || event.type === 'skipped' || event.type === 'failed') {
+        legacySessionsListCalls += 1;
+      } else if (event.type === 'changed') {
+        legacySessionsListCalls += 1;
+        legacyChangedReconciles += 1;
+        legacyNextFireAt = hostNextFireAt;
+      }
+    };
+
+    modernSessionsListCalls = 0;
+    modernScheduleListCalls = 0;
+    modernIndexRunsCalls = 0;
+
+    for (const [tickIdx, firedAt] of [60_000, 120_000].entries()) {
+      const runId = `r-skip-${tickIdx + 1}`;
+      hostRunning = true;
+      const firedEvent = { type: 'fired', scheduleId: 'sched-1', runId };
+      remoteScheduleEventStore.apply('modern-dev', firedEvent);
+      await syncModernScreen();
+      applyLegacyEvent(firedEvent);
+
+      hostRunning = false;
+      hostNextFireAt = firedAt + 60_000;
+      const skippedEvent = {
+        type: 'skipped',
+        scheduleId: 'sched-1',
+        runId,
+        sessionId: '',
+        lastFiredAt: firedAt,
+        lastFinishedAt: firedAt + 25,
+        nextFireAt: hostNextFireAt,
+        preRunCheckSucceeded: true,
+      };
+      const indexCallsBeforeSkip = modernIndexRunsCalls;
+      remoteScheduleEventStore.apply('modern-dev', skippedEvent);
+      await syncModernScreen();
+      applyLegacyEvent(skippedEvent);
+      expect(modernIndexRunsCalls).toBe(indexCallsBeforeSkip);
+      expect(modernEffectiveIndex().get('sess-1')).toMatchObject({
+        running: false,
+        nextFireAt: hostNextFireAt,
+      });
+
+      const compatChanged = { type: 'changed', scheduleId: 'sched-1', skippedRunId: runId };
+      const versionBeforeCompatChanged = remoteScheduleEventStore.getVersion('modern-dev');
+      remoteScheduleEventStore.apply('modern-dev', compatChanged);
+      await syncModernScreen();
+      applyLegacyEvent(compatChanged);
+      expect(remoteScheduleEventStore.getVersion('modern-dev')).toBe(versionBeforeCompatChanged);
+    }
+
+    expect(modernSessionsListCalls).toBe(0);
+    expect(modernScheduleListCalls).toBe(2);
+    expect(modernIndexRunsCalls).toBe(2);
+    expect(modernEffectiveIndex().get('sess-1')?.nextFireAt).toBe(180_000);
+    expect(legacyChangedReconciles).toBe(2);
+    expect(legacySessionsListCalls).toBe(6);
+    expect(legacyNextFireAt).toBe(180_000);
+
+    hostRunning = true;
+    remoteScheduleEventStore.apply('modern-dev', { type: 'fired', scheduleId: 'sched-1', runId: 'r-drop' });
+    await syncModernScreen();
+    hostRunning = false;
+    hostNextFireAt = 240_000;
+    const indexCallsBeforeDropRecover = modernIndexRunsCalls;
+    remoteScheduleEventStore.apply('modern-dev', {
+      type: 'changed',
+      scheduleId: 'sched-1',
+      skippedRunId: 'r-drop',
+    });
+    await syncModernScreen();
+    expect(modernIndexRunsCalls).toBe(indexCallsBeforeDropRecover + 1);
+    expect(modernEffectiveIndex().get('sess-1')).toMatchObject({
+      running: false,
+      nextFireAt: 240_000,
+    });
+
+    hostFailedRun = { id: 'r-fail', firedAt: 240_000, finishedAt: 240_030, errorMsg: 'gh network error' };
+    hostNextFireAt = 300_000;
+    remoteScheduleEventStore.apply('modern-dev', {
+      type: 'failed',
+      scheduleId: 'sched-1',
+      runId: 'r-fail',
+      sessionId: '',
+    });
+    await syncModernScreen();
+    expect(modernEffectiveIndex().get('sess-1')?.latestFailedRun?.runId).toBe('r-fail');
+    expect(modernSessionsListCalls).toBe(0);
+
+    hostFailedRun = null;
+    hostNextFireAt = 360_000;
+    const indexCallsBeforeRecovery = modernIndexRunsCalls;
+    remoteScheduleEventStore.apply('modern-dev', {
+      type: 'skipped',
+      scheduleId: 'sched-1',
+      runId: 'r-recover',
+      sessionId: '',
+      lastFiredAt: 300_000,
+      lastFinishedAt: 300_020,
+      nextFireAt: 360_000,
+      preRunCheckSucceeded: true,
+    });
+    await syncModernScreen();
+    expect(modernIndexRunsCalls).toBe(indexCallsBeforeRecovery + 1);
+    expect(modernEffectiveIndex().get('sess-1')?.latestFailedRun).toBeUndefined();
+    expect(modernEffectiveIndex().get('sess-1')?.nextFireAt).toBe(360_000);
   });
 });

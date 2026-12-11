@@ -13,6 +13,10 @@ import {
   soleLoginMethod,
   ssoOrgDiscoveryToMethods,
   serializeAuthSessionRecord,
+  decodeQrLoginUrl,
+  encodeQrLoginUrl,
+  resolveQrLoginBaseUrl,
+  SIGNUP_CONFIRMATION_CAPABILITY,
   type AuthFetch,
   type AuthFetchResponse,
 } from "../index.js";
@@ -21,7 +25,6 @@ function response(status: number, data: unknown): AuthFetchResponse {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
 
-/** 拼接出与真实密钥同形、内容无意义的夹具，避免密钥形态字面量进入仓库历史。 */
 const fakeSecret = (...parts: string[]) => parts.join("-");
 
 function client(fetch: AuthFetch = vi.fn(async () => response(200, {}))) {
@@ -84,15 +87,6 @@ describe("CindyAuthClient", () => {
     expect(onRequestError).not.toHaveBeenCalled();
   });
 
-  // #9574 Codex P2: correlation-id redaction must not rewrite AuthApiError.code.
-  // runLoginAction treats TOKEN_EXPIRED as a dead ticket and clears private
-  // state; folding it into AUTH_REQUEST_FAILED leaves that ticket in place.
-  // 测试价值
-  // - 生产入口与可观察结果：CindyAuthClient.refresh；非 429 的 error.code 原样成为 AuthApiError.code，被拒时变成 AUTH_REQUEST_FAILED
-  // - Bug／规则依据：PR #9574 Codex P2；authManager runLoginAction 依赖 TOKEN_EXPIRED
-  // - 现有覆盖缺口：相邻用例只覆盖 INVALID_PARAMS 透传，没有覆盖会被 Token 前缀误伤的码，也没有覆盖错误码上的密钥与手机号形态
-  // - 最小失败输入：401 + error.code=TOKEN_EXPIRED（修复前变成 AUTH_REQUEST_FAILED）；sk- 与纯数字手机号仍必须变成 AUTH_REQUEST_FAILED
-  // - tier：unit，进程内注入 fetch，不打网络
   it.each([
     {
       label: "keeps TOKEN_EXPIRED instead of treating the Token prefix as a credential",
@@ -123,7 +117,6 @@ describe("CindyAuthClient", () => {
     });
   });
 
-  // Native SyntaxError.message includes body excerpts even when no response object is logged.
   it.each([200, 400])("logs only the JSON error type for a malformed %s response", async (status) => {
     const onRequestError = vi.fn();
     const instance = new CindyAuthClient({
@@ -200,9 +193,6 @@ describe("CindyAuthClient", () => {
     }
   });
 
-  // #9356: RATE_LIMITED stays the client category. The server's own code and a
-  // correlation id must survive so a failed send can be matched later; a missing
-  // or unsafe id is recorded as absent instead of guessed.
   type RateLimitDiagnosticRow = {
     label: string;
     body: unknown;
@@ -246,8 +236,6 @@ describe("CindyAuthClient", () => {
       hasRetryAt: false,
     },
     {
-      // #9574: the charset whitelist alone accepts a bare phone number. That value
-      // must stay out of the error object the desktop log copies verbatim.
       label: "drops a digit-only phone number that the charset whitelist would keep",
       body: { error: { code: "RATE_LIMITED", message: "slow down" } },
       headers: { "x-request-id": "13800138000" },
@@ -256,9 +244,6 @@ describe("CindyAuthClient", () => {
       hasRetryAt: false,
     },
     {
-      // Spaced numbers and "Bearer ..." already fail the charset whitelist. These
-      // shapes pass it (digits, or a credential prefix plus the allowed charset)
-      // and must still drop.
       label: "drops a spaced-looking digit phone and an sk- key the charset whitelist accepts",
       body: { error: { code: "RATE_LIMITED", message: "slow down" } },
       headers: {
@@ -302,10 +287,6 @@ describe("CindyAuthClient", () => {
     }
   });
 
-  // #9574: HTTP 200 with `{}` fails the sent-body contract. The id was already
-  // read from the header and must ride along on INVALID_RESPONSE, same as a
-  // non-JSON body. A phone-shaped or key-shaped header still counts as absent,
-  // and the thrown error must not echo the response body.
   it.each([
     {
       label: "keeps a safe request id when the sent body is empty",
@@ -403,8 +384,6 @@ describe("CindyAuthClient", () => {
     await expect(client(fetch).getProviders()).resolves.toMatchObject({
       captcha: { provider: "turnstile", requiredFor: ["email_request_code"] },
     });
-    // 客户端预认短信发码动作；服务端以后仅需下发该值即可启用，无需客户端发版。
-    // 其他 append-only 未知动作仍忽略，不让整份 providers 解析失败。
     const extendedFetch = vi.fn(async () =>
       response(200, {
         region: "cn",
@@ -434,7 +413,6 @@ describe("CindyAuthClient", () => {
     expect(captchaRequiredActionForVerificationKind("phone")).toBe(
       "phone_request_code",
     );
-    // 旧 server 缺字段 → undefined(可选字段,不整份拒绝)
     const legacyFetch = vi.fn(async () =>
       response(200, {
         region: "cn",
@@ -490,6 +468,110 @@ describe("CindyAuthClient", () => {
       locale: "zh-CN",
       captchaToken: "captcha-token-1",
     });
+  });
+
+  it("declares signup confirmation only when the host opts in (legacy request shape unchanged)", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetch: AuthFetch = vi.fn(async (_url, init) => {
+      bodies.push(JSON.parse(init?.body ?? "{}"));
+      return response(200, { status: "binding_required", bindType: "phone", bindTicket: "b" });
+    });
+    const legacy = client(fetch);
+    const opted = new CindyAuthClient({
+      baseUrl: "https://auth.example.com", region: "global", deviceId: "device-1", clientType: "mobile",
+      fetch, capabilities: [SIGNUP_CONFIRMATION_CAPABILITY],
+    });
+    await legacy.verifyCode("email", "a@example.com", "123456");
+    await opted.verifyCode("email", "a@example.com", "123456");
+    await opted.exchangeNativeSocial("google", { idToken: "id" });
+    expect(bodies[0]).not.toHaveProperty("capabilities");
+    expect(bodies[1]?.capabilities).toEqual([SIGNUP_CONFIRMATION_CAPABILITY]);
+    expect(bodies[2]?.capabilities).toEqual([SIGNUP_CONFIRMATION_CAPABILITY]);
+
+    const authorize = (instance: CindyAuthClient, kind: "social" | "sso") => new URL(instance.buildAuthorizeUrl({
+      kind, providerOrConnectionId: "google", redirectUri: "http://127.0.0.1/cb", codeChallenge: "c", state: "s",
+    }));
+    expect(authorize(opted, "social").searchParams.get("capabilities")).toBe(SIGNUP_CONFIRMATION_CAPABILITY);
+    expect(authorize(opted, "sso").searchParams.has("capabilities")).toBe(false);
+    expect(authorize(legacy, "social").searchParams.has("capabilities")).toBe(false);
+  });
+
+  it("projects signup_required into a confirmation step and confirms with the ticket", async () => {
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const results = [
+      { status: "signup_required", signupTicket: "signup-1", channel: "email", targetMasked: "a***@example.com" },
+      { status: "binding_required", bindType: "phone", bindTicket: "bind-2" },
+    ];
+    const fetch: AuthFetch = vi.fn(async (url, init) => {
+      requests.push({ url, body: JSON.parse(init?.body ?? "{}") });
+      return response(200, results.shift());
+    });
+    const outcome = await client(fetch).verifyCode("email", "a@example.com", "123456");
+    expect(reduceAuthFlow(null, { type: "outcome", outcome })).toEqual({
+      step: "signup-confirmation", channel: "email", targetMasked: "a***@example.com",
+    });
+    await expect(client(fetch).signup("signup-1")).resolves.toMatchObject({ status: "binding_required" });
+    expect(requests[1]).toEqual({
+      url: "https://auth.example.com/api/auth/signup",
+      body: { signupTicket: "signup-1", deviceId: "device-1" },
+    });
+  });
+
+  it("parses handoff poll results, including the nested login outcome", async () => {
+    const results = [
+      { status: "denied" },
+      {
+        status: "approved",
+        outcome: {
+          status: "ok", accessToken: "access", refreshToken: "refresh",
+          membership: { id: "m1", kind: "personal", role: "owner", displayName: "Cindy", email: null, orgId: null, orgName: null },
+        },
+      },
+      { status: "approved", outcome: { status: "mystery" } },
+    ];
+    const fetch: AuthFetch = vi.fn(async () => response(200, results.shift()));
+    await expect(client(fetch).pollQrHandoff("h1", "secret")).resolves.toEqual({ status: "denied" });
+    await expect(client(fetch).pollQrHandoff("h1", "secret")).resolves.toMatchObject({
+      status: "approved", outcome: { status: "ok" },
+    });
+    await expect(client(fetch).pollQrHandoff("h1", "secret")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it("round-trips QR login links and rejects foreign or tampered codes", () => {
+    const id = "A".repeat(22);
+    const scanToken = "b".repeat(32);
+    expect(resolveQrLoginBaseUrl("https://cindy.com.cn")).toBe("https://cindy.cn/app/login");
+    expect(resolveQrLoginBaseUrl("https://www.cindy.com.cn/")).toBe("https://cindy.cn/app/login");
+    expect(resolveQrLoginBaseUrl("https://www.cindy.app")).toBe("https://cindy.app/app/login");
+    expect(resolveQrLoginBaseUrl("http://localhost:3000")).toBe("http://localhost:3000/app/login");
+
+    const link = encodeQrLoginUrl(resolveQrLoginBaseUrl("https://cindy.com.cn"), {
+      kind: "handoff", region: "cn", id, scanToken,
+      deviceName: "林的 MacBook Pro", platform: "darwin",
+    });
+    expect(link.startsWith("https://cindy.cn/app/login?cindy_login=")).toBe(true);
+    expect(decodeQrLoginUrl(link)).toEqual({
+      kind: "handoff", region: "cn", id, scanToken,
+      deviceName: "林的 MacBook Pro", platform: "darwin",
+    });
+    expect(decodeQrLoginUrl(encodeQrLoginUrl("https://cindy.app/download/", {
+      kind: "handoff", region: "global", id, scanToken,
+    }))).toEqual({ kind: "handoff", region: "global", id, scanToken });
+
+    const encodedParam = new URL(link).searchParams.get("cindy_login")!;
+    for (const scheme of ["cindy", "cindycn", "cindydev"]) {
+      expect(decodeQrLoginUrl(`${scheme}://qr-login?cindy_login=${encodedParam}`)).toEqual({
+        kind: "handoff", region: "cn", id, scanToken,
+        deviceName: "林的 MacBook Pro", platform: "darwin",
+      });
+    }
+
+    const tampered = new URL(link);
+    tampered.searchParams.set("cindy_login", "eyJ2IjoxLCJrIjoicyIsInIiOiJtYXJzIn0");
+    expect(decodeQrLoginUrl(tampered.toString())).toBeNull();
+    expect(decodeQrLoginUrl("https://cindy.app/download/")).toBeNull();
+    expect(decodeQrLoginUrl(`javascript://qr-login?cindy_login=${encodedParam}`)).toBeNull();
+    expect(decodeQrLoginUrl("WIFI:S:home;T:WPA;P:secret;;")).toBeNull();
   });
 
   it("parses all auth-server outcome states", async () => {
@@ -638,6 +720,69 @@ describe("CindyAuthClient", () => {
     expect(fetch.mock.calls[3]?.[1]?.headers).not.toHaveProperty(
       "Authorization",
     );
+  });
+
+  it("sends contact-change steps with the account token and parses legacy contact lists", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(200, {
+          social: [],
+          contacts: [
+            { id: "cp-1", type: "phone", value: "+8613****55", verifiedAt: "2026-11-01T00:00:00.000Z", changeable: true },
+            { type: "email", value: "a***@example.com", verifiedAt: "2026-11-01T00:00:00.000Z" },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(response(202, { status: "sent", channel: "sms", maskedTarget: "+8613****55" }))
+      .mockResolvedValueOnce(
+        response(200, { changeTicket: "ticket-1", type: "phone", expiresAt: "2026-11-01T00:10:00.000Z" }),
+      )
+      .mockResolvedValueOnce(response(202, { status: "sent" }))
+      .mockResolvedValueOnce(
+        response(200, {
+          status: "ok",
+          contact: { id: "cp-1", type: "phone", value: "+8613****66", verifiedAt: "2026-11-01T00:05:00.000Z" },
+        }),
+      );
+    const auth = client(fetch);
+
+    const contacts = await auth.getAccountContacts("account-token");
+    expect(contacts[1]).toEqual({
+      type: "email",
+      value: "a***@example.com",
+      verifiedAt: "2026-11-01T00:00:00.000Z",
+    });
+    await auth.requestCurrentContactChangeCode("account-token", "cp-1");
+    const ticket = await auth.verifyCurrentContactChange("account-token", "cp-1", "123456");
+    const target = { type: "phone" as const, phone: "13700006666" };
+    await auth.requestNewContactChangeCode("account-token", ticket.changeTicket, target);
+    await expect(
+      auth.confirmContactChange("account-token", ticket.changeTicket, target, "654321"),
+    ).resolves.toMatchObject({ id: "cp-1", value: "+8613****66" });
+
+    const calls = fetch.mock.calls as Array<[string, { headers: Record<string, string>; body?: string }]>;
+    expect(calls.map(([url]) => url.replace("https://auth.example.com", ""))).toEqual([
+      "/api/me/identities",
+      "/api/me/contact/change/current/request-code",
+      "/api/me/contact/change/current/verify",
+      "/api/me/contact/change/request-code",
+      "/api/me/contact/change/confirm",
+    ]);
+    for (const [, init] of calls) {
+      expect(init.headers).toMatchObject({ Authorization: "Bearer account-token" });
+    }
+    expect(JSON.parse(calls[1]![1].body!)).toEqual({ contactId: "cp-1", locale: "zh-CN" });
+    expect(JSON.parse(calls[3]![1].body!)).toEqual({
+      changeTicket: "ticket-1",
+      phone: "13700006666",
+      locale: "zh-CN",
+    });
+    expect(JSON.parse(calls[4]![1].body!)).toEqual({
+      changeTicket: "ticket-1",
+      phone: "13700006666",
+      code: "654321",
+    });
   });
 
   it("uses account tokens only for account control and exchanges a resource token", async () => {
@@ -884,13 +1029,6 @@ describe("soleAutoStartSsoMethod", () => {
 });
 
 describe("discoverSsoOrgRealm", () => {
-  // 测试价值
-  // - 生产入口与可观察结果：discoverSsoOrgRealm + CindyAuthClient；显式企业入口可使用唯一有效区域。
-  // - Bug／规则依据：国内发现成功、国际区返回非 JSON 418 时被合成为 ORG_REALM_UNAVAILABLE。
-  // - 现有覆盖缺口：原用例要求另一侧明确未找到，没有覆盖显式入口与默认严格策略的区别。
-  // - 最小失败输入：cn 有可用 SSO 连接，global 返回非 JSON 418，allowPartialSuccess=true。
-  // - tier：unit，进程内注入 fetch；超时使用假时钟，不发网络请求。
-  // - 实测耗时：单文件 0.6 秒。
   const discovery = (region: "cn" | "global") => ({
     region,
     orgName: `${region} Corp`,
@@ -938,7 +1076,11 @@ describe("discoverSsoOrgRealm", () => {
       });
       await expect(discoverSsoOrgRealm("corp", clients, {
         allowPartialSuccess: true,
-      })).resolves.toEqual({ region, discovery: discovery(region) });
+      })).resolves.toEqual({
+        region,
+        discovery: discovery(region),
+        unconfirmedRegion: region === "cn" ? "global" : "cn",
+      });
     },
   );
 
@@ -966,7 +1108,11 @@ describe("discoverSsoOrgRealm", () => {
         await vi.advanceTimersByTimeAsync(1);
         await outcome;
         expect(failed).not.toHaveBeenCalled();
-        expect(settled).toHaveBeenCalledExactlyOnceWith({ region, discovery: discovery(region) });
+        expect(settled).toHaveBeenCalledExactlyOnceWith({
+          region,
+          discovery: discovery(region),
+          unconfirmedRegion: region === "cn" ? "global" : "cn",
+        });
       } finally {
         vi.useRealTimers();
       }
@@ -991,9 +1137,9 @@ describe("discoverSsoOrgRealm", () => {
     async (region, cn, global) => {
       await expect(
         discoverSsoOrgRealm("corp", { cn, global }),
-      ).resolves.toMatchObject({
+      ).resolves.toEqual({
         region,
-        discovery: { region },
+        discovery: discovery(region),
       });
     },
   );
@@ -1022,7 +1168,11 @@ describe("discoverSsoOrgRealm", () => {
   ] as const)("accepts a single valid hit with an unavailable peer when opted in", async (cn, global, region) => {
     await expect(discoverSsoOrgRealm("corp", { cn, global }, {
       allowPartialSuccess: true,
-    })).resolves.toEqual({ region, discovery: discovery(region) });
+    })).resolves.toEqual({
+      region,
+      discovery: discovery(region),
+      unconfirmedRegion: region === "cn" ? "global" : "cn",
+    });
   });
 
   it.each([
@@ -1082,8 +1232,6 @@ describe("auth session realm record", () => {
 });
 
 describe("reduceAuthFlow", () => {
-  // 测试价值：两端现有区域确认状态投影；补齐国内版→国际企业的反向用例及取消回原入口。
-  // 依据：显式企业标识跨区单命中仍须确认；原覆盖仅国际版→国内企业。tier：unit，纯状态投影。
   it.each(["cn", "global"] as const)("keeps a %s enterprise pending until confirmation, or returns to the build region on cancellation", (targetRegion) => {
     const providers = {
       region: targetRegion === "cn" ? ("global" as const) : ("cn" as const),
@@ -1180,8 +1328,6 @@ describe("reduceAuthFlow", () => {
   });
 });
 
-// #8694: the Passport recovery chain must retain 503 cooldowns for both JSON
-// and non-JSON bodies. Existing 429 tests do not cover the service-busy branch.
 describe("Passport recovery Retry-After", () => {
   it.each([false, true])(
     "preserves 503 cooldown (invalid JSON=%s)",

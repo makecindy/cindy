@@ -81,7 +81,6 @@ describe('saved user Secret reconfiguration', () => {
     const ready = h.start();
     await vi.waitFor(() => expect(h.bridge.pendingSnapshots()).toHaveLength(1));
     const original = h.card();
-    // Even a settings event for this key is not this card's commit receipt.
     h.changes.emit('demo', { source: 'secret', ref: 'api_key' });
     await vi.waitFor(() => expect(h.card().revision).toBeGreaterThan(original.revision));
     expect(h.values.get('api_key')).toBe(saved ? 'synthetic-old' : undefined);

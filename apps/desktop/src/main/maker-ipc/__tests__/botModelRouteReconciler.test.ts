@@ -1,7 +1,12 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { withSendToSessionLock } from '../sendToSessionLock';
 import { createScheduledModelScope } from '../scheduledModelSelection';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { createBotRouteAppliedStore } from '../botRouteAppliedStore';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import { acceptSessionRuntimeMutation, cancelPendingSessionRuntimeMutation, clearSessionRuntimeControlState,
   getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from '../sessionRuntimeControl';
@@ -21,6 +26,66 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
+    const h = harness();
+    const saved = vi.fn();
+    let shadowed = false;
+    let moveDuringPick = true;
+    const route = { agentKind: 'claude-code' as const, model: 'claude', providerId: 'anthropic', effort: null, fastMode: false, agentDeviceId: 'mini' };
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', apply: h.apply,
+      read: async () => ({ ...h.state, chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }], isReadOnlyCopy: () => shadowed }),
+      pickModelGroup: async () => { if (moveDuringPick) shadowed = true; return { route, commit: saved }; },
+    });
+    await reconcile('old-chat');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    moveDuringPick = false;
+    shadowed = false;
+    await reconcile('old-chat');
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('old-chat', route, h.state.current);
+    expect(saved).toHaveBeenCalledOnce();
+  });
+
+  it('asks the model group for a local-only pick on a read-only guest lane and keeps other lanes unchanged', async () => {
+    const h = harness();
+    const route = { agentKind: 'codex' as const, model: 'luna', providerId: 'xd', effort: null, fastMode: false };
+    const pickModelGroup = vi.fn<NonNullable<Parameters<typeof createBotModelRouteReconciler>[0]['pickModelGroup']>>(
+      async () => ({ route, commit: () => undefined }));
+    const reconcileFor = (localOnly: boolean) => createBotModelRouteReconciler({ ownerEpoch: () => 'owner', apply: h.apply, pickModelGroup,
+      read: async () => ({ ...h.state, chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }], ...(localOnly ? { localOnly } : {}) }),
+    });
+    await reconcileFor(true)('guest-ro-lane');
+    expect(pickModelGroup).toHaveBeenLastCalledWith('group', expect.anything(), expect.objectContaining({ localOnly: true }));
+    await reconcileFor(false)('owner-lane');
+    expect(pickModelGroup.mock.lastCall?.[2]).not.toHaveProperty('localOnly');
+  });
+
+  it('keeps an empty-chain task choice retryable without accepting an old route after cancellation', async () => {
+    const h = harness();
+    h.state.chain = [];
+    h.state.hasRuntimeOverride = true;
+    const state = { ...h.state, hasTaskChoice: true };
+    const saved = new Map<string, string>();
+    const deps = { ownerEpoch: () => 'owner', read: async () => state, apply: h.apply,
+      applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
+    const reconcile = createBotModelRouteReconciler(deps);
+    await reconcile('canonical');
+    state.next = { ...state.current, model: 'not-yet-applied' };
+    await reconcile.acceptTaskChoice('canonical');
+    expect(saved.size).toBe(0);
+    state.next = undefined;
+    state.hasTaskChoice = false;
+    await expect(reconcile('canonical')).rejects.toThrow('请先选择已开启的伙伴模型');
+    await reconcile.acceptTaskChoice('canonical');
+    await createBotModelRouteReconciler(deps)('canonical');
+    expect(h.apply).not.toHaveBeenCalled();
+    state.chain = [{ harness: 'codex', model: 'recovered-default', providerId: 'xd', effort: '', fastMode: false }];
+    await createBotModelRouteReconciler(deps)('canonical');
+    expect(h.apply).not.toHaveBeenCalled();
+    state.chain = [];
+    await expect(reconcile.profileChanged('canonical')).rejects.toThrow('请先选择已开启的伙伴模型');
+  });
+
   it('hands an existing chat from its current model to the model saved in the companion settings', async () => {
     const h = harness();
     const plugin = { harness: 'acp' as const, model: 'chosen', providerId: 'acp-plugin:sample:engine', effort: 'high', fastMode: false };
@@ -30,7 +95,6 @@ describe('permanent Bot model selection', () => {
       { agentKind: 'acp', providerId: plugin.providerId, model: 'chosen', effort: 'high', fastMode: false }, h.state.current);
   });
 
-  // Saving a model during a plugin reply must keep the current prompt and apply the latest choice before the next one.
   it('waits for a running plugin reply before applying the saved model on the next send', async () => {
     const providerId = 'acp-plugin:sample:engine';
     let model = 'first';
@@ -59,9 +123,6 @@ describe('permanent Bot model selection', () => {
     expect(accepted).toHaveBeenCalledOnce();
   });
 
-  // 依据：用户反馈（2026-11-20）「模型组设置好，伙伴还是不能用」；model-groups.md §6.2。
-  // 生产入口：reconcile / preview。可观察结果：首选是模型组时套用的是组挑出的来源，套用成功后才记一次选择；
-  // 预览只看不记；组用不了时按存下的具体模型。最小失败输入：首选带 modelGroup 的链。tier：unit。
   it.each([
     { name: 'applies the group pick and commits it once applied', pick: true },
     { name: 'keeps the saved route when the group has nothing usable', pick: false },
@@ -81,12 +142,10 @@ describe('permanent Bot model selection', () => {
       expect.objectContaining(pick ? { agentKind: 'claude-code', model: 'sonnet', providerId: 'sub' } : { agentKind: 'codex', model: 'luna' }),
       h.state.current);
     expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
-    // Already applied: the next send neither re-picks nor commits again.
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledOnce();
     expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
   });
-  // PR #11683 评审：改了组的选法 / 时段例外，已有对话下一轮要按新规则重选（链本身没变）。tier：unit。
   it('re-picks when the rules of a model group it uses change', async () => {
     const h = harness();
     const state = { ...h.state, chain: [{ harness: 'codex' as const, model: 'luna', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'night' }],
@@ -104,8 +163,6 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current);
     expect(h.apply).toHaveBeenCalledTimes(2);
   });
-  // PR #11683 评审：设置页选组先存组、预览回来再存组挑出的模型；第二次保存若算新配置，轮流组会被推进两次。
-  // 最小失败输入：同一组项只换存下的具体模型。tier：unit。
   it('does not pick again when only the saved model of a group entry is filled in', async () => {
     const h = harness();
     const state = { ...h.state, chain: [{ harness: 'codex', model: 'luna', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'night' }] as BotModelRoute[],
@@ -120,8 +177,6 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).toHaveBeenCalledOnce();
     expect(commit).toHaveBeenCalledOnce();
   });
-  // Unit regression: ordinary sends/reopen must keep a verified group member
-  // after failover; the old fallback tests only covered runtime overrides.
   it('keeps the selected group member across sends and reopen, but applies an explicit profile save', async () => {
     const h = harness();
     h.state.current = { agentKind: 'codex', model: 'luna', providerId: 'member-account',
@@ -140,8 +195,6 @@ describe('permanent Bot model selection', () => {
       agentDeviceId: 'group-owner', providerId: 'xd',
     }), h.state.current);
   });
-  // 依据：Slack 反馈（2026-11-06）——例行任务里手动换的模型每跑一次就被改回伙伴的模型；
-  // 实测确认重开任务后内存记录丢失。最小失败输入：已套用配置后任务里换了模型，再发送 / 重启再发送。tier：unit。
   it('keeps a model picked in the task across sends and restart until the configuration changes', async () => {
     const h = harness();
     const saved = new Map<string, string>();
@@ -159,7 +212,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('lane');
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('lane', expect.objectContaining({ model: 'sol' }), h.state.current);
   });
-  // 实测（2026-11-07）：例行任务跑过一次后留下自动化临时路由，之后在任务里换模型，下次运行仍被改回。tier：unit。
   it('keeps a task choice made after an automation ran on the task', async () => {
     const h = harness();
     const state = { ...h.state, scheduledModelBaseline: JSON.stringify({ ...h.state.current, scopeId: 'automation' }) as string | null };
@@ -180,9 +232,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical', expect.objectContaining({ model: 'luna', providerId: 'xd' }), h.state.current);
   });
-  // Real companion automation failed before queued dispatch because its ordinary
-  // send reconciler switched back to the profile. Cover that consumer's decision,
-  // including cold startup and companions following the global default (unit tier).
   it.each([false, true])('preserves an automation route across repeated sends and restart (default=%s)', async (followsCindyDefault) => {
     const h = harness();
     const state = { ...h.state, followsCindyDefault, scheduledModelBaseline: JSON.stringify({ ...h.state.current, scopeId: 'automation' }) as string | null };
@@ -192,8 +241,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     await createBotModelRouteReconciler(deps)('canonical');
     expect(h.apply).not.toHaveBeenCalled();
-    // The automation scope restores the task's own route itself; the unchanged
-    // configuration is not applied over it, but a changed one is.
     state.scheduledModelBaseline = null;
     await reconcile('canonical');
     expect(h.apply).not.toHaveBeenCalled();
@@ -201,8 +248,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledWith('canonical', expect.objectContaining({ model: 'sol' }), state.current);
   });
-  // Capability grants apply to the next ordinary turn, including after restart.
-  // The temporary automation route must not choose a different Harness catalog.
   it('previews the saved route without restoring or consuming it', async () => {
     const h = harness();
     const baseline = { ...h.state.current, agentKind: 'claude-code' as const, model: 'saved-model' };
@@ -223,8 +268,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     state.chain = [{ harness: 'pi', model: 'glm', providerId: 'xd', effort: 'high', fastMode: false }];
     await reconcile.profileChanged('canonical');
-    // The landing callback must retire the old saved preference even for a no-op
-    // runtime switch, so the next ordinary message cannot resurrect the old model.
     expect(h.apply).not.toHaveBeenCalled();
     expect(h.onSelectionAccepted).toHaveBeenCalledExactlyOnceWith('canonical', state.scheduledModelBaseline);
   });
@@ -235,9 +278,6 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).not.toHaveBeenCalled();
     expect(await h.reconcile.preview('canonical')).toBeNull();
   });
-  // Regression: unchanged Cindy defaults used to undo a successful fallback at
-  // each send. Exercise the real reconciler/preview in the unit tier; the old
-  // explicit-chain tests did not cover companions following the app default.
   it('preserves an effective fallback across repeated sends when Cindy default is unchanged', async () => {
     const h = harness();
     const state = { ...h.state, hasRuntimeOverride: true, followsCindyDefault: true };
@@ -269,8 +309,6 @@ describe('permanent Bot model selection', () => {
     if (pending) h.state.next = { ...h.state.current, model: 'pending-fallback' };
     await h.reconcile('canonical');
     expect(h.apply).not.toHaveBeenCalled();
-    // Global Restore defaults changes this flag even when the recommended chain
-    // equals the saved custom chain; no per-profile invalidation is emitted.
     h.state.followsCindyDefault = followsCindyDefault;
     const expected = expect.objectContaining({ agentKind: 'codex', model: 'luna' });
     await expect(h.reconcile.preview('canonical')).resolves.toEqual(expected);
@@ -289,7 +327,6 @@ describe('permanent Bot model selection', () => {
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     const waiting = reconcile('queued-model');
     h.state.chain[0]!.model = 'updated-default';
-    // The lock holder can reconcile without waiting for the request behind it.
     await inside();
     expect(h.apply).toHaveBeenCalledWith('queued-model', expect.objectContaining({ model: 'updated-default' }), h.state.current);
     release();
@@ -372,12 +409,12 @@ describe('permanent Bot model selection', () => {
     h.state.next = { ...h.state.current, model: 'new-fallback' };
     expect(await h.reconcile.preview('canonical', draft)).toEqual(h.state.next);
   });
-  it('invalidates fallback when a later chain candidate changes, even with the same primary', async () => {
+  it('ignores a later chain candidate: only the first route counts, so the runtime is left alone', async () => {
     const h = harness();
     h.state.hasRuntimeOverride = true;
     await h.reconcile('canonical');
     const draft: BotModelRoute[] = [...h.state.chain, { ...h.state.chain[0]!, harness: 'pi', model: 'secondary' }];
-    expect(await h.reconcile.preview('canonical', draft)).toMatchObject({ agentKind: 'codex', model: 'luna' });
+    expect(await h.reconcile.preview('canonical', draft)).toEqual(h.state.current);
     expect(h.apply).not.toHaveBeenCalled();
   });
   it('normalizes draft chains the same way as the persisted profile', async () => {
@@ -495,7 +532,6 @@ it('does not retry a superseded failed switch after the account owner changes', 
   expect(h.onSelectionAccepted).not.toHaveBeenCalled();
 });
 
-// Regression: changing only the account location must still move the runtime.
 it('reconciles shared-to-local and local-to-shared selections of the same model', async () => {
   const h = harness();
   const local = { agentKind: 'codex' as const, model: 'luna', providerId: 'xd', effort: 'medium' as const, fastMode: false };
@@ -509,9 +545,6 @@ it('reconciles shared-to-local and local-to-shared selections of the same model'
   expect(h.apply).toHaveBeenLastCalledWith('canonical', local, h.state.current);
 });
 
-// #6759: exercise the production reconciler before scope.restore, as IM sends do.
-// A restart can lose the override marker while retaining a fallback baseline.
-// Existing save tests did not cover ordinary reconciliation that applies a route.
 function automationHarness() {
   const h = harness();
   const original = { ...h.state.current, model: 'runtime-fallback' };
@@ -525,6 +558,7 @@ function automationHarness() {
     read: async () => ({ profile: h.state.current, baseline }),
     write: async (_id, value) => { baseline = value ? JSON.stringify(value) : null; },
     apply: async (_id, profile) => {
+      if (profile.agentKind === 'acp') throw new Error('expected a built-in route in this fixture');
       const { agentKind, model, providerId, effort, fastMode } = profile;
       h.state.current = { agentKind, model, providerId, effort, fastMode };
     },
@@ -553,8 +587,6 @@ it.each(['restart', 'changed-chain', 'pending-route', 'follow-default'] as const
     }
     const baseline = h.baseline();
     await h.reconcile('canonical');
-    // Unchanged defaults now preserve the runtime override; scope.restore must
-    // still restore the saved fallback without needing an intermediate switch.
     expect(h.apply).toHaveBeenCalledTimes(scenario === 'follow-default' ? 0 : 1);
     expect(h.onSelectionAccepted).not.toHaveBeenCalled();
     expect(h.baseline()).toBe(baseline);
@@ -627,9 +659,6 @@ it('keeps the baseline when a newer explicit save fails after an ordinary reconc
   expect(h.state.current.model).toBe('new-permanent');
 });
 
-// A paused Bot is absent from the production apply reader, but its settings
-// can still save a permanent selection. Resume must accept that selection
-// before the next IM restores a surviving automation baseline.
 it.each([true, false])('retains a paused save until resume (already current: %s)', async alreadyCurrent => {
   const h = automationHarness();
   let paused = true;
@@ -670,8 +699,6 @@ it('retries a paused save after its first resumed route fails without losing the
   expect(h.baseline()).toBeNull();
 });
 
-// A profile commit may precede its in-process refresh callback. A failed
-// compare-and-set must reread the durable save, even without profileChanged.
 it('rereads a newer durable save when acceptance loses its database compare-and-set', async () => {
   const h = harness();
   let baseline = JSON.stringify({ ...h.state.current, scopeId: 'automation', pendingBotProfileVersion: 2 });
@@ -698,9 +725,6 @@ it('rereads a newer durable save when acceptance loses its database compare-and-
   expect(baseline).toBe('');
 });
 
-// #7241 / #7177, unit tier: the real runtime control queues a same-Harness
-// selection outside the Harness-switch registry. Earlier tests only rejected
-// staging itself; they did not exercise successful staging that remains pending.
 it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until a deferred %s choice lands', async kind => {
   const sessionId = `pending-bot-route-${kind}`;
   const current: SessionRuntimeProfile = { agentKind: 'codex', model: 'old', providerId: 'xd', effort: 'medium', fastMode: false };
@@ -731,8 +755,6 @@ it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until
   try {
     await expect(reconcile(sessionId)).rejects.toThrow('Saved companion route is still pending');
     expect(baseline).toBe(original);
-    // A failed safe-boundary apply cancels its pending mutation, not the saved
-    // permanent choice. The next reconciliation must still be able to retry.
     const pending = getSessionRuntimeControlSnapshot(sessionId).pending;
     if (pending) cancelPendingSessionRuntimeMutation(sessionId, pending.generation);
     harnessPending = false;
@@ -745,4 +767,434 @@ it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until
   } finally {
     clearSessionRuntimeControlState(sessionId);
   }
+});
+
+describe('botRouteAppliedStore concurrent replacement safety', () => {
+  it('does not overwrite a newer snapshot after a transient Windows rename failure', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-rename-retry-'));
+    const target = path.join(directory, 'bot-route-applied.v1.json');
+    const peer = path.join(directory, 'peer.json');
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const store = createBotRouteAppliedStore(() => directory);
+    const originalRename = fsp.rename;
+    let attempts = 0;
+    const rename = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === target && ++attempts === 1) {
+        await originalRename(peer, target);
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return originalRename(from, to);
+    });
+    try {
+      Object.defineProperty(process, 'platform', { ...previousPlatform, value: 'win32' });
+      fs.writeFileSync(target, JSON.stringify({ sessions: { prior: 'old' } }));
+      fs.writeFileSync(peer, JSON.stringify({ sessions: { concurrent: 'new' } }));
+      await expect(store.set('requested', 'value')).rejects.toMatchObject({ code: 'EAGAIN' });
+      expect(attempts).toBe(1);
+      expect(await store.get('concurrent')).toBe('new');
+      expect(await store.get('requested')).toBeUndefined();
+      expect(fs.readdirSync(directory)).toEqual(['bot-route-applied.v1.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform);
+      rename.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('retries a transient Windows sharing violation from the pre-commit stat', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-stat-retry-'));
+    const targetFile = path.join(directory, 'bot-route-applied.v1.json');
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const store = createBotRouteAppliedStore(() => directory);
+    const originalStat = fsp.stat;
+    const hasPendingTemp = () => fs.readdirSync(directory).some((name) => name.endsWith('.tmp'));
+    let commitStatAttempts = 0;
+    const stat = vi.spyOn(fsp, 'stat').mockImplementation((async (
+      target: Parameters<typeof fsp.stat>[0],
+      options?: Parameters<typeof fsp.stat>[1],
+    ) => {
+      if (target === targetFile && hasPendingTemp()) {
+        commitStatAttempts += 1;
+        if (commitStatAttempts === 1) {
+          throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+        }
+      }
+      return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+    }) as typeof fsp.stat);
+    try {
+      Object.defineProperty(process, 'platform', { ...previousPlatform, value: 'win32' });
+      fs.writeFileSync(targetFile, JSON.stringify({ version: 1, sessions: { prior: 'old' } }));
+      await store.set('requested', 'value');
+      expect(commitStatAttempts).toBe(2);
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ prior: 'old', requested: 'value' });
+      expect(fs.readdirSync(directory)).toEqual(['bot-route-applied.v1.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform);
+      stat.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('fails with the original stat error when Windows sharing violations outlast the retry budget', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-stat-budget-'));
+    const targetFile = path.join(directory, 'bot-route-applied.v1.json');
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const store = createBotRouteAppliedStore(() => directory);
+    const originalStat = fsp.stat;
+    const hasPendingTemp = () => fs.readdirSync(directory).some((name) => name.endsWith('.tmp'));
+    let commitStatAttempts = 0;
+    const stat = vi.spyOn(fsp, 'stat').mockImplementation((async (
+      target: Parameters<typeof fsp.stat>[0],
+      options?: Parameters<typeof fsp.stat>[1],
+    ) => {
+      if (target === targetFile && hasPendingTemp()) {
+        commitStatAttempts += 1;
+        throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+      }
+      return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+    }) as typeof fsp.stat);
+    try {
+      Object.defineProperty(process, 'platform', { ...previousPlatform, value: 'win32' });
+      fs.writeFileSync(targetFile, JSON.stringify({ version: 1, sessions: { prior: 'old' } }));
+      await expect(store.set('requested', 'value')).rejects.toMatchObject({ code: 'EBUSY' });
+      expect(commitStatAttempts).toBe(5);
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ prior: 'old' });
+      expect(fs.readdirSync(directory)).toEqual(['bot-route-applied.v1.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform);
+      stat.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('discards stale bytes and rereads instead of pinning them to a newer inode when an independent writer replaces the file between read and trailing stat', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-race-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      const chain: BotModelRoute[] = [
+        { harness: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      ];
+      const taskChoice: SessionRuntimeProfile = {
+        agentKind: 'claude-code',
+        model: 'sonnet',
+        providerId: 'sub',
+        effort: 'high',
+        fastMode: false,
+      };
+      const sharedRead = async () => ({
+        chain,
+        current: taskChoice,
+        hasRuntimeOverride: false,
+      });
+
+      await createBotRouteAppliedStore(() => tmpDir).set('bot-race', 'stale-older-chain-key');
+
+      const readerStore = createBotRouteAppliedStore(() => tmpDir);
+      const readerReconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: sharedRead,
+        apply: vi.fn(async () => undefined),
+        applied: readerStore,
+      });
+
+      const writerStore = createBotRouteAppliedStore(() => tmpDir);
+      const writerCommit = vi.spyOn(writerStore, 'set');
+      const writerReconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: sharedRead,
+        apply: vi.fn(async () => undefined),
+        applied: writerStore,
+      });
+
+      let readerOpened = false;
+      let interleaved = false;
+      let resolveReachedPostReadStat!: () => void;
+      const reachedPostReadStat = new Promise<void>((resolve) => {
+        resolveReachedPostReadStat = resolve;
+      });
+      let resolveWriterCommitted!: () => void;
+      const writerCommitted = new Promise<void>((resolve) => {
+        resolveWriterCommitted = resolve;
+      });
+
+      const originalOpen = fsp.open;
+      const originalStat = fsp.stat;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === targetFile && args[1] === 'r' && !interleaved) {
+          readerOpened = true;
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      const statSpy = vi.spyOn(fsp, 'stat').mockImplementation((async (
+        target: Parameters<typeof fsp.stat>[0],
+        options?: Parameters<typeof fsp.stat>[1],
+      ) => {
+        if (target === targetFile && readerOpened && !interleaved) {
+          interleaved = true;
+          resolveReachedPostReadStat();
+          await writerCommitted;
+        }
+        return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+      }) as typeof fsp.stat);
+
+      try {
+        const readerFirstPreview = readerReconcile.preview('bot-race');
+        await reachedPostReadStat;
+
+        await writerReconcile.acceptTaskChoice('bot-race');
+        expect(writerCommit).toHaveBeenCalledOnce();
+        await writerCommit.mock.results[0]?.value;
+        resolveWriterCommitted();
+
+        const firstResult = await readerFirstPreview;
+        expect(firstResult).toEqual(taskChoice);
+      } finally {
+        resolveWriterCommitted();
+        openSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+
+      const freshReconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: sharedRead,
+        apply: vi.fn(async () => undefined),
+        applied: createBotRouteAppliedStore(() => tmpDir),
+      });
+      const expectedFresh = await freshReconcile.preview('bot-race');
+      expect(expectedFresh).toEqual(taskChoice);
+      expect(await readerReconcile.preview('bot-race')).toEqual(expectedFresh);
+      expect(await readerReconcile.preview('bot-race')).toEqual(expectedFresh);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not cache an empty snapshot after a transient read failure', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-err-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      await createBotRouteAppliedStore(() => tmpDir).set('bot-err', 'persisted-key');
+      const readerStore = createBotRouteAppliedStore(() => tmpDir);
+
+      const originalOpen = fsp.open;
+      let failedOnce = false;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === targetFile && args[1] === 'r' && !failedOnce) {
+          failedOnce = true;
+          throw Object.assign(new Error('transient EACCES'), { code: 'EACCES' });
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+
+      try {
+        expect(await readerStore.get('bot-err')).toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+      }
+
+      expect(failedOnce).toBe(true);
+      expect(await readerStore.get('bot-err')).toBe('persisted-key');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('binds directory and owner epoch at set() entry so queued writes never leak across an account switch', async () => {
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-owner-a-'));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-owner-b-'));
+    const fileA = path.join(dirA, 'bot-route-applied.v1.json');
+    const fileB = path.join(dirB, 'bot-route-applied.v1.json');
+    try {
+      await createBotRouteAppliedStore(() => dirA).set('orig-a', 'key-orig-a');
+      await createBotRouteAppliedStore(() => dirB).set('orig-b', 'key-orig-b');
+
+      let currentDir = dirA;
+      let currentEpoch = 'owner-a-1';
+      const store = createBotRouteAppliedStore(() => currentDir, {
+        ownerEpoch: () => currentEpoch,
+      });
+
+      let resolveFirstRenameDone!: () => void;
+      const firstRenameDone = new Promise<void>((resolve) => {
+        resolveFirstRenameDone = resolve;
+      });
+      let resolveReleaseFirst!: () => void;
+      const releaseFirst = new Promise<void>((resolve) => {
+        resolveReleaseFirst = resolve;
+      });
+
+      const originalRename = fsp.rename;
+      let pausedFirst = false;
+      const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+        const res = await originalRename(...args);
+        if (args[1] === fileA && !pausedFirst) {
+          pausedFirst = true;
+          resolveFirstRenameDone();
+          await releaseFirst;
+        }
+        return res;
+      }) as typeof fsp.rename);
+
+      try {
+        const writeA1 = store.set('session-a1', 'key-a1');
+        await firstRenameDone;
+
+        const writeA2 = store.set('session-a2', 'key-a2');
+
+        currentDir = dirB;
+        currentEpoch = 'owner-b-1';
+        resolveReleaseFirst();
+
+        await writeA1;
+        await expect(writeA2).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      const rawA = JSON.parse(fs.readFileSync(fileA, 'utf8')) as { sessions: Record<string, string> };
+      const rawB = JSON.parse(fs.readFileSync(fileB, 'utf8')) as { sessions: Record<string, string> };
+      expect(rawA.sessions).toEqual({ 'orig-a': 'key-orig-a', 'session-a1': 'key-a1' });
+      expect(rawB.sessions).toEqual({ 'orig-b': 'key-orig-b' });
+
+      currentDir = dirA;
+      currentEpoch = 'owner-a-2';
+      let resolvePauseEpoch!: () => void;
+      const pauseEpoch = new Promise<void>((resolve) => { resolvePauseEpoch = resolve; });
+      let resolveReleaseEpoch!: () => void;
+      const releaseEpoch = new Promise<void>((resolve) => { resolveReleaseEpoch = resolve; });
+      let pausedSecond = false;
+      const renameSpy2 = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+        const res = await originalRename(...args);
+        if (args[1] === fileA && !pausedSecond) {
+          pausedSecond = true;
+          resolvePauseEpoch();
+          await releaseEpoch;
+        }
+        return res;
+      }) as typeof fsp.rename);
+      try {
+        const firstNewEpoch = store.set('session-a3', 'key-a3');
+        await pauseEpoch;
+        const staleEpochWrite = store.set('session-a4', 'key-a4');
+        currentEpoch = 'owner-a-3';
+        resolveReleaseEpoch();
+        await firstNewEpoch;
+        await expect(staleEpochWrite).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      } finally {
+        renameSpy2.mockRestore();
+      }
+
+      const rawAFinal = JSON.parse(fs.readFileSync(fileA, 'utf8')) as { sessions: Record<string, string> };
+      expect(rawAFinal.sessions).toEqual({
+        'orig-a': 'key-orig-a',
+        'session-a1': 'key-a1',
+        'session-a3': 'key-a3',
+      });
+    } finally {
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to overwrite existing sessions when pre-write read fails (EACCES) or remains unstable across retries', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-preserve-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      const seed = createBotRouteAppliedStore(() => tmpDir);
+      await seed.set('s1', 'key-1');
+      await seed.set('s2', 'key-2');
+
+      const writer = createBotRouteAppliedStore(() => tmpDir);
+
+      const originalOpen = fsp.open;
+      let injectedError = false;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === targetFile && args[1] === 'r' && !injectedError) {
+          injectedError = true;
+          throw Object.assign(new Error('transient EACCES on write-read'), { code: 'EACCES' });
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      try {
+        await expect(writer.set('s3', 'key-3')).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(injectedError).toBe(true);
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ s1: 'key-1', s2: 'key-2' });
+
+      await writer.set('s3', 'key-3');
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ s1: 'key-1', s2: 'key-2', s3: 'key-3' });
+
+      const churnWriter = createBotRouteAppliedStore(() => tmpDir);
+      const originalStat = fsp.stat;
+      let fakeVersion = 1n;
+      const statSpy = vi.spyOn(fsp, 'stat').mockImplementation((async (
+        target: Parameters<typeof fsp.stat>[0],
+        options?: Parameters<typeof fsp.stat>[1],
+      ) => {
+        const real = await (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+        if (target === targetFile && options && typeof options === 'object' && 'bigint' in options && options.bigint) {
+          const bigStat = real as { mtimeNs: bigint };
+          fakeVersion += 1n;
+          return { ...(real as object), mtimeNs: bigStat.mtimeNs + fakeVersion };
+        }
+        return real;
+      }) as typeof fsp.stat);
+      try {
+        await expect(churnWriter.set('s4', 'key-4')).rejects.toMatchObject({ code: 'EAGAIN' });
+      } finally {
+        statSpy.mockRestore();
+      }
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ s1: 'key-1', s2: 'key-2', s3: 'key-3' });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects get() with EAGAIN on damaged or unstable snapshots and preserves task choice without reapplying', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-damaged-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      fs.writeFileSync(targetFile, '{corrupt-json', 'utf8');
+      const store = createBotRouteAppliedStore(() => tmpDir);
+      await expect(store.get('bot-damaged')).rejects.toMatchObject({ code: 'EAGAIN' });
+
+      const chain: BotModelRoute[] = [
+        { harness: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      ];
+      const taskChoice: SessionRuntimeProfile = {
+        agentKind: 'claude-code',
+        model: 'sonnet',
+        providerId: 'sub',
+        effort: 'high',
+        fastMode: false,
+      };
+      const apply = vi.fn(async () => undefined);
+      const state = { chain, current: taskChoice, hasRuntimeOverride: false, hasTaskChoice: false };
+      const reconciler = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: async () => state,
+        apply,
+        applied: store,
+      });
+
+      await reconciler('bot-damaged');
+      expect(apply).not.toHaveBeenCalled();
+      expect(await reconciler.preview('bot-damaged')).toEqual(taskChoice);
+
+      state.chain = [];
+      await expect(reconciler('bot-damaged')).rejects.toThrow('请先选择已开启的伙伴模型');
+      state.hasTaskChoice = true;
+      await expect(reconciler('bot-damaged')).resolves.toBeUndefined();
+      expect(apply).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

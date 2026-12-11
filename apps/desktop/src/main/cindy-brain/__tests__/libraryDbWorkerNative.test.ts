@@ -1,5 +1,3 @@
-/** Real worker + native SQLite regression. Existing core tests bypass worker startup;
- * they cannot catch a dropped nativeBinding between Main and the worker constructor. */
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

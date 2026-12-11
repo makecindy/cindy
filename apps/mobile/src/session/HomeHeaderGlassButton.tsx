@@ -1,6 +1,3 @@
-/**
- * 首页顶栏图标钮:iOS 26+ 走系统 Liquid Glass(UIGlassEffect),其它环境回退成无底图标热区。
- */
 import { GlassView } from "expo-glass-effect";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -10,19 +7,23 @@ import { navigationChrome, radius } from "@/theme/tokens";
 
 export function HomeHeaderGlassButton({
   accessibilityLabel,
+  accessibilityValue,
   children,
   onPress,
   testID,
   disabled = false,
   prominent = false,
+  floatingFallback = false,
   size = navigationChrome.target,
 }: {
   accessibilityLabel: string;
+  accessibilityValue?: string;
   children: ReactNode;
   onPress(): void;
   testID: string;
   disabled?: boolean;
   prominent?: boolean;
+  floatingFallback?: boolean;
   size?: number;
   artworkSize?: number;
 }) {
@@ -33,6 +34,7 @@ export function HomeHeaderGlassButton({
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
+      accessibilityValue={accessibilityValue ? { text: accessibilityValue } : undefined}
       accessibilityRole="button"
       disabled={disabled}
       accessibilityState={{ disabled }}
@@ -52,13 +54,13 @@ export function HomeHeaderGlassButton({
           </View>
         </GlassView>
       ) : (
-        <View style={styles.iconSlot}>{children}</View>
+        <View style={[styles.iconSlot, floatingFallback && styles.floating]}>{children}</View>
       )}
     </Pressable>
   );
 }
 
-const makeStyles = (_colors: ThemeColors) =>
+const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     hit: {
       flexShrink: 0,
@@ -76,6 +78,12 @@ const makeStyles = (_colors: ThemeColors) =>
       alignItems: "center",
       flex: 1,
       justifyContent: "center",
+    },
+    floating: {
+      borderRadius: radius.pill,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
     },
     disabled: { opacity: 0.46 },
     pressed: {

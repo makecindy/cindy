@@ -1,6 +1,3 @@
-// Mac desktop widgets: the app holds the quota overview only while a widget is on the desktop,
-// writes what the extension reads and spends WidgetKit's daily reload budget only on changes
-// (plus an occasional refresh so a current reading never looks stale).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,12 +101,10 @@ it('writes every build, reloads changes at most every few minutes and an unchang
   expect(h.store()?.states.local?.snapshot.sources[0]?.value).toBe('50');
   expect(h.reloads).toHaveLength(1);
 
-  // A newer build with the same reading (only times renewed) writes but does not reload.
   vi.advanceTimersByTime(60_000);
   h.build(snapshotWith('50'));
   expect(h.reloads).toHaveLength(1);
 
-  // Two changes inside the window: one trailing reload, which shows the last one.
   h.build(snapshotWith('48'));
   h.build(snapshotWith('47'));
   expect(h.reloads).toHaveLength(1);
@@ -121,16 +116,11 @@ it('writes every build, reloads changes at most every few minutes and an unchang
   h.build(snapshotWith('47'));
   expect(h.reloads).toHaveLength(3);
 
-  // Signed out: the widget is left with nothing to show rather than the previous account's quota.
   h.build(null);
   expect(h.store()?.states).toEqual({});
   h.controller.stop();
 });
 
-// Production entry: DesktopWidgets.start; persisted data must clear on session invalidation
-// even without placed widgets (#11178). Existing coverage only signed out while held.
-// Minimum input: publish, remove last widget, invalidate session. Tier: unit, in-memory.
-// Measured wall time for this file: 1.76 s.
 it('clears the old account after collection stops', () => {
   const h = harness();
   h.setWidgets(1);
@@ -144,8 +134,8 @@ it('clears the old account after collection stops', () => {
 });
 
 it.each([
-  ['22.1.0', false], // macOS 13.0.1 from the crash report
-  ['23.0.0', true],  // macOS 14.0, the addon's deployment target
+  ['22.1.0', false],
+  ['23.0.0', true],
 ] as const)('checks for the native addon on Darwin %s only when supported', (release, supported) => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
   vi.spyOn(os, 'release').mockReturnValue(release);

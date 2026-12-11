@@ -104,7 +104,6 @@ export default {
         serverUnread: { count: index === 0 ? 3 : 12, mentioned: false }, createdAt: 1, updatedAt: Date.now() - (index + 1) * 60000,
       })) },
     },
-    // 副标题横贯整行（时间在名称行），未读角标必须自己占列，不能压住预览文字。
     'topic-reply-unread': {
       about: 'Topic-reply preview truncates before the unread count instead of running under it',
       data: { profiles: [], remoteBots: [], route: '/bots', groups: [{
@@ -226,7 +225,6 @@ export default {
       about: withMentions
         ? 'Collapsed strip: running stays orange, group mentions blue, ordinary group unread blue'
         : 'Collapsed strip: ordinary group unread stays blue and selection uses an outline',
-      // Real preset portraits and a selected group, so captures match the shipped strip.
       data: { profiles: profiles.slice(0, 2).map((bot, index) => ({ ...bot, avatar: `cindy://avatar/preset/${['dash', 'lizi'][index]}` })),
         remoteBots: [], route: '/bots/groups/group-0', groups: ['周末出游', '设计评审', '读书会'].map((name, index) => ({
         id: `group-${index}`, name, replyMode: 'all', speakingMode: 'auto',
@@ -246,6 +244,51 @@ export default {
         { id: 'researcher', name: 'Researcher', deviceId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', deviceName: 'Mac Studio', online: true, preview: 'Ready', activityAt: 0 },
         { id: 'designer', name: 'Designer', deviceId: 'cccccccccccccccccccccccccccccccc', deviceName: '', online: false, preview: 'Ready', activityAt: 0 },
       ] },
+    },
+    'remote-hide-recover': {
+      about: '#13461: Hide a remote companion via context menu, inspect it with its device label in the shared hidden section, and restore it',
+      data: {
+        profiles: [
+          { ...profiles[0], name: '写作伙伴', avatar: 'cindy://avatar/preset/dash', lastMessagePreview: '今天的草稿已整理好' },
+          { ...profiles[1], name: '本地隐藏伙伴', avatar: 'cindy://avatar/preset/lizi', hiddenAt: 10 },
+        ],
+        remoteBots: [
+          { id: 'studio-ops', name: '发布助手', deviceId: 'mac-studio', deviceName: 'Mac Studio', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'blue', online: true, connectionKnown: true, preview: 'CI 流水线已就绪', activityAt: 500 },
+          { id: 'office-review', name: '代码评审', deviceId: 'office-mac', deviceName: 'Office Mac', avatar: 'cindy://avatar/preset/dash', avatarColor: 'amber', online: false, connectionKnown: true, preview: '昨天完成 3 条建议', activityAt: 400 },
+        ],
+        route: '/bots/mate-1',
+      },
+    },
+    'group-pin-unpin': {
+      about: 'Pin and unpin a group from the sidebar context menu; pinned group moves above earlier-pinned bots and renders the pin icon',
+      data: {
+        profiles: [
+          { ...profiles[0], name: '写作伙伴', avatar: 'cindy://avatar/preset/dash', lastMessageAt: 500, lastMessagePreview: '今天的草稿已整理好' },
+          { ...profiles[1], name: '研究伙伴', avatar: 'cindy://avatar/preset/lizi', pinnedAt: 100, lastMessageAt: 10, lastMessagePreview: '资料已归档' },
+        ],
+        remoteBots: [],
+        groups: [
+          {
+            id: 'group-trip', name: '周末出游', replyMode: 'all', speakingMode: 'auto',
+            members: ['cindy', 'dash'].map((preset, index) => ({
+              botId: `member-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active',
+            })),
+            speakingBotIds: [], organizerBotId: 'member-0', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '周六早上九点集合', createdAt: 20 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 20,
+          },
+          {
+            id: 'group-design', name: '设计评审', replyMode: 'all', speakingMode: 'auto',
+            members: ['dash', 'lizi'].map((preset, index) => ({
+              botId: `member-d-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'blue', status: 'active',
+            })),
+            speakingBotIds: [], organizerBotId: 'member-d-0', projectDir: null,
+            lastMessage: { authorKind: 'bot', isSelf: false, authorName: 'Dash', preview: '新版本草图已上传', createdAt: 300 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 300,
+          },
+        ],
+        route: '/bots/mate-1',
+      },
     },
   },
   async check(page, ui) {
@@ -329,7 +372,6 @@ export default {
       const row = page.locator('[data-bot-group-id="topic-unread"]');
       await row.getByText('Cindy Plugin For VSCode', { exact: true }).waitFor();
       assert.equal((await row.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
-      // 预览与角标各占一列：预览（包括可点的话题回复行）右缘必须停在角标左边。
       const [previewRight, badgeLeft] = await row.evaluate(el => {
         const badge = el.querySelector('[data-teammate-unread-count]').getBoundingClientRect();
         const preview = el.querySelector('button[title]').getBoundingClientRect();
@@ -379,9 +421,14 @@ export default {
       await showIcons();
       assert.equal(await header.getAttribute('aria-expanded'), 'false');
       await ui.capture('collapsed-icons');
+      await openDisplayMenu();
+      assert.equal(await avatarsOption.count(), 0);
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
+      await showIcons();
       await ui.capture('expanded-icons');
-      // Leave the published final capture on the new option and its avatar strip.
+      await openDisplayMenu();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
       await openDisplayMenu();
       await avatarsOption.click();
@@ -389,10 +436,6 @@ export default {
       return;
     }
     if (ui.case === 'group-avatar-hover') {
-      // Regression from the reported hover screenshots: translucent hover paint was
-      // reused as a separating border. jsdom's member-order tests cannot see pixels.
-      // UI tier: real rows, minimum 2 overlapping avatars, sample the foreground rim
-      // against the real row backdrop, including during its color transition.
       await page.locator('[data-bot-group-id] img').first().waitFor();
       await page.waitForFunction(() => [...document.querySelectorAll('[data-bot-group-id] img')].every(image => image.complete && image.naturalWidth > 0));
       const assertGap = async (row, backdrop = row) => {
@@ -447,9 +490,6 @@ export default {
       await page.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
       const section = page.locator('[data-sidebar-section="teammates"]');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-sidebar-section="teammates"] img')].every(image => image.complete && image.naturalWidth > 0));
-      // The compact two-member layout has its own dimensions. Screenshots and
-      // expanded checks alone miss a misplaced compact cutout or enlarged portrait.
-      // Reuse the real-row pixel assertion for each composition in this UI tier.
       for (const [count, diameter] of [[2, 26], [3, 17.6], [4, 15.8], [5, 14]]) {
         const name = count === 4 ? 'Agent群聊' : `Group ${count}`;
         const button = section.getByRole('button', { name, exact: true });
@@ -480,7 +520,6 @@ export default {
       await ui.capture('compact');
       return;
     }
-    // Time and status coexist in the existing trailing column, without overlap.
     for (const time of await page.locator('[data-teammate-timestamp]:visible').all()) {
       assert.equal(await time.evaluate(node => getComputedStyle(node).visibility), 'visible');
       const row = time.locator('xpath=ancestor::*[@data-testid="cindy-device-row" or self::button][1]');
@@ -505,7 +544,6 @@ export default {
     if (ui.case === 'running-preview-parity') {
       const expand = page.getByRole('button', { name: /Show all|显示全部|查看全部/ });
       if (await expand.count()) await expand.click();
-      // A draggable attribute alone cannot override the global native drag reset.
       const chatSources = page.locator('[data-sidebar-section="teammates"] button[draggable=true]');
       assert.equal(await chatSources.count(), 4);
       for (const source of await chatSources.all()) {
@@ -513,18 +551,18 @@ export default {
       }
       const previews = page.locator('[data-teammate-running-preview]');
       assert.equal(await previews.count(), 3);
-      // The screenshot runner defaults to reduced motion. Verify both modes explicitly.
       for (const preview of await previews.all()) {
         assert.equal(await preview.locator('.session-status-breathing').evaluate(node => getComputedStyle(node).animationName), 'none');
       }
       await page.emulateMedia({ colorScheme: ui.theme, reducedMotion: 'no-preference' });
-      const groupAnimation = await page.locator('[data-testid="bot-group-running"] .session-status-breathing').evaluate(node => getComputedStyle(node).animationName);
-      assert.notEqual(groupAnimation, 'none');
-      const groupColor = await page.locator('[data-testid="bot-group-running"]').evaluate(node => getComputedStyle(node).color);
+      assert.equal(await page.locator('[data-testid="bot-group-running"]').count(), 0, 'executing group keeps showing latest message');
+      const firstAnimation = await previews.first().locator('.session-status-breathing').evaluate(node => getComputedStyle(node).animationName);
+      assert.notEqual(firstAnimation, 'none');
+      const firstColor = await previews.first().evaluate(node => getComputedStyle(node).color);
       for (const preview of await previews.all()) {
-        assert.equal(await preview.evaluate(node => getComputedStyle(node).color), groupColor);
+        assert.equal(await preview.evaluate(node => getComputedStyle(node).color), firstColor);
         const icon = preview.locator('.session-status-breathing');
-        assert.equal(await icon.evaluate(node => getComputedStyle(node).animationName), groupAnimation);
+        assert.equal(await icon.evaluate(node => getComputedStyle(node).animationName), firstAnimation);
         assert.equal(await icon.locator('svg').getAttribute('width'), '11');
       }
       assert.equal(await page.locator('[data-teammate-row-status] [data-teammate-status="running"]').count(), 0);
@@ -632,7 +670,6 @@ export default {
       }
       return;
     }
-    // Read the painted selection, including the wrapper used by local/Cindy rows.
     const selectedRow = page.locator('[data-sidebar-section="teammates"] [aria-current="page"]').first();
     if (await selectedRow.count()) {
       const colors = await selectedRow.evaluate(node => {
@@ -647,7 +684,6 @@ export default {
           expectedBackground: expected.backgroundColor, expectedForeground: expected.color };
         probe.remove(); return result;
       });
-      // 2026-11-06: same selected pill as list-mode task rows (fill, text and 1px inset outline).
       assert.equal(colors.background, colors.expectedBackground, 'selection uses the task row fill');
       assert.equal(colors.foreground, colors.expectedForeground, 'selection uses the task row text color');
       assert.match(colors.shadow, /inset/, 'selection draws the task row inset outline');
@@ -668,8 +704,6 @@ export default {
       const selected = page.locator('[data-sidebar-section="teammates"]').first().locator('button[aria-current="page"]').first();
       const dot = selected.locator('[data-teammate-status="awaiting"]');
       assert.equal(await dot.count(), 1, 'selection preserves the pending point');
-      // Regression: collapsing enlarged the portrait to meet touch-target sizing.
-      // Measure the real rendered portrait and corner dot, independently of its button.
       const portrait = await selected.locator('[aria-hidden="true"]:not([data-teammate-selected])').first().boundingBox();
       const target = await selected.boundingBox();
       const dotBox = await dot.boundingBox();
@@ -699,24 +733,14 @@ export default {
       const box = await badge.first().boundingBox();
       assert.ok(box && box.width === 14 && box.height === 14, 'mentions use the same compact status point');
       const colors = await badge.evaluateAll(nodes => nodes.map(node => node.firstElementChild.style.backgroundColor));
-      assert.deepEqual(colors, ['var(--warning-accent)', 'var(--bot-unread-bg)'], 'running stays orange, group attention is blue');
+      assert.deepEqual(colors, ['var(--bot-unread-bg)', 'var(--bot-unread-bg)'], 'executing group keeps blue mention point');
       assert.equal(await page.locator('button:visible:has([data-teammate-mention]) [data-teammate-status]:visible').count(), 2, 'one indicator per marked avatar');
       await ui.capture('collapsed-mention');
       return;
     }
     if (ui.case.startsWith('long-speakers-')) {
-      const running = page.getByTestId('bot-group-running');
-      const label = running.locator('[title]');
-      const badge = page.locator('[data-teammate-status="running"]');
-      const metrics = await label.evaluate(node => ({
-        width: node.clientWidth, fullWidth: node.scrollWidth,
-        right: node.getBoundingClientRect().right, overflow: getComputedStyle(node).overflow,
-        textOverflow: getComputedStyle(node).textOverflow,
-      }));
-      assert.ok(metrics.width > 0 && metrics.fullWidth > metrics.width, 'long names reach the text boundary');
-      assert.equal(metrics.overflow, 'hidden');
-      assert.equal(metrics.textOverflow, 'ellipsis');
-      assert.equal(await badge.count(), 0, 'expanded running has no duplicate orange point');
+      assert.equal(await page.getByTestId('bot-group-running').count(), 0, 'executing group keeps showing latest message');
+      assert.equal(await page.locator('[data-teammate-status="running"]').count(), 0, 'executing group has no running point');
       return;
     }
     if (ui.case === 'device-names') {
@@ -725,6 +749,55 @@ export default {
       assert.match(text, /Mac Studio \(2\)/);
       assert.ok(text.includes(await ui.t('bots.cloud.unknownDevice')));
       assert.doesNotMatch(text, /[abc]{32}/);
+      return;
+    }
+    if (ui.case === 'remote-hide-recover') {
+      const remoteRow = page.getByRole('button', { name: /发布助手/ });
+      await remoteRow.click({ button: 'right' });
+      const hideItem = page.getByRole('menuitem', { name: await ui.t('bots.list.hide'), exact: true });
+      await hideItem.waitFor();
+      assert.equal(await page.getByRole('menuitem', { name: await ui.t('bots.lifecycle.delete'), exact: true }).count(), 0);
+      await ui.capture('remote-context-menu');
+      await hideItem.click();
+      await page.getByText('CI 流水线已就绪').waitFor({ state: 'detached' });
+      const hiddenToggle = page.getByRole('button', { name: await ui.t('bots.list.hidden', { count: 2 }), exact: true });
+      await hiddenToggle.click();
+      const unhideButton = page.getByRole('button', { name: await ui.t('bots.list.unhideNamed', { name: '发布助手' }), exact: true });
+      await unhideButton.waitFor();
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.lifecycle.deleteTitle'), exact: true }).count(), 1);
+      await ui.capture('hidden-section-expanded');
+      await unhideButton.click();
+      await page.getByText('CI 流水线已就绪').waitFor();
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.list.hidden', { count: 1 }), exact: true }).count(), 1);
+      return;
+    }
+    if (ui.case === 'group-pin-unpin') {
+      const tripRow = page.locator('[data-bot-group-id="group-trip"]');
+      const tripButton = tripRow.getByRole('button', { name: '周末出游', exact: true });
+      const rowOrder = () => page.locator('[data-sidebar-section="teammates"] span[title]')
+        .evaluateAll(nodes => nodes.map(node => node.title)
+          .filter(title => ['研究伙伴', '写作伙伴', '设计评审', '周末出游'].includes(title)));
+      const storedPins = () => page.evaluate(() =>
+        JSON.parse(localStorage.getItem('sidebar.pinnedBotGroups.v1.owner.ui-fixture') ?? '{}'));
+      assert.deepEqual(await rowOrder(), ['研究伙伴', '写作伙伴', '设计评审', '周末出游']);
+      await tripButton.click({ button: 'right' });
+      const pinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.pin'), exact: true });
+      await pinItem.waitFor();
+      await ui.capture('group-context-menu');
+      await pinItem.click();
+      assert.deepEqual(await rowOrder(), ['周末出游', '研究伙伴', '写作伙伴', '设计评审']);
+      const pinBadge = tripRow.locator(`[aria-label="${await ui.t('bots.list.pinned')}"]`);
+      assert.equal(await pinBadge.count(), 1);
+      assert.ok((await storedPins())['group-trip'] > 0);
+      await ui.capture('group-pinned');
+      await tripButton.click({ button: 'right' });
+      const unpinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.unpin'), exact: true });
+      await unpinItem.waitFor();
+      await ui.capture('group-unpin-menu');
+      await unpinItem.click();
+      assert.deepEqual(await rowOrder(), ['研究伙伴', '写作伙伴', '设计评审', '周末出游']);
+      assert.equal(await pinBadge.count(), 0);
+      assert.deepEqual(await storedPins(), {});
       return;
     }
     const rows = page.getByText('Ready', { exact: true });

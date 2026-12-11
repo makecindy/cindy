@@ -1,13 +1,9 @@
-/**
- * recentWorkdirsRetention.test.ts — 持久项目目录写入契约。
- *
- * 项目目录与会话生命周期解耦：upsert 只新增或刷新时间，任何自动容量淘汰都会让
- * 已清空会话的项目再次从侧栏消失。条目只由显式 remove IPC 删除。
- */
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbTransport } from '../../client/DbTransport.js';
+import type { DbClient } from '../../client/DbClient.js';
+import { onProjectCatalogChanged } from '../../../projectCatalogEvents.js';
 
 const h = vi.hoisted(() => ({
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
@@ -36,11 +32,12 @@ vi.mock('../../client/current', () => ({
 
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import { tx as runDbTx } from '../../worker/opHandlers/tx';
-import { upsertRecentWorkdir } from '../recentWorkdirs';
+import { removeRecentWorkdir, touchRecentWorkdir, upsertRecentWorkdir } from '../recentWorkdirs';
 
-function createTransport(): DbTransport {
+function createTransport(beforeDispatch?: () => Promise<void>): DbTransport {
   return {
     send: async (op: string, args?: unknown) => {
+      await beforeDispatch?.();
       const { sql: text, params = [] } = (args ?? {}) as { sql: string; params?: unknown[] };
       const stmt = h.sqlite!.prepare(text);
       if (op === 'query') return stmt.all(...(params as never[]));
@@ -129,5 +126,51 @@ describe('upsertRecentWorkdir retention', () => {
     await upsertRecentWorkdir('/workspace/project-a', 2_000, 'linux');
 
     expect(rows()).toHaveLength(2);
+  });
+
+  it.each([
+    ['register', 'linux'], ['register', 'win32'], ['touch', 'linux'],
+    ['remove', 'linux'], ['remove', 'win32'],
+  ] as const)('blocks queued %s on %s after plugin revocation', async (action, platform) => {
+    const path = platform === 'win32' ? 'D:/repo' : '/repo';
+    await upsertRecentWorkdir(path, 100, platform);
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    const changed = vi.fn();
+    const unsubscribe = onProjectCatalogChanged(changed);
+    let enabled = true;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    const gate = async (preSend?: () => void) => {
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+    };
+    const proxy = (preSend?: () => void) => createDrizzleProxy(createTransport(() => gate(preSend)));
+    const client = {
+      drizzle: proxy(), drizzleWithPreSend: proxy,
+      tx: (async (...[name, args, , preSend]: Parameters<DbClient['tx']>) => {
+        await gate(preSend);
+        return runDbTx(h.sqlite!, { name, args });
+      }) as DbClient['tx'],
+    };
+    h.client = client;
+    try {
+      const pending = action === 'touch'
+        ? touchRecentWorkdir(path, 200, platform, undefined, assertCurrent)
+        : action === 'register'
+          ? upsertRecentWorkdir(path, 200, platform, undefined, assertCurrent)
+          : removeRecentWorkdir(path, platform, assertCurrent);
+      const result = pending.catch((error: Error) => error);
+      await Promise.race([queued.promise, result]);
+      enabled = false;
+      dispatch.resolve();
+      if (action === 'remove') expect(await result).toMatchObject({ message: 'Plugin disabled' });
+      else expect(await result).toBe(false);
+      expect(rows()).toEqual([{ path, last_used_at: 100 }]);
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      dispatch.resolve();
+    }
   });
 });

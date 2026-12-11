@@ -51,6 +51,15 @@ function session(partial: Partial<Session> & Pick<Session, 'id' | 'title'>): Ses
   } as Session;
 }
 
+it('matches quoted phrases and conjunctions in cached titles', () => {
+  const sessions = [session({ id: 'exact', title: 'login error cache' }), session({ id: 'gap', title: 'login other error' })];
+  for (const query of ['"login error"', 'login + cache']) {
+    const page = searchCachedSessionsByTitle(sessions, { query });
+    expect(page.results.map((item) => item.session.id)).toEqual(['exact']);
+    expect(page.poolCapped).toBe(true);
+  }
+});
+
 function result(
   id: string,
   rankScore: number,
@@ -93,6 +102,68 @@ const devices = [
   { deviceId: 'dev-a', deviceName: 'Studio', connected: true },
   { deviceId: 'dev-b', deviceName: 'Laptop', connected: false },
 ];
+
+it.each(['indexed', 'offline', 'legacy'] as const)('finds archived Worker history through %s remote search', async (mode) => {
+  const cached = [
+    session({ id: 'archived-worker', title: 'needle', status: 'archived', orcaRole: 'worker' }),
+    session({ id: 'live-worker', title: 'needle', status: 'active', orcaRole: 'worker' }),
+    session({ id: 'ordinary', title: 'needle', status: 'archived' }),
+  ];
+  const archivedHit = {
+    ...result('archived-worker', 10, { title: 'needle', status: 'archived', orcaRole: 'worker' }),
+    matchKind: 'content' as const,
+  };
+  const invokeRemote = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'local-db:conversations:search') {
+      if (mode === 'legacy') throw new Error('CHANNEL_NOT_ALLOWED');
+      return response([archivedHit, result('live-worker', 9, { orcaRole: 'worker' }), result('ordinary', 8, { status: 'archived' })]);
+    }
+    return cached;
+  });
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', filters: { status: 'all' } }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: mode !== 'offline', sessionIds: null }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => cached,
+  });
+  expect(page.results.map(item => item.session.id).sort()).toEqual(['archived-worker', 'ordinary']);
+  const worker = page.results.find(item => item.session.id === 'archived-worker');
+  expect(worker?.session.deviceLinkDeviceId).toBe('dev-a');
+  expect(worker?.matchKind).toBe(mode === 'indexed' ? 'content' : 'title');
+  if (mode === 'offline') expect(invokeRemote).not.toHaveBeenCalled();
+  if (mode === 'legacy') expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:sessions:list', expect.any(Array));
+});
+
+it('applies pinned project membership before limiting offline mirror results', async () => {
+  const cached = [
+    session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),
+    session({ id: 'project', title: 'needle', workspaceKind: 'project' }),
+  ];
+  const invokeRemote = vi.fn();
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', limit: 1 }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-b', deviceName: 'Laptop', connected: false,
+      sessionIds: null, workingDirs: ['/repo'], projectTasksOnly: true }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => cached,
+  });
+  expect(page.results.map(item => item.session.id)).toEqual(['project']);
+  expect(invokeRemote).not.toHaveBeenCalled();
+});
+
+it('reports a bounded online pin page as incomplete after project membership filtering', async () => {
+  const dialogues = Array.from({ length: 50 }, (_, index) =>
+    result(`dialogue-${index}`, 100 - index, { workspaceKind: 'dialogue' }),
+  );
+  const invokeRemote = vi.fn().mockResolvedValue(response(dialogues));
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', limit: 24 }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: true,
+      sessionIds: null, workingDirs: ['/repo'], projectTasksOnly: true }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => [],
+  });
+  expect(page.results).toEqual([]);
+  expect(page.poolCapped).toBe(true);
+  expect(invokeRemote).toHaveBeenCalledTimes(1);
+  expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:conversations:search', [
+    expect.objectContaining({ filters: expect.objectContaining({ workingDirs: ['/repo'], projectTasksOnly: true }) }),
+  ]);
+});
 
 describe('resolveConversationSearchOrigins', () => {
   it('searches local plus every known device when the machine filter is all', () => {
@@ -379,7 +450,6 @@ describe('ordinary search against a retained remote companion mirror', () => {
       remoteProjectsStore.pinSessionOrigin(deviceId, bot.id);
       remoteProjectsStore.mergeDeviceSessions(deviceId, 'MacBook', [bot, ordinary]);
       remoteProjectsStore.mergeDeviceSessions(deviceId, 'MacBook', [archivedBot], 'archived');
-      // An ordinary list excludes companions; their chat metadata survives its refresh.
       remoteProjectsStore.setDeviceSessions(deviceId, 'MacBook', [ordinary]);
       remoteProjectsStore.markDeviceDisconnected(deviceId);
       const snapshot = remoteProjectsStore.getDeviceSessions(deviceId);
@@ -822,8 +892,6 @@ describe('remoteIndexedSearchIgnoredWorkingDirs', () => {
   });
 });
 
-// Unit regression: offline/legacy title search discarded tags during projection;
-// the existing cached-search cases only supplied untagged tasks.
 it('keeps task labels in cached title search results', () => {
   const tags = [{ id: 'red', name: 'Important', color: 'red' as const, favoriteOrder: null, revision: 1 }];
   const page = searchCachedSessionsByTitle([session({ id: 'tagged', title: 'needle', tags })], { query: 'needle' });

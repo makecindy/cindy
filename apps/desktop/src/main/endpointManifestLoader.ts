@@ -6,7 +6,6 @@ import {
 } from '@cindy/maker-shared/client-endpoints';
 import { readEndpointManifestCache, writeEndpointManifestCache } from './endpointManifestCache';
 
-/** Keep the legacy build cache readable; each realm now writes its own atomic file. */
 export function resolveDesktopEndpointManifest(
   userDataDir: string,
   region: ClientEndpointRegion,

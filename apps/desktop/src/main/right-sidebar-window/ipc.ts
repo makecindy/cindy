@@ -1,11 +1,3 @@
-/**
- * registerRsbWindowIpc —— 右侧栏子窗口的 IPC 注册(invoke + fire-and-forget)。
- *
- * 全部委托给 RsbWindowController(状态机单例),这里只做:
- *  - payload 运行时校验(throwIpcError INVALID_PARAMS)
- *  - sender 归属校验:SET_CONTEXT / SEND_COMMAND 只信主窗、READY 只信子窗口
- */
-
 import { ipcMain } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
@@ -31,6 +23,7 @@ import {
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
+import { parsePluginViewUsageActivation } from '../../shared/pluginUsage.js';
 import { hasActiveRsbNativePopupSurfaces } from '../rsb-browser-bridge/native-popup-surfaces.js';
 import type { RsbWindowController } from './controller.js';
 
@@ -188,7 +181,25 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     return { type: 'close-orca-workers-tab', sessionId: r.sessionId };
   }
   if (r.type === 'open-plugin-task') {
-    return { type: 'open-plugin-task', sessionId: r.sessionId, ...parsePluginResource(r) };
+    const path = r.resourceWorkingDir;
+    if (path !== undefined && (typeof path !== 'string' || !path || path.length > MAX_CONTEXT_PATH_LENGTH || !r.resourceViewId))
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource working directory');
+    const resource = parsePluginResource(r);
+    const hasTarget = r.targetSessionId !== undefined || r.targetDeviceId !== undefined;
+    if (hasTarget && (typeof r.targetSessionId !== 'string' || !r.targetSessionId
+      || r.targetSessionId.length > 512 || (r.targetDeviceId !== null &&
+        (typeof r.targetDeviceId !== 'string' || !r.targetDeviceId || r.targetDeviceId.length > 512)))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid embedded plugin task target');
+    }
+    const activation = parsePluginViewUsageActivation(r.usageActivation);
+    const owner = getActiveDataOwnerPushStamp();
+    const acceptedActivation = activation?.kind === 'task-view' && activation.instanceId === resource.instanceId &&
+      !isAppSessionBoundaryPending() && activation.owner.dataOwnerId === owner.dataOwnerId &&
+      activation.owner.ownerGeneration === owner.ownerGeneration ? activation : undefined;
+    return { type: 'open-plugin-task', sessionId: r.sessionId, ...resource,
+      ...(path === undefined ? {} : { resourceWorkingDir: path }),
+      ...(hasTarget ? { targetSessionId: r.targetSessionId as string, targetDeviceId: r.targetDeviceId as string | null } : {}),
+      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}) };
   }
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =
@@ -280,7 +291,6 @@ function parseCommand(raw: unknown): RsbWindowCommand {
       selectedDiffId: typeof r.selectedDiffId === 'string' ? r.selectedDiffId : null,
       selectedPath: typeof r.selectedPath === 'string' ? r.selectedPath : null,
       requestNonce: r.requestNonce,
-      // 协同面板里 worker 流的入口带宿主(lead)桶;缺省 null = tab 落 sessionId 自身桶。
       hostSessionId: typeof r.hostSessionId === 'string' ? r.hostSessionId : null,
     };
   }
@@ -333,7 +343,6 @@ function parseCommandRouteRequest(raw: unknown): RsbWindowCommandRouteRequest {
   };
 }
 
-/** open 的可选 payload:缺省(旧签名 / 无参调用)= 用户手势,保持既有聚焦行为。 */
 function parseOpenOptions(raw: unknown): { userInitiated: boolean; sessionId?: string } {
   if (raw === undefined || raw === null) return { userInitiated: true };
   const r = requireObject(raw, 'options');
@@ -464,7 +473,6 @@ export function registerRsbWindowIpc(opts: {
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_GET_CONTEXT, () => controller.getContext());
 
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_READY, (event) => {
-    // 存量 READY 握手映射到 renderer-ready:renderer shell 已挂载。
     const sidebarWc = controller.getSidebarWebContents();
     if (!sidebarWc || event.sender !== sidebarWc) {
       log.warn('RSB_WINDOW_READY from non-sidebar sender, ignored');
@@ -472,8 +480,6 @@ export function registerRsbWindowIpc(opts: {
     }
     controller.markRendererReady(event.sender);
   });
-
-  // ── 双阶段就绪 + context 刷新(对齐 PR #2434 基线) ────────────────
 
   ipcMain.handle(RSB_WINDOW_RENDERER_READY_CHANNEL, (event) => {
     const sidebarWc = controller.getSidebarWebContents();
@@ -502,10 +508,7 @@ export function registerRsbWindowIpc(opts: {
     controller.refreshContext(event.sender);
   });
 
-  // ── 命令路由 ─────────────────────────────────────────────────────
-
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SEND_COMMAND, async (event, payload: unknown) => {
-    // 参数错误无论 sender 身份都按 IPC 契约抛 INVALID_PARAMS。
     const request = parseCommandRouteRequest(payload);
     const main = getMainWindow();
     if (!main || main.isDestroyed() || event.sender !== main.webContents) {
@@ -530,7 +533,6 @@ export function registerRsbWindowIpc(opts: {
     try {
       controller.setContext(parseContext(payload));
     } catch (err) {
-      // fire-and-forget 通道没有 invoke 错误回传,坏 payload 记日志丢弃
       log.warn('invalid RSB_WINDOW_SET_CONTEXT payload dropped', {
         error: err instanceof Error ? err.message : String(err),
       });

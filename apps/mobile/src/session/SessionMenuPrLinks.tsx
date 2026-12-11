@@ -10,7 +10,6 @@ import { useHomeSessionPr } from './HomeSessionInfoMeta';
 import { expireHomeSessionPr, homeSessionPrCacheKey, type HomeSessionPrInfo } from './homeSessionPrStore';
 import { prStatusVisual } from './prStatusVisual';
 
-/** The task menu shares the home/glance cache and only refreshes while visible. */
 export function SessionMenuPrLinks({
   deviceId,
   sessionId,
@@ -24,8 +23,6 @@ export function SessionMenuPrLinks({
 }) {
   const { accountGeneration } = useAuth();
   const cacheKey = homeSessionPrCacheKey(String(accountGeneration), deviceId, sessionId, true);
-  // Expire before useHomeSessionPr's passive refresh, including menu → details
-  // → menu within the ordinary 90-second cache and 10-second debounce windows.
   useLayoutEffect(() => {
     if (visible) expireHomeSessionPr(cacheKey);
   }, [cacheKey, visible]);

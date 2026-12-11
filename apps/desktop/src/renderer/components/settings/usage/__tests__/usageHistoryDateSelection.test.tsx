@@ -141,6 +141,7 @@ describe('Usage history selection behavior', () => {
     expect(view.container.querySelector('[aria-pressed="true"]')).toBeNull();
     const date = view.getByLabelText('usageHistory.range.date') as HTMLInputElement;
     expect(date.type).toBe('date');
+    expect(view.queryByText('usageHistory.range.date')).toBeNull();
     expect(date.max).toBe(state.history.todayKey);
     const dayTargets = () => view.getAllByRole('button', { name: /Aug 21, 2026/ });
     expect(dayTargets()).toHaveLength(2);
@@ -164,7 +165,6 @@ describe('Usage history selection behavior', () => {
     expect(state.taskRange).toBe('day:2026-08-21');
     expect(snapshot()).toEqual(heatmapResult);
     expect(marks()).toEqual(initialMarks);
-    // Zero-usage and padded history dates retain the same exact-day route.
     const oldestTarget = view.container.querySelector<HTMLButtonElement>('[aria-pressed]')!;
     fireEvent.click(oldestTarget);
     expect(state.taskRange).toMatch(/^day:/);

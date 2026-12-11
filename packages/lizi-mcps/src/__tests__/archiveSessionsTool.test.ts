@@ -1,7 +1,3 @@
-/**
- * archive_sessions / unarchive_sessions / snooze_sessions 工具单测 —— schema 护栏 + host 透传 + 当前会话保护。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -9,6 +5,7 @@ import type { XdtHelperToolResult } from '../lizi_xdtHelperToolRegistry.js';
 import { registerSendToSessionTool } from '../xdt-helper/send_to_session.js';
 import {
   registerArchiveSessionsTool,
+  registerPinSessionsTools,
   registerUnarchiveSessionsTool,
   registerSnoozeSessionsTool,
   type ArchiveSessionsDeps,
@@ -51,6 +48,24 @@ function setup(opts?: { sessionId?: string; remote?: ArchiveSessionsDeps['setRem
   return { registry, setSessionsStatus, sessionId };
 }
 
+it('keeps a pin batch on one computer and qualifies partial unpin receipts', async () => {
+  const registry = new XdtHelperToolRegistry();
+  const setSessionsPinned = vi.fn(async () => ({
+    ok: false as const, errorCode: 'NOT_FOUND', message: 'missing',
+    changed: [{ sessionId: 'a' }], failedSessionId: 'b', remainingSessionIds: ['c'],
+  }));
+  registerPinSessionsTools(registry, {
+    getSessionContext: () => ({ sessionId: 'a', workingDir: '/tmp', agentKind: 'codex' }), setSessionsPinned,
+  });
+  expect(parse(await registry.call('pin_sessions', { session_ids: ['a', 'other::b'] })).errorCode).toBe('INVALID_ARGS');
+  expect(setSessionsPinned).not.toHaveBeenCalled();
+  const result = parse(await registry.call('unpin_sessions', { session_ids: ['other::a', 'other::b', 'other::c'] }));
+  expect(setSessionsPinned).toHaveBeenCalledWith({ deviceId: 'other', sessionIds: ['a', 'b', 'c'], pinned: false });
+  expect(result.data).toMatchObject({
+    changed: [{ session_id: 'other::a', pinned: false }], failed_session_id: 'other::b', remaining_session_ids: ['other::c'],
+  });
+});
+
 describe('archive_sessions tool', () => {
   it('archives a batch and passes status=archived to host', async () => {
     const { registry, setSessionsStatus } = setup();
@@ -62,7 +77,6 @@ describe('archive_sessions tool', () => {
       sessionIds: ['s1', 's2'],
       status: 'archived',
     });
-    // 折叠形态也要自愈(glm 兼容层 <item> 序列化,同 #6369/images 病),不得报 INVALID_ARGS。
     await registry.call('archive_sessions', { session_ids: { item: ['s3', 's4'] } });
     expect(setSessionsStatus).toHaveBeenLastCalledWith({
       sessionIds: ['s3', 's4'],
@@ -250,9 +264,6 @@ describe('unarchive_sessions tool', () => {
   });
 });
 
-// Agent snooze_sessions (2026-11-22 parity with the inbox's 稍后处理 / 取回): the tool
-// normalizes the wake time to the host's stored form so receipts compare exactly, and
-// routes one computer per batch through the same splitter as archiving.
 describe('snooze_sessions tool', () => {
   function snoozeSetup(remote?: SnoozeSessionsDeps['setRemoteSessionsSnooze']) {
     const local = vi.fn(async ({ sessionIds, snoozedUntil }: { sessionIds: string[]; snoozedUntil: string | null }) => ({

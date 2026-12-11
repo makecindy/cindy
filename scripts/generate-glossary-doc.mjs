@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/**
- * 从 i18n/glossary.json 生成人读版 i18n/GLOSSARY.md。
- *
- * 术语表的价值在于「改文案的人会去读」。JSON 适合脚本消费,不适合人和 AI 快速查阅,
- * 所以维护一份 markdown 镜像,并由 check-i18n-glossary.mjs 校验两者同步——避免出现
- * 「改了 JSON 忘了生成文档,大家继续照着过期的 markdown 写文案」。
- *
- * 用法:
- *   node scripts/generate-glossary-doc.mjs          # 生成(root: pnpm i18n:glossary-doc)
- *   node scripts/generate-glossary-doc.mjs --check  # 只校验是否最新,不写盘
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

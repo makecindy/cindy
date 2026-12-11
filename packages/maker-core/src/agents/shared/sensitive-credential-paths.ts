@@ -1,10 +1,3 @@
-/**
- * Credential-bearing path patterns shared by every harness permission adapter.
- *
- * Keep the serializable `{ source, flags }` form as the source of truth: the Pi
- * bridge runs in a standalone child process and embeds these specs into its
- * generated extension instead of maintaining a second handwritten regex list.
- */
 export const DOTENV_CREDENTIAL_PATH_PATTERN_SPEC = {
   source: String.raw`(?:^|[\\/])\.env(?:\.[^\\/]+)?$`,
   flags: "i",
@@ -37,37 +30,32 @@ export const SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
   },
   { source: String.raw`/proc/[^\s]*/environ\b`, flags: "i" },
   {
-    // 轮 30 HIGH-1:补 .key(TLS 私钥标配)与 .pfx(PKCS#12 Windows 习惯)。
-    // 自定义命名 SSH 私钥(无扩展名、非 id_*)无法靠文件名可靠区分, 属已知
-    // 盲区 —— 依赖 .ssh/ 目录规则与 magic-byte 检测(未来)。
     source: String.raw`\bid_rsa\b|\bid_ed25519\b|\bid_ecdsa\b|\bid_dsa\b|\.pem\b|\.p12\b|\.pfx\b|\.key\b`,
     flags: "i",
   },
-  // 远端 agent home(CC/Codex 的 ~/.xdt-server/v1/ 亦然)由 Cindy 托管,内含
-  // daemon env-file、codex-home 凭证、cc-manager 配置等真值 —— LLM 无合法
-  // 读取场景,任一 harness 一律拦截(R5 安全审计 C-1)。
   { source: String.raw`(?:^|[\\/\s'"~])\.xdt-server\b`, flags: "i" },
+  {
+    source: String.raw`(?:^|[\\/\s'"~])owners[\\/][^\\/\s'"]+[\\/]plugin-engine-accounts(?:[\\/\s'"]|$)`,
+    flags: "i",
+  },
+  {
+    source: String.raw`(?:^|[\\/\s'"~])plugin-engine-accounts[\\/][^\\/\s'"]+[\\/][^\\/\s'"]+[\\/]cindy-[a-f0-9]{12}-`,
+    flags: "i",
+  },
+  {
+    source: String.raw`(?:^|[\\/\s'"~])\.gemini[\\/]antigravity-cli(?:[\\/\s'"]|$)`,
+    flags: "i",
+  },
+  {
+    source: String.raw`(?:^|[\\/\s'"~])antigravity-oauth-token(?:[\s'"]|$)`,
+    flags: "i",
+  },
 ] as const;
 
-/**
- * Review tools receive structured file paths rather than arbitrary shell
- * source, so they can safely treat dotenv files as credentials without
- * misclassifying data expressions such as `jq .env`.
- */
 export const REVIEW_SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
   ...SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS,
-  // Git config can contain credential-bearing remote URLs, while object storage
-  // can reconstruct a sensitive tracked file even when its worktree path is
-  // denied. Review receives a sanitized diff and never needs raw .git access.
   { source: String.raw`(?:^|[\\/])\.git(?:[\\/]|$)`, flags: "i" },
-  // Generated dependency trees are not delivery artifacts. Keeping them out of
-  // the Review read scope also keeps the full-workspace freshness fingerprint
-  // bounded without leaving readable ignored content outside that baseline.
   { source: String.raw`(?:^|[\\/])node_modules(?:[\\/]|$)`, flags: "i" },
-  // Cindy's managed harness binaries and local build cache are executable
-  // runtime inputs, not reviewable source artifacts. A real Cindy worktree is
-  // larger than the bounded content fingerprint if these generated payloads
-  // remain readable, so every harness excludes the same paths.
   {
     source: String.raw`(?:^|[\\/])apps[\\/](?:claude-code|codex|pi|ripgrep)-bin(?:[\\/]|$)`,
     flags: "i",
@@ -79,13 +67,6 @@ export const REVIEW_SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
   { source: String.raw`(?:^|[\\/])\.vite(?:[\\/]|$)`, flags: "i" },
 ] as const;
 
-/**
- * File-search deny globs shared by Review harnesses.
- *
- * Path regexes protect explicit reads and symlink targets. Directory-wide
- * Grep/Glob/Find tools need a second, execution/result-level boundary because
- * their input can be only a granted directory with no concrete file selector.
- */
 export const SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
   "**/.env",
   "**/.env.*",
@@ -96,7 +77,16 @@ export const SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
   "**/.docker/**",
   "**/.azure/**",
   "**/.claude/**",
+  "**/.claude-cindy-*/**",
   "**/.codex/**",
+  "**/.codex-cindy-*/**",
+  "**/.gemini/antigravity-cli",
+  "**/.gemini/antigravity-cli/**",
+  "**/antigravity-oauth-token",
+  "**/owners/*/plugin-engine-accounts",
+  "**/owners/*/plugin-engine-accounts/**",
+  "**/plugin-engine-accounts/*/*/cindy-*",
+  "**/plugin-engine-accounts/*/*/cindy-*/**",
   "**/.netrc",
   "**/.npmrc",
   "**/.pgpass",
@@ -182,11 +172,6 @@ export function isReviewSensitiveCredentialPath(target: string): boolean {
   );
 }
 
-/**
- * File selectors are not concrete paths: glob metacharacters can hide a
- * sensitive basename from an otherwise path-shaped check. Inspect each
- * alternative and a metacharacter-free form before a Review search runs.
- */
 export function isReviewSensitiveCredentialSelector(selector: string): boolean {
   if (typeof selector !== "string") return false;
   const candidates = [selector, ...selector.split(/[{},|]/)];

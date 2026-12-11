@@ -4,17 +4,6 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * 伙伴自己沉淀技能的工具面(批次 ζ「学会的本事」)。
- *
- * 与 `bot_durable_notes` 同构:host 注入回调才注册,归属一律由 host 从
- * callerSessionId 反查,工具层不接受 botId 参数 —— 模型报不出「我是谁」,也就
- * 无法写到别的伙伴名下。
- *
- * 与记忆的分工:`memory_write` 记的是「我知道什么」,这里存的是「这类事我怎么
- * 做」,并且会在下一次会话被 harness 真正挂载成技能。
- */
-
 export interface BotSkillSummaryWire {
   slug: string;
   name: string;
@@ -28,7 +17,6 @@ export interface BotSkillSummaryWire {
 export interface BotSkillCallbacks {
   save(params: {
     callerSessionId: string;
-    /** 当前运行实例;IM 专线上 host 据此读逐轮渠道作用域判定「是不是主人触发的轮次」。 */
     callerSessionInstanceId?: string;
     name: string;
     description: string;

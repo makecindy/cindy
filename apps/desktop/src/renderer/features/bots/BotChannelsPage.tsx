@@ -1,21 +1,9 @@
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
-/**
- * 伙伴设置 →「消息平台」: 这位伙伴自己的 IM 机器人。
- *
- * 用户在平台(Telegram BotFather / 飞书开放平台 / 企业微信 / 钉钉 / Discord)自己申请机器人,
- * 把凭证填在这里, 这个机器人就是这位伙伴: 主人私聊进伙伴主任务, 群 / 话题 / 外部用户私聊各一条隐藏专线,
- * 同一伙伴的所有渠道共享记忆(规则见 docs/product-rules/cindy-bots-runtime.md)。
- * 与 设置 → IM 机器人 里那份个人 bot 各用各的凭证; 添加时也可以把那份个人 bot 一次性移过来
- * (个人 bot 随之清空)。
- *
- * 伙伴在另一台电脑上时，同一页读写那台电脑的连接（经伙伴设置目标）：凭证只在保存它的电脑上输入和存放，
- * 远程页不新建连接（只能把那台电脑设置里已配好的个人 bot 移过来），微信扫码授权与 X 登录授权也在那台电脑上完成。
- */
 
 import { HookConnectionsSection } from '@/components/settings/HookConnectionsSection';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Archive, ArrowUpRight, Briefcase, ChevronRight, ChevronUp, Gamepad2, MessageSquare, Plus, Send, Zap, type LucideIcon } from 'lucide-react';
+import { Archive, Briefcase, ChevronRight, ChevronUp, Gamepad2, MessageSquare, Plus, Send, Zap, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
@@ -28,9 +16,13 @@ import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
+import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
+import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
 import { WechatBotSection } from '@/components/settings/WechatBotSection';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { type FeishuBotRegistrationTransport } from '@/hooks/useFeishuBotRegistration';
+import { type WecomBotRegistrationTransport } from '@/hooks/useWecomBotRegistration';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
@@ -45,6 +37,7 @@ import type {
   BotImFeishuService,
   BotImGroupActivationMode,
 } from '../../../shared/botImConnection';
+import { BOT_IM_CONNECT_TIMEOUT_REASON } from '../../../shared/botImConnection';
 import { useBotTranslation } from './botPronounContext';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { RemoteOfficialXCard } from './RemoteOfficialXCard';
@@ -71,11 +64,6 @@ import {
 
 const BOT_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
 const OWNER_USER_ID_PATTERN = /^\d{4,20}$/;
-// Same application launchers as Settings → IM bots.
-const FEISHU_APP_LAUNCHER_URL: Record<BotImFeishuService, string> = {
-  feishu: 'https://open.feishu.cn/page/launcher?from=backend_oneclick',
-  lark: 'https://open.larksuite.com/page/launcher?from=backend_oneclick',
-};
 const DISCORD_OWNER_ID_PATTERN = /^\d{17,20}$/;
 
 const CHANNEL_ICON: Record<BotImChannel, LucideIcon> = {
@@ -126,7 +114,6 @@ const STATUS_TEXT: Record<StatusTone, string> = {
 
 export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const { t } = useBotTranslation();
-  // This computer's messaging stack, or the teammate's computer's through the settings target.
   const target = useBotSettingsTarget();
   const { im, wechat, x: remoteX } = target.channels;
   const { payload, loading, apply } = useBotImConnections(im, target);
@@ -152,7 +139,6 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
       ? t(view.service === 'lark' ? 'bots.channels.platform.lark' : 'bots.channels.platform.feishu')
       : t(`bots.channels.platform.${view.channel}`);
   const identityLabel = (view: BotImConnectionView) => {
-    // Telegram 显示 @用户名; Discord 显示 bot 标签; 其它渠道只露平台身份的脱敏片段。
     if (view.channel === 'telegram') {
       return view.identity.username ? `@${view.identity.username}` : (view.botContextId ?? '');
     }
@@ -186,6 +172,7 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
 
   return (
     <section className="flex flex-col gap-4 pt-3" aria-label={t('bots.channels.title')}>
+      {target.kind === 'local' ? <HandedOverFromSettings bot={bot} /> : null}
       {remoteX ? <RemoteOfficialXCard bot={bot} api={remoteX} deviceName={target.deviceName ?? ''} /> : null}
       {!remoteX && target.kind === 'local' && typeof window.electronAPI.hookControl?.setXCompanion === 'function' ? <HookConnectionsSection companion={{ id: bot.id, name: bot.name }} /> : null}
       {loading && !payload ? (
@@ -312,10 +299,55 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   );
 }
 
-/**
- * 一条 Telegram 连接的「群聊」小节: 机器人进过的群 + 每群参与模式(仅 @ / 全响应)。
- * 与 设置 → IM 机器人 的同名设置各管各的 bot; 乐观更新, 保存失败回读正本并提示。
- */
+function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
+  const { t } = useBotTranslation();
+  const navigate = useNavigate();
+  const [apps, setApps] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    const api = window.electronAPI.botImConnection;
+    const refresh = async () => {
+      const found = new Set<string>();
+      if (typeof api?.getPersonalChannel === 'function') {
+        const states = await Promise.all((['telegram', 'feishu', 'wecom', 'dingtalk', 'discord'] as const)
+          .map((channel) => api.getPersonalChannel!({ channel }).catch(() => null)));
+        for (const state of states) if (state?.companionBotId === bot.id) found.add(state.channel);
+      }
+      try {
+        const { hook } = await window.electronAPI.hookControl!.get();
+        if (hook.companionBotId === bot.id) found.add('slack');
+        for (const provider of ['telegram', 'feishu', 'discord'] as const) {
+          if (hook[provider]?.companionBotId === bot.id) found.add(provider);
+        }
+      } catch { }
+      if (!cancelled) setApps([...found]);
+    };
+    void refresh();
+    const offPersonal = api?.onPersonalChannelChanged?.(() => void refresh());
+    const offOfficial = window.electronAPI.hookControl?.onStatusChanged?.(() => void refresh());
+    return () => { cancelled = true; offPersonal?.(); offOfficial?.(); };
+  }, [bot.id]);
+  if (apps.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3">
+      <div className="min-w-0 flex-[1_1_240px]">
+        <p className="text-13 leading-[1.5] text-[var(--text-primary)]">
+          {t('bots.channels.handedOver', {
+            name: bot.name,
+            apps: apps.map((app) => t(`settings.imBot.apps.${app}`)).join(t('bots.channels.handedOverSeparator')),
+          })}
+        </p>
+        <p className="mt-0.5 text-12 leading-[1.5] text-[var(--text-secondary)]">
+          {t('bots.channels.handedOverHint', { name: bot.name })}
+        </p>
+      </div>
+      <Button type="button" variant="secondary" size="sm" onClick={() => navigate('/settings?tab=im-bot')}>
+        {t('bots.channels.manageInSettings')}
+      </Button>
+    </div>
+  );
+}
+
 function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api: BotImConnectionApi | null; connectionId: string; botName: string; refreshVersion: number }) {
   const { t } = useBotTranslation();
   const [groups, setGroups] = useState<BotImConnectionGroup[] | null>(null);
@@ -394,8 +426,6 @@ function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api:
             aria-label={`${group.chatName || group.chatId} · ${t('bots.channels.groups.title')}`}
             value={group.activation}
             onValueChange={(mode) => setMode(group.chatId, mode)}
-            height={30}
-            optionHeight={24}
             optionClassName="text-11"
             options={(['mention', 'always'] as const).map((mode) => ({
               value: mode,
@@ -408,10 +438,6 @@ function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api:
   );
 }
 
-/**
- * 一条 Discord 连接的「服务器频道」小节：白名单按连接各一份，默认不开放；每个频道可单独允许成员，
- * 成员沿用这位伙伴的既有权限、工具与共享记忆。读写走连接设置（另一台电脑上的伙伴经远程操作）。
- */
 function ConnectionDiscordChannels({ api, connectionId, botName, deviceId }: {
   api: BotImConnectionApi; connectionId: string; botName: string; deviceId: string | null | undefined;
 }) {
@@ -426,7 +452,6 @@ function ConnectionDiscordChannels({ api, connectionId, botName, deviceId }: {
   );
 }
 
-/** 状态在后台会变(正在回复 → 空闲): 页面开着时隔一会儿重读一次, 窗口不可见时不读。 */
 const LANES_REFRESH_MS = 20_000;
 
 const LANE_KIND_KEY: Record<BotImConnectionLane['kind'], string> = {
@@ -436,11 +461,6 @@ const LANE_KIND_KEY: Record<BotImConnectionLane['kind'], string> = {
   'guest-dm': 'guestDm',
 };
 
-/**
- * 一条连接的「隐藏任务」小节: 主人私聊(伙伴主任务)、每个群 / 话题与其他人的私聊各一行,
- * 显示状态、最近活动和当前上下文里的消息数; 卡住时可以让某一条重新开始(同一条任务,
- * 记录保留, 下一条消息换干净的上下文)。点击记录打开原任务的普通界面, 不取消隐藏。
- */
 function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
   api: BotImConnectionApi | null; connectionId: string; botName: string; platform: string;
   deviceId?: string;
@@ -489,7 +509,6 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
     };
   }, [connectionId, reloadToken]);
 
-  // Match SessionItem's inline archive confirmation: 4s or an outside click dismisses it.
   useEffect(() => {
     if (!archivePendingId) return;
     if (!expanded) {
@@ -564,7 +583,6 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
       <div className="flex items-center justify-between text-12 font-medium text-[var(--text-primary)]">
         <span>{t('bots.channels.lanes.title', { platform })}</span>
         <ChromeIconButton
-          // -my-[5px]：28px 按钮抵消到 18px 文字行高，标题行不被撑高（DESIGN.md §5 破出抵消）。
           className="-my-[5px] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           aria-label={t(expanded ? 'bots.channels.lanes.collapse' : 'bots.channels.lanes.expand', { platform })}
           aria-expanded={expanded}
@@ -593,7 +611,6 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
       {(lanes ?? []).map((lane) => {
         const name = laneName(lane);
         const meta = [
-          // 同一个群的几个话题同名: 种类后跟话题 id 末几位区分。
           lane.kind === 'topic' && lane.threadId
             ? `${t('bots.channels.lanes.kind.topic')} ${lane.threadId.slice(-6)}`
             : t(`bots.channels.lanes.kind.${LANE_KIND_KEY[lane.kind]}`),
@@ -698,14 +715,12 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
 
 const PLATFORMS: ReadonlyArray<BotImChannel> = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage'];
 
-/** 个人 bot 给人看的身份: Telegram @用户名 / Discord 标签原样, 其它平台的 id 打码。 */
 function adoptableIdentity(item: BotImAdoptablePersonalBot): string | undefined {
   if (!item.identity) return undefined;
   if (item.channel === 'telegram' || item.channel === 'discord') return item.identity;
   return maskBotImContextId(item.identity);
 }
 
-/** 添加弹窗里「使用已设置的机器人 / 填写新的凭证」二选一的一行(与平台选项同一套样式)。 */
 function SourceOption({
   checked,
   disabled,
@@ -755,7 +770,6 @@ function BotChannelAddDialog({
 }: {
   bot: BotProfile;
   api: BotImConnectionApi | null;
-  /** Set for a teammate on another computer: credentials are typed and stored on that computer only. */
   remoteName?: string;
   editing?: { id: string; config: BotIMessageConfig };
   onApplied: (next: BotImConnectionListPayload) => void;
@@ -766,13 +780,9 @@ function BotChannelAddDialog({
   const [token, setToken] = useState('');
   const [ownerUserId, setOwnerUserId] = useState('');
   const [service, setService] = useState<BotImFeishuService>('feishu');
-  const [guideOpen, setGuideOpen] = useState(false);
-  const guideId = useId();
-  const [appId, setAppId] = useState('');
-  const [appSecret, setAppSecret] = useState('');
-  // 企业微信 / 钉钉 / Discord 各自的两格: 字段名跟平台的叫法走, 互不串用。
   const [wecomBotId, setWecomBotId] = useState('');
   const [wecomSecret, setWecomSecret] = useState('');
+  const [wecomManual, setWecomManual] = useState(false);
   const [dingtalkAppKey, setDingtalkAppKey] = useState('');
   const [dingtalkAppSecret, setDingtalkAppSecret] = useState('');
   const [discordToken, setDiscordToken] = useState('');
@@ -782,7 +792,6 @@ function BotChannelAddDialog({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const firstOptionRef = useRef<HTMLButtonElement>(null);
-  // 设置 → IM 机器人 里已配好的个人 bot: 这个平台有时默认「使用已设置的机器人」。
   const [adoptable, setAdoptable] = useState<BotImAdoptablePersonalBot[]>([]);
   const [source, setSource] = useState<'existing' | 'manual'>('existing');
   const existing = adoptable.find((item) => item.channel === channel) ?? null;
@@ -793,6 +802,74 @@ function BotChannelAddDialog({
 
   const apiRef = useRef(api);
   apiRef.current = api;
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const feishuTransport = useMemo<FeishuBotRegistrationTransport | undefined>(() => {
+    if (
+      !api ||
+      typeof api.feishuRegistrationBegin !== 'function' ||
+      typeof api.feishuRegistrationCancel !== 'function' ||
+      typeof api.onFeishuRegistrationStatus !== 'function'
+    ) {
+      return undefined;
+    }
+    return {
+      begin: async (next) => {
+        try {
+          return await api.feishuRegistrationBegin({ botId: bot.id, service: next });
+        } catch (failure) {
+          const ipc = extractIpcError(failure);
+          if (ipc?.code === 'NOT_FOUND' || (ipc?.message ?? '').includes('BOT_INACTIVE')) {
+            throw new Error(
+              translateRef.current('bots.channels.add.errors.botUnavailable', { name: bot.name }),
+            );
+          }
+          throw failure;
+        }
+      },
+      cancel: (runId) => api.feishuRegistrationCancel(runId),
+      onStatus: (callback) => api.onFeishuRegistrationStatus(callback),
+    };
+  }, [api, bot.id, bot.name]);
+  const wecomTransport = useMemo<WecomBotRegistrationTransport | undefined>(() => {
+    const begin = api?.wecomRegistrationBegin;
+    const cancel = api?.wecomRegistrationCancel;
+    const onStatus = api?.onWecomRegistrationStatus;
+    if (
+      typeof begin !== 'function' ||
+      typeof cancel !== 'function' ||
+      typeof onStatus !== 'function'
+    ) {
+      return undefined;
+    }
+    return {
+      begin: async () => {
+        try {
+          return await begin({ botId: bot.id });
+        } catch (failure) {
+          const ipc = extractIpcError(failure);
+          if (ipc?.code === 'NOT_FOUND' || (ipc?.message ?? '').includes('BOT_INACTIVE')) {
+            throw new Error(
+              translateRef.current('bots.channels.add.errors.botUnavailable', { name: bot.name }),
+            );
+          }
+          throw failure;
+        }
+      },
+      cancel: (runId) => cancel(runId),
+      onStatus: (callback) => onStatus(callback),
+    };
+  }, [api, bot.id, bot.name]);
+  const wecomQrMode = channel === 'wecom' && credentialsHere && !useExisting && !wecomManual && Boolean(wecomTransport);
+  const handleFeishuConnected = useCallback(() => {
+    const current = apiRef.current;
+    if (!current) return;
+    void current
+      .list()
+      .then((next) => onApplied(next))
+      .catch(() => undefined)
+      .finally(() => onOpenChange(false));
+  }, [onApplied, onOpenChange]);
   const refreshAdoptable = useCallback(() => {
     void listAdoptablePersonalBots(apiRef.current)
       .then((next) => setAdoptable(next.bots))
@@ -803,6 +880,7 @@ function BotChannelAddDialog({
   useEffect(() => {
     setError(null);
     setSource('existing');
+    setWecomManual(false);
   }, [channel]);
 
   const filled = (...values: string[]) => values.every((value) => value.trim().length > 0);
@@ -815,7 +893,7 @@ function BotChannelAddDialog({
       : channel === 'telegram'
       ? filled(token, ownerUserId)
       : channel === 'feishu'
-        ? filled(appId, appSecret)
+        ? false
         : channel === 'wecom'
           ? filled(wecomBotId, wecomSecret)
           : channel === 'dingtalk'
@@ -834,12 +912,8 @@ function BotChannelAddDialog({
         if (!OWNER_USER_ID_PATTERN.test(trimmedOwner)) return t('bots.channels.add.errors.invalidOwner');
         return { botId: bot.id, channel: 'telegram', token: trimmedToken, ownerUserId: trimmedOwner };
       }
-      case 'feishu': {
-        const trimmedAppId = appId.trim();
-        const trimmedSecret = appSecret.trim();
-        if (!trimmedAppId || !trimmedSecret) return t('bots.channels.add.errors.invalidFeishu');
-        return { botId: bot.id, channel: 'feishu', appId: trimmedAppId, appSecret: trimmedSecret, service };
-      }
+      case 'feishu':
+        return t('bots.channels.add.errors.invalidFeishu');
       case 'wecom': {
         const trimmedBotId = wecomBotId.trim();
         const trimmedSecret = wecomSecret.trim();
@@ -885,7 +959,6 @@ function BotChannelAddDialog({
       if (editing) {
         setError(t('bots.channels.edit.failed'));
       } else if (message.includes('PERSONAL_BOT_NOT_CONFIGURED')) {
-        // 个人 bot 在别处被清掉了: 刷新后这个平台回到填写凭证。
         refreshAdoptable();
         setError(t('bots.channels.add.errors.personalBotGone'));
       } else if (message.includes('TOKEN_IN_USE') || message.includes('APP_IN_USE')) {
@@ -895,7 +968,9 @@ function BotChannelAddDialog({
       } else if (message.includes('CONNECT_FAILED')) {
         const marker = 'CONNECT_FAILED: ';
         const reason = message.slice(message.indexOf(marker) + marker.length).trim();
-        setError(t('bots.channels.add.errors.connectFailed', { reason: reason || '…' }));
+        setError(reason === BOT_IM_CONNECT_TIMEOUT_REASON
+          ? t('bots.channels.add.errors.connectTimedOut')
+          : t('bots.channels.add.errors.connectFailed', { reason: reason || '…' }));
       } else {
         setError(t('bots.channels.add.errors.failed'));
       }
@@ -963,8 +1038,7 @@ function BotChannelAddDialog({
               })}
             </div> : null}
 
-            {/* 两字段 + 两行提示的高度；切换平台时对话框不随提示行数上下跳。 */}
-            <div className="mt-4 flex min-h-48 flex-col gap-3 overflow-y-auto">
+            <div className="-mx-1 -mb-1 mt-3 flex min-h-48 flex-col gap-3 overflow-x-hidden overflow-y-auto px-1 pb-1 pt-1">
               {existing ? (
                 <div
                   role="radiogroup"
@@ -982,7 +1056,7 @@ function BotChannelAddDialog({
                     <SourceOption
                       checked={!useExisting}
                       disabled={busy}
-                      title={t('bots.channels.add.source.manual')}
+                      title={channel === 'feishu' ? t('bots.channels.add.source.manualFeishu') : t('bots.channels.add.source.manual')}
                       onSelect={() => setSource('manual')}
                     />
                   ) : null}
@@ -993,7 +1067,6 @@ function BotChannelAddDialog({
                   {t('bots.channels.add.source.moveNote', { name: bot.name })}
                 </p>
               ) : !credentialsHere ? (
-                // Tokens and secrets are typed where they are stored; they never travel to another computer.
                 <p className="px-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
                   {t('bots.remoteSettings.finishOnHost', { device: remoteName })}
                 </p>
@@ -1045,123 +1118,72 @@ function BotChannelAddDialog({
                   </FormField>
                 </>
               ) : channel === 'feishu' ? (
-                <>
-                  <SegmentedControl
-                    aria-label={t('bots.channels.add.feishu.serviceLabel')}
-                    value={service}
-                    options={[
-                      { value: 'feishu', label: t('bots.channels.platform.feishu') },
-                      { value: 'lark', label: t('bots.channels.platform.lark') },
-                    ]}
-                    onValueChange={setService}
-                    disabled={busy}
+                feishuTransport ? (
+                  <FeishuBotQrConfig
+                    service={service}
+                    setService={setService}
+                    transport={feishuTransport}
+                    onConnected={handleFeishuConnected}
                   />
-                  <section className="flex flex-col gap-2 rounded-xl border border-[var(--border-default)] p-3">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-13 leading-[1.5]">
-                      <p className="font-medium text-[var(--text-primary)]">
-                        {t('bots.channels.add.feishu.createPrompt', { service: serviceName })}
-                      </p>
-                      <a
-                        href={FEISHU_APP_LAUNCHER_URL[service]}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          void window.electronAPI.openExternal?.(FEISHU_APP_LAUNCHER_URL[service]);
-                        }}
-                        className="inline-flex items-center gap-0.5 text-[var(--text-secondary)] underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                      >
-                        {t('bots.channels.add.feishu.createLink', { service: serviceName })}
-                        <ArrowUpRight size={13} aria-hidden="true" className="shrink-0" />
-                      </a>
-                    </div>
-                    <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
-                      {t('bots.channels.add.feishu.credentialsHint')}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      tone="quiet"
-                      size="sm"
-                      className="w-fit justify-start gap-1 px-1 text-[var(--text-secondary)]"
-                      aria-expanded={guideOpen}
-                      aria-controls={guideId}
-                      onClick={() => setGuideOpen((open) => !open)}
-                    >
-                      <ChevronRight size={12} aria-hidden="true" className={cn('shrink-0 transition-transform motion-reduce:transition-none', guideOpen && 'rotate-90')} />
-                      {t('bots.channels.add.feishu.stepsLabel')}
-                    </Button>
-                    <Collapse open={guideOpen} id={guideId}>
-                      <ol className="list-decimal space-y-2 pl-5 text-12 leading-[1.5] text-[var(--text-secondary)]">
-                        <li>{t('bots.channels.add.feishu.stepCreate')}</li>
-                        <li>{t('bots.channels.add.feishu.stepCredentials')}</li>
-                        <li>{t('bots.channels.add.feishu.stepConnect', { service: serviceName })}</li>
-                      </ol>
-                    </Collapse>
-                  </section>
-                  <FormField label={t('bots.channels.add.feishu.appIdLabel')}>
-                    {(control) => (
-                      <Input
-                        {...control}
-                        mono
-                        value={appId}
-                        onChange={setAppId}
-                        placeholder={t('bots.channels.add.feishu.appIdPlaceholder')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                      />
-                    )}
-                  </FormField>
-                  <FormField label={t('bots.channels.add.feishu.appSecretLabel')}>
-                    {(control) => (
-                      <Input
-                        {...control}
-                        secret
-                        mono
-                        value={appSecret}
-                        onChange={setAppSecret}
-                        placeholder={t('bots.channels.add.feishu.appSecretPlaceholder')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                      />
-                    )}
-                  </FormField>
-                </>
+                ) : (
+                  <p role="alert" className="text-12 text-[var(--error-fg)]">
+                    {t('bots.channels.add.errors.failed')}
+                  </p>
+                )
               ) : channel === 'wecom' ? (
-                <>
-                  <FormField label={t('bots.channels.add.wecom.botIdLabel')}>
-                    {(control) => (
-                      <Input
-                        {...control}
-                        mono
-                        value={wecomBotId}
-                        onChange={setWecomBotId}
-                        placeholder={t('bots.channels.add.wecom.botIdPlaceholder')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                      />
-                    )}
-                  </FormField>
-                  <FormField
-                    label={t('bots.channels.add.wecom.secretLabel')}
-                    hint={t('bots.channels.add.wecom.ownerHint', { name: bot.name })}
-                  >
-                    {(control) => (
-                      <Input
-                        {...control}
-                        secret
-                        mono
-                        value={wecomSecret}
-                        onChange={setWecomSecret}
-                        placeholder={t('bots.channels.add.wecom.secretPlaceholder')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                      />
-                    )}
-                  </FormField>
-                </>
+                wecomQrMode ? (
+                  <WecomBotQrConfig
+                    transport={wecomTransport}
+                    onConnected={handleFeishuConnected}
+                    onSwitchToManual={() => setWecomManual(true)}
+                  />
+                ) : (
+                  <>
+                    <FormField label={t('bots.channels.add.wecom.botIdLabel')}>
+                      {(control) => (
+                        <Input
+                          {...control}
+                          mono
+                          value={wecomBotId}
+                          onChange={setWecomBotId}
+                          placeholder={t('bots.channels.add.wecom.botIdPlaceholder')}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                        />
+                      )}
+                    </FormField>
+                    <FormField
+                      label={t('bots.channels.add.wecom.secretLabel')}
+                      hint={t('bots.channels.add.wecom.ownerHint', { name: bot.name })}
+                    >
+                      {(control) => (
+                        <Input
+                          {...control}
+                          secret
+                          mono
+                          value={wecomSecret}
+                          onChange={setWecomSecret}
+                          placeholder={t('bots.channels.add.wecom.secretPlaceholder')}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                        />
+                      )}
+                    </FormField>
+                    {wecomTransport ? (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setWecomManual(false)}
+                          className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
+                        >
+                          {t('settings.wecomBot.qr.switchToQr')}
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                )
               ) : channel === 'dingtalk' ? (
                 <>
                   <FormField label={t('bots.channels.add.dingtalk.appKeyLabel')}>
@@ -1247,20 +1269,20 @@ function BotChannelAddDialog({
                   {t('bots.cancel')}
                 </Button>
               </Dialog.Close>
-              <Button
-                type="submit"
-                variant="cta"
-                palette="confirmation"
-                size="lg"
-                loading={busy}
-                disabled={!canSubmit || busy}
-              >
-                {busy
-                  ? t('bots.channels.add.connecting')
-                  : editing ? t('bots.channels.edit.save') : manualFeishu
-                    ? t('bots.channels.add.feishu.confirm', { service: serviceName })
-                    : t('bots.channels.add.confirm')}
-              </Button>
+              {manualFeishu || wecomQrMode ? null : (
+                <Button
+                  type="submit"
+                  variant="cta"
+                  palette="confirmation"
+                  size="lg"
+                  loading={busy}
+                  disabled={!canSubmit || busy}
+                >
+                  {busy
+                    ? t('bots.channels.add.connecting')
+                    : editing ? t('bots.channels.edit.save') : t('bots.channels.add.confirm')}
+                </Button>
+              )}
             </div>
           </form>
         </Dialog.Content>

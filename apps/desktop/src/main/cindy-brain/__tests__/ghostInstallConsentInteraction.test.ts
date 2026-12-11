@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { GhostPermissionItem } from '../../../shared/ghost.js';
+import { ghostPermissionItems, type InstalledGhost, type GhostPermissionItem } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -10,6 +10,9 @@ import {
   createTaskInstallConsentPrompt,
   renderGhostInstallConsentText,
 } from '../ghostInstallConsentInteraction.js';
+
+import { createPluginResourceProjection } from '../pluginResourceProjection.js';
+import { createMainI18n } from '../../i18n.js';
 
 const HOST: GhostPermissionItem = {
   key: 'network:host:api.weather.test',
@@ -40,11 +43,17 @@ const STRINGS: Record<string, string> = {
   'settings.ghosts.installConsent.originMarket': 'From market',
   'settings.ghosts.installConsent.originForge': 'Local plugin',
   'settings.ghosts.installConsent.initiatedByAgent': 'Agent · {{origin}}',
+  'settings.ghosts.installConsent.originCustomMarket': 'From custom market {{name}}',
+  'settings.ghosts.installConsent.originRepository': 'Repository {{repository}}',
+  'settings.ghosts.installConsent.originRepositoryRef': 'Repository {{repository}} ({{ref}})',
+  'settings.ghosts.installConsent.originLocalFolder': 'Local folder',
+  'settings.ghosts.installConsent.runningEngineTasksWarning': 'Active engine tasks: {{count}}.',
   'settings.ghosts.perm.networkHost': 'Reach {{host}}',
   'settings.ghosts.perm.networkSecretOauth': 'Connect {{name}} ({{host}})',
   'settings.ghosts.perm.networkSecretOauthDetail': 'Requested scopes:',
 };
 const translate = (key: string) => STRINGS[key] ?? key;
+const SOURCE_ID = 'AbCdEfGhIjKlMnOpQrStUv';
 
 const INSTALL: Omit<GhostInstallConsentRequest, 'requestId'> = {
   initiator: 'agent',
@@ -53,8 +62,36 @@ const INSTALL: Omit<GhostInstallConsentRequest, 'requestId'> = {
 };
 
 describe('plugin install confirmation card', () => {
-  // #9496: task/IM installation confirmation uses a separate text presenter.
-  // Unit: one Host capability must be readable without changing its projection.
+  it('keeps the exact permissions of declared native pages and notifications in consent and plugin details', async () => {
+    const page = { title: 'Board', html: 'board.html' };
+    const ghost: InstalledGhost = { dir: '/fixture/board', enabled: true, approval: { state: 'approved', revision: '1' },
+      manifest: { schemaVersion: 3, id: 'board', kind: 'chip', name: 'Board', entry: 'main.js', version: '1',
+        panel: page, mainView: page, taskView: page, notify: true } };
+    const { t } = createMainI18n(() => ['en']);
+    const projection = createPluginResourceProjection({ list: () => [ghost], find: () => ghost,
+      revision: () => '1', unread: () => null, translate: t, pages: false, showLocation: false });
+    const detail = await projection.get({ controllerDeviceId: 'viewer' }, {
+      ref: { collectionId: 'plugins', kind: 'plugin', id: 'board' }, client: { protocolVersion: 1, primitives: [], locale: 'en' },
+    });
+    const consent = renderGhostInstallConsentText({ ...INSTALL, facts: {
+      kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: ghostPermissionItems(ghost.manifest),
+    } }, key => t(key, 'en'));
+    const expected = [
+      ['Panel “Board” · shown in the sidebar', ''],
+      ["Can add a “Board” entry to Cindy's left navigation", 'Opening it displays the main view in the plugin sandbox and does not grant file, network, or credential access.'],
+      ["Session page “Board” · opens in the session's sidebar", 'The tab follows the session and opens in the plugin sandbox; it does not grant file, network, or credential access.'],
+      ['Can show system tips (light banner at the top of the screen)', 'Tip text is provided by this plugin and labeled with its name; tips fade automatically and never block your work.'],
+    ];
+    const capabilities = detail.blocks?.find(block => block.id === 'capabilities')?.data;
+    for (const [title, description] of expected) {
+      expect(capabilities).toMatchObject({
+        permissions: expect.arrayContaining([expect.objectContaining({ title, description })]),
+      });
+      expect(consent.description.split('• ').slice(1).map(section => section.trimEnd())).toContain(
+        description ? title + '\n  ' + description : title);
+    }
+  });
+
   it('renders host permissions as readable text in task installation confirmation', () => {
     const permission: GhostPermissionItem = { key: 'ui:host:capability:draft', kind: 'panel', labelKey: 'uiHost',
       detailKey: 'uiHostAccess', detailArgs: { subject: 'capability:draft', access: 'draft' } };
@@ -71,6 +108,35 @@ describe('plugin install confirmation card', () => {
       title: 'Install Weather?',
       description: 'v1.0.0 · Agent · From market\nConfirm to install.\nIt will have:\n• Reach api.weather.test',
     });
+  });
+
+  it.each([
+    [{ kind: 'git', repository: 'github.com/acme/plugins', sourceId: SOURCE_ID }, 'From custom market Acme · Repository github.com/acme/plugins'],
+    [{ kind: 'git', repository: 'github.com/acme/plugins', ref: 'main', sourceId: SOURCE_ID }, 'From custom market Acme · Repository github.com/acme/plugins (main)'],
+    [{ kind: 'local', sourceId: SOURCE_ID }, 'From custom market Acme · Local folder'],
+    [undefined, 'From custom market Acme'],
+    [{ kind: 'git', repository: 'https://ghp_SECRET@github.com/acme/plugins', sourceId: SOURCE_ID }, 'From custom market Acme'],
+    [{ kind: 'git', repository: 'github.com/acme/plugins' }, 'From custom market Acme'],
+  ] as const)('names the custom-market repository on the source line (%o)', (originSource, line) => {
+    const request = { ...INSTALL, origin: 'custom-market' as const, originLabel: 'Acme',
+      ...(originSource ? { originSource: originSource as GhostInstallConsentRequest['originSource'] } : {}) };
+    expect(renderGhostInstallConsentText({ ...request, initiator: 'user' }, translate).description.split('\n')[0])
+      .toBe(`v1.0.0 · ${line}`);
+    expect(renderGhostInstallConsentText(request, translate).description.split('\n')[0]).toBe(`v1.0.0 · Agent · ${line}`);
+  });
+
+  it.each([
+    ['custom-market', undefined, 'settings.ghosts.installConsent.customMarketSourceNotice'],
+    ['local-file', undefined, 'settings.ghosts.installConsent.localFileSourceNotice'],
+    ['market', true, 'settings.ghosts.market.communityDisclaimer'],
+  ] as const)('puts the %s source notice before the permission list', (origin, communityMarket, key) => {
+    const notice = 'Review the source before installing.';
+    const text = renderGhostInstallConsentText({ ...INSTALL, origin, communityMarket }, name =>
+      name === key ? notice : translate(name),
+    );
+    expect(text.description.split('\n').slice(1)).toEqual([
+      'Confirm to install.', notice, 'It will have:', '• Reach api.weather.test',
+    ]);
   });
 
   it('shows only what changes for an update', () => {
@@ -93,6 +159,20 @@ describe('plugin install confirmation card', () => {
       'Added:',
       '• Reach api.weather.test',
       'Unchanged: 2',
+    ]);
+  });
+
+  it('says the source changed on a custom-market update confirmed for a source switch', () => {
+    const text = renderGhostInstallConsentText({
+      initiator: 'user', origin: 'custom-market', originLabel: 'Acme', originSourceChanged: true,
+      originSource: { kind: 'git', repository: 'github.com/acme/plugins', sourceId: SOURCE_ID },
+      facts: { kind: 'update', ghostId: 'weather-chip', name: 'Weather', version: '2.0.0', previousVersion: '1.0.0',
+        added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false },
+    }, (key) => key === 'settings.ghosts.installConsent.originSourceChanged' ? 'Source changed.' : translate(key));
+    expect(text.description.split('\n').slice(0, 3)).toEqual([
+      'v1.0.0 → v2.0.0 · From custom market Acme · Repository github.com/acme/plugins',
+      'Source changed.',
+      'Needs more permissions.',
     ]);
   });
 
@@ -132,10 +212,85 @@ describe('plugin install confirmation card', () => {
       kind: 'permission',
       requestId: 'req-1',
       toolName: 'cindy.plugin.install',
-      input: { ghost_id: 'weather-chip', version: '1.0.0' },
+      input: { ghost_id: 'weather-chip', version: '1.0.0', operation: 'install', origin: 'market' },
       metadata: { hostOwnedConfirmation: 'plugin_install' },
     });
+    expect(request.input).not.toHaveProperty('source');
     expect(request.suggestions).toBeUndefined();
+  });
+
+  it('carries the origin and the custom-market source identity in the task card input', () => {
+    const source = { kind: 'git' as const, repository: 'github.com/acme/plugins', ref: 'main', sourceId: SOURCE_ID };
+    const custom = buildGhostInstallConsentInteraction('req-2',
+      { ...INSTALL, origin: 'custom-market', originLabel: 'Acme', originSource: source }, translate);
+    expect(custom.input).toEqual({ ghost_id: 'weather-chip', version: '1.0.0', operation: 'install', origin: 'custom-market', source });
+    const missing = buildGhostInstallConsentInteraction('req-3', { ...INSTALL, origin: 'custom-market', originLabel: 'Acme' }, translate);
+    expect(missing.input).toEqual({ ghost_id: 'weather-chip', version: '1.0.0', operation: 'install', origin: 'custom-market' });
+    const malformed = buildGhostInstallConsentInteraction('req-4', { ...INSTALL, origin: 'custom-market',
+      originSource: { kind: 'git', repository: 'github.com/acme/plugins' } as unknown as GhostInstallConsentRequest['originSource'] }, translate);
+    expect(malformed.input).not.toHaveProperty('source');
+  });
+
+  const SOURCE_SWITCH_CARD_INPUT_SAMPLE = {
+    ghost_id: 'weather-chip',
+    version: '2.0.0',
+    operation: 'install',
+    origin: 'custom-market',
+    source: { kind: 'git', repository: 'github.com/acme/plugins', ref: 'main', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+    originSourceChanged: true,
+  };
+  it('marks a custom-market update confirmed for a source change in the task card input', () => {
+    const source = { kind: 'git' as const, repository: 'github.com/acme/plugins', ref: 'main', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' };
+    const update = {
+      kind: 'update' as const, ghostId: 'weather-chip', name: 'Weather', version: '2.0.0', previousVersion: '1.0.0',
+      added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+    };
+    const switched = { kind: 'install' as const, ghostId: 'weather-chip', name: 'Weather', version: '2.0.0', permissions: [] };
+    const changed = buildGhostInstallConsentInteraction('req-5', { initiator: 'agent', origin: 'custom-market',
+      originLabel: 'Acme', originSource: source, originSourceChanged: true, facts: switched }, translate);
+    expect(changed.description).toContain(translate('settings.ghosts.installConsent.originSourceChanged'));
+    expect(changed.input).toEqual(SOURCE_SWITCH_CARD_INPUT_SAMPLE);
+    expect(JSON.stringify(changed.input)).toBe(JSON.stringify(SOURCE_SWITCH_CARD_INPUT_SAMPLE));
+    const sameSource = buildGhostInstallConsentInteraction('req-6', { initiator: 'agent', origin: 'custom-market',
+      originLabel: 'Acme', originSource: source, facts: update }, translate);
+    expect(sameSource.input).not.toHaveProperty('originSourceChanged');
+    const marketReplacement = buildGhostInstallConsentInteraction('req-7', { initiator: 'agent', origin: 'market',
+      originSourceChanged: true, facts: switched }, translate);
+    expect(marketReplacement.input).toMatchObject({ operation: 'install', origin: 'market', originSourceChanged: true });
+    expect(marketReplacement.description).toContain(translate('settings.ghosts.installConsent.marketSourceChanged'));
+    for (const originSource of [{ kind: 'local' as const, sourceId: SOURCE_ID }, undefined]) {
+      const card = buildGhostInstallConsentInteraction('req-9', { initiator: 'agent', origin: 'custom-market',
+        originLabel: 'Acme', ...(originSource ? { originSource } : {}), originSourceChanged: true, facts: switched }, translate);
+      expect(card.input).toMatchObject({ originSourceChanged: true });
+      expect(card.description).toContain(translate('settings.ghosts.installConsent.sourceChangedIsolated'));
+      expect(card.description).not.toContain(translate('settings.ghosts.installConsent.originSourceChanged'));
+    }
+    const otherOrigin = buildGhostInstallConsentInteraction('req-8', { initiator: 'agent', origin: 'local-file',
+      originSourceChanged: true, facts: update }, translate);
+    expect(otherOrigin.input).not.toHaveProperty('originSourceChanged');
+  });
+
+  it('includes the running-engine-tasks warning in task card text when active turns exist', () => {
+    const text = renderGhostInstallConsentText(
+      {
+        initiator: 'agent',
+        origin: 'market',
+        runningEngineTurnCount: 2,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.13',
+          previousVersion: '0.7.12',
+          added: [],
+          removed: [],
+          unchangedCount: 1,
+          builtinOauthClientChanged: false,
+        },
+      },
+      translate,
+    );
+    expect(text.description).toContain('Active engine tasks: 2.');
   });
 });
 

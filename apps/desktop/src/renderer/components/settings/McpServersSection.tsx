@@ -1,15 +1,3 @@
-/**
- * McpServersSection —— 设置 → 工具 页里的「外部」分组(用户自定义的远程 MCP)。
- *
- * 与「内置」分组(BuiltinToolsSection)同页:内置在上、外部在下,组成「工具」页。
- * 一张卡片,每行一个用户自定义的远程 MCP(name + transport + url),行尾编辑/删除;
- * 底部「添加」入口打开 McpServerDialog。配置全局跟随账号存 localDb,「配了就生效」——
- * 存在即注入两个 agent(Claude / Codex),删除即停用(下次新建会话生效)。
- *
- * 数据经 maker.listCustomMcpServers() 拉取;CRUD 后 main 广播 MCP_CHANGED → 本页 refetch。
- * 颜色全走主题 token。
- */
-
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
@@ -51,14 +39,16 @@ function Divider() {
   return <div className="border-t" style={{ borderColor: 'var(--settings-theme-card-border)' }} />;
 }
 
-function McpRow({
+export function McpRow({
   config,
   onEdit,
   onDelete,
+  actions,
 }: {
   config: CustomMcpConfig;
-  onEdit: () => void;
-  onDelete: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
+  actions?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -88,14 +78,19 @@ function McpRow({
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <RowIconButton icon={<Pencil size={16} />} label={t('settings.mcp.editAria')} onClick={onEdit} />
-        <RowIconButton icon={<Trash2 size={16} />} label={t('settings.mcp.deleteAria')} onClick={onDelete} />
+        {onEdit && (
+          <RowIconButton icon={<Pencil size={16} />} label={t('settings.mcp.editAria')} onClick={onEdit} />
+        )}
+        {onDelete && (
+          <RowIconButton icon={<Trash2 size={16} />} label={t('settings.mcp.deleteAria')} onClick={onDelete} />
+        )}
+        {actions}
       </div>
     </div>
   );
 }
 
-function AddRow({ onClick }: { onClick: () => void }) {
+export function McpAddRow({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
   return (
     <button
@@ -149,7 +144,6 @@ export function McpServersSection() {
 
   useEffect(() => {
     void refetch();
-    // CRUD 后 main 广播 MCP_CHANGED → refetch。
     const off = window.electronAPI.maker.onMcpChanged(() => void refetch());
     return off;
   }, [refetch]);
@@ -177,7 +171,6 @@ export function McpServersSection() {
   return (
     <SettingsSection title={t('settings.mcp.title')} description={t('settings.mcp.subtitle')}>
       <McpDuplicateNotice />
-      {/* MCP 列表自带传输类型图标与行尾操作，行样式保留 */}
       {!loading && (
         <SettingsCard className="flex flex-col">
           {servers.map((s, i) => (
@@ -191,7 +184,7 @@ export function McpServersSection() {
             </Fragment>
           ))}
           {servers.length > 0 && <Divider />}
-          <AddRow onClick={() => setDialog({ mode: 'create' })} />
+          <McpAddRow onClick={() => setDialog({ mode: 'create' })} />
         </SettingsCard>
       )}
 

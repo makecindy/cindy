@@ -1,11 +1,6 @@
-/**
- * The effective auxiliary-model chain, shared by Desktop and the Node Host. Moved verbatim
- * from resolveAuxiliaryModelChain.ts, which now builds the Desktop instance. Only the
- * settings read arrives as a port (Desktop: auxiliary-model-settings-store.ts).
- */
-
 import {
   AUTO_AUXILIARY_MODEL_CHAIN,
+  auxiliaryRouteRefId,
   parseAuxiliaryModelRef,
   type ParsedAuxiliaryModelRef,
 } from '../../shared/auxiliaryModelChain.js';
@@ -25,24 +20,30 @@ export type EffectiveAuxiliaryModelChain = {
   refs: string[];
 };
 
-/** The settings read, resolved by each launcher. */
 export interface AuxiliaryModelChainResolverPorts {
   readAuxiliaryModelSettings(): AuxiliaryModelSettings;
+  expandRouteRef?(routeId: string): string[];
 }
 
-/** One resolver per launcher, reading that launcher's auxiliary-model settings. */
 export function createAuxiliaryModelChainResolver(ports: AuxiliaryModelChainResolverPorts) {
-const { readAuxiliaryModelSettings } = ports;
+const { readAuxiliaryModelSettings, expandRouteRef } = ports;
+
+function expandCustomRefs(custom: readonly string[]): string[] {
+  const refs: string[] = [];
+  for (const ref of custom) {
+    const routeId = auxiliaryRouteRefId(ref);
+    for (const item of routeId ? (expandRouteRef?.(routeId) ?? []) : [ref]) {
+      if (!refs.includes(item)) refs.push(item);
+    }
+  }
+  return refs;
+}
 
 function firstNonBlank(...values: Array<string | undefined>): string | undefined {
   return values.find((value) => typeof value === 'string' && value.trim().length > 0)?.trim();
 }
 
 function resolveEnvHeadRef(providerRaw: string | undefined, modelRaw: string | undefined): string | null {
-  // Preserve the exact model identity when migrating a legacy provider/model
-  // override. The resulting catalog pin remains subject to active-catalog
-  // membership at dispatch; unknown models fail closed instead of becoming an
-  // unlisted profile override. Do not introduce a second persisted ref format.
   const provider = resolveUtilityModelProviderKindAlias(providerRaw ?? '')
     ?? resolveUtilityModelProviderKindAlias('');
   if (!provider) return null;
@@ -64,8 +65,6 @@ function resolveEnvHeadRef(providerRaw: string | undefined, modelRaw: string | u
 }
 
 function readEnvUtilityChain(): string[] | null {
-  // Keep both generations of the escape hatch alive. Utility names take
-  // precedence when both are set, matching the legacy utility selection.
   const chainRaw = firstNonBlank(
     process.env.XDT_UTILITY_MODEL_PROVIDER_CHAIN,
     process.env.XDT_VOICE_INPUT_REFINER_PROVIDER_CHAIN,
@@ -96,11 +95,6 @@ function readEnvUtilityChain(): string[] | null {
     }
   }
   if (entries.length > 0) {
-    // `UtilityModelSelection` has always treated a provider-chain-only
-    // configuration as a fallback tail behind the implicit default provider.
-    // Keep that legacy ordering when migrating the escape hatch into the
-    // shared auxiliary chain; otherwise the first configured fallback would
-    // silently become the primary route.
     return [
       DEFAULT_UTILITY_MODEL_PROVIDER_KIND,
       ...entries.filter((entry) => entry !== DEFAULT_UTILITY_MODEL_PROVIDER_KIND),
@@ -111,7 +105,8 @@ function readEnvUtilityChain(): string[] | null {
 
 function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxiliaryModelSettings().models): EffectiveAuxiliaryModelChain {
   if (custom.length > 0) {
-    return { source: 'custom', refs: [...custom] };
+    const refs = expandCustomRefs(custom);
+    if (refs.length > 0) return { source: 'custom', refs };
   }
   const envChain = readEnvUtilityChain();
   if (envChain) {
@@ -120,11 +115,6 @@ function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxilia
   return { source: 'auto', refs: [...AUTO_AUXILIARY_MODEL_CHAIN] };
 }
 
-/**
- * Stable request-time identity for the effective auxiliary chain.
- * Async callers capture this before resolving credentials or readiness, then
- * fail closed if the user changes the routing decision while work is in flight.
- */
 function getEffectiveAuxiliaryModelChainSnapshot(): string {
   const chain = getEffectiveAuxiliaryModelChain();
   return JSON.stringify({ source: chain.source, refs: chain.refs });
@@ -162,7 +152,6 @@ function parsedAuxiliaryModelRefs(refs: readonly string[]): ParsedAuxiliaryModel
   return parsed;
 }
 
-/** Label the same local candidate chain used by plugin execution, not a retained remote head. */
 function getEffectiveAuxiliaryModelLabel(): string | null {
   const first = parsedAuxiliaryModelRefs(getEffectiveAuxiliaryModelChain().refs)[0];
   if (!first) return null;

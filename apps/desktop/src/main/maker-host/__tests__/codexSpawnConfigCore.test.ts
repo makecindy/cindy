@@ -5,12 +5,14 @@ import path from 'node:path';
 
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { setActiveCatalog } from '../active-catalog.js';
+import { captureCodexLocalAuthPolicy } from '../provider-route.js';
 import { createCodexSpawnConfig } from '../codexSpawnConfigCore.js';
 import { prepareCodexBrowserCompanion } from '../codex-browser-companion.js';
 import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
+import { desktopMakerLogger } from '../logger-adapter.js';
 
 vi.mock('../logger-adapter.js', () => ({
-  desktopMakerLogger: { warn: vi.fn(), error: vi.fn() },
+  desktopMakerLogger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('../subagent-model-settings-store.js', () => ({
   readSubagentModelSettings: () => ({ codexSmartSubagentRouting: false }),
@@ -37,17 +39,19 @@ vi.mock('../codex-browser-companion.js', () => ({
 const localMcpArgs = ['-c', 'mcp_servers.local_slow.url="http://127.0.0.1:9/mcp"'];
 const browserArgs = ['-c', 'mcp_servers.node_repl.command="local-browser"'];
 
-// The launch factory now provisions native rules in its managed runtime home.
 let scratch: string;
 beforeEach(async () => { scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-spawn-')); });
 afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
 const fixtureHome = () => path.join(scratch, 'codex-home');
 
-function fixture() {
+function fixture(
+  bridge: import('../../mcp-integrations/codexHttpBridge.js').CodexHttpBridge | null = null,
+  hasCodexOAuthLogin: () => Promise<boolean> = async () => true,
+) {
   const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.local_slow.enabled': true }));
   const getCodexExtraSpawnConfig = vi.fn(async () => ({
     extraArgs: localMcpArgs, extraEnv: { LOCAL_MCP_TOKEN: 'fixture-only' },
-    bridge: null, bridgeServerNames: ['local_slow'], buildSessionMcpConfig,
+    bridge, bridgeServerNames: ['local_slow'], buildSessionMcpConfig,
   }));
   const scopedReady = vi.fn(() => true);
   const release = vi.fn(async () => {});
@@ -56,7 +60,7 @@ function fixture() {
     getCodexExtraSpawnConfig,
     broadcastCodexRuntimeRoute: vi.fn(async () => {}),
     readClaudeApiKey: () => null, isReplacedCindyGatewayKey: () => false,
-    hasCodexOAuthLogin: async () => true, listProviders: async () => [],
+    hasCodexOAuthLogin, listProviders: async () => [],
     getDesktopSelectableCatalog: () => ({ version: 'fixture', providers: [] }),
     resolveDesktopModelContextProviderId: vi.fn(), prepareRemote: vi.fn(),
     readSubagentOAuth: async () => ({ accessToken: 'fixture-only', accountId: 'fixture', canDispatch: () => true }),
@@ -82,10 +86,6 @@ const guest = {
   deviceHostedGuestProviderId: 'openai', deviceHostedGuestSessionId: 'guest-session',
 };
 
-// Production entry: shared Desktop / Node Host spawn factory. The hosted adapter
-// tests stub this factory and missed process-level local MCP initialization before
-// the thread isolation gate. A single slow local MCP can block mcpServerStatus/list
-// even though the guest will only use its controller's tunnel. Unit tier: no IO.
 describe('Codex spawn MCP ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -117,8 +117,67 @@ describe('Codex spawn MCP ownership', () => {
     expect(result.extraEnv).toHaveProperty('LOCAL_MCP_TOKEN', 'fixture-only');
     expect(result.buildSessionMcpConfig).toBe(f.buildSessionMcpConfig);
     expect(result.codexBrowserUseAvailable).toBe(true);
-    // The per-host preparation must not mutate the shared bridge snapshot.
     expect(localMcpArgs).not.toContain(browserArgs[1]);
+  });
+
+  it('runs MCP bridge, browser companion, and OAuth checks concurrently and tolerates MCP prep failure', async () => {
+    let releaseMcp!: () => void;
+    let releaseBrowser!: () => void;
+    let releaseOAuth!: () => void;
+    const started: string[] = [];
+    const hasOAuth = vi.fn(
+      () => new Promise<boolean>((resolve) => {
+        started.push('oauth');
+        releaseOAuth = () => resolve(true);
+      }),
+    );
+    const f = fixture(null, hasOAuth);
+    f.getCodexExtraSpawnConfig.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        started.push('mcp');
+        releaseMcp = () => reject(new Error('bridge unavailable'));
+      }),
+    );
+    vi.mocked(prepareCodexBrowserCompanion).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        started.push('browser');
+        releaseBrowser = () => resolve({
+          status: 'ready', extraArgs: browserArgs, version: 'fixture', startupTimeoutMs: 10_000,
+          browserClientPath: 'unused-browser-client',
+        });
+      }),
+    );
+
+    const pending = f.prepare([], {});
+    await vi.waitFor(() => expect(started.sort()).toEqual(['browser', 'mcp', 'oauth']));
+    releaseMcp();
+    releaseBrowser();
+    releaseOAuth();
+    const result = await pending;
+
+    expect(result.extraArgs).toEqual(expect.arrayContaining(browserArgs));
+    expect(result.extraArgs).not.toEqual(expect.arrayContaining(localMcpArgs));
+    expect(result.codexBrowserUseAvailable).toBe(true);
+    expect(desktopMakerLogger.error).toHaveBeenCalledWith(
+      'codex MCP bridge prep failed, continuing without lizi MCP',
+      { message: 'bridge unavailable' },
+    );
+  });
+
+  it('retires only the instances configured by that host on the shared bridge', async () => {
+    const closeSessionInstance = vi.fn();
+    const f = fixture({ closeSessionInstance } as unknown as import('../../mcp-integrations/codexHttpBridge.js').CodexHttpBridge);
+    const first = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    const second = await f.prepare([], { credentialMode: 'oauth-bearer', accountHostKey: 'account' });
+    const session = { vendorOptions: { example: true } };
+    first.buildSessionMcpConfig!('one', session);
+    second.buildSessionMcpConfig!('two');
+    expect(f.buildSessionMcpConfig).toHaveBeenCalledWith('one', session);
+    await first.onHostRetired!();
+    expect(closeSessionInstance.mock.calls).toEqual([['one']]);
+    await second.onHostRetired!();
+    expect(closeSessionInstance.mock.calls).toEqual([['one'], ['two']]);
+    expect(f.release).toHaveBeenCalledWith('account');
   });
 
   it('places desktop input rules in the resumed runtime home and leaves external profiles alone', async () => {
@@ -145,6 +204,70 @@ describe('Codex spawn MCP ownership', () => {
     expect(await fs.readdir(external)).toEqual([]);
   });
 
+  it('installs rules inside a linked codex-home while still rejecting an escaped rules directory', async () => {
+    const migratedHome = path.join(scratch, 'migrated-codex-home');
+    await fs.mkdir(migratedHome);
+    await fs.symlink(migratedHome, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+
+    const f = fixture();
+    await f.prepare([], {});
+    const rulesFile = path.join(migratedHome, 'rules', 'cindy-computer-use.rules');
+    expect(await fs.readFile(rulesFile, 'utf8')).toContain('SHELL_DESKTOP_INPUT_NOT_ALLOWED');
+
+    await f.prepare([], {});
+    expect(await fs.readFile(rulesFile, 'utf8')).toContain('SHELL_DESKTOP_INPUT_NOT_ALLOWED');
+
+    const outsideRules = path.join(scratch, 'outside-rules');
+    await fs.mkdir(outsideRules);
+    await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
+    await fs.symlink(outsideRules, path.join(migratedHome, 'rules'), process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+    expect(await fs.readdir(outsideRules)).toEqual([]);
+
+    await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
+    await fs.mkdir(path.join(migratedHome, 'rules'));
+    await fs.writeFile(rulesFile, '# custom user policy');
+    await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+    expect(await fs.readFile(rulesFile, 'utf8')).toBe('# custom user policy');
+  });
+
+  it('skips rule installation without failing when codex-home links to standalone ~/.codex or CODEX_HOME', async () => {
+    const fakeUserHome = path.join(scratch, 'user-home');
+    const standaloneCodex = path.join(fakeUserHome, '.codex');
+    await fs.mkdir(standaloneCodex, { recursive: true });
+    await fs.symlink(standaloneCodex, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeUserHome);
+    const previousCodexHome = process.env.CODEX_HOME;
+    delete process.env.CODEX_HOME;
+    try {
+      await expect(fixture().prepare([], {})).resolves.toBeDefined();
+      expect(await fs.readdir(standaloneCodex)).toEqual([]);
+
+      const customCodexHome = path.join(scratch, 'custom-codex-home');
+      await fs.mkdir(customCodexHome);
+      await fs.rm(fixtureHome(), { recursive: true, force: true });
+      await fs.symlink(customCodexHome, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+      process.env.CODEX_HOME = customCodexHome;
+
+      await expect(fixture().prepare([], {})).resolves.toBeDefined();
+      expect(await fs.readdir(customCodexHome)).toEqual([]);
+    } finally {
+      homedirSpy.mockRestore();
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
+
+  it('fails closed when codex-home is a dangling link', async () => {
+    const missingTarget = path.join(scratch, 'missing-codex-home');
+    await fs.mkdir(missingTarget);
+    await fs.symlink(missingTarget, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.rm(missingTarget, { recursive: true, force: true });
+
+    await expect(fixture().prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+  });
+
   it('keeps Review hosts free of local MCP provisioning', async () => {
     const f = fixture();
     const result = await f.prepare([], { hostPurpose: 'review', credentialMode: 'oauth-bearer' });
@@ -159,10 +282,64 @@ describe('Codex spawn MCP ownership', () => {
     await expect(f.prepare([], guest)).rejects.toMatchObject({ codexSpawnConfigFatal: true });
     expect(f.release).toHaveBeenCalledOnce();
   });
+
+  it('never warns when ChatGPT.app is not installed and deduplicates unchanged unavailable warnings until state changes', async () => {
+    const f = fixture();
+    vi.mocked(prepareCodexBrowserCompanion)
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        reason: 'provider_not_installed',
+        detail: 'companion app bundle is not installed: /Applications/ChatGPT.app',
+        extraArgs: [],
+      })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        reason: 'provider_not_installed',
+        detail: 'companion app bundle is not installed: /Applications/ChatGPT.app',
+        extraArgs: [],
+      });
+    await f.prepare([], { credentialMode: 'oauth-bearer' });
+    await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(desktopMakerLogger.warn).not.toHaveBeenCalled();
+    expect(desktopMakerLogger.debug).toHaveBeenCalledTimes(1);
+
+    vi.mocked(prepareCodexBrowserCompanion)
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        reason: 'provider_untrusted',
+        detail: 'companion app bundle failed OpenAI macOS signature verification',
+        extraArgs: [],
+      })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        reason: 'provider_untrusted',
+        detail: 'companion app bundle failed OpenAI macOS signature verification',
+        extraArgs: [],
+      })
+      .mockResolvedValueOnce({
+        status: 'ready',
+        extraArgs: browserArgs,
+        version: 'fixture',
+        startupTimeoutMs: 10_000,
+        browserClientPath: 'unused-browser-client',
+      })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        reason: 'provider_untrusted',
+        detail: 'companion app bundle failed OpenAI macOS signature verification',
+        extraArgs: [],
+      });
+
+    await f.prepare([], { credentialMode: 'oauth-bearer' });
+    await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(desktopMakerLogger.warn).toHaveBeenCalledTimes(1);
+
+    await f.prepare([], { credentialMode: 'oauth-bearer' });
+    await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(desktopMakerLogger.warn).toHaveBeenCalledTimes(2);
+  });
 });
 
-// #10523 unit: the real spawn factory must wait for routing or fail before a
-// fallback endpoint is frozen. Listener-only tests missed this config boundary.
 type Ports = Parameters<typeof createCodexSpawnConfig>[0];
 type Context = Parameters<ReturnType<typeof createCodexSpawnConfig>>[1];
 const provider = buildUserProvider({ id: 'fixture-provider', name: 'Fixture', runtimes: { codex: {
@@ -247,6 +424,19 @@ describe('Codex launch requires its local route', () => {
     expect(config.codexCustomProviderRoutes).toEqual(expect.arrayContaining([expect.objectContaining({ providerId: provider.id })]));
   });
 
+  it('declares the custom Responses identity on the local fork host', async () => {
+    const f = routeFixture();
+    f.ready();
+    const { policy } = await captureCodexLocalAuthPolicy(provider.id, 'fixture-model');
+    const config = await f.prepare([], { hostPurpose: 'control-plane', localAuthPolicy: policy,
+      hostScopeKey: 'local-fork:fixture', credentialMode: 'gateway-key' });
+    try {
+      expect(config.codexCustomProviderRoutes).toContainEqual(expect.objectContaining({
+        providerId: provider.id, responseModels: expect.arrayContaining(['fixture-model']),
+      }));
+    } finally { await config.onHostRetired?.(); }
+  });
+
   it('freezes only granted models for previous-model compaction on a shared connection', async () => {
     const f = routeFixture();
     f.ready();
@@ -264,6 +454,57 @@ describe('Codex launch requires its local route', () => {
       customContextModel: 'fixture-model', customContextWindow: 272_000,
     });
     expect(config.contextProviderModels).toEqual(['fixture-model']);
+    await config.onHostRetired?.();
+  });
+
+  it.each([
+    { official: true, expected: true },
+    { official: false, expected: false },
+    { official: true, grant: 'matching', expected: true },
+    { official: true, grant: 'different-connection', expected: false },
+    { official: true, grant: 'different-model', expected: false },
+    { official: true, review: true, expected: true },
+    { official: false, review: true, expected: false },
+  ])('limits the native Fast declaration to the selected route and guest grant (%j)', async ({ official, grant, review, expected }) => {
+    const f = routeFixture();
+    f.ready();
+    const modelId = 'gpt-6.2-sol';
+    const selectedProvider = buildUserProvider({ id: 'fixture-fast-api', name: 'API connection', runtimes: { codex: {
+      baseUrl: official ? 'https://api.openai.com/v1' : 'https://relay.example/v1',
+      wireProtocol: 'openai-responses',
+      models: [{ id: modelId, name: modelId, supportsFastMode: true }],
+    } } }, { getDiscoveredModelMetadata: () => ({ supportsUltrafastMode: official }) });
+    const prepare = createCodexSpawnConfig({
+      ...f.ports,
+      getDesktopSelectableCatalog: () => ({ ...BUNDLED_CATALOG, providers: [selectedProvider] }),
+      resolveDesktopModelContextProviderId: () => selectedProvider.id,
+    });
+    const catalogPath = path.join(scratch, 'fixture-catalog.json');
+    const extraArgs = ['-c', 'model_catalog_json=' + JSON.stringify(catalogPath)];
+    vi.mocked(prepareCodexCustomContextCatalog).mockReset();
+    await fs.writeFile(catalogPath, JSON.stringify({ models: [] }));
+    vi.mocked(prepareCodexCustomContextCatalog).mockResolvedValueOnce({ catalogPath, extraArgs });
+    const config = await prepare([], {
+      hostPurpose: review ? 'review' : 'custom-context', customContextHostKey: 'fast-fixture',
+      customContextProviderId: selectedProvider.id, customContextModel: modelId,
+      ...(!review ? { customContextWindow: 272_000 } : {}),
+      ...(grant ? {
+        deviceHostedGuestProviderId: grant === 'different-connection' ? provider.id : selectedProvider.id,
+        deviceHostedGuestSessionId: 'guest-fast-fixture',
+        deviceHostedGuestModelIds: [grant === 'different-model' ? 'fixture-model' : modelId],
+      } : {}),
+    });
+    if (review && !official) {
+      expect(prepareCodexCustomContextCatalog).not.toHaveBeenCalled();
+    } else {
+      expect(prepareCodexCustomContextCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ modelId, declareFastMode: expected, declareUltrafastMode: expected }));
+      if (review) {
+        const [options] = vi.mocked(prepareCodexCustomContextCatalog).mock.lastCall!;
+        expect(options.contextWindow).toBeUndefined();
+        expect(options.resolveContextWindow).toBeUndefined();
+      }
+      if (!grant) expect(config.extraArgs).toEqual(expect.arrayContaining(extraArgs));
+    }
     await config.onHostRetired?.();
   });
 

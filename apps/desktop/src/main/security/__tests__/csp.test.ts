@@ -1,11 +1,3 @@
-/**
- * csp.test.ts — regression guard for the main-window Content-Security-Policy.
- *
- * Covers the pure policy builder (dev vs prod divergence, custom-scheme
- * allow-listing, hardened defaults) and the header injector
- * (mainFrame-only rewrite, pre-existing CSP stripping, subresource passthrough).
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -15,7 +7,6 @@ import {
   type CspContext,
 } from '../csp';
 
-/** Parse a `; `-joined CSP string into a directive → sources[] map. */
 function parsePolicy(policy: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const chunk of policy.split(';')) {
@@ -62,7 +53,6 @@ describe('buildContentSecurityPolicy — shared invariants', () => {
       const d = parsePolicy(buildContentSecurityPolicy(ctx));
       expect(d['default-src']).toEqual(["'self'"]);
       expect(d['object-src']).toEqual(["'none'"]);
-      // Only host-supplied, separately sandboxed MCP App documents may be framed.
       expect(d['frame-src']).toEqual(['cindy-mcp-app:']);
       expect(d['frame-src']).not.toEqual(expect.arrayContaining(['https:', 'http:', 'data:', "'self'"]));
       expect(d['frame-ancestors']).toEqual(["'none'"]);
@@ -75,8 +65,6 @@ describe('buildContentSecurityPolicy — shared invariants', () => {
       for (const scheme of ['xdt-image:', 'xdt-file:', 'xdt-video:', 'xdt-model:', 'cindy-remote-media:', 'cindy-media:']) {
         expect(d['img-src']).toContain(scheme);
       }
-      // Local MP4 answers resolve to xdt-file, not the generated-video store.
-      // Missing this source blocks playback before the file handler sees a request.
       for (const scheme of ['xdt-file:', 'xdt-audio:', 'xdt-video:', 'cindy-remote-media:', 'cindy-media:']) {
         expect(d['media-src']).toContain(scheme);
       }
@@ -86,7 +74,6 @@ describe('buildContentSecurityPolicy — shared invariants', () => {
       }
       expect(d['media-src']).not.toContain('*');
       expect(d['media-src']).not.toContain('file:');
-      // data: / blob: needed for canvas, object URLs, inline assets.
       expect(d['img-src']).toEqual(expect.arrayContaining(['data:', 'blob:']));
       expect(d['media-src']).toEqual(expect.arrayContaining(['blob:']));
     });
@@ -105,13 +92,8 @@ describe('buildContentSecurityPolicy — shared invariants', () => {
 
     it(`[${label}] includes xdt-model: / cindy-media: in connect-src`, () => {
       const d = parsePolicy(buildContentSecurityPolicy(ctx));
-      // <model-viewer> fetch()es models over the privileged xdt-model: scheme
-      // (mivo 老缓存) and cindy-media: (媒体总仓 GLB,意识 3D 链路).
       expect(d['connect-src']).toContain('xdt-model:');
       expect(d['connect-src']).toContain('cindy-media:');
-      // three.js GLTFLoader loads GLB-embedded textures via fetch(blob:) —
-      // governed by connect-src. Dropping this silently renders textured
-      // GLBs as white models (texture failures are swallowed upstream).
       expect(d['connect-src']).toContain('blob:');
     });
 
@@ -141,11 +123,7 @@ describe('buildContentSecurityPolicy — prod', () => {
   it('script-src blocks inline + remote script (the primary XSS hardening) but allows eval for vendored drawio', () => {
     const d = parsePolicy(buildContentSecurityPolicy(PROD_CTX));
     expect(d['script-src']).toEqual(["'self'", "'unsafe-eval'", "'wasm-unsafe-eval'"]);
-    // Load-bearing: NO 'unsafe-inline' → an injected inline <script> (the main
-    // XSS→preload escalation vector) is blocked; only 'self' → no remote script.
     expect(d['script-src']).not.toContain("'unsafe-inline'");
-    // 'unsafe-eval' is a deliberate trade-off for the vendored drawio viewer's
-    // real eval(); it only reaches an existing eval sink, not script injection.
     expect(d['script-src']).toContain("'unsafe-eval'");
   });
 
@@ -154,15 +132,12 @@ describe('buildContentSecurityPolicy — prod', () => {
     expect(d['connect-src']).toEqual(
       expect.arrayContaining(["'self'", 'https:', 'wss:']),
     );
-    // API 域名不再单列(2026-07 apiBaseUrl 清理):https: 通配本就覆盖,
-    // 主 server 请求全部经 main 进程 IPC 代理发出,renderer 无直连。
     expect(d['connect-src']).not.toContain('ws:');
     expect(d['connect-src']).not.toContain('http:');
   });
 });
 
 describe('installContentSecurityPolicy', () => {
-  /** Minimal fake session capturing the onHeadersReceived listener. */
   function fakeSession() {
     let listener:
       | ((details: unknown, callback: (r: unknown) => void) => void)
@@ -188,8 +163,6 @@ describe('installContentSecurityPolicy', () => {
     };
   }
 
-  // Recording uses the same isolated-page contract; omitting its query would
-  // leave the packaged audio host without the deny-network CSP (unit).
   it.each(['', '?mode=files', '?mode=recording'])('protects the packaged capture document %s', (query) => {
     const s = fakeSession();
     const ctx = { ...PROD_CTX, desktopCapture: true };
@@ -224,9 +197,7 @@ describe('installContentSecurityPolicy', () => {
     const s = fakeSession();
     installContentSecurityPolicy(s as never, PROD_CTX);
     installContentSecurityPolicy(s as never, PROD_CTX);
-    // Guard prevents the second call from replacing our onHeadersReceived listener.
     expect(s.registrations).toBe(1);
-    // and the (still-registered) listener keeps working
     const result = s.invoke({ resourceType: 'mainFrame', url: 'file:///app/index.html', responseHeaders: {} });
     expect(result.responseHeaders?.['Content-Security-Policy']).toEqual([
       buildContentSecurityPolicy(PROD_CTX),
@@ -240,7 +211,6 @@ describe('installContentSecurityPolicy', () => {
     expect(result.responseHeaders?.['Content-Security-Policy']).toEqual([
       buildContentSecurityPolicy(PROD_CTX),
     ]);
-    // Existing unrelated headers are preserved.
     expect(result.responseHeaders?.['X-Test']).toEqual(['1']);
   });
 
@@ -256,7 +226,6 @@ describe('installContentSecurityPolicy', () => {
       },
     });
     const keys = Object.keys(result.responseHeaders ?? {});
-    // Only our canonical header remains.
     expect(keys.filter((k) => k.toLowerCase().startsWith('content-security-policy'))).toEqual([
       'Content-Security-Policy',
     ]);
@@ -272,8 +241,6 @@ describe('installContentSecurityPolicy', () => {
   it('does NOT inject CSP on external URL mainFrame (e.g. Feishu OAuth)', () => {
     const s = fakeSession();
     installContentSecurityPolicy(s as never, PROD_CTX);
-    // External OAuth page must pass through unchanged — our prod policy has no
-    // 'unsafe-inline' and would silently break third-party pages using it.
     const result = s.invoke({ resourceType: 'mainFrame', url: 'https://accounts.example.com/login', responseHeaders: {} });
     expect(result.responseHeaders).toBeUndefined();
   });
@@ -281,8 +248,6 @@ describe('installContentSecurityPolicy', () => {
   it('dev-origin match is exact origin, not a string prefix', () => {
     const s = fakeSession();
     installContentSecurityPolicy(s as never, DEV_CTX);
-    // http://localhost:51730 shares the http://localhost:5173 prefix but is a
-    // different origin — must pass through untouched.
     const result = s.invoke({ resourceType: 'mainFrame', url: 'http://localhost:51730/', responseHeaders: {} });
     expect(result.responseHeaders).toBeUndefined();
   });

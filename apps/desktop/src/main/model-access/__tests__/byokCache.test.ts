@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createByokCache } from '../byokCache.js';
+import { createHash } from 'node:crypto';
+import { byokCacheKey, createByokCache, sha256Hex } from '../byokCache.js';
 import { createByokSync } from '../byokSync.js';
 const owner = { scope: 'generation-1', cacheScope: 'member-a:cn:org-a', organizationId: 'org-a' };
 const provider = {
@@ -62,28 +63,36 @@ function fixture() {
   };
 }
 describe('encrypted BYOK snapshot contract', () => {
-  // Unit: save/load through the live sync path. A v2 image removal must also
-  // clear the cached provider's image when restored in a later process.
-  it('round-trips a v2 icon and drops it after an authoritative update', async () => {
+  it.each([
+    { schemaVersion: 2, field: 'icon', value: '<svg/>' },
+    {
+      schemaVersion: 3,
+      field: 'upstreamAccess',
+      value: { state: 'requires_application', reason: 'not_listed', applyUrl: 'https://apply.example.test/22' },
+    },
+  ])('round-trips the v$schemaVersion $field and drops it after an authoritative update', async ({ schemaVersion, field, value }) => {
     const h = fixture();
-    const v2 = { ...directory, schemaVersion: 2 };
-    const icon = '<svg/>';
+    const current = { ...directory, schemaVersion };
     const replace = vi.fn();
     const fetch = vi.fn()
-      .mockResolvedValueOnce({ ...v2, providers: [{ ...provider, icon }] })
+      .mockResolvedValueOnce({ ...current, providers: [{ ...provider, [field]: value }] })
       .mockResolvedValueOnce(credentials)
-      .mockResolvedValueOnce({ ...v2, revision: '2' })
+      .mockResolvedValueOnce({ ...current, revision: '2' })
       .mockResolvedValueOnce(credentials);
     const runtime = createByokSync({ cache: h.cache, replace, fetch });
     runtime.setOwner(owner);
     await runtime.sync();
     expect(h.cache.load(owner)).toMatchObject({
-      catalog: { schemaVersion: 2, providers: [{ icon }] },
-      connections: [{ provider: { icon } }],
+      catalog: { schemaVersion, providers: [{ [field]: value }] },
+      connections: [{ provider: { [field]: value } }],
     });
+    const restoredReplace = vi.fn();
+    createByokSync({ cache: h.cache, replace: restoredReplace, fetch: vi.fn() })
+      .setOwner({ ...owner, scope: 'generation-2' });
+    expect(restoredReplace.mock.lastCall?.[1][0]?.provider).toMatchObject({ [field]: value });
     await runtime.sync();
-    expect(replace.mock.lastCall?.[1][0]?.provider).not.toHaveProperty('icon');
-    expect(h.cache.load(owner)?.connections[0]?.provider).not.toHaveProperty('icon');
+    expect(replace.mock.lastCall?.[1][0]?.provider).not.toHaveProperty(field);
+    expect(h.cache.load(owner)?.connections[0]?.provider).not.toHaveProperty(field);
   });
 
   it('restores matching keys across process generations, but never across identities or regions', async () => {
@@ -121,5 +130,21 @@ describe('encrypted BYOK snapshot contract', () => {
     expect(h.cache.load(owner)?.catalog.providers).toEqual([]);
     for (const key of h.values.keys()) h.values.set(key, '{bad');
     expect(h.cache.load(owner)).toBeNull();
+  });
+});
+
+describe('byok cache key digest', () => {
+  const reference = (input: string) => createHash('sha256').update(input).digest('hex');
+  it.each([
+    { name: 'empty', input: '' },
+    { name: 'ascii', input: 'member-a:cn:org-a' },
+    { name: 'multibyte', input: '成员甲:中国:组织甲-😀-ünïcode' },
+    { name: 'multi-block', input: '组织缓存键'.repeat(40) + 'emoji-🚀-tail'.repeat(3) },
+  ])('matches node:crypto byte for byte for the $name input', ({ input }) => {
+    expect(sha256Hex(input)).toBe(reference(input));
+  });
+  it('keeps cached keys byte-identical to the node:crypto digest', () => {
+    expect(byokCacheKey(owner)).toBe(`byok_cache_${reference(JSON.stringify([owner.cacheScope, owner.organizationId]))}`);
+    expect(byokCacheKey(owner)).toMatch(/^byok_cache_[a-f0-9]{64}$/);
   });
 });

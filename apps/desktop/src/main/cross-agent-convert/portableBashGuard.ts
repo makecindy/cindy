@@ -1,6 +1,3 @@
-// Both engines give a Bash PreToolUse handler tool_input.command and accept a
-// hookSpecificOutput denial. Recognize standalone filters on that contract;
-// never import or execute a project script to find out what it does.
 import { parser } from '@lezer/python';
 import JSON5 from 'json5';
 import { isPlainObject } from './hookConfig.js';
@@ -21,7 +18,6 @@ function isDenyOutput(expression: string, call: PythonNode): boolean {
   const match = /^print\(\s*json\.dumps\(\s*(\{[\s\S]*\})\s*(?:,\s*ensure_ascii\s*=\s*(?:True|False)\s*)?\)\s*\)$/.exec(expression);
   const dict = call.getChild('ArgList')?.getChild('CallExpression')?.getChild('ArgList')?.getChild('DictionaryExpression');
   if (!match || !dict) return false;
-  // JSON5 accepts unquoted keys, but Python would evaluate those as variable names.
   let literal = true;
   dict.cursor().iterate(node => {
     if (!['DictionaryExpression', 'String', '{', '}', ':', ','].includes(node.name)) literal = false;
@@ -73,7 +69,6 @@ export function isPortableBashGuard(source: string): boolean {
           compatible = pureCall.test(name);
         } else if (!node.node.getChild('PropertyName')) compatible = false;
       } else if (node.name === 'VariableName' || node.name === 'PropertyName') {
-        // sys.stdin and JSON I/O have already been consumed as whole expressions.
         compatible = !/^(?:sys|json|__.*)$/.test(fragment());
       } else if (!node.type.isAnonymous) {
         compatible = pureSyntax.has(node.name);

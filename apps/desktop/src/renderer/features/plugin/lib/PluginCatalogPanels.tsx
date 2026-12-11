@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
 
-/** Short tabs must not clamp the scroller above the sticky tab bar. */
 export function PluginCatalogPanels({ scrollRef, query, children }: {
   scrollRef: RefObject<HTMLElement | null>; query: string; children: ReactNode;
 }) {
@@ -8,7 +7,7 @@ export function PluginCatalogPanels({ scrollRef, query, children }: {
   useLayoutEffect(() => {
     const root = scrollRef.current, element = panel;
     if (!root || !element) return;
-    const tabs = root.querySelector<HTMLElement>('.sticky');
+    const tabs = root.querySelector<HTMLElement>('.plugin-catalog-heading');
     const measure = () => {
       element.style.minHeight = `${Math.max(0, root.clientHeight - (tabs?.offsetHeight ?? 0))}px`;
     };

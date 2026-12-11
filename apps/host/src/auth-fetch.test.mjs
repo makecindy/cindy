@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：Host 的登录与会话刷新（main.ts 启动刷新与定期刷新、login-cli.mjs）交给
- *   Cindy 认证客户端的 fetch，在设了代理环境变量时经过代理：明文请求以绝对地址形式到代理，HTTPS
- *   请求向代理发 CONNECT。
- * - 规则依据：放行表第 28 行。Host 其余出站请求都经 hostOutbound 读代理环境变量；登录与会话刷新
- *   原先用 Node 自带的 fetch，连代理环境变量也不读（m1-cp17b 实测），在只能经代理出网的环境里
- *   登录失效后无法刷新。
- * - 最小失败输入：任一处仍用 globalThis.fetch；hostAuthFetch 不经 hostOutbound。
- * - tier：integration（子进程里设代理环境变量，代理是本测试自己的本机监听；目标地址用保留域名，
- *   经代理时本机不解析也不直连，没有请求离开本机）。
- */
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,7 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// node:test has no default timeout; an explicit bound turns a hang into a failure.
 const TEST_TIMEOUT_MS = 120_000;
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
@@ -51,7 +38,6 @@ test('login and session refresh go through the proxy the environment names', { t
       res.writeHead(200, { 'content-type': 'application/json' }).end('{"via":"fixture-proxy"}');
     });
   });
-  // An HTTPS target is tunnelled: record the CONNECT target and refuse it.
   proxy.on('connect', (req, socket) => { connects.push(req.url); socket.destroy(); });
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { proxy.closeAllConnections(); proxy.close(resolve); }));

@@ -11,7 +11,6 @@ import screenRecordingIcon from '@/assets/system-settings/screen-recording-icon.
 import type { LocalDesktopPermissions } from '../../../shared/remoteDesktop';
 import { ComputerPermissionRow } from './ComputerPermissionRow';
 
-/** Compact permission rows backed by the actual remote host. */
 export function RemoteDesktopPermissions() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalDesktopPermissions | null>(null);
@@ -100,7 +99,12 @@ export function RemoteDesktopPermissions() {
               <p className="whitespace-pre-line text-12 text-[var(--settings-section-desc)]">
                 {value === 'unknown' ? `${t('remoteDesktop.permissionUnknown')} · ` : ''}
                 {modernPermissions && permission === 'accessibility'
-                  ? t('macControlPermission.review', { app: window.electronAPI.macPermissionAppName ?? 'Cindy' })
+                  ? t(
+                      status?.accessibilityChosenAppsOnly
+                        ? 'macControlPermission.chosenAppsOnly'
+                        : 'macControlPermission.reviewWholeMac',
+                      { app: window.electronAPI.macPermissionAppName ?? 'Cindy' },
+                    )
                   : t(`remoteDesktop.${permission}Help`)}
               </p>
             )}

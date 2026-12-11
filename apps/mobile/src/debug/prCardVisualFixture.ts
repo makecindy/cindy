@@ -1,17 +1,20 @@
 import { REMOTE_RESOURCE_GET_CHANNEL } from "@cindy/device-link";
-import { UI_MOCK_PR_CARD_IDS } from "@cindy/maker-shared/ui-mock";
+import { UI_MOCK_ID_PREFIX, UI_MOCK_PR_CARD_IDS } from "@cindy/maker-shared/ui-mock";
+import {
+  prStatusKey,
+  prStatusQuery,
+  sessionPrUrl,
+  type PrIdentity,
+  type PrStatusResult,
+  type SessionPrRef,
+} from "@cindy/maker-shared";
 
-/**
- * Card resources for the shared "PR 卡片各状态" mock task. The blocks are what a rich desktop host
- * sends for the GitHub plugin's PR card (asking with settings open, draft, following, merged with the archive button),
- * generated from the plugin's HTML through the desktop projection, so the phone renders real data.
- */
 const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
   "ask": [
     {
       "id": "text",
       "primitive": "markdown",
-      "fallbackMarkdown": "要发 PR 吗？\ncindy\\-demo/web\n\nfix/login\\-width → main · 1 个提交 · 1 个文件\n\nPR 设置"
+      "fallbackMarkdown": "要发 PR 吗？\ncindy\\-demo/web\n\nfix/login\\-width → main · 1 个提交 · 1 个文件"
     },
     {
       "id": "actions",
@@ -27,7 +30,7 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
         "items": [
           {
             "id": "prui:settings",
-            "label": "收起 PR 设置",
+            "label": "PR 设置",
             "disabled": false
           },
           {
@@ -40,26 +43,6 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
             "label": "发 PR",
             "disabled": false,
             "primary": true
-          },
-          {
-            "id": "prset:rename",
-            "label": "开启「发完自动改名」",
-            "disabled": false,
-            "toggle": {
-              "on": false,
-              "title": "发完自动改名",
-              "hint": "任务标题改成 PR 号和标题"
-            }
-          },
-          {
-            "id": "prset:follow",
-            "label": "关闭「发完自动跟进」",
-            "disabled": false,
-            "toggle": {
-              "on": true,
-              "title": "发完自动跟进",
-              "hint": "后台修 CI 和 review 意见，需要你时再通知"
-            }
           }
         ]
       }
@@ -243,12 +226,14 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
           {
             "id": "prset:model",
             "label": "指定模型（当前）",
-            "disabled": false
+            "disabled": false,
+            "displayParts": ["指定模型"]
           },
           {
             "id": "prset:modelPick",
             "label": "更换模型（当前：Sonnet 5.5 · Anthropic）",
-            "disabled": false
+            "disabled": false,
+            "displayParts": ["Sonnet 5.5 · Anthropic", "高"]
           }
         ],
         "taskArchive": { "auto": true }
@@ -257,7 +242,51 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
   ]
 };
 
+const STRIP_SESSION_ID = `${UI_MOCK_ID_PREFIX}pr-card`;
+type StripStatus = Extract<PrStatusResult, { ok: true }>;
+const STRIP_PRS: Array<{ ref: Omit<SessionPrRef, "id" | "sessionId" | "url" | "firstSeenAt">; status: Omit<StripStatus, keyof PrIdentity | "ok" | "htmlUrl" | "branch" | "unresolvedCount"> }> = [
+  { ref: { owner: "makecindy", repo: "cindy", prNumber: 15319, lastSeenAt: 9 },
+    status: { status: "open", title: "在桌面和手机上用时间线显示当前工具步骤", checks: { total: 34, passed: 30, skipped: 0, failed: 1, pending: 3 } } },
+  { ref: { owner: "makecindy", repo: "cindy", prNumber: 15164, lastSeenAt: 8 },
+    status: { status: "open", title: "从首页任务菜单分支新任务", conflicts: true, checks: { total: 15, passed: 10, skipped: 0, failed: 0, pending: 5 } } },
+  { ref: { owner: "makecindy", repo: "cindy", prNumber: 15330, lastSeenAt: 7 },
+    status: { status: "draft", title: "手机端关联 PR 横条", checks: null } },
+  { ref: { provider: "gitlab", host: "gitlab.example.com", owner: "cindy-demo/platform", repo: "web", prNumber: 88, lastSeenAt: 6 },
+    status: { status: "open", title: "登录页表单随窗口收缩", checks: { total: 15, passed: 12, skipped: 3, failed: 0, pending: 0 } } },
+  { ref: { owner: "cindy-demo", repo: "web", prNumber: 42, lastSeenAt: 5 },
+    status: { status: "merged", title: "fix(login): 表单宽度随窗口收缩", checks: { total: 43, passed: 43, skipped: 0, failed: 0, pending: 0 } } },
+  { ref: { owner: "makecindy", repo: "cindy", prNumber: 15317, lastSeenAt: 4 },
+    status: { status: "merged", title: "桌面和手机提问卡用徽标标出推荐选项", checks: { total: 43, passed: 41, skipped: 2, failed: 0, pending: 0 } } },
+  { ref: { owner: "makecindy", repo: "cindy", prNumber: 15155, lastSeenAt: 3 },
+    status: { status: "closed", title: "头像连接圆环升级为多层渐变与高光", checks: { total: 22, passed: 20, skipped: 0, failed: 2, pending: 0 } } },
+];
+
+function prStripVisualFixture(channel: string, args: unknown[]): unknown {
+  if (channel === "git-context:pr-refs:list") {
+    if (args[0] !== STRIP_SESSION_ID) return undefined;
+    return STRIP_PRS.map(({ ref }, index): SessionPrRef => ({
+      ...ref,
+      id: `visual-strip-pr-${index}`,
+      sessionId: STRIP_SESSION_ID,
+      url: sessionPrUrl(ref),
+      firstSeenAt: 1,
+      associationSource: "explicit",
+      removedAt: null,
+    }));
+  }
+  if (channel !== "git-context:pr-status" && channel !== "git-context:mr-status") return undefined;
+  const request = args[0] as { sessionId?: string; queries?: PrIdentity[] } | undefined;
+  if (request?.sessionId !== STRIP_SESSION_ID) return undefined;
+  return (request.queries ?? []).flatMap((query) => {
+    const pr = STRIP_PRS.find(({ ref }) => prStatusKey(ref) === prStatusKey(query));
+    if (!pr) return [];
+    return [{ ...prStatusQuery(pr.ref), ok: true, htmlUrl: sessionPrUrl(pr.ref), branch: "feature", unresolvedCount: 0, ...pr.status } satisfies StripStatus];
+  });
+}
+
 export function prCardVisualFixture(channel: string, args: unknown[]): unknown {
+  const strip = prStripVisualFixture(channel, args);
+  if (strip !== undefined) return strip;
   const request = args[0] as { ref?: { collectionId: string; kind: string; id: string } } | undefined;
   if (channel !== REMOTE_RESOURCE_GET_CHANNEL || request?.ref?.collectionId !== "plugin-results") return undefined;
   let callId: unknown;

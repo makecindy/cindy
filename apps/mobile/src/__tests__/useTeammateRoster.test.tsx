@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, revoked: new Set<string>(),
   snapshot: vi.fn(),
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
-  link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
+  link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, availabilityVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
   list: { items: [] as import('@/device-link/remoteResources').HostedRemoteCollectionItem[], loading: false, refreshing: false, error: null, isOnline: vi.fn(() => true), refresh: vi.fn() },
 }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
@@ -28,7 +28,7 @@ let result: ReturnType<typeof useTeammateRoster>;
 function Probe({ enabled = true }: { enabled?: boolean }) { result = useTeammateRoster(enabled); return null; }
 async function render(enabled = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(Probe, { enabled }))); }
 beforeEach(() => {
-  vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.auth.accountGeneration = 1;
+  vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.link.presenceVersion = 1; h.link.availabilityVersion = 1; h.auth.accountGeneration = 1;
   h.list.isOnline.mockReturnValue(true);
   h.snapshot.mockResolvedValue({ home: [], items: {}, read: {} });
   h.link.readDeviceList.mockResolvedValue({ devices: ['old', 'new'].map(deviceId => ({ device: { deviceId, name: deviceId }, canOpen: true, state: 'online' })) });
@@ -39,10 +39,9 @@ it('offers only real online hosts advertising create, including a host with an e
   await render();
   expect(result.targets.map(host => host.deviceId)).toEqual(['old', 'new']);
   expect(result.createTargets).toEqual([{ deviceId: 'new', deviceName: 'another computer (1)' }]);
-  expect(h.link.invoke).toHaveBeenCalledTimes(2); // No extra capability probe or mutation.
+  expect(h.link.invoke).toHaveBeenCalledTimes(2);
   expect(result.authoritative).toBe(true);
   h.list.isOnline.mockReturnValue(false); await render(); expect(result.createTargets).toEqual([]);
-  // Offline cached shards no longer raise refresh errors, but are still not authoritative.
   expect(result.authoritative).toBe(false);
 });
 it('does not treat initial offline discovery as authoritative; recovers on connection', async () => {
@@ -138,11 +137,9 @@ it('exposes only computers whose manifest advertises group chats, keeping them t
   h.link.invoke.mockImplementation(async (deviceId) => manifest(deviceId === 'new'));
   await render();
   expect(result.groupTargets).toEqual([{ deviceId: 'new', deviceName: 'another computer (1)' }]);
-  // A transient manifest failure keeps the computer's groups; an older desktop never gains them.
   h.link.invoke.mockImplementation(async (deviceId) => { if (deviceId === 'new') throw new Error('timeout'); return manifest(false); });
   h.link.connectionEpoch++; await render();
   expect(result.groupTargets.map((host) => host.deviceId)).toEqual(['new']);
-  // A computer that answers without the collection drops it.
   h.link.invoke.mockImplementation(async () => manifest(false));
   h.link.connectionEpoch++; await render();
   expect(result.groupTargets).toEqual([]);
@@ -158,6 +155,39 @@ it('publishes a discovered teammate host without waiting for an unrelated manife
   expect(result.authoritative).toBe(false);
   await act(async () => finish({ protocolVersion: 1, collections: [] }));
   expect(result.targets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.authoritative).toBe(true);
+});
+
+it.each(['add', 'remove'] as const)('retains a completed capability update (%s) when leaving Home interrupts a sibling manifest', async update => {
+  const manifest = { protocolVersion: 1, collections: [
+    { id: 'teammates', resourceKind: 'bot', title: 'Buddies', placement: 'home-scope', actions: [{ id: 'open-create', label: 'Create' }] },
+    { id: 'bot-groups', resourceKind: 'bot-group', title: 'Groups' },
+  ] };
+  const empty = { protocolVersion: 1, collections: [] };
+  if (update === 'remove') {
+    h.link.invoke.mockImplementation(async device => device === 'old' ? manifest : empty);
+    await render();
+    expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+    expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+    h.link.availabilityVersion++;
+  }
+  let finishInterrupted!: (value: unknown) => void;
+  h.link.invoke.mockImplementation(async device => device === 'old'
+    ? (update === 'add' ? manifest : empty) : new Promise(resolve => { finishInterrupted = resolve; }));
+  await render();
+  const expected = update === 'add' ? ['old'] : [];
+  expect(result.targets.map(host => host.deviceId)).toEqual(expected);
+  expect(result.authoritative).toBe(false);
+
+  await render(false);
+  h.link.invoke.mockClear();
+  h.link.invoke.mockResolvedValue(empty);
+  await render();
+  await act(async () => finishInterrupted(manifest));
+
+  expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(expected);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(expected);
   expect(result.authoritative).toBe(true);
 });
 
@@ -213,6 +243,19 @@ it('does not restore a removed capability from cached rows on a sibling retry', 
   expect(result.targets).toEqual([]); expect(result.items).toEqual([]);
 });
 
+it('ignores relay/direct path presenceVersion bumps when availabilityVersion is unchanged', async () => {
+  await render();
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(h.link.invoke).toHaveBeenCalledTimes(2);
+  h.link.presenceVersion += 1;
+  await render();
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(h.link.invoke).toHaveBeenCalledTimes(2);
+  h.link.availabilityVersion += 1;
+  await render();
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(2);
+});
+
 it('retains in-memory teammates if the disk capability read stalls', async () => {
   vi.useFakeTimers();
   const { readRemoteCollectionCache, writeRemoteCollectionCache } = await import('@/device-link/remoteResourceAvailability');
@@ -244,8 +287,6 @@ it('keeps every cached roster host in the list targets while a partial home mani
     ? { protocolVersion: 1, collections: [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope' }] }
     : new Promise(resolve => { finish = resolve; }));
   await render();
-  // The real list reader may persist a successful old-host shard now. It must
-  // still receive the new host as a target so it cannot prune its cached rows.
   expect(result.targets.map(host => host.deviceId)).toEqual(['old', 'new']);
   expect(result.items).toEqual(rows);
   await act(async () => finish({ protocolVersion: 1, collections: [] }));
@@ -266,4 +307,70 @@ it('reuses discovered hosts through 20 switches, with explicit, expired and reco
   expect(h.link.invoke).toHaveBeenCalledTimes(6);
   h.link.connectionEpoch++; await render();
   expect(h.link.invoke).toHaveBeenCalledTimes(8);
+});
+
+it('reuses validated healthy hosts on Home focus return when one sibling manifest fails', async () => {
+  vi.useFakeTimers();
+  h.link.invoke.mockImplementation(async device => {
+    if (device === 'new') throw new Error('INVOKE_TIMEOUT');
+    return { protocolVersion: 1, collections: [
+      { id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope', actions: [{ id: 'open-create', label: 'Create' }] },
+      { id: 'bot-groups', title: 'Groups', resourceKind: 'bot-group' },
+    ] };
+  });
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  const oldCallsAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'old').length;
+  const newCallsAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'new').length;
+  expect(oldCallsAfterFirst).toBe(1);
+  expect(result.targets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+
+  await render(false);
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'old')).toHaveLength(oldCallsAfterFirst);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'new').length).toBeGreaterThan(newCallsAfterFirst);
+  expect(result.targets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+
+  await act(async () => { void result.refresh(); });
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'old')).toHaveLength(oldCallsAfterFirst + 1);
+});
+
+it.each(['unsupported', 'unusable'] as const)('reuses a completed %s manifest without restoring removed capabilities', async outcome => {
+  const empty = { protocolVersion: 1, collections: [] };
+  h.link.invoke.mockImplementation(async device => device === 'new' ? empty : { protocolVersion: 1, collections: [
+    { id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope', actions: [{ id: 'open-create', label: 'Create' }] },
+    { id: 'bot-groups', title: 'Groups', resourceKind: 'bot-group' },
+  ] });
+  await render();
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+
+  await render(false);
+  h.link.availabilityVersion++;
+  h.link.invoke.mockImplementation(async device => {
+    if (device === 'new') throw new Error('manifest read failed');
+    if (outcome === 'unsupported') throw Object.assign(new Error('old desktop'), { code: 'CHANNEL_NOT_ALLOWED' });
+    return null;
+  });
+  await render();
+  await render(false);
+  h.link.invoke.mockClear();
+  await render();
+
+  expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  expect(result.targets).toEqual([]);
+  expect(result.createTargets).toEqual([]);
+  expect(result.groupTargets).toEqual([]);
+  expect(result.error).toContain('manifest read failed');
+
+  h.link.invoke.mockClear();
+  await act(async () => result.refresh());
+  expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
 });
