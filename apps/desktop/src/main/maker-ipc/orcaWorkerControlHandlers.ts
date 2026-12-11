@@ -1,3 +1,4 @@
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -74,6 +75,7 @@ export function registerOrcaWorkerControlHandlers(
         ...(b.label !== undefined ? { label: b.label } : {}),
       });
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
     }
     if (!result.ok) throwOrcaServiceFailure(result);
@@ -100,7 +102,7 @@ function readWorkerControlPayload(body: unknown): {
   };
 }
 
-function readWorkerUpdatePayload(body: unknown): {
+export function readWorkerUpdatePayload(body: unknown): {
   leadSessionId: string;
   workerId: string;
   role?: string;

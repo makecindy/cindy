@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
-import { act, createElement as el, Fragment } from 'react';
+import { act, createElement as el, Fragment, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrIdentity, PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
+
+type PanHandlers = {
+  kind: 'pan' | 'native';
+  enabled: boolean;
+  activeOffsetY?: number;
+  onStart?: (event: any) => void;
+  onUpdate?: (event: any) => void;
+  onEnd?: (event: any, success: boolean) => void;
+  onFinalize?: (event: any, success: boolean) => void;
+};
 
 const h = vi.hoisted(() => ({
   refs: [] as unknown[],
@@ -13,6 +23,14 @@ const h = vi.hoisted(() => ({
   online: true,
   appState: { currentState: 'active' },
   onAppStateChange: null as null | ((state: string) => void),
+  outsideTouch: null as null | { contains: (x: number, y: number) => boolean; onOutsideTouch: () => void },
+  backHandler: null as null | (() => boolean),
+  haptics: [] as string[],
+  reduceMotion: true as boolean | null,
+  gestures: [] as PanHandlers[],
+  cardA11yActions: new Map<string, (event: { nativeEvent: { actionName: string } }) => void>(),
+  escapeAction: null as null | (() => void),
+  dockTouchStart: null as null | (() => void),
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -24,6 +42,111 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     multiRemove: async () => undefined,
   },
 }));
+vi.mock('react-native-worklets', () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+}));
+vi.mock('react-native-reanimated', () => {
+  const flatten = (style: unknown): Record<string, unknown> => {
+    if (!style) return {};
+    if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
+    return style as Record<string, unknown>;
+  };
+  return {
+    default: {
+      View: ({ children, style, testID, pointerEvents, accessibilityElementsHidden, importantForAccessibility }: any) => {
+        const flat = flatten(style);
+        return el('div', {
+          'data-testid': testID,
+          'data-pointer-events': pointerEvents,
+          'data-a11y-hidden': accessibilityElementsHidden !== undefined ? String(accessibilityElementsHidden) : undefined,
+          'data-a11y-important': importantForAccessibility,
+          'data-opacity': flat.opacity !== undefined ? String(flat.opacity) : undefined,
+        }, children);
+      },
+    },
+    cancelAnimation: () => undefined,
+    Easing: { bezier: () => (t: number) => t },
+    Extrapolation: { CLAMP: 'clamp' },
+    interpolate: (value: number, input: number[], output: number[]) => {
+      const [inMin, inMax] = input;
+      const [outMin, outMax] = output;
+      if (inMax === inMin) return outMax;
+      const ratio = Math.max(0, Math.min(1, (value - inMin) / (inMax - inMin)));
+      return outMin + (outMax - outMin) * ratio;
+    },
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    useSharedValue: <T,>(initial: T) => useRef({ value: initial }).current,
+    withRepeat: <T,>(value: T) => value,
+    withSequence: <T,>(...values: T[]) => values[values.length - 1],
+    withSpring: <T,>(toValue: T, _config?: unknown, callback?: (finished?: boolean) => void) => {
+      callback?.(true);
+      return toValue;
+    },
+    withTiming: <T,>(toValue: T, _config?: unknown, callback?: (finished?: boolean) => void) => {
+      callback?.(true);
+      return toValue;
+    },
+  };
+});
+vi.mock('react-native-svg', () => ({
+  default: ({ children }: any) => el('svg', {}, children),
+  Circle: (props: any) => el('circle', {
+    'data-stroke': props.stroke,
+    'data-dasharray': props.strokeDasharray,
+  }),
+  G: ({ children }: any) => el('g', {}, children),
+}));
+vi.mock('@/platform/gestureHandler', () => ({
+  Gesture: {
+    Native: () => {
+      const state: PanHandlers = { kind: 'native', enabled: true };
+      const api: any = {
+        enabled: (value: boolean) => { state.enabled = value; return api; },
+        _state: state,
+      };
+      return api;
+    },
+    Pan: () => {
+      const state: PanHandlers = { kind: 'pan', enabled: true };
+      const api: any = {
+        enabled: (value: boolean) => { state.enabled = value; return api; },
+        activeOffsetY: (value: number) => { state.activeOffsetY = value; return api; },
+        failOffsetY: () => api,
+        failOffsetX: () => api,
+        shouldCancelWhenOutside: () => api,
+        onStart: (fn: (event: any) => void) => { state.onStart = fn; return api; },
+        onUpdate: (fn: (event: any) => void) => { state.onUpdate = fn; return api; },
+        onEnd: (fn: (event: any, success: boolean) => void) => { state.onEnd = fn; return api; },
+        onFinalize: (fn: (event: any, success: boolean) => void) => { state.onFinalize = fn; return api; },
+        _state: state,
+      };
+      return api;
+    },
+    Simultaneous: (...gestures: any[]) => ({
+      _children: gestures.map((g) => g?._state).filter(Boolean),
+    }),
+  },
+  GestureDetector: ({ gesture, children }: any) => {
+    if (gesture?._state) h.gestures.push(gesture._state);
+    if (Array.isArray(gesture?._children)) h.gestures.push(...gesture._children);
+    return el(Fragment, null, children);
+  },
+}));
+vi.mock('@/platform/haptics', () => ({
+  playHaptic: (kind: string) => { h.haptics.push(kind); },
+}));
+vi.mock('@/platform/OutsideTap', () => ({
+  useOutsideTouchStart: (
+    active: boolean,
+    contains: (x: number, y: number) => boolean,
+    onOutsideTouch: () => void,
+  ) => {
+    h.outsideTouch = active ? { contains, onOutsideTouch } : null;
+  },
+}));
+vi.mock('@/hooks/useReduceMotion', () => ({
+  useReduceMotionEnabled: () => h.reduceMotion,
+}));
 vi.mock('react-native', () => {
   const flatten = (style: unknown): Record<string, unknown> => {
     if (!style) return {};
@@ -31,7 +154,6 @@ vi.mock('react-native', () => {
     return style as Record<string, unknown>;
   };
   return {
-    Animated: { Value: class {}, View: () => null },
     Alert: { alert: (message: string) => h.alert?.(message) },
     AppState: Object.assign(h.appState, {
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -39,20 +161,50 @@ vi.mock('react-native', () => {
         return { remove: () => { h.onAppStateChange = null; } };
       },
     }),
+    BackHandler: {
+      addEventListener: (_event: string, listener: () => boolean) => {
+        h.backHandler = listener;
+        return { remove: () => { h.backHandler = null; } };
+      },
+    },
     Linking: { openURL: (url: string) => h.openURL!(url) },
-    StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1, flatten },
+    StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1, absoluteFill: {}, flatten },
     ScrollView: ({ children, testID, horizontal, accessibilityLabel }: any) =>
       el('div', { 'data-testid': testID, 'data-horizontal': String(!!horizontal), 'aria-label': accessibilityLabel }, children),
-    Pressable: ({ children, testID, onPress, accessibilityLabel, style }: any) =>
-      el('button', {
+    Pressable: ({
+      children,
+      testID,
+      onPress,
+      onPressIn,
+      accessibilityLabel,
+      accessibilityHint,
+      accessibilityState,
+      onAccessibilityAction,
+      disabled,
+      style,
+    }: any) => {
+      if (testID && onAccessibilityAction) h.cardA11yActions.set(testID, onAccessibilityAction);
+      return el('button', {
         'data-testid': testID,
         'aria-label': accessibilityLabel,
+        'data-hint': accessibilityHint,
+        'aria-expanded': accessibilityState?.expanded !== undefined ? String(accessibilityState.expanded) : undefined,
+        disabled,
         'data-height': flatten(typeof style === 'function' ? style({ pressed: false }) : style).height,
+        onMouseDown: onPressIn,
         onClick: onPress,
-      }, children),
-    View: ({ children, style, testID }: any) => {
+      }, children);
+    },
+    View: ({ children, style, testID, onAccessibilityEscape, onTouchStart }: any) => {
+      if (onAccessibilityEscape) h.escapeAction = onAccessibilityEscape;
+      if (testID === 'session.prStrip.dock' && onTouchStart) h.dockTouchStart = onTouchStart;
       const flat = flatten(style);
-      return el('div', { 'data-testid': testID, 'data-bg': flat.backgroundColor, 'data-grow': flat.flexGrow }, children);
+      return el('div', {
+        'data-testid': testID,
+        'data-bg': flat.backgroundColor,
+        'data-grow': flat.flexGrow,
+        'data-height': flat.height,
+      }, children);
     },
   };
 });
@@ -66,6 +218,7 @@ vi.mock('@/session/CompanionSheet', () => ({
 vi.mock('@/session/sessionDurationFormat', () => ({ formatLocalizedSeconds: (n: number) => Math.floor(n) + 's' }));
 vi.mock('lucide-react-native', () => ({
   Check: () => el('i', { 'data-glyph': 'check' }),
+  ChevronUp: () => el('i', { 'data-glyph': 'chevron-up' }),
   CircleX: () => el('i', { 'data-glyph': 'failed' }),
   Clock: () => el('i', { 'data-glyph': 'pending' }),
   GitMerge: () => el('i', { 'data-icon': 'merged' }),
@@ -73,15 +226,36 @@ vi.mock('lucide-react-native', () => ({
   GitPullRequestClosed: () => el('i', { 'data-icon': 'closed' }),
   GitPullRequestDraft: () => el('i', { 'data-icon': 'draft' }),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (!params) return key;
+      return `${key}(${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(',')})`;
+    },
+  }),
+}));
 vi.mock('@/components/MobilePrimitives', () => ({
   ActionPill: ({ disabled, label, onPress }: { disabled?: boolean; label: string; onPress: () => void }) =>
     el('button', { disabled, onClick: onPress }, label),
 }));
-vi.mock('@/components/AppText', () => ({
-  Text: ({ children }: { children: React.ReactNode }) => el('span', {}, children),
-  TextInput: () => el('input'),
-}));
+vi.mock('@/components/AppText', () => {
+  const flatten = (style: unknown): Record<string, unknown> => {
+    if (!style) return {};
+    if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
+    return style as Record<string, unknown>;
+  };
+  return {
+    Text: ({ children, style, testID }: { children: React.ReactNode; style?: unknown; testID?: string }) => {
+      const flat = flatten(style);
+      return el('span', {
+        'data-testid': testID,
+        'data-color': flat.color,
+        'data-weight': flat.fontWeight,
+      }, children);
+    },
+    TextInput: () => el('input'),
+  };
+});
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1, user: { id: 'u1' } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => {
   const link = {
@@ -104,8 +278,9 @@ vi.mock('@/theme', async () => {
 
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { __testing } from '@/session/homeSessionPrStore';
-import { SessionPrStrip } from '@/session/SessionPrStrip';
+import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
+import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { lightColors } from '@/theme/tokens';
 
 function ref(prNumber: number, extra: Partial<SessionPrRef> = {}): SessionPrRef {
@@ -124,6 +299,21 @@ function ref(prNumber: number, extra: Partial<SessionPrRef> = {}): SessionPrRef 
   };
 }
 
+function makeOkStatus(prNumber: number, extra: Partial<Extract<PrStatusResult, { ok: true }>> = {}): Extract<PrStatusResult, { ok: true }> {
+  return {
+    owner: 'o',
+    repo: 'r',
+    prNumber,
+    ok: true,
+    status: 'open',
+    title: `Title ${prNumber}`,
+    htmlUrl: `https://github.com/o/r/pull/${prNumber}`,
+    branch: 'b',
+    unresolvedCount: 0,
+    ...extra,
+  };
+}
+
 let root: Root;
 let node: HTMLDivElement;
 let statusQueries: PrIdentity[][];
@@ -134,6 +324,14 @@ beforeEach(() => {
   __testing.reset();
   h.online = true;
   h.appState.currentState = 'active';
+  h.outsideTouch = null;
+  h.backHandler = null;
+  h.haptics = [];
+  h.reduceMotion = true;
+  h.gestures = [];
+  h.cardA11yActions = new Map();
+  h.escapeAction = null;
+  h.dockTouchStart = null;
   statusQueries = [];
   h.refs = [];
   h.statuses = new Map();
@@ -175,14 +373,36 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function renderStrip({ enabled = true, manage = false } = {}) {
+async function renderStrip({ enabled = true, manage = false, sessionId = 's-1' } = {}) {
+  h.gestures = [];
   await act(async () => {
     root.render(el(Fragment, null,
-      el(SessionPrStrip, { deviceId: 'dev-1', sessionId: 's-1', enabled, horizontalInset: 16 }),
-      manage && el(SessionPrLinks, { deviceId: 'dev-1', sessionId: 's-1' }),
+      el(SessionPrStrip, { deviceId: 'dev-1', sessionId, enabled, horizontalInset: 16 }),
+      manage && el(SessionPrLinks, { deviceId: 'dev-1', sessionId }),
     ));
   });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+}
+
+function capsule(): HTMLElement | null {
+  return node.querySelector('[data-testid="session.prStrip.capsule"]');
+}
+
+function beadIds(): string[] {
+  return [...node.querySelectorAll('[data-testid^="session.prStrip.bead."]')]
+    .map((bead) => bead.getAttribute('data-testid')!.replace('session.prStrip.bead.', ''));
+}
+
+async function expandStrip() {
+  const btn = capsule();
+  expect(btn).not.toBeNull();
+  await act(async () => { btn!.click(); });
+}
+
+function latestGesture(predicate: (g: PanHandlers) => boolean): PanHandlers {
+  const matches = h.gestures.filter(predicate);
+  expect(matches.length).toBeGreaterThan(0);
+  return matches[matches.length - 1]!;
 }
 
 function cardIds(): string[] {
@@ -197,12 +417,250 @@ function card(id: string): HTMLElement {
 describe('SessionPrStrip', () => {
   it('renders nothing and asks for no statuses when the task has no linked PR', async () => {
     await renderStrip();
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')).toBeNull();
     expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
     expect(node.innerHTML).toBe('');
     expect(statusQueries).toEqual([]);
   });
 
-  it('shows at most 10 cards: explicit order first, running PRs before merged / closed', async () => {
+  it('starts collapsed as an urgency-ordered capsule with up to 3 beads and +N overflow', async () => {
+    h.refs = [
+      ref(1),
+      ref(2),
+      ref(3),
+      ref(4),
+      ref(5),
+      ref(6),
+    ];
+    h.statuses.set(2, { status: 'draft', checks: null });
+    h.statuses.set(3, { status: 'open', conflicts: true });
+    h.statuses.set(4, { status: 'open', checks: { total: 4, passed: 2, skipped: 0, failed: 1, pending: 1 } });
+    h.statuses.set(5, { status: 'open', checks: { total: 4, passed: 2, skipped: 0, failed: 0, pending: 2 } });
+    h.statuses.set(6, { status: 'merged' });
+    await renderStrip();
+
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')?.getAttribute('data-height')).toBe('44');
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(capsule()?.getAttribute('aria-expanded')).toBe('false');
+    expect(beadIds()).toEqual(['pr-4', 'pr-3', 'pr-5']);
+    expect(node.querySelector('[data-testid="session.prStrip.overflow"]')?.textContent).toBe('+3');
+    expect(node.querySelector('[data-testid="session.prStrip.headline"]')?.textContent).toBe('#4session.githubPrs.capsule.short.failed');
+    expect(capsule()?.getAttribute('aria-label')).toContain('count=6');
+  });
+
+  it('shows check progress for a single pending PR, count headlines, and quiet copy when settled', async () => {
+    h.refs = [ref(15319)];
+    h.statuses.set(15319, { status: 'open', checks: { total: 34, passed: 28, skipped: 2, failed: 0, pending: 4 } });
+    await renderStrip();
+    expect(node.querySelector('[data-testid="session.prStrip.headline"]')?.textContent).toBe(
+      '#15319session.githubPrs.capsule.pendingProgress(completed=30,total=34)',
+    );
+
+    __testing.reset();
+    h.refs = [ref(21, { sessionId: 's-count' }), ref(22, { sessionId: 's-count' }), ref(23, { sessionId: 's-count' })];
+    h.statuses.clear();
+    h.statuses.set(21, { status: 'open', checks: { total: 2, passed: 1, skipped: 0, failed: 1, pending: 0 } });
+    h.statuses.set(22, { status: 'open', checks: { total: 2, passed: 1, skipped: 0, failed: 1, pending: 0 } });
+    h.statuses.set(23, { status: 'merged' });
+    await renderStrip({ sessionId: 's-count' });
+    expect(node.querySelector('[data-testid="session.prStrip.headline"]')?.textContent).toBe(
+      'session.githubPrs.capsule.count.failed(count=2)',
+    );
+
+    __testing.reset();
+    h.refs = [ref(10, { sessionId: 's-2' }), ref(11, { sessionId: 's-2' })];
+    h.statuses.clear();
+    h.statuses.set(10, { status: 'merged' });
+    h.statuses.set(11, { status: 'merged' });
+    await renderStrip({ sessionId: 's-2' });
+    const headlineSpans = [...node.querySelectorAll('[data-testid="session.prStrip.headline"] span')];
+    expect(headlineSpans.map((span) => span.textContent)).toEqual(['session.githubPrs.capsule.all.merged']);
+    expect(headlineSpans[0]?.getAttribute('data-color')).toBe(lightColors.textTertiary);
+    expect(headlineSpans[0]?.getAttribute('data-weight')).toBe('400');
+  });
+
+  it('expands via tap or swipe-up and collapses via swipe-down, outside touch, back press, or a11y action', async () => {
+    h.reduceMotion = false;
+    h.refs = [ref(1), ref(2)];
+    h.statuses.set(1, { status: 'open', checks: { total: 2, passed: 1, skipped: 0, failed: 1, pending: 0 } });
+    h.statuses.set(2, { status: 'open', checks: { total: 2, passed: 1, skipped: 0, failed: 1, pending: 0 } });
+    await renderStrip();
+    expect(node.querySelector('[data-testid="session.prStrip.headline"]')?.textContent).toBe('session.githubPrs.capsule.all.failed');
+
+    await expandStrip();
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')?.getAttribute('data-height')).toBe('52');
+    expect(cardIds()).toEqual(['pr-2', 'pr-1']);
+    expect(capsule()?.parentElement?.getAttribute('data-a11y-hidden')).toBe('true');
+    expect(h.haptics).toEqual(['selection']);
+
+    const cardsPanEarly = latestGesture((g) => g.kind === 'pan' && g.activeOffsetY === 8 && g.enabled);
+    await act(async () => {
+      cardsPanEarly.onStart?.({});
+      cardsPanEarly.onUpdate?.({ translationY: 12 });
+      cardsPanEarly.onEnd?.({ translationY: 12, velocityY: 50 }, true);
+      cardsPanEarly.onFinalize?.({}, true);
+    });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).not.toBeNull();
+
+    const cardsPanCommit = latestGesture((g) => g.kind === 'pan' && g.activeOffsetY === 8 && g.enabled);
+    await act(async () => {
+      cardsPanCommit.onStart?.({});
+      cardsPanCommit.onUpdate?.({ translationY: 36 });
+      cardsPanCommit.onEnd?.({ translationY: 36, velocityY: 600 }, true);
+      cardsPanCommit.onFinalize?.({}, true);
+    });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')?.getAttribute('data-height')).toBe('44');
+    expect(capsule()?.parentElement?.getAttribute('data-opacity')).toBe('1');
+    expect(capsule()?.parentElement?.getAttribute('data-a11y-hidden')).toBe('false');
+
+    const capsulePan = latestGesture((g) => g.kind === 'pan' && g.activeOffsetY === -12 && g.enabled);
+    await act(async () => { capsulePan.onStart?.({}); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).not.toBeNull();
+
+    expect(h.outsideTouch).not.toBeNull();
+    expect(h.outsideTouch!.contains(20, 400)).toBe(false);
+    h.dockTouchStart?.();
+    expect(h.outsideTouch!.contains(20, 400)).toBe(true);
+    await act(async () => { await Promise.resolve(); });
+    expect(h.outsideTouch!.contains(20, 400)).toBe(false);
+    await act(async () => { h.outsideTouch!.onOutsideTouch(); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+
+    await expandStrip();
+    expect(h.backHandler).not.toBeNull();
+    await act(async () => { expect(h.backHandler!()).toBe(true); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+
+    await expandStrip();
+    const cardAction = h.cardA11yActions.get('session.prStrip.card.pr-2');
+    expect(cardAction).toBeDefined();
+    await act(async () => { cardAction!({ nativeEvent: { actionName: 'collapse' } }); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+
+    await expandStrip();
+    expect(h.escapeAction).not.toBeNull();
+    await act(async () => { h.escapeAction!(); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+  });
+
+  it('ignores late swipe-down frames after a back press collapses the cards', async () => {
+    h.reduceMotion = false;
+    h.refs = [ref(1), ref(2)];
+    await renderStrip();
+    await expandStrip();
+    const cardsPan = latestGesture((g) => g.kind === 'pan' && g.activeOffsetY === 8 && g.enabled);
+    await act(async () => {
+      cardsPan.onStart?.({});
+      cardsPan.onUpdate?.({ translationY: 10 });
+      h.backHandler?.();
+      cardsPan.onUpdate?.({ translationY: 20 });
+      cardsPan.onEnd?.({ translationY: 10, velocityY: 0 }, false);
+      cardsPan.onFinalize?.({}, false);
+    });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(capsule()?.parentElement?.getAttribute('data-opacity')).toBe('1');
+  });
+
+  it('keeps capsule visible after expand/collapse under reduce motion and defers outside-touch layout drop', async () => {
+    h.reduceMotion = true;
+    h.refs = [ref(1)];
+    await renderStrip();
+    await expandStrip();
+    expect(node.querySelector('[data-testid="session.prStrip"]')).not.toBeNull();
+    await act(async () => { h.outsideTouch!.onOutsideTouch(); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(capsule()?.parentElement?.getAttribute('data-opacity')).toBe('1');
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')?.getAttribute('data-height')).toBe('52');
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')?.getAttribute('data-height')).toBe('44');
+  });
+
+  it('re-enables collapse handlers if the selected PR is removed while its details sheet is open', async () => {
+    h.refs = [ref(1), ref(2)];
+    await renderStrip();
+    await expandStrip();
+    await act(async () => { card('pr-1').click(); });
+    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(h.outsideTouch).toBeNull();
+
+    h.refs = [ref(2)];
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+    expect(node.querySelector('[role="dialog"]')).toBeNull();
+    expect(h.outsideTouch).not.toBeNull();
+    await act(async () => { h.outsideTouch!.onOutsideTouch(); });
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+  });
+
+  it('peeks on urgent live transitions while collapsed, skips initial hydration, and clears on timeout or removal', async () => {
+    h.reduceMotion = false;
+    h.refs = [ref(10), ref(11)];
+    h.statuses.set(10, { status: 'open', checks: { total: 4, passed: 2, skipped: 0, failed: 0, pending: 2 } });
+    h.statuses.set(11, { status: 'open', checks: { total: 4, passed: 3, skipped: 0, failed: 0, pending: 1 } });
+    await renderStrip();
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+
+    h.statuses.set(10, { status: 'open', checks: { total: 4, passed: 2, skipped: 0, failed: 1, pending: 1 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')?.textContent).toBe('#10session.githubPrs.capsule.short.failed');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(3800 + 200); });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+
+    h.statuses.set(11, { status: 'merged', checks: { total: 4, passed: 4, skipped: 0, failed: 0, pending: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS - 4000); });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')?.textContent).toBe('#11session.githubPrs.capsule.short.merged');
+    await expandStrip();
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+
+    h.statuses.set(10, { status: 'open', conflicts: true, checks: { total: 4, passed: 2, skipped: 0, failed: 1, pending: 1 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+
+    await act(async () => { h.outsideTouch!.onOutsideTouch(); });
+    h.statuses.set(10, { status: 'open', conflicts: false, checks: { total: 4, passed: 4, skipped: 0, failed: 0, pending: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')?.textContent).toBe('#10session.githubPrs.capsule.short.passed');
+
+    h.refs = [ref(11)];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+  });
+
+  it('summarizes and peeks at loaded PRs beyond the expanded card limit', async () => {
+    const merged = Array.from({ length: 10 }, (_, index) => ({
+      ref: ref(index + 1, { pinned: true }),
+      status: makeOkStatus(index + 1, { status: 'merged' }),
+    }));
+    const lastRef = ref(11);
+    await act(async () => {
+      root.render(el(SessionPrStripView, {
+        horizontalInset: 12,
+        rows: [...merged, { ref: lastRef, status: makeOkStatus(11) }],
+      }));
+    });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+
+    await act(async () => {
+      root.render(el(SessionPrStripView, {
+        horizontalInset: 12,
+        rows: [...merged, {
+          ref: lastRef,
+          status: makeOkStatus(11, { checks: { total: 1, passed: 0, skipped: 0, failed: 1, pending: 0 } }),
+        }],
+      }));
+    });
+    expect(node.querySelector('[data-testid="session.prStrip.headline"]')?.textContent).toBe('#11session.githubPrs.capsule.short.failed');
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')?.textContent).toBe('#11session.githubPrs.capsule.short.failed');
+    expect(capsule()?.getAttribute('aria-label')).toContain('count=11');
+    expect(capsule()?.textContent).toContain('+8');
+
+    await expandStrip();
+    expect(cardIds()).toEqual(merged.map((row) => row.ref.id));
+  });
+
+  it('shows at most 10 cards when expanded: explicit order first, running PRs before merged / closed', async () => {
     h.refs = [
       ref(100, { pinned: true }),
       ...Array.from({ length: 11 }, (_, index) => ref(101 + index)),
@@ -213,6 +671,7 @@ describe('SessionPrStrip', () => {
     h.statuses.set(110, { status: 'closed' });
     h.statuses.set(109, { status: 'draft', checks: null });
     await renderStrip();
+    await expandStrip();
     expect(node.querySelector('[data-testid="session.prStrip"]')?.getAttribute('data-horizontal')).toBe('true');
     expect(cardIds()).toEqual(['pr-100', 'pr-109', 'pr-108', 'pr-107', 'pr-106', 'pr-105', 'pr-104', 'pr-103', 'pr-111', 'pr-110']);
     expect(statusQueries).toHaveLength(1);
@@ -229,6 +688,7 @@ describe('SessionPrStrip', () => {
     h.statuses.set(2, { status: 'draft', checks: null });
     h.statuses.set(3, { checks: { total: 0, passed: 0, skipped: 0, failed: 0, pending: 0 } });
     await renderStrip();
+    await expandStrip();
     const segments = [...card('pr-1').querySelectorAll('[data-testid^="session.prStrip.segment."]')]
       .map((segment) => [
         segment.getAttribute('data-testid')!.replace('session.prStrip.segment.', ''),
@@ -256,6 +716,7 @@ describe('SessionPrStrip', () => {
   it('opens the PR page derived from the association and reports a failed open', async () => {
     h.refs = [ref(7), ref(8, { provider: 'gitlab', host: 'gitlab.example.com', owner: 'group/sub', repo: 'web', url: '' })];
     await renderStrip();
+    await expandStrip();
     await act(async () => { card('pr-7').click(); });
     expect(h.openURL).not.toHaveBeenCalled();
     const open = () => (node.querySelector('[data-testid="session.prDetails.open"]') as HTMLElement).click();
@@ -275,6 +736,7 @@ describe('SessionPrStrip', () => {
     h.statuses.set(43, { commentCount: 13, unresolvedCount: 2, baseBranch: 'main',
       checks: { total: 1, pending: 1, passed: 0, skipped: 0, failed: 0 } });
     await renderStrip();
+    await expandStrip();
     const detailRequests = () => vi.mocked(h.invoke!).mock.calls.filter(([, channel]) => channel === 'git-context:github-read');
     expect(detailRequests()).toEqual([]);
     await act(async () => { card('pr-43').click(); });
@@ -294,6 +756,7 @@ describe('SessionPrStrip', () => {
     h.refs = [ref(1), ref(2), ref(3)];
     h.statuses.set(2, { status: 'merged' });
     await renderStrip();
+    await expandStrip();
     expect(statusQueries.map((queries) => queries.map((query) => query.prNumber))).toEqual([[3, 2, 1]]);
     await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
     expect(statusQueries.map((queries) => queries.map((query) => query.prNumber))).toEqual([[3, 2, 1], [3, 1]]);
@@ -306,6 +769,7 @@ describe('SessionPrStrip', () => {
       h.statuses.set(number, { status: number % 2 === 0 ? 'merged' : 'closed' });
     }
     await renderStrip();
+    await expandStrip();
     expect(cardIds()).not.toContain('pr-1');
     await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
     expect(cardIds()).toHaveLength(10);
@@ -329,11 +793,13 @@ describe('SessionPrStrip', () => {
       await act(async () => { button!.click(); });
     };
     await renderStrip({ manage: true });
+    await expandStrip();
     await press('session.githubPrs.title');
     expect(listReads()).toBe(1);
     await press('session.githubPrs.remove');
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(cardIds()).toEqual([]);
+    expect(capsule()).toBeNull();
     expect(listReads()).toBe(2);
     expect(statusQueries).toHaveLength(1);
   });
@@ -374,5 +840,67 @@ describe('SessionPrStrip', () => {
       });
     } else await renderStrip();
     expect(gate.mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list')).toHaveLength(2);
+  });
+
+  it('handles model edge cases: ring geometry, unavailable/malformed checks, and peek priority', () => {
+    const baseRef = ref(1);
+    expect(prCapsuleRingModel({ ref: baseRef, status: makeOkStatus(1, { status: 'merged' }) }, 10.6)).toEqual({ mode: 'merged' });
+    expect(prCapsuleRingModel({ ref: baseRef, status: makeOkStatus(1, { status: 'closed' }) }, 10.6)).toEqual({ mode: 'closed' });
+    expect(prCapsuleRingModel({ ref: baseRef, status: makeOkStatus(1, { status: 'draft', checks: null }) }, 10.6)).toEqual({ mode: 'dashed' });
+    expect(prCapsuleRingModel({ ref: baseRef, status: makeOkStatus(1, { checks: { total: 1, passed: 1, skipped: 0, failed: 0, pending: 0 } }) }, 0)).toEqual({ mode: 'dashed' });
+
+    const single = prCapsuleRingModel({
+      ref: baseRef,
+      status: makeOkStatus(1, { checks: { total: 10, passed: 10, skipped: 0, failed: 0, pending: 0 } }),
+    }, 10.6);
+    expect(single.mode).toBe('segments');
+    if (single.mode === 'segments') {
+      expect(single.arcs).toHaveLength(1);
+      expect(single.arcs[0]?.kind).toBe('passed');
+      expect(single.arcs[0]?.dashLength).toBeCloseTo(single.circumference, 5);
+    }
+
+    const multi = prCapsuleRingModel({
+      ref: baseRef,
+      status: makeOkStatus(1, { checks: { total: 100, passed: 98, skipped: 0, failed: 1, pending: 1 } }),
+    }, 10.6);
+    expect(multi.mode).toBe('segments');
+    if (multi.mode === 'segments') {
+      expect(multi.arcs.map((a) => a.kind)).toEqual(['passed', 'failed', 'pending']);
+      for (const arc of multi.arcs) expect(arc.dashLength).toBeGreaterThan(3);
+    }
+
+    expect(prCapsuleSummary([{ ref: ref(1), status: null }])?.headline).toEqual({
+      mode: 'single',
+      number: '#1',
+      kind: 'unavailable',
+    });
+    expect(prCapsuleSummary([
+      { ref: ref(1), status: makeOkStatus(1, { checks: { total: 0, passed: 0, skipped: 0, failed: 0, pending: 3 } }) },
+    ])?.headline).toEqual({
+      mode: 'single',
+      number: '#1',
+      kind: 'open',
+    });
+
+    const prevClosedWithStaleChecks = [{
+      ref: ref(1),
+      status: makeOkStatus(1, { status: 'closed', checks: { total: 2, passed: 1, skipped: 0, failed: 1, pending: 0 } }),
+    }];
+    const reopenedPassed = [{
+      ref: ref(1),
+      status: makeOkStatus(1, { status: 'open', checks: { total: 2, passed: 2, skipped: 0, failed: 0, pending: 0 } }),
+    }];
+    expect(detectPrCapsulePeek(prevClosedWithStaleChecks, reopenedPassed)).toBeNull();
+
+    const prevTwo = [
+      { ref: ref(1), status: makeOkStatus(1, { checks: { total: 2, passed: 1, skipped: 0, failed: 0, pending: 1 } }) },
+      { ref: ref(2), status: makeOkStatus(2, { conflicts: false }) },
+    ];
+    const nextConflictAndPassed = [
+      { ref: ref(1), status: makeOkStatus(1, { checks: { total: 2, passed: 2, skipped: 0, failed: 0, pending: 0 } }) },
+      { ref: ref(2), status: makeOkStatus(2, { conflicts: true }) },
+    ];
+    expect(detectPrCapsulePeek(prevTwo, nextConflictAndPassed)?.kind).toBe('conflict');
   });
 });

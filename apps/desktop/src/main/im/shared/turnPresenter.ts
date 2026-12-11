@@ -1,21 +1,27 @@
 import {
   TELEGRAM_PERSONAL_CAPABILITIES,
   TELEGRAM_PROGRESS_FRAME_MAX_CHARS,
+  type StreamingPlanSnapshot,
   type TelegramDriverCapabilities,
 } from '@cindy/im';
 import type { AgentEvent } from '@cindy/maker-core';
 import {
   buildMessageRenderItems,
   type MessageRenderNormalizedMessage,
+  type MessageRenderSourceMessageLike,
 } from '@cindy/maker-shared/message-render';
 
 import {
+  applyPlanTerminalSnapshot,
   applyStatusTokenRate,
+  applyToolResultToActivity,
+  buildPlanSnapshot,
   createTurnActivity,
   markActivityWriting,
   pushThinkingStep,
   pushToolStep,
   renderActivity,
+  seedActivityPlanHistory,
   setActivityNotice,
   setInteractionNotice,
   type TurnActivityState,
@@ -69,13 +75,20 @@ export interface ProgressEmitter {
   stop(): void;
 }
 
+export interface TurnProgressMeta {
+  textWithoutPlan: string;
+  plan: StreamingPlanSnapshot | null;
+}
+
 export function createProgressEmitter(
-  emit: (text: string) => void | Promise<void>,
+  emit: (text: string, meta?: TurnProgressMeta) => void | Promise<void>,
   compose: () => string,
   policy: PresenterPolicy = DEFAULT_PRESENTER_POLICY,
+  composeMeta?: () => TurnProgressMeta,
 ): ProgressEmitter {
   let lastEmitAt = 0;
   const slots: ProgressDedupeSlots = {};
+  let pendingMeta: TurnProgressMeta | undefined;
   let pending: NodeJS.Timeout | null = null;
   let ticker: NodeJS.Timeout | null = null;
   let stopped = false;
@@ -85,19 +98,22 @@ export function createProgressEmitter(
     slots.sending = undefined;
     if (stopped) {
       slots.pending = undefined;
+      pendingMeta = undefined;
       return;
     }
     if (slots.pending !== undefined) {
       const next = slots.pending;
+      const nextMeta = pendingMeta;
       slots.pending = undefined;
-      if (shouldEmitProgressFrame(next, slots)) startSend(next);
+      pendingMeta = undefined;
+      if (shouldEmitProgressFrame(next, slots)) startSend(next, nextMeta);
     }
   };
 
-  const startSend = (snapshot: string): void => {
+  const startSend = (snapshot: string, meta?: TurnProgressMeta): void => {
     slots.sending = snapshot;
     lastEmitAt = Date.now();
-    const result = emit(snapshot);
+    const result = meta !== undefined ? emit(snapshot, meta) : emit(snapshot);
     if (result && typeof (result as Promise<void>).then === 'function') {
       (result as Promise<void>).then(
         () => finishSend(false),
@@ -115,11 +131,13 @@ export function createProgressEmitter(
     const max = policy.intermediateMaxRenderedChars;
     const snapshot = text.length > max ? `${text.slice(0, max - 1)}…` : text;
     if (!shouldEmitProgressFrame(snapshot, slots)) return;
+    const meta = composeMeta ? composeMeta() : undefined;
     if (slots.sending !== undefined) {
       slots.pending = snapshot;
+      pendingMeta = meta;
       return;
     }
-    startSend(snapshot);
+    startSend(snapshot, meta);
   };
   const schedule = (): void => {
     if (stopped || pending !== null) return;
@@ -150,6 +168,7 @@ export function createProgressEmitter(
       pending = null;
       ticker = null;
       slots.pending = undefined;
+      pendingMeta = undefined;
     },
   };
 }
@@ -166,7 +185,7 @@ export type ProgressBodyMode = 'latest' | 'whole';
 export interface TurnPresenterOptions {
   mode: TurnPresenterMode;
   startedAt?: number;
-  onProgress?: (text: string) => void;
+  onProgress?: (text: string, meta?: TurnProgressMeta) => void;
   progressBodyMode?: ProgressBodyMode;
   policy?: PresenterPolicy;
   renderCapabilities?: ClientRenderCapabilities;
@@ -176,11 +195,14 @@ export interface TurnPresenterOptions {
 export interface TurnPresenter {
   readonly activity: TurnActivityState;
 
+  seedPlanHistory(messages: readonly MessageRenderSourceMessageLike[]): void;
   applyText(ev: AgentEvent): boolean;
   applyToolUse(ev: AgentEvent): boolean;
+  applyToolResultFull(ev: AgentEvent): boolean;
   applyThinking(ev: AgentEvent): boolean;
   applyRetryNotice(ev: AgentEvent): boolean;
   applyStatus(ev: AgentEvent): boolean;
+  applyDone(ev: AgentEvent): boolean;
   seal(): void;
   markInteractionBoundary(): void;
   setInteractionNotice(notice: string | null): boolean;
@@ -190,7 +212,8 @@ export interface TurnPresenter {
   finalText(): string;
   replaceBody(text: string): void;
 
-  composeRunning(body: string): string;
+  composeRunning(body: string, options?: { includePlan?: boolean }): string;
+  planSnapshot(): StreamingPlanSnapshot | null;
 
   scheduleProgress(): void;
   flushProgress(): void;
@@ -436,29 +459,44 @@ export function createTurnPresenter(options: TurnPresenterOptions): TurnPresente
   const body: BodyEngine =
     options.mode === 'finalized-segments' ? createSegmentsEngine() : createBufferEngine();
   const activity = createTurnActivity(startedAt);
-  const composeRunning = (b: string): string =>
-    composeProgressView(renderActivity(activity, Date.now()), b);
+  const composeRunning = (b: string, composeOptions?: { includePlan?: boolean }): string =>
+    composeProgressView(renderActivity(activity, Date.now(), composeOptions), b);
   const projectProgressBody = (raw: string): string =>
     projectOutboundImText(raw, {
       final: false,
       capabilities: renderCapabilities,
       hideLocalImages: !renderCapabilities.supportsCindyUi,
     });
-  const composeProgress = (): string => {
+  const selectProgressBody = (): string => {
     if (options.progressBodyMode !== 'whole') {
-      return composeRunning(projectProgressBody(body.progressBody()));
+      return projectProgressBody(body.progressBody());
     }
-    const whole = composeRunning(projectProgressBody(body.wholeText()));
+    const projectedWhole = projectProgressBody(body.wholeText());
+    const whole = composeRunning(projectedWhole);
     return whole.length <= policy.intermediateMaxRenderedChars
-      ? whole
-      : composeRunning(projectProgressBody(body.progressBody()));
+      ? projectedWhole
+      : projectProgressBody(body.progressBody());
+  };
+  const composeProgress = (): string => composeRunning(selectProgressBody());
+  const composeProgressMeta = (): TurnProgressMeta => {
+    const raw = composeRunning(selectProgressBody(), { includePlan: false });
+    const max = policy.intermediateMaxRenderedChars;
+    const textWithoutPlan = raw.length > max ? `${raw.slice(0, max - 1)}…` : raw;
+    return {
+      textWithoutPlan,
+      plan: buildPlanSnapshot(activity),
+    };
   };
   const emitter = options.onProgress
-    ? createProgressEmitter(options.onProgress, composeProgress, policy)
+    ? createProgressEmitter(options.onProgress, composeProgress, policy, composeProgressMeta)
     : null;
 
   return {
     activity,
+    seedPlanHistory(messages: readonly MessageRenderSourceMessageLike[]): void {
+      seedActivityPlanHistory(activity, messages);
+      if (activity.plan.length > 0) emitter?.schedule();
+    },
     applyText(ev: AgentEvent): boolean {
       const data = ev.data as { text?: string } | null;
       if (!data || typeof data.text !== 'string') return false;
@@ -474,6 +512,12 @@ export function createTurnPresenter(options: TurnPresenterOptions): TurnPresente
       pushToolStep(activity, data.toolName, data.input, toolUseId);
       return true;
     },
+    applyToolResultFull(ev: AgentEvent): boolean {
+      const data = ev.data as { toolUseId?: unknown; fullText?: unknown } | null;
+      if (!data || typeof data.fullText !== 'string') return false;
+      const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : undefined;
+      return applyToolResultToActivity(activity, toolUseId, data.fullText);
+    },
     applyThinking(ev: AgentEvent): boolean {
       body.projectThinking(ev);
       return pushThinkingStep(activity, ev.data);
@@ -485,6 +529,11 @@ export function createTurnPresenter(options: TurnPresenterOptions): TurnPresente
     },
     applyStatus(ev: AgentEvent): boolean {
       return applyStatusTokenRate(activity, ev.data);
+    },
+    applyDone(ev: AgentEvent): boolean {
+      const data = ev.data as { plan?: unknown } | null;
+      if (!data || !Array.isArray(data.plan)) return false;
+      return applyPlanTerminalSnapshot(activity, data.plan);
     },
     seal(): void {
       body.seal();
@@ -508,6 +557,9 @@ export function createTurnPresenter(options: TurnPresenterOptions): TurnPresente
       body.replaceBody(text);
     },
     composeRunning,
+    planSnapshot(): StreamingPlanSnapshot | null {
+      return buildPlanSnapshot(activity);
+    },
     scheduleProgress(): void {
       emitter?.schedule();
     },

@@ -8,6 +8,7 @@ export interface WorkerTeamEditorProps {
   onChange: Dispatch<SetStateAction<WorkerDraftValues>>;
   voiceRef: Ref<WorkerTeamTaskVoice>;
   settlingVoice: boolean;
+  inactive?: boolean;
 }
 
 export type WorkerTeamTaskVoice = Pick<ReturnType<typeof useFieldVoiceInput>, 'getState' | 'stop' | 'cancel'>;
@@ -17,10 +18,11 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
   model: WorkerFormFieldsProps['model'];
   moreSettings: Omit<NonNullable<WorkerFormFieldsProps['moreSettings']>, 'moreSettingsExpanded' | 'onExpandedChange'> | null;
   feedback?: WorkerFormFieldsProps['feedback'];
+  companionLaunchContext?: NonNullable<WorkerFormFieldsProps['task']>['companionLaunchContext'];
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback,
+  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext,
 }: WorkerTeamMemberFieldsProps) {
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
   const [expanded, setExpanded] = useState(true);
@@ -44,8 +46,8 @@ export function WorkerTeamMemberFields({
       member={null}
       role={null}
       task={{
-        companionLaunchContext: null,
-        companionHasContext: false,
+        companionLaunchContext,
+        companionHasContext: Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0),
         taskInputRef,
         taskVoice,
         isSubmitting: false,

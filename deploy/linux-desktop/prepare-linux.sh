@@ -4,18 +4,18 @@ cd /workspace/source
 export TAR_OPTIONS=--no-same-owner
 test -d apps/codex-package-bin/linux-x64 || node /workspace/recipe/prepare-codex.mjs
 test -d apps/pi-bin/linux-x64 || node /workspace/recipe/prepare-other-assets.mjs
-printf '%s  %s\n' '1f17c115389c6395ce4b19b29ee2ec4be2208257514d61e269f1c0a7323bd45d' '/workspace/electron-v42.11.12-linux-x64.zip' | sha256sum -c -
+printf '%s  %s\n' 'e27e9ec78d12edc83c817a1454b706530c000eedd217f65aed2a5d9657ec1be0' '/workspace/electron-v42.11.16-linux-x64.zip' | sha256sum -c -
 node - <<'JS'
 const fs=require('node:fs'),path=require('node:path');
 const {createRequire}=require('node:module');
 const req=createRequire(path.resolve('node_modules/electron/install.js'));
 const {extract}=req('@electron-internal/extract-zip');
 (async()=>{
- await extract('/workspace/electron-v42.11.12-linux-x64.zip',{dir:path.resolve('node_modules/electron/dist')});
+ await extract('/workspace/electron-v42.11.16-linux-x64.zip',{dir:path.resolve('node_modules/electron/dist')});
  const dir=path.resolve('node_modules/electron');
  if(fs.existsSync(dir+'/dist/electron.d.ts'))fs.renameSync(dir+'/dist/electron.d.ts',dir+'/electron.d.ts');
  fs.writeFileSync(dir+'/path.txt','electron');
- if(fs.readFileSync(dir+'/dist/version','utf8').replace(/^v/,'')!=='42.11.12')throw Error('Electron version mismatch');
+ if(fs.readFileSync(dir+'/dist/version','utf8').replace(/^v/,'')!=='42.11.16')throw Error('Electron version mismatch');
 })().catch(e=>{console.error(e);process.exit(1)});
 JS
 CI=1 npm_config_nodedir=/usr/local pnpm install --frozen-lockfile
@@ -45,8 +45,8 @@ apt-get -o APT::Sandbox::User=root download \
   libxfixes-dev=1:6.0.0-2 libxfixes3=1:6.0.0-2 \
   libpng-dev=1.6.39-2+deb12u5 libpng16-16=1.6.39-2+deb12u5 libpng-tools=1.6.39-2+deb12u5
 for f in *.deb; do dpkg-deb -x "$f" /workspace/sysroot; done
-mkdir -p /root/.cache/node-gyp/42.11.12 /root/.electron-gyp/42.11.12
-tar --no-same-owner -xzf /workspace/electron-v42.11.12-headers.tar.gz -C /root/.cache/node-gyp/42.11.12 --strip-components=1
-printf '11\n' > /root/.cache/node-gyp/42.11.12/installVersion
-cp -a /root/.cache/node-gyp/42.11.12/. /root/.electron-gyp/42.11.12/
+mkdir -p /root/.cache/node-gyp/42.11.16 /root/.electron-gyp/42.11.16
+tar --no-same-owner -xzf /workspace/electron-v42.11.16-headers.tar.gz -C /root/.cache/node-gyp/42.11.16 --strip-components=1
+printf '11\n' > /root/.cache/node-gyp/42.11.16/installVersion
+cp -a /root/.cache/node-gyp/42.11.16/. /root/.electron-gyp/42.11.16/
 printf 'LINUX_BUILD_PREPARED\n'

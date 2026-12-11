@@ -16,3 +16,12 @@ export const jumpSessionCommand: DesktopCommandDefinition = {
   description: '输入 sessionId 后直接跳转到该任务。',
   execute: () => {},
 };
+
+export const reviewCommand: DesktopCommandDefinition = {
+  name: 'review',
+  description:
+    'Review the current task in a fresh, memory-free, read-only reviewer task. Supports code changes, files, documents, and images. Usage: /review [focus or path]',
+  execute: () => {
+    throw new Error('/review must be started from a task composer');
+  },
+};

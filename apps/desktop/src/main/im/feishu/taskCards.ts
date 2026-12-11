@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { FeishuApiError, rewriteCindySessionUrl } from '@cindy/im';
+import { FeishuApiError } from '@cindy/im';
 import {
   validateFeishuCardFrame, validateFeishuCardAnswers, type FeishuCard, type FeishuCardAudience,
   type FeishuCardFields, type FeishuCardReceipt, type FeishuCardRequest, type FeishuCardSubmission,
@@ -37,7 +37,6 @@ export interface CardRecord extends CardEntity {
 export interface CardCaller {
   route: CardRoute; requestId: string;
   groupMemberOpenId?: string;
-  shareBaseUrl?: () => string | null;
   assertCurrent(): void;
   apply(state: CardRecord, req: FeishuCardRequest, save: () => Promise<void>): Promise<void>;
 }
@@ -103,30 +102,6 @@ export async function readOwnedTaskCard(sessionId: string, id: string) {
   if (!row || row.sessionId !== sessionId) throw new Error('CARD_NOT_FOUND');
   return row;
 }
-function normalizeCardSessionLinks(
-  card: FeishuCard | undefined,
-  shareBaseUrl?: () => string | null,
-): FeishuCard | undefined {
-  if (!card || typeof card !== 'object' || Array.isArray(card) || !Array.isArray(card.links) || card.links.length === 0 || !shareBaseUrl) {
-    return card;
-  }
-  let base: string | null = null;
-  try {
-    base = shareBaseUrl();
-  } catch {
-    return card;
-  }
-  if (!base) return card;
-  let changed = false;
-  const links = card.links.map((item) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.url !== 'string') return item;
-    const rewritten = rewriteCindySessionUrl(item.url, base);
-    if (!rewritten) return item;
-    changed = true;
-    return { ...item, url: rewritten };
-  });
-  return changed ? { ...card, links } : card;
-}
 export async function operateTaskCard(sessionId: string, caller: CardCaller, input: CardInput) {
   const owner = cardOwner();
   const operationId = hash(sessionId, input.operationId).slice(0, 32);
@@ -142,8 +117,7 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
     }
     if (state && state.expiresAt <= Date.now()) throw new Error('CARD_EXPIRED');
     const revision = input.op === 'create' ? 1 : input.revision!;
-    const normalizedCard = normalizeCardSessionLinks(input.card, caller.shareBaseUrl);
-    const req = { ...input, ...(normalizedCard !== undefined ? { card: normalizedCard } : {}), cardId, revision, requestId: state?.requestId ?? caller.requestId, operationId,
+    const req = { ...input, cardId, revision, requestId: state?.requestId ?? caller.requestId, operationId,
       ...(input.op === 'create' ? { expiresAt: input.expiresAt ?? state?.expiresAt ?? Date.now() + 86400000 } : {}) } as FeishuCardRequest;
     if (validateFeishuCardFrame('feishu.card.request', { ...req })) throw new Error('INVALID_CARD');
     const digest = hash(JSON.stringify(req));
