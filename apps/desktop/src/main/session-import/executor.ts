@@ -3,25 +3,15 @@ import { promises as fsp } from 'node:fs';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { BrowserWindow } from 'electron';
+import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution } from './sessionImportOwnership.js';
 
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
-import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { createLogger } from '../logger.js';
-import { resolveDefaultScheduleRoute, resolveNewTaskDefaultModelRoute } from '../maker-host/model-route-guard-live.js';
-import {
-  getNewMakerModelTuning,
-  getRemoteNewMakerDefaults,
-  getSelectedNewMakerPluginEngine,
-  getSelectedNewMakerRoute,
-} from '../maker-host/newMakerDefaultsCache.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
-import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { checkImportDirectory } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
@@ -31,8 +21,6 @@ import type {
   ImportItemIssue,
   ImportItemView,
   ImportJobView,
-  ImportTargetHarness,
-  NativeHarness,
   NativeMaterialization,
   SourceAdapter,
   SourceSession,
@@ -61,6 +49,8 @@ interface Job {
   dbEpoch: number | null;
   ownerId: string | undefined;
   receiptDir: string;
+  request: ReturnType<typeof captureImportRequest>;
+  runtime: Awaited<ReturnType<typeof importRuntime>>;
   pushStamp: ReturnType<typeof getActiveDataOwnerPushStamp>;
   keys: string[];
   controller: AbortController;
@@ -70,16 +60,16 @@ interface Job {
 
 const jobs = new Map<string, Job>();
 const recoveredOwners = new Set<string>();
-const reservedKeys = new Set<string>();
+const reservations = new Map<string, Set<string>>();
 
 function receiptDir(): string {
   return ownerScopedUserDataPath('session-imports');
 }
 
-function newJob(view: ImportJobView, keys: string[]): Job {
+function newJob(view: ImportJobView, keys: string[], runtime: Job['runtime']): Job {
   const db = getCurrentDbClientSnapshot();
   return {
-    view,
+    view, runtime, request: currentImportRequest() ?? captureImportRequest(),
     owner: activeOwnerScopeKey(),
     dbEpoch: db?.clientEpoch ?? null,
     ownerId: db?.userId,
@@ -100,11 +90,14 @@ function assertOwner(job: Job): void {
   if (!ownerCurrent(job)) throw new OwnerChangedError();
 }
 
-function persist(job: Job): void {
+function persist(job: Job, required = false): void {
   try {
-    fs.mkdirSync(job.receiptDir, { recursive: true });
-    atomicWriteFileSync(path.join(job.receiptDir, `${job.view.requestId}.json`), JSON.stringify({ keys: job.keys, view: job.view }));
+    job.request.preSend();
+    const dir = importPath(job.receiptDir);
+    fs.mkdirSync(dir, { recursive: true });
+    atomicWriteFileSync(importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)), JSON.stringify({ keys: job.keys, view: job.view }));
   } catch (err) {
+    if (required && importExecution.getStore()) throw err;
     log.warn('session import receipt write failed', { error: err instanceof Error ? err.message : String(err) });
   }
 }
@@ -115,14 +108,7 @@ function emit(job: Job, force = false): void {
     job.lastEmit = Date.now();
     job.emitTimer = null;
     if (!ownerCurrent(job)) return;
-    const stamp = job.pushStamp;
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue;
-      try {
-        if (stamp === undefined) win.webContents.send(SESSION_IMPORT_PROGRESS_CHANNEL, job.view);
-        else win.webContents.send(SESSION_IMPORT_PROGRESS_CHANNEL, job.view, stamp);
-      } catch { }
-    }
+    job.runtime.sendProgress(job.view, job.pushStamp);
     for (const listener of progressListeners) listener(job.view);
   };
   if (force || now - job.lastEmit >= PROGRESS_THROTTLE_MS) {
@@ -146,7 +132,7 @@ export function importSessionId(source: string, sourceSessionId: string): string
 
 async function pickSessionId(source: string, sourceSessionId: string): Promise<string> {
   const base = importSessionId(source, sourceSessionId);
-  const row = await getDbClient().queryOne<{ status: string; hiddenAt: number | null }>(
+  const row = await (currentImportRequest()?.dbClient ?? getDbClient()).queryOne<{ status: string; hiddenAt: number | null }>(
     'SELECT status, hidden_at AS hiddenAt FROM sessions WHERE id = ?',
     [base],
   );
@@ -218,54 +204,6 @@ export function pickPluginEngineRoute(
   };
 }
 
-async function resolveRoute(
-  native: NativeHarness | undefined,
-  preferredPluginEngine?: SourceAdapter['preferredPluginEngine'],
-): Promise<{
-  agentKind: ImportTargetHarness;
-  model: string;
-  providerId: string | null;
-  effort: string;
-  permissionMode: string;
-  harnessLabel?: string | null;
-}> {
-  const owner = activeOwnerScopeKey();
-  if (!native) {
-    let views: PluginEngineView[] = [];
-    try {
-      views = listPluginEngineViews();
-    } catch {
-      views = [];
-    }
-    const pluginRoute = pickPluginEngineRoute(preferredPluginEngine, getSelectedNewMakerPluginEngine(owner), views);
-    if (pluginRoute) return pluginRoute;
-  }
-
-  const rawSelected = getSelectedNewMakerRoute(owner);
-  const selected = rawSelected && !rawSelected.agentDeviceId ? rawSelected : undefined;
-  const selectedKind: NativeHarness | null = selected
-    ? selected.harness === 'claude' ? 'cc' : selected.harness === 'codex' ? 'codex' : selected.harness === 'pi' ? 'pi' : null
-    : null;
-  const agentKind: NativeHarness = native ?? selectedKind ?? 'cc';
-  const agent = agentKind === 'cc' ? 'claude-code' : agentKind;
-  const draft = getRemoteNewMakerDefaults(agent);
-  let route: { model: string; providerId: string | null } | null = null;
-  if (selected && selectedKind === agentKind && selected.model) {
-    route = await resolveDefaultScheduleRoute(agent, selected.providerId ?? null, selected.model).catch(() => null);
-  }
-  if (!route) route = await resolveNewTaskDefaultModelRoute(agent).catch(() => null);
-  const model = route?.model ?? draft.model ?? '';
-  const tuning = route?.providerId ? getNewMakerModelTuning(owner, agent, route.providerId, model) : {};
-  return {
-    agentKind,
-    model,
-    providerId: route ? route.providerId : (draft.providerId ?? null),
-    effort: tuning.effort ?? (selected && selectedKind === agentKind ? selected.effort : undefined) ?? draft.effort ?? 'high',
-    permissionMode: draft.permissionMode ?? 'auto',
-    harnessLabel: null,
-  };
-}
-
 function itemView(job: Job, key: string): ImportItemView {
   const item = job.view.items.find((i) => i.key === key);
   if (!item) throw new Error(`unknown import item ${key}`);
@@ -298,7 +236,7 @@ async function importOne(
   item.status = 'running';
   emit(job);
   const sessionId = await pickSessionId(source.source, source.sourceSessionId);
-  const route = await resolveRoute(adapter.native, adapter.preferredPluginEngine);
+  const route = await job.runtime.resolveRoute(adapter.native, adapter.preferredPluginEngine, pickPluginEngineRoute);
   if (!ownerCurrent(job)) {
     Object.assign(item, { status: 'queued' });
     return;
@@ -349,7 +287,7 @@ async function importOne(
       emit(job);
       materialized = await adapter.materialize(source, {
         cindySessionId: sessionId,
-        ownerId: job.ownerId,
+        ownerId: job.ownerId, assertCurrent: job.request.preSend, pathFor: importExecution.getStore()?.pathFor,
         signal,
         route: { providerId: route.providerId, model: route.model },
       });
@@ -379,7 +317,8 @@ async function importOne(
     await sink.flush();
     item.messagesWritten = sink.written;
     if (sink.written === 0) throw new ImportEmptyError();
-    void recordPrRefsForImportedMessages(sessionId).catch(() => undefined);
+    assertOwner(job);
+    await recordPrRefsForImportedMessages(sessionId, job.request);
 
     item.step = 'verify';
     emit(job);
@@ -494,10 +433,12 @@ async function runJob(job: Job): Promise<void> {
       await importOne(job, key, sources.get(key)!, checkDirectory);
     }
   });
-  await Promise.all(workers);
+  const settled = await Promise.allSettled(workers);
+  const failed = settled.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
   if (!ownerCurrent(job)) {
     persist(job);
-    jobs.delete(job.view.requestId);
+    if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
     log.info('session import paused by account change', { requestId: job.view.requestId });
     return;
   }
@@ -511,8 +452,8 @@ async function runJob(job: Job): Promise<void> {
   const visible = visibleItems[0];
   if (visible?.sessionId) {
     const includeArchived = visibleItems.some((item) => sources.get(item.key)?.archived !== false);
-    if (includeArchived) emitSessionCreated(visible.sessionId, { includeArchived: true });
-    else emitSessionCreated(visible.sessionId);
+    if (includeArchived) job.runtime.sessionCreated(visible.sessionId, { includeArchived: true });
+    else job.runtime.sessionCreated(visible.sessionId);
   }
   emit(job, true);
   log.info('session import job finished', {
@@ -525,26 +466,33 @@ async function runJob(job: Job): Promise<void> {
 }
 
 export async function startImport(keys: string[]): Promise<ImportJobView> {
+  const request = captureImportRequest();
+  const scope = JSON.stringify([request.owner, request.epoch]);
+  const reservedKeys = reservations.get(scope) ?? new Set<string>();
   const inFlight = new Set<string>(reservedKeys);
   for (const other of jobs.values()) {
-    if (other.view.status !== 'running') continue;
+    if (!ownerCurrent(other) || other.view.status !== 'running') continue;
     for (const item of other.view.items) if (item.status === 'queued' || item.status === 'running') inFlight.add(item.key);
   }
   const unique = [...new Set(keys)].filter((k) => !inFlight.has(k));
   if (unique.length === 0) {
-    const running = [...jobs.values()].find((j) => j.view.status === 'running' && keys.some((k) => j.keys.includes(k)));
+    const running = [...jobs.values()].find((j) => ownerCurrent(j) && j.view.status === 'running' && keys.some((k) => j.keys.includes(k)));
     if (running) return running.view;
   }
+  reservations.set(scope, reservedKeys);
   for (const k of unique) reservedKeys.add(k);
   try {
-    return await createJob(unique);
+    return await withImportRequest(request, () => createJob(unique));
   } finally {
     for (const k of unique) reservedKeys.delete(k);
+    if (!reservedKeys.size) reservations.delete(scope);
   }
 }
 
 async function createJob(unique: string[]): Promise<ImportJobView> {
   const sources = await resolveSourceSessions(unique);
+  const runtime = await importRuntime();
+  currentImportRequest()?.preSend();
   const view: ImportJobView = {
     requestId: randomUUID(),
     status: 'running',
@@ -566,45 +514,71 @@ async function createJob(unique: string[]): Promise<ImportJobView> {
       };
     }),
   };
-  const job = newJob(view, unique);
+  const job = newJob(view, unique, runtime);
   jobs.set(view.requestId, job);
-  persist(job);
-  void runJob(job).catch((err) => log.warn('session import job crashed', { error: err instanceof Error ? err.message : String(err) }));
+  try { persist(job, true); } catch (error) { jobs.delete(view.requestId); throw error; }
+  launchJob(job);
   return view;
+}
+
+function launchJob(job: Job) {
+  const result = withImportRequest(job.request, () => runJob(job));
+  const flight = importExecution.getStore()?.track(result) ?? result;
+  void flight.catch(error => log.warn('session import job interrupted', { error: String(error) }));
 }
 
 export function cancelImport(requestId: string): boolean {
   const job = jobs.get(requestId);
-  if (!job || job.view.status !== 'running') return false;
+  if (!job || !ownerCurrent(job) || job.view.status !== 'running') return false;
   job.controller.abort();
   return true;
 }
 
 export function latestImportJob(): ImportJobView | null {
-  const owner = activeOwnerScopeKey();
   let latest: Job | null = null;
   for (const job of jobs.values()) {
-    if (job.owner === owner && (!latest || job.view.startedAt > latest.view.startedAt)) latest = job;
+    if (ownerCurrent(job) && (!latest || job.view.startedAt > latest.view.startedAt)) latest = job;
   }
   return latest?.view ?? null;
 }
 
 export function importJob(requestId: string): ImportJobView | null {
-  return jobs.get(requestId)?.view ?? null;
+  const job = jobs.get(requestId);
+  return job && ownerCurrent(job) ? job.view : null;
+}
+
+export function hasImportJob(requestId: string): boolean {
+  return jobs.has(requestId);
 }
 
 export async function recoverInterruptedImports(): Promise<void> {
-  const owner = activeOwnerScopeKey();
+  const captured = captureImportRequest();
+  const owner = JSON.stringify([captured.owner, captured.epoch]);
   if (recoveredOwners.has(owner)) return;
-  recoveredOwners.add(owner);
+  const active = recoveries.get(owner);
+  if (active) return active;
+  const recovery = withImportRequest(captured, recover).then(() => { captured.preSend(); recoveredOwners.add(owner); });
+  recoveries.set(owner, recovery);
+  try { await recovery; } finally { recoveries.delete(owner); }
+}
+
+const recoveries = new Map<string, Promise<void>>();
+async function recover() {
+  const request = currentImportRequest()!;
+  const dir = receiptDir();
+  const runtime = await importRuntime();
+  request.preSend();
   let names: string[] = [];
   try {
-    names = (await fsp.readdir(receiptDir())).filter((n) => n.endsWith('.json'));
-  } catch {
-    return;
+    names = (await fsp.readdir(importPath(dir))).filter((n) => n.endsWith('.json'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
   }
   for (const name of names) {
-    const raw = readAtomicFileSync(path.join(receiptDir(), name));
+    request.preSend();
+    const file = importPath(path.join(dir, name));
+    const raw = readAtomicFileSync(file, { repair: false });
     if (!raw) continue;
     let parsed: { keys: string[]; view: ImportJobView };
     try {
@@ -612,69 +586,81 @@ export async function recoverInterruptedImports(): Promise<void> {
     } catch {
       continue;
     }
-    if (!parsed?.view || jobs.has(parsed.view.requestId)) continue;
+    if (!parsed?.view || !Array.isArray(parsed.keys) || name !== parsed.view.requestId + '.json' || importJob(parsed.view.requestId)) continue;
     const view = parsed.view;
     if (view.status !== 'running') {
       if (view.finishedAt && Date.now() - view.finishedAt > 7 * 24 * 3600_000) {
-        await fsp.rm(path.join(receiptDir(), name), { force: true }).catch(() => undefined);
+        await fsp.rm(file, { force: true }).catch(() => undefined);
         continue;
       }
-      jobs.set(view.requestId, newJob(view, parsed.keys));
+      jobs.set(view.requestId, newJob(view, parsed.keys, runtime));
       continue;
     }
     for (const item of view.items) {
       if (item.status === 'running') Object.assign(item, { status: 'queued', step: null });
     }
-    const job = newJob(view, parsed.keys);
+    const job = newJob(view, parsed.keys, runtime);
     jobs.set(view.requestId, job);
     log.info('resuming interrupted session import', { requestId: view.requestId });
-    void runJob(job).catch(() => undefined);
+    launchJob(job);
   }
 }
 
+export function beginImportRecovery() {
+  const recovery = recoverInterruptedImports();
+  const tracked = importExecution.getStore()?.track(recovery) ?? recovery;
+  void tracked.catch(error => log.warn('session import recovery deferred', { error: String(error) }));
+}
+
 export function hasRunningImport(): boolean {
-  for (const job of jobs.values()) if (job.view.status === 'running') return true;
+  for (const job of jobs.values()) if (ownerCurrent(job) && job.view.status === 'running') return true;
   return false;
 }
 
 export async function relocateImportedSession(sessionId: string, workingDir: string): Promise<void> {
-  if (!(await dirExists(workingDir))) throw Object.assign(new Error('folder does not exist'), { code: 'INVALID_PARAMS' });
-  const record = await getDbClient().queryOne<{ source: string; sourceSessionId: string }>(
-    'SELECT source, source_session_id AS sourceSessionId FROM session_imports WHERE session_id = ?',
-    [sessionId],
-  );
-  if (!record) throw Object.assign(new Error('not an imported task'), { code: 'NOT_FOUND' });
-  const dir = normalizeWorkingDirForStorage(workingDir) ?? workingDir;
-  let sdkPatch: { sdkSessionId?: string } = {};
-  if (record.source === 'pi') {
-    const key = `pi:${record.sourceSessionId}`;
-    const source = (await resolveSourceSessions([key], { includeImported: true })).get(key);
-    const adapter = adapterFor('pi');
-    if (!source || !adapter?.materialize) {
-      throw Object.assign(new Error('original Pi session is no longer available'), { code: 'NOT_FOUND' });
+  const request = captureImportRequest();
+  return withImportRequest(request, async () => {
+    if (!(await dirExists(workingDir))) throw Object.assign(new Error('folder does not exist'), { code: 'INVALID_PARAMS' });
+    request.preSend();
+    const record = await request.dbClient.queryOne<{ source: string; sourceSessionId: string }>(
+      'SELECT source, source_session_id AS sourceSessionId FROM session_imports WHERE session_id = ?',
+      [sessionId],
+    );
+    if (!record) throw Object.assign(new Error('not an imported task'), { code: 'NOT_FOUND' });
+    const dir = normalizeWorkingDirForStorage(workingDir) ?? workingDir;
+    let sdkPatch: { sdkSessionId?: string } = {};
+    if (record.source === 'pi') {
+      const key = `pi:${record.sourceSessionId}`;
+      const source = (await resolveSourceSessions([key], { includeImported: true })).get(key);
+      const adapter = adapterFor('pi');
+      if (!source || !adapter?.materialize) {
+        throw Object.assign(new Error('original Pi session is no longer available'), { code: 'NOT_FOUND' });
+      }
+      request.preSend();
+      sdkPatch = {
+        sdkSessionId: (await adapter.materialize({ ...source, cwd: dir }, {
+          cindySessionId: sessionId,
+          ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
+        })).sdkSessionId,
+      };
     }
-    sdkPatch = {
-      sdkSessionId: (await adapter.materialize({ ...source, cwd: dir }, {
-        cindySessionId: sessionId,
-        ownerId: getCurrentDbClientSnapshot()?.userId,
-      })).sdkSessionId,
-    };
-  }
-  await runImportTx({
-    action: 'commit',
-    sessionId,
-    now: Date.now(),
-    status: 'ready',
-    issue: null,
-    unhide: true,
-    sessionPatch: { ...sdkPatch, workingDir: dir },
+    await runImportTx({
+      action: 'commit',
+      sessionId,
+      now: Date.now(),
+      status: 'ready',
+      issue: null,
+      unhide: true,
+      sessionPatch: { ...sdkPatch, workingDir: dir },
+    });
+    for (const job of jobs.values()) {
+      if (!ownerCurrent(job)) continue;
+      const item = job.view.items.find((i) => i.sessionId === sessionId);
+      if (item) {
+        Object.assign(item, { status: 'ready', issue: null });
+        emit(job, true);
+        persist(job);
+      }
+    }
   });
-  for (const job of jobs.values()) {
-    const item = job.view.items.find((i) => i.sessionId === sessionId);
-    if (item) {
-      Object.assign(item, { status: 'ready', issue: null });
-      emit(job, true);
-      persist(job);
-    }
-  }
 }
