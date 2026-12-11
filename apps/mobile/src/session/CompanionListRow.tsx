@@ -72,7 +72,7 @@ export function CompanionListRow({
           </Text>
           : <View style={styles.previewSlot}>{preview}</View>}
         {unread ? unreadCount !== undefined
-          ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
+          ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
@@ -139,7 +139,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   previewQuiet: { color: colors.textTertiary },
   previewSlot: { flex: 1, minWidth: 0, flexDirection: 'row' },
   prefix: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.medium },
-  unreadCount: { color: colors.botUnread, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  unreadCount: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  unreadCountMentioned: { color: colors.groupMentionText },
   unread: { width: COMPANION_ROW_DOT_SIZE, height: COMPANION_ROW_DOT_SIZE, borderRadius: radius.pill, backgroundColor: colors.botUnread },
   presence: { position: 'absolute', right: 0, bottom: 0, padding: 2, borderRadius: radius.pill, backgroundColor: colors.surface },
 });

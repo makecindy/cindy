@@ -4038,6 +4038,7 @@
         "imported": "Bereits importiert",
         "sourceError": "Verlauf von {{name}} konnte nicht gelesen werden"
       },
+      "directoryUnconfirmed": "Ordnerstatus noch unbestätigt",
       "missingDir": "Ordner fehlt",
       "groupTasks_one": "{{count}} Aufgabe",
       "groupTasks_other": "{{count}} Aufgaben",
@@ -15183,6 +15184,8 @@
       "desktopSkillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
       "shadowTitle": "Dieser Freund läuft jetzt auf „{{device}}“",
       "shadowHint": "Auf diesem Computer bleibt der bisherige Chat schreibgeschützt. Neuere Nachrichten findest du auf dem Hauptcomputer.",
+      "localRestorePendingTitle": "Wiederherstellung dieses Freundes auf diesem Computer steht noch aus",
+      "localRestorePendingHint": "Auf diesem Computer bleibt der bisherige Chat schreibgeschützt. Starte die Wiederherstellung rechts erneut, um fortzufahren.",
       "openOnHome": "Auf „{{device}}“ öffnen",
       "runsOn": "Läuft auf „{{device}}“",
       "runsHere": "Läuft auf diesem Computer",
