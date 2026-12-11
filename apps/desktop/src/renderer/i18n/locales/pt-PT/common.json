@@ -2894,9 +2894,9 @@
           "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
           "change": "Alterar",
           "set": "Definir atalho",
-          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade",
           "grant": "Permitir acesso",
-          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado."
+          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado"
         }
       }
     },
@@ -9181,7 +9181,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
-          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
+          "description": "Tapa de imediato todos os ecrãs enquanto a IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac"
         },
         "region-screenshot": {
           "label": "Captura de ecrã",
@@ -9716,7 +9716,7 @@
       },
       "openCompanion": {
         "label": "Abrir conversa do amigo",
-        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem."
+        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem"
       },
       "quickSwitchRange": {
         "label": "Mudança rápida para tarefas visíveis 1–9",

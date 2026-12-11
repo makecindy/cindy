@@ -2846,9 +2846,9 @@
           "hint": "Die Touch ID-Taste und ⌃⌘Q öffnen ebenfalls zuerst den Sichtschutz. Drücke erneut, um zu sperren.",
           "change": "Ändern",
           "set": "Tastenkürzel festlegen",
-          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen.",
+          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen",
           "grant": "Zugriff erlauben",
-          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist."
+          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist"
         }
       }
     },
@@ -9086,7 +9086,7 @@
       "items": {
         "away-guard": {
           "label": "Sichtschutz öffnen",
-          "description": "Verdeckt sofort alle Bildschirme. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac."
+          "description": "Verdeckt sofort alle Bildschirme, während die KI weiterarbeitet; ein Tastendruck oder Klick sperrt den Mac"
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -9621,7 +9621,7 @@
       },
       "openCompanion": {
         "label": "Chat mit dem Freund öffnen",
-        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld."
+        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld"
       },
       "quickSwitchRange": {
         "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
