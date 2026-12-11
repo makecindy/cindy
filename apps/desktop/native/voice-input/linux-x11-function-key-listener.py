@@ -59,7 +59,7 @@ from ctypes import (
     cast,
 )
 from enum import IntEnum
-from typing import Optional, Set, Tuple
+from typing import Optional, Sequence, Set, Tuple
 
 GENERIC_EVENT = 35
 MAPPING_NOTIFY = 34
@@ -280,8 +280,6 @@ def load_x11_libs() -> Tuple[ctypes.CDLL, ctypes.CDLL]:
     x11.XDisplayKeycodes.restype = c_int
     x11.XGetKeyboardMapping.argtypes = [c_void_p, c_ubyte, c_int, POINTER(c_int)]
     x11.XGetKeyboardMapping.restype = POINTER(c_ulong)
-    x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
-    x11.XKeysymToKeycode.restype = c_ubyte
     x11.XFree.argtypes = [c_void_p]
     x11.XFree.restype = c_int
     x11.XQueryKeymap.argtypes = [c_void_p, c_char * 32]
@@ -308,36 +306,39 @@ def load_x11_libs() -> Tuple[ctypes.CDLL, ctypes.CDLL]:
     return x11, xi
 
 
+def keycodes_with_unmodified_keysym(
+    min_keycode: int, syms_per_code: int, mapping: Sequence[int], count: int, keysym: int
+) -> Set[int]:
+    result: Set[int] = set()
+    if syms_per_code <= 0:
+        return result
+    for offset in range(count):
+        if int(mapping[offset * syms_per_code]) == keysym:
+            result.add(min_keycode + offset)
+    return result
+
+
 def resolve_target_keycodes(
     x11: ctypes.CDLL, display: c_void_p, keysym: int
 ) -> Set[int]:
-    result: Set[int] = set()
-    primary = int(x11.XKeysymToKeycode(display, c_ulong(keysym)))
-    if primary > 0:
-        result.add(primary)
-
     min_kc = c_int(0)
     max_kc = c_int(0)
     x11.XDisplayKeycodes(display, byref(min_kc), byref(max_kc))
     count = max_kc.value - min_kc.value + 1
-    if count > 0 and min_kc.value >= 0 and max_kc.value < 256:
-        syms_per_code = c_int(0)
-        mapping = x11.XGetKeyboardMapping(
-            display, c_ubyte(min_kc.value), count, byref(syms_per_code)
+    if count <= 0 or min_kc.value < 0 or max_kc.value >= 256:
+        return set()
+    syms_per_code = c_int(0)
+    mapping = x11.XGetKeyboardMapping(
+        display, c_ubyte(min_kc.value), count, byref(syms_per_code)
+    )
+    if not mapping:
+        return set()
+    try:
+        return keycodes_with_unmodified_keysym(
+            min_kc.value, syms_per_code.value, mapping, count, keysym
         )
-        if mapping:
-            try:
-                stride = syms_per_code.value
-                if stride > 0:
-                    for offset in range(count):
-                        base = offset * stride
-                        for col in range(stride):
-                            if int(mapping[base + col]) == keysym:
-                                result.add(min_kc.value + offset)
-                                break
-            finally:
-                x11.XFree(mapping)
-    return result
+    finally:
+        x11.XFree(mapping)
 
 
 def query_keymap_bytes(x11: ctypes.CDLL, display: c_void_p) -> bytes:
@@ -519,9 +520,7 @@ def run_listener(code: str) -> int:
                 ev = XEvent()
                 x11.XNextEvent(display, byref(ev))
                 if ev.type == MAPPING_NOTIFY:
-                    updated = resolve_target_keycodes(x11, display, target_keysym)
-                    if updated:
-                        target_keycodes = updated
+                    target_keycodes = resolve_target_keycodes(x11, display, target_keysym)
                     continue
                 if ev.type != GENERIC_EVENT or ev.xcookie.extension != xi_opcode:
                     continue
@@ -596,6 +595,13 @@ def run_self_test() -> int:
     assert keymap_has_other_key_down(bytes(km), target) is False
     km[37 >> 3] |= 1 << (37 & 7)
     assert keymap_has_other_key_down(bytes(km), target) is True
+
+    f1, f13 = function_key_keysym(1), function_key_keysym(13)
+    shifted_f13 = [f1, f13, f1, f13, 0xFFBF, 0, 0, 0]
+    assert keycodes_with_unmodified_keysym(67, 4, shifted_f13, 2, f13) == set()
+    assert keycodes_with_unmodified_keysym(67, 4, shifted_f13, 2, f1) == {67}
+    assert keycodes_with_unmodified_keysym(67, 4, shifted_f13, 2, 0xFFBF) == {68}
+    assert keycodes_with_unmodified_keysym(67, 0, shifted_f13, 2, f1) == set()
 
     m = PressStateMachine(target_already_down=False)
     assert m.on_target_keydown(exact_chord=True) is True
