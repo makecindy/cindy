@@ -12,6 +12,8 @@ import {
 import WebSocket, { type ClientOptions } from 'ws';
 import { beginGithubConnect } from './githubConnect';
 import type { WebhookAccountOverview } from '../../../shared/webhookAccount';
+import { currentManualEndpoint, manualEndpointProblem, type RemoteEndpointProblem, type RemoteEndpointView } from './webhookEndpointCore.js';
+export type { RemoteEndpointProblem, RemoteEndpointView } from './webhookEndpointCore.js';
 
 const CLOSE_TOKEN_EXPIRED = 4401;
 const CLOSE_ACCOUNT_SUSPENDED = 4403;
@@ -23,19 +25,6 @@ const SOCKET_HEALTH_MS = 70_000;
 const GITHUB_OVERFLOW_COOLDOWN_MS = 5 * 60_000;
 const REFRESH_FRESH_MS = 60_000;
 const LAST_KNOWN_GOOD_MS = 10 * 60_000;
-
-export interface RemoteEndpointView {
-  id: string;
-  url: string;
-  scheduleId: string;
-  events: string[];
-  format: WebhookFormat | null;
-  hasSecret: boolean;
-  status: 'active' | 'suspended';
-  lastReceivedAt: string | null;
-  scheduleName?: string | null;
-  deviceName?: string | null;
-}
 
 interface WantedEndpoint {
   identity: string;
@@ -52,8 +41,6 @@ export interface RemoteWebhookBatch {
   events: ScheduleWebhookEvent[];
   omitted: number;
 }
-
-export type RemoteEndpointProblem = 'limit' | 'failed' | 'unsupported' | 'released';
 
 export interface RemoteWebhookQuota {
   limit: number;
@@ -339,10 +326,15 @@ export class ScheduleWebhookRemote {
     });
   }
 
+  private currentManualEndpoint(scheduleId: string): RemoteEndpointView | undefined {
+    return currentManualEndpoint(scheduleId, {
+      wanted: this.wanted, releases: this.releases, identities: this.identities, views: this.views,
+    });
+  }
+
   canDeliver(scheduleId: string): boolean {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId);
-    return this.running && this.endpointsUsable() && this.views.has(scheduleId) && !this.releases.has(scheduleId)
-      && this.wanted.has(scheduleId) && this.identities.get(scheduleId) === this.wanted.get(scheduleId)?.identity;
+    return this.running && this.endpointsUsable() && !!this.currentManualEndpoint(scheduleId);
   }
 
   canDeliverGithub(scheduleId: string): boolean {
@@ -379,9 +371,14 @@ export class ScheduleWebhookRemote {
     return this.canDeliver(scheduleId) ? this.views.get(scheduleId) : undefined;
   }
 
-  problem(scheduleId: string): RemoteEndpointProblem | undefined {
+  problem(scheduleId: string): RemoteEndpointProblem | 'suspended' | undefined {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId) ? undefined : 'failed';
-    return this.problems.get(scheduleId);
+    return manualEndpointProblem({
+      problem: this.problems.get(scheduleId),
+      loaded: this.loaded,
+      usable: this.endpointsUsable(),
+      endpoint: this.currentManualEndpoint(scheduleId),
+    });
   }
 
   isSuspended(): boolean {

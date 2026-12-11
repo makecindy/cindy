@@ -7,6 +7,7 @@
  * @vitest-environment node
  */
 
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -48,6 +49,7 @@ import {
   type PreRunHookStdinPayload,
 } from '../pre-run-hook';
 import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
+import { installSleepAware } from '../../sleepAware.js';
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',
@@ -130,6 +132,61 @@ describe('executePreRunHook', () => {
     expect(result.decision).toBe('block');
     expect(result.status).toBe('timed_out');
   }, 15_000);
+
+  it.each([
+    { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
+    { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
+    { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and keeps the wall-clock timeout' },
+  ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
+    vi.useFakeTimers();
+    const events = new EventEmitter();
+    const log = vi.fn();
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin', mode,
+      subscribe(event, listener) {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+      now: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log,
+    });
+    const childEvents = new EventEmitter();
+    const child = Object.assign(childEvents, {
+      kill: vi.fn(() => childEvents.emit('close', null)),
+    });
+    const spawnHook = vi.fn(() => child as unknown as ReturnType<typeof import('node:child_process').spawn>);
+    spawnOverride.fn = spawnHook;
+    try {
+      const result = executePreRunHook({
+        command: 'cindy-node-script "fixture.cjs"', timeoutMs: 180_000, stdinPayload: payload,
+      });
+      expect(spawnHook).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(11_000);
+      if (suspend) events.emit('suspend');
+      if (mode === 'enforce' && suspend) {
+        await vi.advanceTimersByTimeAsync(220_000);
+        events.emit('resume');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(child.kill).not.toHaveBeenCalled();
+        events.emit('unlock-screen');
+        await vi.advanceTimersByTimeAsync(168_999);
+      } else {
+        await vi.advanceTimersByTimeAsync(168_999);
+      }
+      expect(child.kill).not.toHaveBeenCalled();
+      if (finish) child.emit('close', 0);
+      else await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject(finish
+        ? { status: 'passed', decision: 'run' }
+        : { status: 'timed_out', decision: 'block', error: 'pre-run hook timed out after 180000ms' });
+      expect(child.kill).toHaveBeenCalledTimes(finish ? 0 : 1);
+      expect(log.mock.calls.some(([message]) => message === 'would-hold')).toBe(mode === 'shadow');
+    } finally {
+      spawnOverride.fn = null;
+      stopSleepAware();
+      vi.useRealTimers();
+    }
+  });
 
   it('命令不存在(shell 报错退出)fail-closed → decision block', async () => {
     const result = await executePreRunHook({
@@ -303,7 +360,6 @@ describe('executePreRunHook', () => {
   );
 
   it('distinguishes TOCTOU deleted cwd from a genuinely missing shell on spawn ENOENT without close dropping spawnError', async () => {
-    const { EventEmitter } = await import('node:events');
     const { mkdtempSync, rmSync } = await import('node:fs');
     const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-toctou-'));
     try {

@@ -1,3 +1,4 @@
+import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
 import { runSshWindowRequest } from './ssh-window.desktop.js';
@@ -113,6 +114,20 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
           if (value.registrationId !== registeredDesktopClientId()) throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
           return { nonce: value.nonce, ownerId, answer };
         }
+        case 'review.workspace':
+        case 'review.confirm':
+        case 'review.verify': {
+          check(); signal.throwIfAborted();
+          return requestWindowReview(op.ticket, op.operation, op.child, op.method, op.payload);
+        }
+        case 'review.consume': {
+          check(); signal.throwIfAborted();
+          return consumeWindowReview(op.ticket, op.operation, op.child);
+        }
+        case 'review.release': {
+          check(); signal.throwIfAborted();
+          return releaseWindowReview(op.ticket, op.operation, op.child);
+        }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
         case 'computer.status': return computer.getStatus();
         case 'computer.describe': return computer.describeDesktop?.();
@@ -176,5 +191,5 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
   })();
   connect();
   app.once('before-quit', () => { void close(); });
-  return { close };
+  return { close, id };
 }

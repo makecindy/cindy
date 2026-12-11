@@ -62,6 +62,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/../shared/pluginEngines';
 import { builtInSkillDescriptionKey } from '@/features/skillhub/lib/builtInSkillPresentation';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { OrcaTeamEnableChatCard } from '@/features/cc-agent/OrcaTeamEnableChatCard';
 
 interface SystemCardProps {
   cardType:
@@ -81,6 +82,7 @@ interface SystemCardProps {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
     | 'review'
@@ -1474,6 +1476,12 @@ function ReviewCard({ data, workingDir }: { data?: Record<string, unknown>; work
           {t('chat.systemCard.review.additionalDirectories')}{additionalDirs.join(', ')}
         </p>
       )}
+      {status === 'completed' && (data?.delivery === 'delivered' || data?.delivery === 'not-sent' || data?.delivery === 'unknown') && (
+        <p role="status" className="mt-1 pl-[23px] text-xs text-muted-foreground">
+          {t(data.delivery === 'delivered' ? 'chat.systemCard.review.deliverySent' :
+            data.delivery === 'not-sent' ? 'chat.systemCard.review.deliveryNotSent' : 'chat.systemCard.review.deliveryUnknown')}
+        </p>
+      )}
       {status === 'running' && (
         <p className="mt-1 pl-[23px] text-xs text-muted-foreground">
           {t('chat.systemCard.review.readOnlyHint')}
@@ -1535,6 +1543,8 @@ export function SystemCard({
       return <GoalCompleteCard data={data} />;
     case 'goal-resumed':
       return <GoalResumedCard data={data as { kind?: string } | undefined} />;
+    case 'orca-team-enable':
+      return <OrcaTeamEnableChatCard sessionId={sessionId} runId={data?.runId} />;
     case 'plugin-model-route':
       return <PluginModelRouteCard data={data as Partial<PluginModelRouteNote> | undefined} />;
     case 'auto-resume': {

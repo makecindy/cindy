@@ -1,4 +1,9 @@
 import type { ManualUpdateCheckOutcome } from './manualUpdateCheck';
+import type { ForcedUpdateTarget } from './forcedUpdateStore';
+import {
+  isTestFlightBuildDismissed,
+  pickHigherBuildNumber,
+} from './testFlightUpdateStorage';
 
 export const DEDICATED_TESTFLIGHT_VERSION = '0.999.0';
 export const TESTFLIGHT_FALLBACK_URL = 'itms-beta://';
@@ -21,11 +26,15 @@ export interface TestFlightGateInput extends DedicatedTestFlightIdentityInput {
   cdnBaseUrl: string;
 }
 
+export type TestFlightUpdateTier = 'silent' | 'recommended' | 'forced';
+
 export interface TestFlightReleaseRecord {
   tfVersion: string;
   buildNumber: string;
   formalVersion?: string;
   noticeVersion?: string;
+  runtimeVersion?: string;
+  minBuildNumber?: string;
   testflightUrl: string;
   releaseNotes?: string;
   releaseNotesByLocale?: Record<string, string>;
@@ -36,17 +45,38 @@ export interface TestFlightUpdateTarget {
   buildNumber: string;
   formalVersion?: string;
   noticeVersion?: string;
+  runtimeVersion?: string;
+  minBuildNumber?: string;
+  nativeShellChanged?: boolean;
   testflightUrl: string;
   releaseNotes?: string;
 }
 
+export function toForcedTestFlightTarget(target: TestFlightUpdateTarget): ForcedUpdateTarget {
+  return {
+    version: target.formalVersion ?? target.tfVersion,
+    runtimeVersion: target.runtimeVersion ?? '',
+    installUrl: target.testflightUrl,
+    itmsUrl: '',
+    releaseNotes: target.releaseNotes,
+    source: 'testflight',
+    buildNumber: target.buildNumber,
+  };
+}
+
 export interface TestFlightUpdateEvaluation {
   needsUpdate: boolean;
+  forced: boolean;
+  tier: TestFlightUpdateTier | null;
+  nativeShellChanged: boolean;
   target: TestFlightUpdateTarget | null;
 }
 
 const NO_TF_UPDATE: TestFlightUpdateEvaluation = {
   needsUpdate: false,
+  forced: false,
+  tier: null,
+  nativeShellChanged: false,
   target: null,
 };
 
@@ -113,6 +143,25 @@ export function parseTestFlightRelease(raw: unknown): TestFlightReleaseRecord | 
   }
   if (typeof v.noticeVersion === 'string' && SEMVER_PATTERN.test(v.noticeVersion.trim())) {
     record.noticeVersion = v.noticeVersion.trim();
+  }
+  if (typeof v.runtimeVersion === 'string' && v.runtimeVersion.trim()) {
+    record.runtimeVersion = v.runtimeVersion.trim();
+  }
+  if (v.minBuildNumber !== undefined && v.minBuildNumber !== null) {
+    const rawMinBuild = typeof v.minBuildNumber === 'string'
+      ? v.minBuildNumber.trim()
+      : typeof v.minBuildNumber === 'number' && Number.isSafeInteger(v.minBuildNumber) && v.minBuildNumber >= 0
+        ? String(v.minBuildNumber)
+        : null;
+    if (rawMinBuild === null) {
+      return null;
+    }
+    if (rawMinBuild) {
+      if (!DIGITS_ONLY_PATTERN.test(rawMinBuild)) {
+        return null;
+      }
+      record.minBuildNumber = rawMinBuild;
+    }
   }
   if (typeof v.releaseNotes === 'string' && v.releaseNotes.trim()) {
     record.releaseNotes = v.releaseNotes.trim();
@@ -212,11 +261,13 @@ export function pickTestFlightReleaseNotes(
 export function evaluateTestFlightUpdate({
   currentVersion,
   currentBuildNumber,
+  currentRuntimeVersion,
   latest,
   locale = '',
 }: {
   currentVersion: string | null | undefined;
   currentBuildNumber: string | null | undefined;
+  currentRuntimeVersion?: string | null;
   latest: unknown;
   locale?: string;
 }): TestFlightUpdateEvaluation {
@@ -234,14 +285,36 @@ export function evaluateTestFlightUpdate({
     return NO_TF_UPDATE;
   }
 
+  const forced = Boolean(
+    record.minBuildNumber
+    && BigInt(currentBuild) < BigInt(record.minBuildNumber)
+    && BigInt(record.buildNumber) >= BigInt(record.minBuildNumber),
+  );
+  const currentRuntime = String(currentRuntimeVersion ?? '').trim();
+  const remoteRuntime = record.runtimeVersion?.trim() ?? '';
+  const hasRuntimeComparison = Boolean(currentRuntime && remoteRuntime);
+  const sameRuntime = hasRuntimeComparison && remoteRuntime === currentRuntime;
+  const nativeShellChanged = hasRuntimeComparison && !sameRuntime;
+  const tier: TestFlightUpdateTier = forced
+    ? 'forced'
+    : sameRuntime
+      ? 'silent'
+      : 'recommended';
+
   const releaseNotes = pickTestFlightReleaseNotes(record, locale);
   return {
     needsUpdate: true,
+    forced,
+    tier,
+    nativeShellChanged,
     target: {
       tfVersion: record.tfVersion,
       buildNumber: record.buildNumber,
       ...(record.formalVersion ? { formalVersion: record.formalVersion } : {}),
       ...(record.noticeVersion ? { noticeVersion: record.noticeVersion } : {}),
+      ...(record.runtimeVersion ? { runtimeVersion: record.runtimeVersion } : {}),
+      ...(record.minBuildNumber ? { minBuildNumber: record.minBuildNumber } : {}),
+      nativeShellChanged,
       testflightUrl: record.testflightUrl,
       ...(releaseNotes ? { releaseNotes } : {}),
     },
@@ -288,8 +361,17 @@ export interface TestFlightCoordinatorDeps {
   fetchLatest: () => Promise<unknown | null>;
   getCurrentVersion: () => string | null;
   getCurrentBuildNumber: () => string | null;
+  getCurrentRuntimeVersion?: () => string | null | undefined;
   getLocale: () => string;
-  onUpdateAvailable: (target: TestFlightUpdateTarget, markDismissed: () => void) => void;
+  getDismissedBuildNumber?: () => string | null;
+  readDismissedBuildNumber?: () => Promise<string | null>;
+  writeDismissedBuildNumber?: (buildNumber: string) => Promise<boolean | void>;
+  onStateChange?: (state: {
+    evaluation: TestFlightUpdateEvaluation;
+    dismissedBuildNumber: string | null;
+  }) => void;
+  onForcedUpdate?: (target: TestFlightUpdateTarget) => void;
+  onUpdateAvailable?: (target: TestFlightUpdateTarget, markDismissed: () => void) => void;
   now?: () => number;
   cooldownMs?: number;
   isCurrent?: () => boolean;
@@ -313,6 +395,25 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
   const now = deps.now ?? (() => Date.now());
   const cooldownMs = deps.cooldownMs ?? TESTFLIGHT_RESUME_COOLDOWN_MS;
   const defaultIsCurrent = deps.isCurrent ?? (() => true);
+
+  function rememberDismissed(buildNumber: string | null | undefined): void {
+    const higher = pickHigherBuildNumber(dismissedBuildNumber, buildNumber);
+    if (higher) {
+      dismissedBuildNumber = higher;
+    }
+  }
+
+  async function syncPersistedDismissed(): Promise<string | null> {
+    rememberDismissed(deps.getDismissedBuildNumber?.());
+    if (deps.readDismissedBuildNumber) {
+      try {
+        const persisted = await deps.readDismissedBuildNumber();
+        rememberDismissed(persisted);
+      } catch {
+      }
+    }
+    return dismissedBuildNumber || null;
+  }
 
   async function runCheck(
     mode: 'startup' | 'resume' | 'manual',
@@ -345,7 +446,10 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
 
     const promise = (async (): Promise<TestFlightCheckOutcome> => {
       try {
-        const latest = await deps.fetchLatest();
+        const [latest, persistedDismissed] = await Promise.all([
+          deps.fetchLatest(),
+          syncPersistedDismissed(),
+        ]);
         const manualActive = batch.hasManual && (batch.manualIsCurrent?.() ?? true);
         const autoActive = batch.autoIsCurrent !== null && batch.autoIsCurrent();
         if (!manualActive && !autoActive) return 'skipped';
@@ -353,19 +457,41 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
         const evaluation = evaluateTestFlightUpdate({
           currentVersion: deps.getCurrentVersion(),
           currentBuildNumber: deps.getCurrentBuildNumber(),
+          currentRuntimeVersion: deps.getCurrentRuntimeVersion?.() ?? null,
           latest,
           locale: deps.getLocale(),
+        });
+        const effectiveDismissed = pickHigherBuildNumber(
+          pickHigherBuildNumber(dismissedBuildNumber, persistedDismissed),
+          deps.getDismissedBuildNumber?.(),
+        );
+        deps.onStateChange?.({
+          evaluation,
+          dismissedBuildNumber: effectiveDismissed,
         });
         if (!evaluation.needsUpdate || !evaluation.target) {
           return 'up-to-date';
         }
-        if (!manualActive && dismissedBuildNumber === evaluation.target.buildNumber) {
+        const target = evaluation.target;
+        const markDismissed = () => {
+          rememberDismissed(target.buildNumber);
+          void deps.writeDismissedBuildNumber?.(target.buildNumber);
+        };
+        if (evaluation.forced) {
+          if (deps.onForcedUpdate) {
+            deps.onForcedUpdate(target);
+          } else {
+            deps.onUpdateAvailable?.(target, markDismissed);
+          }
+          return 'update-available';
+        }
+        if (manualActive) {
+          deps.onUpdateAvailable?.(target, markDismissed);
+          return 'update-available';
+        }
+        if (isTestFlightBuildDismissed(target.buildNumber, effectiveDismissed)) {
           return 'up-to-date';
         }
-        const target = evaluation.target;
-        deps.onUpdateAvailable(target, () => {
-          dismissedBuildNumber = target.buildNumber;
-        });
         return 'update-available';
       } catch {
         return 'error';
@@ -383,6 +509,10 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
 
   return {
     runCheck,
+    markDismissed(buildNumber: string) {
+      rememberDismissed(buildNumber);
+      void deps.writeDismissedBuildNumber?.(buildNumber);
+    },
     getDismissedBuildNumber: () => dismissedBuildNumber,
   };
 }

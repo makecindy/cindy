@@ -130,6 +130,7 @@ export const {
   startProviderShareGuest,
   stopProviderShareGuest,
   refreshReceivedShares,
+  refreshReceivedSharesAfterCurrent,
   noteProviderShareAccessFailure,
   getReceivedShares,
   isReceivedSharesReady,

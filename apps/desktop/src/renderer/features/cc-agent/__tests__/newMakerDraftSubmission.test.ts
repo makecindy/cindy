@@ -41,7 +41,8 @@ import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/compos
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
-import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { equivalentPermissionModes, isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
@@ -121,8 +122,11 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
+    }
+    if (name === 'mirroredControlledPluginEngine') {
+      callbacks.mirroredControlledPluginEngineMemo = node.initializer.arguments[0];
     }
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect') {
@@ -319,6 +323,10 @@ async function submit(options: {
   effort?: Effort;
   submittedEffort?: Effort;
   permissionModeOverride?: PermissionMode;
+  remoteDraftPermissionForDevice?: PermissionMode | null;
+  remoteFixedPermission?: 'auto' | 'bypassPermissions' | null;
+  remoteStoredPermission?: string;
+  applyDraftPrefReject?: boolean;
   submittedPermissionMode?: PermissionMode;
   model?: string;
   providers?: ProviderView[];
@@ -457,8 +465,13 @@ async function submit(options: {
     if (channel === 'local-db:sessions:get' && options.probeRemote) return options.probeRemote(args[0]);
     if (channel === 'maker:create-session' && options.createRemote) return options.createRemote(args[0].id);
     if (channel === 'maker:create-session') {
+      if (options.switchOwnerDuringCreate) currentOwner = false;
       if (options.remoteCreateEmpty) return null;
       return { sessionId: args[0].id ?? 'remote-created', workDir: args[0].workingDir };
+    }
+    if (channel === 'maker:apply-new-maker-draft-pref') {
+      if (options.applyDraftPrefReject) throw new Error('INVALID_PARAMS');
+      return {};
     }
     throw new Error(`Unexpected remote invoke: ${channel}`);
   });
@@ -613,7 +626,14 @@ async function submit(options: {
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
     explicitDraftProviderId: null,
     isDeviceLinkDraft: !!options.deviceId, isRemoteProjectDraft: !!options.remoteHostId,
-    isAgentDeviceDraft: !!options.agentDeviceId, remoteModelListStatus: options.remoteModelListStatus ?? 'ready', remoteDraftState: { status: 'ready' },
+    isAgentDeviceDraft: !!options.agentDeviceId, remoteModelListStatus: options.remoteModelListStatus ?? 'ready',
+    remoteDraftState: {
+      status: 'ready',
+      ...(options.remoteStoredPermission !== undefined
+        ? { value: { permissionMode: options.remoteStoredPermission } }
+        : {}),
+    },
+    remoteDraftPermissionForDevice: options.remoteDraftPermissionForDevice ?? null,
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
     effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
@@ -700,6 +720,14 @@ async function submit(options: {
     saveComposerDraft: vi.fn(),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
+    rememberRemoteDraftPermission: vi.fn(() => 77),
+    rollbackRemoteDraftPermission: vi.fn(),
+    rememberRemotePermission: (() => {}) as (
+      deviceId: string,
+      mode: PermissionMode,
+      explicitlyChosen: boolean,
+      remoteStoredPermission?: string,
+    ) => void,
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     getCollaborationStartErrorMessage: () => 'collaboration failed',
     revealOrcaWorkersTab: vi.fn(),
@@ -764,8 +792,20 @@ async function submit(options: {
     })(),
   };
   Object.assign(environment, {
+    rememberRemotePermission: runInNewContext(executable('rememberRemotePermission'), {
+      isScopedPeer,
+      isSharedPermissionMode,
+      equivalentPermissionModes,
+      remoteFixedPermission: options.remoteFixedPermission ?? null,
+      setDraftPermissionMode: environment.setDraftPermissionMode,
+      rememberRemoteDraftPermission: environment.rememberRemoteDraftPermission,
+      rollbackRemoteDraftPermission: environment.rollbackRemoteDraftPermission,
+      window,
+    }),
     draftInitialModel: selection.model,
     draftInitialEffort: selection.effort,
+  });
+  Object.assign(environment, {
     sendWithPluginEngine: runInNewContext(executable('sendWithPluginEngine'), environment),
   });
   const callback = runInNewContext(executable(options.entry === 'goal' ? 'handleCreateGoal' : 'handleSend'), environment);
@@ -1083,15 +1123,20 @@ describe('homepage submission to Main admission and first-message handoff', () =
         ...bindings, mirroredControlledPluginEngine, remoteDraftPluginEngine,
         dlPluginEngine: remoteDraftPluginEngine?.selection,
       });
-    const activeEngine = (targetDevice: string): ActivePluginEngine | null =>
+    const activeEngine = (targetDevice: string, remoteFixedPermission: PermissionMode | null = null): ActivePluginEngine | null =>
       runInNewContext(executable('activePluginEngine'), {
         controlledPluginEnginesAllowed: true, resolveActivePluginEngine, pluginEngineChoices: [engine],
         deviceLinkHostProviders: [],
         dlPluginEngine: remoteDraftPluginEngine?.selection,
         remoteDraftPermissionForDevice: permission?.deviceId === targetDevice ? permission.permissionMode : null,
+        remoteFixedPermission,
       })();
     applyMirror(initial);
     expect(activeEngine(deviceId)?.permissionMode).toBe('default');
+    expect(activeEngine(deviceId, 'bypassPermissions')?.permissionMode).toBe('bypassPermissions');
+    applyMirror({ ...initial, permissionMode: 'bypassPermissions' });
+    expect(activeEngine(deviceId)?.permissionMode).toBe('bypassPermissions');
+    applyMirror(initial);
     runInNewContext(executable('handlePermissionModeDidChange'), {
       ...bindings, isDeviceLinkDraft: true, activePluginEngine: activeEngine(deviceId), dlPluginEngine: initial,
       setRemoteDraftPermission: (next: typeof permission) => { permission = next; }, setDlSel: vi.fn(),
@@ -5046,11 +5091,243 @@ describe('local ordinary task optimistic navigation and recovery', () => {
     });
     expect(ownerSwitched.environment.setDraftPermissionMode).not.toHaveBeenCalled();
 
-    const remoteDevice = await submit({
+    const remoteUntouched = await submit({
       deviceId: 'remote-mac',
-      permissionModeOverride: 'auto',
       submittedPermissionMode: 'auto',
     });
-    expect(remoteDevice.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(remoteUntouched.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(remoteUntouched.invokeRemote).not.toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      expect.anything(),
+    );
+
+    const remoteOverridden = await submit({
+      deviceId: 'remote-mac',
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+    });
+    expect(remoteOverridden.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+    expect(remoteOverridden.environment.rememberRemoteDraftPermission).toHaveBeenCalledExactlyOnceWith(
+      'remote-mac',
+      'bypassPermissions',
+    );
+    expect(remoteOverridden.invokeRemote).toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      [{ active: true, permissionMode: 'bypassPermissions' }],
+    );
+
+    const remotePluginOverridden = await submit({
+      deviceId: 'remote-mac',
+      activePluginEngine: engineWithBypass,
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+    });
+    expect(remotePluginOverridden.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+    expect(remotePluginOverridden.environment.rememberRemoteDraftPermission).toHaveBeenCalledExactlyOnceWith(
+      'remote-mac',
+      'bypassPermissions',
+    );
+    expect(remotePluginOverridden.invokeRemote).toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      [{ active: true, permissionMode: 'bypassPermissions' }],
+    );
+
+    const remoteGoalOverridden = await submit({
+      entry: 'goal',
+      deviceId: 'remote-mac',
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+    });
+    expect(remoteGoalOverridden.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+    expect(remoteGoalOverridden.invokeRemote).toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      [{ active: true, permissionMode: 'bypassPermissions' }],
+    );
+
+    const remoteFixedOverride = await submit({
+      deviceId: 'remote-mac',
+      remoteFixedPermission: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+    });
+    expect(remoteFixedOverride.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(remoteFixedOverride.environment.rememberRemoteDraftPermission).toHaveBeenCalledExactlyOnceWith(
+      'remote-mac',
+      'bypassPermissions',
+    );
+    expect(remoteFixedOverride.invokeRemote).toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      [{ active: true, permissionMode: 'bypassPermissions' }],
+    );
+
+    const sharedPeer = sharedTaskHostPeer('st-1', 'peer-1');
+    const sharedPeerSend = await submit({
+      deviceId: sharedPeer,
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+    });
+    expect(sharedPeerSend.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(sharedPeerSend.environment.rememberRemoteDraftPermission).not.toHaveBeenCalled();
+    expect(sharedPeerSend.invokeRemote).not.toHaveBeenCalledWith(
+      sharedPeer,
+      'maker:apply-new-maker-draft-pref',
+      expect.anything(),
+    );
+
+    const navigateOnRemoteFailure = vi.fn();
+    const failedRemote = await submit({
+      deviceId: 'remote-mac',
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+      createRemote: async () => { throw new Error('remote create failed'); },
+      navigate: navigateOnRemoteFailure,
+    });
+    expect(failedRemote.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(failedRemote.invokeRemote).not.toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      expect.anything(),
+    );
+    const [failedPreview] = failedRemote.remoteProjectsStore.setCreationPreview.mock.calls.at(-1)!;
+    await failedPreview.editAfterFailure();
+    expect(navigateOnRemoteFailure).toHaveBeenLastCalledWith(
+      '/cc-agent/new',
+      expect.objectContaining({
+        state: expect.objectContaining({
+          remotePermissionSelection: { deviceId: 'remote-mac', permissionMode: 'bypassPermissions' },
+        }),
+      }),
+    );
+
+    const failedRemotePlugin = await submit({
+      deviceId: 'remote-mac',
+      activePluginEngine: engineWithBypass,
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+      createRemote: async () => { throw new Error('remote plugin create failed'); },
+      navigate: navigateOnRemoteFailure,
+    });
+    expect(failedRemotePlugin.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(failedRemotePlugin.invokeRemote).not.toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      expect.anything(),
+    );
+    const failedPluginPreview = failedRemotePlugin.remoteProjectsStore.setCreationPreview.mock.calls.at(-1)![0];
+    await failedPluginPreview.editAfterFailure();
+    expect(navigateOnRemoteFailure).toHaveBeenLastCalledWith(
+      '/cc-agent/new',
+      expect.objectContaining({
+        state: expect.objectContaining({
+          remotePermissionSelection: { deviceId: 'remote-mac', permissionMode: 'bypassPermissions' },
+        }),
+      }),
+    );
+
+    const askOnlyPluginEngine: ActivePluginEngine = {
+      ...syntheticPluginEngine,
+      engine: {
+        ...syntheticPluginEngine.engine,
+        permissionModes: [{ id: 'ask', displayName: 'Default' }],
+        defaultPermissionMode: 'ask',
+      },
+      permissionMode: 'ask',
+    };
+    const fixedDowngradedPlugin = await submit({
+      deviceId: 'remote-mac',
+      activePluginEngine: askOnlyPluginEngine,
+      remoteFixedPermission: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'auto',
+    });
+    expect(fixedDowngradedPlugin.environment.rememberRemoteDraftPermission).not.toHaveBeenCalled();
+    expect(fixedDowngradedPlugin.invokeRemote).not.toHaveBeenCalledWith(
+      'remote-mac',
+      'maker:apply-new-maker-draft-pref',
+      expect.anything(),
+    );
+
+    const rejectedWriteBack = await submit({
+      deviceId: 'remote-mac',
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+      applyDraftPrefReject: true,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rejectedWriteBack.environment.rememberRemoteDraftPermission).toHaveBeenCalledExactlyOnceWith(
+      'remote-mac',
+      'bypassPermissions',
+    );
+    expect(rejectedWriteBack.environment.rollbackRemoteDraftPermission).toHaveBeenCalledExactlyOnceWith(
+      'remote-mac',
+      77,
+    );
+
+    const providerPeer = providerShareHostPeer('ps-1', 'peer-1');
+    const providerPeerSend = await submit({
+      deviceId: providerPeer,
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+    });
+    expect(providerPeerSend.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(providerPeerSend.environment.rememberRemoteDraftPermission).not.toHaveBeenCalled();
+    expect(providerPeerSend.invokeRemote).not.toHaveBeenCalledWith(
+      providerPeer,
+      'maker:apply-new-maker-draft-pref',
+      expect.anything(),
+    );
+
+    const remoteGoalOwnerSwitched = await submit({
+      entry: 'goal',
+      deviceId: 'remote-mac',
+      remoteDraftPermissionForDevice: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      remoteStoredPermission: 'ask',
+      switchOwnerDuringCreate: true,
+    });
+    expect(remoteGoalOwnerSwitched.environment.rememberCreatedWorkspace).not.toHaveBeenCalled();
+    expect(remoteGoalOwnerSwitched.environment.rememberRemoteDraftPermission).not.toHaveBeenCalled();
+
+    const computeMirroredPlugin = runInNewContext(executable('mirroredControlledPluginEngineMemo'), {
+      controlledPluginEnginesAllowed: true,
+      remoteDraftState: {
+        status: 'ready',
+        value: {
+          permissionMode: 'plan',
+          selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon' },
+        },
+      },
+      isPluginEnginePermissionModeId,
+    });
+    expect(computeMirroredPlugin()).toEqual({ providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon' });
+    const computeMirroredPluginBypass = runInNewContext(executable('mirroredControlledPluginEngineMemo'), {
+      controlledPluginEnginesAllowed: true,
+      remoteDraftState: {
+        status: 'ready',
+        value: {
+          permissionMode: 'bypassPermissions',
+          selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon' },
+        },
+      },
+      isPluginEnginePermissionModeId,
+    });
+    expect(computeMirroredPluginBypass()).toEqual({
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-4-neon',
+      permissionMode: 'bypassPermissions',
+    });
   });
 });

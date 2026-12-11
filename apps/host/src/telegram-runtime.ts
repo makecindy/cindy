@@ -54,7 +54,8 @@ import type { createInputQueue } from './agent/input-queue.mjs';
 import type { createHostRuntimeSelection } from './agent/runtime-selection.js';
 import type { createHostAutoReview } from './agent/auto-review.js';
 import type { createInteractionBroker } from './agent/interactions.mjs';
-import type { createHostMessageStore } from './message-store.js';
+import { sessionActionMessagePublisher } from './assembly/session-actions.js';
+import { imClaimPersistence, type createHostMessageStore } from './message-store.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import { createImTaskDefaultsReader } from './assembly/im-bindings.js';
 import { createHostTelegram, type HostTelegramPorts } from './telegram.js';
@@ -159,7 +160,9 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       assertCurrent();
       return write();
     });
+  const claims = imClaimPersistence(owner.client.drizzle, sessionActionMessagePublisher(getActiveDataOwnerPushStamp(), ports.isCurrent, ports.publish));
   const persistence = createImUserMessagePersistence({
+    rejected: claims.rejected,
     createMessage: (id, body) => {
       assertCurrent();
       return ports.createMessage(id, body, { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
@@ -209,9 +212,14 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       check();
       return session;
     },
-    async prepareDirectTurn(id) {
+    withInputAttempt: input.withInputAttempt,
+    claimQueuedInput: input.claimQueuedInput,
+    persistQueuedClaim: claims.claim,
+    rejectClaimedInput: claims.reject,
+    captureNewInput: input.captureNewInput,
+    async prepareDirectTurn(id, checkNew, markerWritten, failOnWriterLock) {
       assertCurrent();
-      const abandon = await input.beginImTurnUnderSendLock(id);
+      const abandon = await input.beginImTurnUnderSendLock(id, checkNew, markerWritten, failOnWriterLock);
       try {
         assertCurrent();
         return abandon;

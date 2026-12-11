@@ -81,6 +81,121 @@ function priceByokSegments(
   return summed.length === 1 ? summed[0] : null;
 }
 
+function priceReferenceChildSegments(
+  pricing: Parameters<typeof getModelPriceQuote>[0],
+  providerId: string,
+  pricingModel: string,
+  segments: readonly TurnUsageSegment[],
+): { money: RegionalMoney; perModelCost: NonNullable<TurnUsageDetails['perModelCost']> } | null {
+  if (!segments.length) return null;
+  const groups = new Map<string, TurnUsageSegment[]>();
+  for (const segment of segments) {
+    const model = segment.model ?? pricingModel;
+    const group = groups.get(model) ?? [];
+    group.push(segment);
+    groups.set(model, group);
+  }
+  const amounts: RegionalMoney[] = [];
+  const perModelCost: NonNullable<TurnUsageDetails['perModelCost']> = [];
+  for (const [model, group] of groups) {
+    const money = isByokProviderId(providerId)
+      ? priceByokSegments(pricing, providerId, pricingModel, group)
+      : computePriceQuoteTurnMoney(sumTurnUsageSegments(group),
+          getModelPriceQuote(pricing, providerId, normalizeModelIdForPricing(model), 'codex'), group);
+    if (!money) return null;
+    amounts.push(money);
+    perModelCost.push({ model, money });
+  }
+  const summed = sumMoneyByCurrency(amounts);
+  return summed.length === 1 ? { money: summed[0], perModelCost } : null;
+}
+
+interface ReferenceChildTurn {
+  segments: TurnUsageSegment[];
+  ids: Set<string>;
+  write: Promise<void>;
+  settled?: {
+    clientId: string;
+    providerId: string;
+    pricingModel: string;
+    pricing: Parameters<typeof getModelPriceQuote>[0];
+    mainMoney: RegionalMoney;
+    estimatedAmounts: RegionalMoney[];
+    details: TurnUsageDetails | null;
+    turnOrigin?: AgentEvent['turnOrigin'];
+  };
+}
+
+const referenceChildTurns = new WeakMap<Session, Map<string, ReferenceChildTurn>>();
+
+function referenceChildTurn(session: Session, rootTurnId: string): ReferenceChildTurn {
+  let turns = referenceChildTurns.get(session);
+  if (!turns) {
+    turns = new Map();
+    referenceChildTurns.set(session, turns);
+  }
+  const existing = turns.get(rootTurnId);
+  if (existing) {
+    turns.delete(rootTurnId);
+    turns.set(rootTurnId, existing);
+    return existing;
+  }
+  const state: ReferenceChildTurn = { segments: [], ids: new Set(), write: Promise.resolve() };
+  turns.set(rootTurnId, state);
+  if (turns.size > 64) turns.delete(turns.keys().next().value!);
+  return state;
+}
+
+function recordReferenceChildTurn(session: Session, state: ReferenceChildTurn, requireMessage = true): Promise<void> {
+  const settled = state.settled;
+  if (!settled) return state.write;
+  state.write = state.write.catch(() => undefined).then(async () => {
+    const childPrice = state.segments.length
+      ? priceReferenceChildSegments(settled.pricing, settled.providerId, settled.pricingModel, state.segments)
+      : null;
+    const childMoney = childPrice?.money;
+    const estimatedAmounts = childMoney
+      ? sumMoneyByCurrency([...settled.estimatedAmounts, childMoney])
+      : settled.estimatedAmounts;
+    const money = estimatedAmounts.find(amount => amount.currency === settled.mainMoney.currency)
+      ?? settled.mainMoney;
+    let details = settled.details;
+    if (childPrice && details) {
+      const childTokens = sumTurnUsageSegments(state.segments);
+      const billing = { providerId: details.providerId, providerName: details.providerName,
+        billingSource: details.billingSource };
+      details = buildTurnUsageDetails({
+        ...details,
+        inputTokens: details.inputTokens + childTokens.inputTokens,
+        outputTokens: details.outputTokens + childTokens.outputTokens,
+        cacheReadTokens: details.cacheReadTokens + childTokens.cacheReadTokens,
+        cacheCreateTokens: details.cacheCreateTokens + childTokens.cacheCreateTokens,
+        perModelTokens: [
+          ...(details.perModelTokens ?? [{ ...billing, model: details.model ?? settled.pricingModel,
+            inputTokens: details.inputTokens, outputTokens: details.outputTokens,
+            cacheReadTokens: details.cacheReadTokens, cacheCreateTokens: details.cacheCreateTokens }]),
+          ...state.segments.map(segment => ({ ...billing, model: segment.model ?? settled.pricingModel,
+            inputTokens: segment.inputTokens, outputTokens: segment.outputTokens,
+            cacheReadTokens: segment.cacheReadTokens, cacheCreateTokens: segment.cacheCreateTokens })),
+        ],
+        perModelCost: [...(details.perModelCost ?? []),
+          ...childPrice.perModelCost.map(row => ({ ...billing, ...row }))],
+      });
+    }
+    const changedScheduleId = await recordSchedulerTurnCost({
+      sessionId: session.id,
+      clientId: settled.clientId,
+      money,
+      estimatedAmounts,
+      ...(requireMessage ? { requireMessage: true as const } : {}),
+      turnUsageDetails: details,
+      turnOrigin: settled.turnOrigin,
+    });
+    if (changedScheduleId) broadcastSchedulerChanged(changedScheduleId);
+  });
+  return state.write;
+}
+
 const sharedContinuations = new WeakMap<Session, {
   generation: number;
   device: string;
@@ -198,6 +313,20 @@ export function recordSessionCodexTurnUsage(
         ? captureTurnUsageContext(session.id, execution.providerId, 'codex')
         : capturedContext;
     const sessionProvider = turnContext.providerId;
+    const receiptData = event.data as { isSubagent?: unknown; rootTurnId?: unknown } | undefined;
+    const rootTurnId = typeof receiptData?.rootTurnId === 'string' &&
+      receiptData.rootTurnId.length <= 256 && receiptData.rootTurnId.trim()
+      ? receiptData.rootTurnId : null;
+    if (isCodexReceiptEvent && !isRemoteCodexSession && sessionProvider && sessionProvider !== 'xd' &&
+        receiptData?.isSubagent === true && rootTurnId) {
+      const state = referenceChildTurn(session, rootTurnId);
+      for (const segment of newSegments) {
+        if (!segment.id?.startsWith('codex-child:') || state.ids.has(segment.id)) continue;
+        state.ids.add(segment.id);
+        state.segments.push(segment);
+      }
+      if (state.settled) void recordReferenceChildTurn(session, state).catch(() => undefined);
+    }
     const isCustomProviderRoute = !isRemoteCodexSession && turnContext.isUserProviderRoute;
     const codexAuthInjection = execution
       ? execution.credentialMode === 'gateway-key'
@@ -443,6 +572,9 @@ export function recordSessionCodexTurnUsage(
   if (event.type === 'done' && event.source === 'codex') {
     let capacityBooking: Promise<unknown> | undefined;
     const recordedAt = Date.now();
+    const rawTurnId = (event.data as { raw?: { id?: unknown } } | undefined)?.raw?.id;
+    const rootTurnId = typeof rawTurnId === 'string' && rawTurnId.length <= 256 && rawTurnId.trim()
+      ? rawTurnId : null;
     const capturedContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'codex');
     deps.turnUsageContextBySession.delete(session.id);
     const isRemoteCodexSession = Boolean(session.remoteHostId || session.agentDeviceId);
@@ -805,6 +937,21 @@ export function recordSessionCodexTurnUsage(
             for (const amount of ledgerActualAmounts) {
               void recordTurnSpend(amount);
               void recordSessionTurnSpend(session.id, amount);
+            }
+            if (usesReferencePriceEstimate && rootTurnId && messageId && sessionProvider && money.kind === 'value-estimate') {
+              const state = referenceChildTurn(session, rootTurnId);
+              state.settled = {
+                clientId: messageId,
+                providerId: sessionProvider,
+                pricingModel,
+                pricing,
+                mainMoney: money,
+                estimatedAmounts,
+                details: messageDetails,
+                turnOrigin: event.turnOrigin,
+              };
+              await recordReferenceChildTurn(session, state, false);
+              return messageDetails;
             }
             const changedScheduleId = await recordSchedulerTurnCost({
               sessionId: session.id,

@@ -383,6 +383,51 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
+  it('reports an expired manual address only for a known endpoint until reconciliation succeeds', async () => {
+    const task = schedule('manual', [], { preset: 'github' });
+    const fresh = schedule('new', [], { preset: 'github' });
+    const suspended = schedule('suspended', [], { preset: 'github' });
+    const released = schedule('released', [], { preset: 'github' });
+    server.accountManagement = true;
+    server.releases.set(released.id, 'release-1');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      await start([task, suspended, released]);
+      await vi.waitFor(() => expect(host.status(task)?.connected).toBe(true));
+      await host.refreshStatus();
+      const url = server.endpoints.get(task.id)!.url;
+      server.endpoints.get(suspended.id)!.status = 'suspended';
+      await vi.advanceTimersByTimeAsync(60_000);
+      await host.refreshStatus();
+      expect(host.status(suspended)?.problem).toBe('suspended');
+      await vi.advanceTimersByTimeAsync(60_000);
+      const firstFailure = Date.now();
+      server.rateLimit = { retryAfter: '120' };
+      await host.refreshStatus();
+      const requests = server.requests.length;
+      scheduler.schedules.push(fresh);
+      scheduler.emit('changed');
+      await vi.advanceTimersByTimeAsync(119_999);
+      await host.refreshStatus();
+      expect(server.requests).toHaveLength(requests);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(server.requests).toHaveLength(requests + 1));
+      await vi.advanceTimersByTimeAsync(firstFailure + 599_999 - Date.now());
+      expect(host.status(task)?.url).toBe(url);
+      expect(host.status(task)?.problem).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(host.status(task)?.url).toBeUndefined();
+      expect(host.status(task)?.problem).toBe('failed');
+      expect(host.status(fresh)?.problem).toBeUndefined();
+      expect(host.status(suspended)?.problem).toBe('suspended');
+      expect(host.status(released)?.problem).toBe('released');
+      server.rateLimit = null;
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await vi.waitFor(() => expect(host.status(task)?.url).toBe(url));
+      expect(host.status(task)?.problem).toBeUndefined();
+    } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
   it('keeps App automations deliverable through a rate-limited refresh, honors Retry-After, then reports a lasting failure', async () => {
     server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
     const task = schedule('app-limited', ['issue_comment.created'], { preset: 'github-app', repositories: ['example/project'] });

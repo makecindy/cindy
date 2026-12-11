@@ -1266,6 +1266,14 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
   let udpPort = 40000;
   let udpPortV6: number | null = 40006;
   let udpRebind: { gen: number; port: number; portV6: number | null; reason: string } | null = null;
+  let mapped = [{ address: '203.0.113.1', port: 40000 }];
+  const initialAddresses = [
+    '192.168.68.59', 'fe80::1', '::1', '2400:cb00:2048:1::1', '2400:cb00:2048:1::2',
+    '2400:cb00:2048:1::3', 'fd7a:115c:a1e0::1', 'fd7a:115c:a1e0::2',
+  ];
+  const readAddresses = vi.fn().mockResolvedValue(initialAddresses);
+  const writes: string[] = [];
+  const migrate = vi.fn();
   let incomingData: Array<{ stream: number; data: string }> = [];
   let openedControl = false;
   const logs: Array<{ level: string; message: string }> = [];
@@ -1278,7 +1286,12 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
         } as T;
       }
       if (command.op === 'openStream') return (++nextStream) as T;
-      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'migrate') migrate();
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        writes.push(bytes.toString());
+        return bytes.length as T;
+      }
       if (command.op === 'poll') {
         const events = !openedControl ? [{ kind: 'open', stream: 99 }] : [];
         openedControl = true;
@@ -1286,7 +1299,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
         incomingData = [];
         return {
           packets: [],
-          mapped: [{ address: '203.0.113.1', port: 40000 }],
+          mapped,
           udpPort,
           udpPortV6,
           udpRebind,
@@ -1309,16 +1322,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       relayIdOf: () => '10e28030-5ffb-4cd2-8262-3b225e93ecaa',
       onIncoming: () => undefined,
       onLog: (level, message) => logs.push({ level, message }),
-    }, [
-      '192.168.68.59',
-      'fe80::1',
-      '::1',
-      '2400:cb00:2048:1::1',
-      '2400:cb00:2048:1::2',
-      '2400:cb00:2048:1::3',
-      'fd7a:115c:a1e0::1',
-      'fd7a:115c:a1e0::2',
-    ], true);
+    }, readAddresses, true);
     await vi.advanceTimersByTimeAsync(100);
     expect(transport.candidates()).toEqual([
       { address: '203.0.113.1', port: 40000 },
@@ -1326,6 +1330,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       { address: '2400:cb00:2048:1::2', port: 40006 },
       { address: '192.168.68.59', port: 40000 },
       { address: 'fd7a:115c:a1e0::1', port: 40006 },
+      { address: 'fd7a:115c:a1e0::2', port: 40006 },
     ]);
 
     await vi.advanceTimersByTimeAsync(21_000);
@@ -1352,6 +1357,28 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     await vi.advanceTimersByTimeAsync(120);
     expect(transport.candidates()).toContainEqual({ address: '2400:cb00:2048:1::1', port: 41006 });
     expect(transport.candidates()).toContainEqual({ address: '192.168.68.59', port: 41001 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::2', port: 41006 });
+
+    let finishStaleRead!: (addresses: string[]) => void;
+    readAddresses.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishStaleRead = resolve; }));
+    transport.refreshLocalCandidates();
+    readAddresses.mockResolvedValueOnce(['fd7a:115c:a1e0::3']);
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(120);
+    finishStaleRead(initialAddresses);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::3', port: 41006 });
+    expect(transport.candidates()).not.toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(writes.join('')).toContain('{"address":"fd7a:115c:a1e0::3","port":41006}');
+
+    mapped = [];
+    readAddresses.mockResolvedValueOnce([]);
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toEqual([]);
+    expect(writes.join('')).toContain('{"candidates":[]}');
+    expect(migrate).not.toHaveBeenCalled();
   } finally {
     await transport?.close();
     vi.useRealTimers();

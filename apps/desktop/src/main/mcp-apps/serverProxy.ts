@@ -51,19 +51,15 @@ class AppProxyServer extends McpServer {
       capabilities: ServerCapabilities;
     }>,
   ) {
-    super(
-      { name, version: '1.0.0' },
-      {
-        capabilities: {
-          tools: { listChanged: true },
-          resources: { listChanged: true, subscribe: true },
-          prompts: { listChanged: true },
-          completions: {},
-          logging: {},
-          tasks: { requests: { tools: { call: {} } } },
-        },
-      },
-    );
+    super({ name, version: '1.0.0' });
+    this.server.registerCapabilities({
+      tools: { listChanged: true },
+      resources: { listChanged: true, subscribe: true },
+      prompts: { listChanged: true },
+      completions: {},
+      logging: {},
+      tasks: { requests: { tools: { call: {} } } },
+    });
   }
 
   override connect(transport: Transport): Promise<void> {
