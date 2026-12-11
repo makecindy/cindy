@@ -1,4 +1,3 @@
-import { lstatSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { bindHistoryDirectory } from '../maker-orchestration/sessionBranchCreationCore.js';
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -121,26 +120,21 @@ export async function inheritForkBudget(source: string, child: string, assertCur
     if (ownerScopedUserDataPath('session-context-budget-prefs.json') !== file) throw new Error('Budget owner changed');
   };
   let copied: number | undefined;
-  const result = await store.commitAtomic(current => {
+  await store.commitAtomic(current => {
     const value = current.value.budgets[source];
     if (value === undefined) return {};
     if (Object.hasOwn(current.value.budgets, child)) throw new Error('Child already has a context budget');
     if (Object.keys(current.value.budgets).length >= MAX_ENTRIES) throw new Error('Session context budget capacity exceeded');
     copied = value;
     return { set: { budgets: { ...current.value.budgets, [child]: value } } };
-  }, { expectedRevision: before.revision, assertWritable: check });
+  }, { assertWritable: check });
   if (copied === undefined) return null;
-  check();
-  const identity = lstatSync(file, { bigint: true });
   return async () => {
-    check();
     await store.commitAtomic(current => {
-      const stat = lstatSync(file, { bigint: true });
-      if (stat.ino !== identity.ino || stat.dev !== identity.dev || stat.ctimeNs !== identity.ctimeNs
-        || current.value.budgets[child] !== copied) return {};
+      if (current.value.budgets[child] !== copied) return {};
       const budgets = { ...current.value.budgets };
       delete budgets[child];
       return { set: { budgets } };
-    }, { expectedRevision: result.revision, assertWritable: check });
+    }, { assertWritable: check });
   };
 }

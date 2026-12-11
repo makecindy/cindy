@@ -3098,10 +3098,12 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
-    const transaction = (item.req.args as { name?: string } | undefined)?.name;
-    const member = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
-      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole');
-    const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+    const tx = item.req.args as { name?: string; args?: { manualAcp?: unknown } } | undefined;
+    const transaction = tx?.name;
+    const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
+      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
+      transaction === 'fork.session' || (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
+    const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
       admitMember: state && (() => {

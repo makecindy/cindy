@@ -1478,6 +1478,7 @@ export function createTurnExecutor(deps) {
       if (expected.hasStartedClosing?.() && (!live || live === expected)) releaseRuntimeBinding(id);
       return closing;
     },
+    sessionBinding: id => bindings.get(id),
     async archiveWorkerRuntime(id, origin, assertAuthority) {
       const turn = turns.get(id);
       deps.interactions?.cancelHostWaits?.(id);

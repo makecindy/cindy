@@ -95,6 +95,12 @@ export function claimSideChat(profileRoot: string, directory: string, childId: s
       if (!entry?.isFile() || !identity.ino || entry.dev !== identity.dev || entry.ino !== identity.ino || entry.nlink !== 1n)
         throw new Error('Side chat reservation changed');
     };
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      fs.closeSync(fd);
+    };
     return {
       verify,
       write(value: string) {
@@ -104,9 +110,9 @@ export function claimSideChat(profileRoot: string, directory: string, childId: s
         verify();
       },
       discardIfOwned() {
-        try { verify(); fs.unlinkSync(filePath); } catch {}
+        try { close(); verify(); fs.unlinkSync(filePath); } catch {}
       },
-      close() { fs.closeSync(fd); },
+      close,
     };
   }
 

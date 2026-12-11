@@ -12,6 +12,8 @@ import { tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
 import { openHostForkRequests } from '../agent/fork-request-recovery.js';
 import { HistoryWriteIsolation } from '../agent/history-write-isolation.js';
 import { createTurnExecutor } from '../agent/turn-executor.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { openForkDatabase, openForkFixture } from '../test-support/fork-receipt-fixture.js';
 import { restoredAcp } from '../test-support/session-history-create-fixture.js';
 
@@ -45,6 +47,36 @@ test('A1 ACP delivers once with a current lease and exposes no compact turn afte
   }
   await f.session.close();
   await collect;
+});
+
+test('Host compactControl rechecks ACP authority at native dispatch', async t => {
+  const root = directory();
+  const fixture = openForkDatabase(root);
+  fixture.raw.prepare("UPDATE sessions SET agent_kind='acp',status='active',sdk_session_id='existing'").run();
+  const acp = await restoredAcp(root);
+  acp.advertise();
+  const { Session } = await import('../../../../packages/maker-core/src/session.js');
+  const { createConsoleLogger } = await import('../../../../packages/maker-core/src/interfaces/logger.js');
+  const live = new Session({ id: 'source', workDir: root, agentKind: 'acp', handle: acp.session,
+    capabilities: acp.session.capabilities, logger: createConsoleLogger('test') });
+  const maker = { getSession: () => live, closeSession: () => live.close() };
+  const queue = createInputQueue({ getOwner: getCurrentDbClientSnapshot, getMaker: () => maker,
+    readSession: async () => ({ id: 'source', agentKind: 'acp' }),
+    hub: { publish() {} },
+    pendingHandoff: { readGeneration: () => 0, set: () => true } });
+  t.after(async () => {
+    try { await queue.dispose(); } finally { await live.close(); await fixture.close(); }
+  });
+  let current = true;
+  const check = () => { if (!current) throw new Error('compact authorization expired'); };
+  const admitted = async () => {};
+  await assert.rejects(queue.compactControl('source', undefined, admitted, async () => { current = false; }, check),
+    /compact authorization expired/);
+  assert.equal(acp.requests.includes('session/prompt'), false);
+  assert.equal(live.isTurnRunning(), false);
+  current = true;
+  await queue.compactControl('source', undefined, admitted, admitted, check);
+  assert.equal(acp.requests.filter(method => method === 'session/prompt').length, 1);
 });
 
 test('original Host admission follows the compact command through the façade to the ACP transport', async t => {
@@ -106,7 +138,14 @@ test('original Host admission follows the compact command through the façade to
   assert.equal(fs.readFileSync(fixture.calls, 'utf8'), 'native\n');
   active = undefined;
   fixture.raw.prepare("UPDATE sessions SET agent_kind='acp',sdk_session_id=NULL WHERE id='source'").run();
-  await commands.compact('source', undefined, request);
+  const rejectCommittedReply = { ...request, assertReply() {
+    if (!fixture.raw.inTransaction && fixture.raw.prepare("SELECT 1 FROM messages WHERE role='context_rebuild'").pluck().get()) {
+      throw new Error('reply superseded');
+    }
+  } };
+  await assert.rejects(commands.compact('source', undefined, rejectCommittedReply), /reply superseded/);
+  assert.equal(projections, 0);
+  assert.equal(handoffs, 1);
   await commands.compact('source', undefined, request);
   assert.equal(handoffs, 1);
   const marker = fixture.raw.prepare("SELECT MAX(created_at) FROM messages").pluck().get() as number;
@@ -114,7 +153,26 @@ test('original Host admission follows the compact command through the façade to
     .run('later', 'later', 'source', 'user', JSON.stringify('next question'), marker + 1);
   await commands.compact('source', undefined, request);
   assert.equal(handoffs, 2);
-  assert.equal(projections, 2);
+  assert.equal(projections, 1);
+});
+
+test('concurrent fork budget inheritance and rollback preserve other children', async t => {
+  const fixture = openForkDatabase(directory());
+  t.after(() => fixture.close());
+  const budgets = await import('../../../desktop/src/main/maker-host/session-context-budget-store.js');
+  budgets.writeSessionContextWindowBudget('source', 64_000);
+  const check = () => {};
+  const [rollback, retained] = await Promise.all([
+    budgets.inheritForkBudget('source', 'first-child', check),
+    budgets.inheritForkBudget('source', 'second-child', check),
+  ]);
+  assert.ok(rollback && retained);
+  assert.equal(budgets.readSessionContextWindowBudget('first-child'), 64_000);
+  budgets.writeSessionContextWindowBudget('unrelated', 32_000);
+  await rollback();
+  assert.equal(budgets.readSessionContextWindowBudget('first-child'), null);
+  assert.equal(budgets.readSessionContextWindowBudget('second-child'), 64_000);
+  assert.equal(budgets.readSessionContextWindowBudget('unrelated'), 32_000);
 });
 
 for (const inline of [false, true]) {
@@ -135,6 +193,17 @@ for (const inline of [false, true]) {
         markerContent: JSON.stringify({ handoff: 'resume', consumed: false }) } };
       return inline ? workers[index]!.send('tx', args) : tx(index ? second : f.raw, args);
     };
+    if (inline) {
+      const guarded = { name: 'context.rebuild', args: { sessionId: 'source', markerId: 'retired', markerClientId: 'retired',
+        markerCreatedAt: 10, updatedAt: 10, expectedClearedAt: null, manualAcp: { sdkSessionId: null },
+        markerContent: JSON.stringify({ handoff: 'resume', consumed: false }) } };
+      let checks = 0;
+      await assert.rejects(workers[0]!.send('tx', guarded, undefined, () => {
+        if (++checks === 3) throw new Error('retired worker writer');
+      }), /transaction expired/);
+      assert.equal(checks, 3);
+      assert.equal(f.raw.prepare("SELECT count(*) FROM messages WHERE role='context_rebuild'").pluck().get(), 0);
+    }
     await Promise.all([request(0, 'one'), request(1, 'two')]);
     const count = () => f.raw.prepare("SELECT count(*) FROM messages WHERE role='context_rebuild'").pluck().get();
     assert.equal(count(), 1);

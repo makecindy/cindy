@@ -1,6 +1,6 @@
 import { bindHistoryDirectory } from './sessionBranchCreationCore.js';
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DeviceLinkError } from '@cindy/device-link';
 import {
@@ -103,6 +103,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
         checkWriter();
         writeFileSync(fd, JSON.stringify(record));
         fsyncSync(fd);
+        return fstatSync(fd, { bigint: true });
       } finally {
         closeSync(fd);
       }
@@ -110,15 +111,19 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     const write = async () => {
       const temporary = `${file}.${randomUUID()}.tmp`;
       await assertCurrent();
-      createRecord(temporary);
+      const written = createRecord(temporary);
       try {
         await assertCurrent();
         checkWriter();
         renameSync(temporary, file);
-      } catch (error) {
-        checkWriter();
-        unlinkSync(temporary);
-        throw error;
+      } finally {
+        try {
+          checkRoot();
+          checkDirectory?.();
+          const entry = lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+          if (entry?.isFile() && written.ino && entry.dev === written.dev && entry.ino === written.ino
+            && entry.ctimeNs === written.ctimeNs && entry.nlink === 1n) unlinkSync(temporary);
+        } catch {}
       }
     };
     if (!existing) {

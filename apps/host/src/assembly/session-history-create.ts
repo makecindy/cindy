@@ -24,6 +24,62 @@ interface HistoryRequest {
   assertHistoryWriter(): void;
 }
 
+export async function compactHostAcpSession(id: string, instructions: string | undefined, ports: {
+  runtime: Runtime;
+  drain(id: string): Promise<void>;
+  pendingHandoff: HostRecoveryPorts['pendingHandoff'];
+  publish: HostRecoveryPorts['publish'];
+  assertWrite(): void;
+  assertReply(): void;
+}) {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot?.client.withMemberDatabase) throw new Error('The original local history writer is unavailable');
+  const withDatabase = snapshot.client.withMemberDatabase.bind(snapshot.client);
+  const reply = () => {
+    ports.assertReply();
+    if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('Session history owner changed');
+  };
+  const write = () => { reply(); ports.assertWrite(); };
+  write();
+  const [row] = await snapshot.client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+  write();
+  if (!row) throw new Error('Session not found');
+  const handoff: ManualHandoff = {
+    pending: async () => { write(); return withDatabase(database => pendingAcpRebuild(database, id, row.clearedAt) !== undefined); },
+    generation: () => ports.pendingHandoff.readGeneration(id),
+    async rebuild(original, usage, generation, focus, close, check, confirmReply) {
+      await ports.drain(id);
+      check();
+      const source = (await listMessagesForAgentHandoff(id, null, undefined, 'replay')).filter(m => m.role !== 'error');
+      check();
+      if (!source.length) return { noop: true };
+      const built = buildHandoff(source, { sessionId: id, fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
+        targetContextWindow: usage?.contextWindow || original.contextWindow, reason: 'native-session-recovery' });
+      const text = focus?.trim() ? built.handoff + '\n\n[Compaction Focus]\n' + focus.trim() : built.handoff;
+      await close();
+      check();
+      let reused = false;
+      await commitContextRebuildWithPorts({ now: Date.now, createId: randomUUID,
+        tx: async (name, args) => {
+          const result = await snapshot.client.tx(name, { ...args, manualAcp: { sdkSessionId: original.sdkSessionId } }, undefined, check);
+          if (!result) throw new Error('Manual handoff transaction receipt unavailable');
+          reused = result.reused === true;
+          return result;
+        },
+      }, id, text, { reason: 'native-session-recovery', sourceAgentKind: 'acp', expectedClearedAt: original.clearedAt,
+        sourceModel: original.model, sourceProviderId: original.providerId, handoffCoverage: built.handoffCoverage,
+        sourceUserClientId: source.findLast(m => m.role === 'user')?.clientId ?? null });
+      if (!reused && getCurrentDbClientSnapshot() === snapshot) ports.pendingHandoff.set(id, text, generation);
+      confirmReply();
+      if (reused) return { noop: true };
+      ports.publish({ type: 'session_changed', sessionId: id });
+      const tokensBefore = usage?.contextTokens || original.contextTokens;
+      return { ...(tokensBefore ? { tokensBefore } : {}), estimatedTokensAfter: Math.ceil(text.length / 4) };
+    },
+  };
+  return runManualSessionCompaction(id, instructions, row, { ...ports.runtime, handoff, assertWrite: write, assertReply: reply });
+}
+
 export function createSessionHistoryCommands(ports: {
   profile: string;
   ownerDatabase(): Database.Database;
@@ -54,51 +110,14 @@ export function createSessionHistoryCommands(ports: {
       if (!database.open || ports.ownerDatabase() !== database) throw new Error('Session history writer changed');
     };
     write();
-    return { snapshot, database, write, reply };
+    return { snapshot, write, reply };
   }
 
   return {
     compact(id: string, instructions: string | undefined, request: HistoryRequest) {
-      const { snapshot, database, write, reply } = capture(request);
+      const { write, reply } = capture(request);
       return ports.enqueue(id, async () => {
-        write();
-        const [row] = await snapshot.client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
-        write();
-        if (!row) throw new Error('Session not found');
-        const handoff: ManualHandoff = {
-          pending: async () => { write(); return pendingAcpRebuild(database, id, row.clearedAt) !== undefined; },
-          generation: () => ports.pendingHandoff.readGeneration(id),
-          async rebuild(original, usage, generation, focus, close, check, confirmReply) {
-            await ports.drain(id);
-            check();
-            const source = (await listMessagesForAgentHandoff(id, null, undefined, 'replay')).filter(m => m.role !== 'error');
-            check();
-            if (!source.length) return { noop: true };
-            const built = buildHandoff(source, { sessionId: id, fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
-              targetContextWindow: usage?.contextWindow || original.contextWindow, reason: 'native-session-recovery' });
-            const text = focus?.trim() ? built.handoff + '\n\n[Compaction Focus]\n' + focus.trim() : built.handoff;
-            await close();
-            check();
-            let reused = false;
-            await commitContextRebuildWithPorts({ now: Date.now, createId: randomUUID,
-              tx: async (name, args) => {
-                const result = await snapshot.client.tx(name, { ...args, manualAcp: { sdkSessionId: original.sdkSessionId } }, undefined, check);
-                if (!result) throw new Error('Manual handoff transaction receipt unavailable');
-                reused = result.reused === true;
-                return result;
-              },
-            }, id, text, { reason: 'native-session-recovery', sourceAgentKind: 'acp', expectedClearedAt: original.clearedAt,
-              sourceModel: original.model, sourceProviderId: original.providerId, handoffCoverage: built.handoffCoverage,
-              sourceUserClientId: source.findLast(m => m.role === 'user')?.clientId ?? null });
-            confirmReply();
-            if (reused) return { noop: true };
-            ports.pendingHandoff.set(id, text, generation);
-            ports.publish({ type: 'session_changed', sessionId: id });
-            const tokensBefore = usage?.contextTokens || original.contextTokens;
-            return { ...(tokensBefore ? { tokensBefore } : {}), estimatedTokensAfter: Math.ceil(text.length / 4) };
-          },
-        };
-        return runManualSessionCompaction(id, instructions, row, { ...ports.runtime(id), handoff, assertWrite: write, assertReply: reply });
+        return compactHostAcpSession(id, instructions, { ...ports, runtime: ports.runtime(id), assertWrite: write, assertReply: reply });
       });
     },
     async fork(command: ForkRequest, request: HistoryRequest) {
