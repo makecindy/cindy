@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modelo não alterado: Cindy já está a preparar o contexto desta tarefa. Aguarde que termine e tente novamente.",
     "SESSION_RUNNING": "Esta tarefa está em execução. Tente novamente dentro de instantes.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "A entrada de imagens não está ativada para o modelo Pi atual. Mude para um modelo que suporte imagens. Para um modelo personalizado, ative «Suporta entrada de imagens» nas definições do fornecedor e inicie uma nova tarefa Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "A entrada de imagens não está ativada para o modelo atual. Mude para um modelo que suporte imagens ou ative «Suporta entrada de imagens» nas definições do modelo e tente novamente.",
     "CREDENTIAL_SWITCH_BUSY": "Ainda está em execução outra tarefa do Codex, pelo que esta alteração de fornecedor não foi aplicada (a tarefa mantém o fornecedor anterior). Tente novamente quando essas tarefas terminarem.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "O recarregamento do catálogo de modelos não foi confirmado, pelo que esta tarefa foi interrompida. Volte a abrir a tarefa e a alterar o modelo.",
     "REMOTE_WORKDIR_INVALID": "O caminho do projeto remoto é inválido. Escolha novamente o diretório do projeto.",
@@ -2919,9 +2920,9 @@
           "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
           "change": "Alterar",
           "set": "Definir atalho",
-          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade",
           "grant": "Permitir acesso",
-          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado."
+          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado"
         }
       }
     },
@@ -9302,7 +9303,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
-          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
+          "description": "Tapa de imediato todos os ecrãs enquanto a IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac"
         },
         "region-screenshot": {
           "label": "Captura de ecrã",
@@ -9837,7 +9838,7 @@
       },
       "openCompanion": {
         "label": "Abrir conversa do amigo",
-        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem."
+        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem"
       },
       "quickSwitchRange": {
         "label": "Mudança rápida para tarefas visíveis 1–9",
@@ -16516,6 +16517,7 @@
           "awaitingPlan": "A aguardar revisão · precisa de confirmar o plano",
           "awaitingFallback": "A aguardar a sua confirmação",
           "cancelledBeforeRun": "A tarefa foi interrompida pelo utilizador, pelo que esta mensagem não foi executada.",
+          "sessionBusyUndelivered": "A tarefa continuou ocupada com outro trabalho, pelo que esta mensagem não foi enviada. Volte a enviá-la daqui a pouco.",
           "liveSessionDirUnmapped": "Esta tarefa está a ser executada num diretório que já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione esse diretório como projeto na barra lateral, ou feche esta tarefa na aplicação de computador e reenvie.",
           "interactionExpired": "A tarefa terminou, pelo que esta interação já não é válida.",
           "telegramOfficialBot": "bot oficial do Telegram"
@@ -19428,6 +19430,10 @@
         "labelNeutral": "Restabelecer ligação",
         "labelUsageReset": "Utilização reposta, continuação automática",
         "labelNetworkRecovered": "Rede restabelecida — continuado automaticamente",
+        "labelStreamInterrupted": "Resposta interrompida a meio — continuado automaticamente",
+        "labelNoResponse": "Sem resposta durante algum tempo — continuado automaticamente",
+        "labelServerError": "Erro temporário do serviço — continuado automaticamente",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motivo da interrupção",
           "attempt": "Tentativa {{attempt}}/{{total}}",
@@ -20780,7 +20786,6 @@
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em ficheiros que ainda não foram incluídas num commit. Por predefinição, são guardadas ao arquivar a tarefa e podem ser restauradas mais tarde na própria tarefa.",
         "unmergedWorktreeWarning": "Esta tarefa tem conflitos de fusão do Git por resolver. O arquivamento preserva o diretório do worktree para os poder resolver, ou selecione abaixo para descartar as alterações por confirmar.",
         "gitOperationWorktreeWarning": "Esta tarefa tem uma operação Git em curso ou conflitos por resolver. O arquivamento guarda este estado por predefinição para que o possa restaurar mais tarde a partir da tarefa.",
-        "timedOutWorktreeWarning": "Não foi possível verificar a tempo o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
         "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os ficheiros novos serão perdidos.",
@@ -21817,6 +21822,8 @@
       "tipProjectTotal": "Worktrees em uso: {{size}} ({{count}})",
       "tipReclaimable": "Limpável: {{size}} ({{count}})",
       "tipDiskLow": "Disco livre: {{free}} ({{percent}}%)",
+      "footerReclaimable": "Limpável: {{size}}",
+      "footerDiskLow": "Disco livre: {{free}}",
       "riskLinkedTask": "Associado à tarefa {{title}}",
       "lockClickForceHint": "Clique para forçar a eliminação",
       "forceConfirmTitle": "Forçar eliminação · {{name}}",
@@ -24436,6 +24443,38 @@
       "retryFailed": "Tentar criar novamente os membros que falharam"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favoritos",
+        "navigation": "Favoritos e modelos",
+        "new": "Novo favorito",
+        "empty": "Ainda não há favoritos.",
+        "unavailable": "Este computador não pode guardar favoritos de equipa.",
+        "customized": "Personalizado",
+        "save": "Guardar equipa nos favoritos",
+        "saved": "Guardado nos favoritos",
+        "remove": "Remover equipa dos favoritos",
+        "removeNamed": "Remover {{name}} dos favoritos",
+        "rename": "Mudar o nome",
+        "renameNamed": "Mudar o nome de {{name}}",
+        "name": "Nome do favorito",
+        "limit": "Pode guardar até 50 favoritos. Remova um para guardar outro.",
+        "invalid": "Algumas definições precisam de atenção.",
+        "writeFailed": "Não foi possível guardar as alterações nos favoritos.",
+        "fix": {
+          "executionDevice": "Verifique o computador onde este membro é executado.",
+          "companion": "Verifique o amigo selecionado.",
+          "model": "Verifique o modelo e as permissões.",
+          "project": "Escolha uma pasta de projeto disponível.",
+          "directoryUnchecked": "Esta pasta ainda precisa de ser verificada. Volte a aplicar o favorito quando o computador estiver ligado.",
+          "worktree": "Escolha um ramo de worktree disponível."
+        },
+        "blank": "Configuração em branco",
+        "modified": "Modificado",
+        "saveChanges": "Guardar alterações",
+        "restore": "Restaurar versão guardada",
+        "removeModifiedWarning": "Este favorito tem alterações por guardar. Ao removê-lo, as alterações também serão descartadas.",
+        "keepFavorite": "Manter"
+      },
       "templates": "Modelos de equipa",
       "developmentReview": "Desenvolvimento + revisão",
       "developmentTest": "Desenvolvimento + testes",
@@ -27754,6 +27793,8 @@
       "coveredByMerged": "Já faz parte do fornecedor inteligente {{name}}; conta apenas uma vez",
       "notConnected": "Sem ligação",
       "remove": "Remover desta rota",
+      "allowCredits": "Continuar com créditos quando a quota se esgotar",
+      "poolCreditsNote": "Os grupos de contas usam credits de acordo com as suas próprias regras. Não é possível configurar isto separadamente aqui.",
       "useSource": "Permitir que esta rota use {{name}}",
       "sourceOffHint": "Ao desligar, as novas tarefas deixam de a usar. As tarefas que já a usam não são interrompidas e mudam automaticamente para outra fonte a partir da mensagem seguinte.",
       "sourceOffHintNoAlternative": "De momento, nenhuma outra fonte a pode substituir. Ao desligar, as tarefas que a usam continuam com ela por agora e mudam automaticamente quando outra fonte estiver disponível; as novas tarefas usam o modelo que escolheu originalmente.",
@@ -27832,6 +27873,8 @@
         "off": "Fora de uso",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsDisabled": "{{left}}% · {{credits}} credits desativados",
+        "creditsDisabledHint": "O encaminhamento inteligente não vai usar estes credits. Podes ativá-los nas definições da rota.",
         "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",

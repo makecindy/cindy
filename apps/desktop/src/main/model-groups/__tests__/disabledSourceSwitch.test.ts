@@ -237,7 +237,7 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     hasImages, excludeVision, expected,
   }) => {
     const vision: ModelGroupCandidate = { ...LOCAL_B, providerId: 'openai-vision' };
-    const route = autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B, vision], { autoSwitch: false });
+    const route = autoRoute('order', [{ ...LOCAL_A, off: true }, { ...LOCAL_B, allowCredits: true }, { ...vision, allowCredits: true }], { autoSwitch: false });
     const { deps, resolver, recordDecision } = setup(route, {
       facts: (candidate) => ({
         acceptsImage: candidate.providerId === vision.providerId,
@@ -254,6 +254,18 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision).toMatchObject({ cause: 'source-disabled', target: { providerId: expected } });
     expect(resolver.commit(decision.decisionId!)).toBe(true);
     expect(recordDecision).toHaveBeenCalledWith(SELECTION, expect.objectContaining({ why: 'creditsFallback' }));
+  });
+
+  it.each([true, false])('keeps credits without opt-in out of automatic switches when the current source is disabled=%s', async (disabled) => {
+    const route = autoRoute('order', [{ ...LOCAL_A, off: disabled }, LOCAL_B]);
+    const { deps } = setup(route, {
+      facts: (candidate) => ({
+        windows: [EXHAUSTED_WINDOW],
+        ...(candidate.providerId === LOCAL_B.providerId ? { credits: true } : {}),
+      }),
+    });
+    expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
+      .toEqual({ action: 'keep', reason: 'no-alternative' });
   });
 
   it('moves an image message to a source without image support when the image-capable alternative has no quota left', async () => {
@@ -424,7 +436,7 @@ describe('applying a disabled-source switch before sending', () => {
   });
 
   it('switches to the sole credits source and writes a note even when automatic switching is off', async () => {
-    const route = autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false });
+    const route = autoRoute('weighted', [{ ...LOCAL_A, off: true }, { ...LOCAL_B, allowCredits: true }], { autoSwitch: false });
     const { deps } = setup(route, {
       facts: (candidate) => candidate.providerId === LOCAL_B.providerId
         ? { windows: [EXHAUSTED_WINDOW], credits: true }

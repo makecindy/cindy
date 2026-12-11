@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { serveRetainedMacUpdate, verifyRetainedCandidate } from '../packaged-attach/upgrade/candidate.ts';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from '../../apps/desktop/scripts/ci/forge-ci-vite.ts';
 import {
@@ -137,6 +139,31 @@ test('each CI Desktop target archives its runnable layout with the same-build up
       assert.deepEqual(sums.map(line => line.slice(66)), [index.archive.file, index.buildInfo.file, ...index.payloads.map(p => p.name)]);
     });
   }
+});
+
+test('a retained upgrade candidate matches its pinned acquisition, index and runnable archive', async () => {
+  await withFixture('darwin', {}, async f => {
+    const index = await archiveDesktopPackage(f.options);
+    const acquired = { repository: 'test/repo', workflow: 'desktop-package', runId: '2', artifactId: '8', channel: 'release' };
+    const pin = { ...acquired, version, commit, target: index.target, region: index.region,
+      archiveSha256: index.archive.sha256, indexSha256: await sha256(path.join(f.output, DESKTOP_PACKAGE_INDEX)) };
+    const verify = (change: Partial<typeof pin>) => verifyRetainedCandidate(f.output, f.work, { ...pin, ...change }, acquired);
+    assert.deepEqual((await verify({})).index.payloads, index.payloads);
+    await assert.rejects(verify({ artifactId: '7' }), /artifact source/);
+    await assert.rejects(verify({ indexSha256: '0'.repeat(64) }), /package index/);
+    await assert.rejects(verify({ archiveSha256: '0'.repeat(64) }), /package archive/);
+    const pinned = { ...pin, get indexSha256() {
+      writeFileSync(path.join(f.output, DESKTOP_PACKAGE_INDEX), JSON.stringify({ ...index, version: '0.0.0' }));
+      return pin.indexSha256;
+    } };
+    const delivery = await serveRetainedMacUpdate(f.output, f.work, pinned, acquired);
+    try {
+      const manifest = await (await fetch(delivery.baseUrl + '/manifest-darwin-arm64.json')).json();
+      const { size, sha256 } = index.payloads.find(p => p.role === 'installer')!;
+      assert.deepEqual(manifest.app.hotfix, { file: 'payload.zip', size, sha256 });
+      assert.equal(await (await fetch(delivery.baseUrl + '/payload.zip')).text(), 'installer payload for darwin');
+    } finally { await delivery.close(); }
+  });
 });
 
 test('archiving refuses build-info or layouts that are not this unsigned CI build', async () => {
