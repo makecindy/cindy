@@ -27,7 +27,7 @@ const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
 
 type Region = 'cn' | 'global';
-type ConsentSkipFailure = 'not-current' | 'retained' | 'share-not-found' | 'status-paused' | 'member-mismatch' | 'pref-off';
+type ConsentSkipFailure = 'not-current' | 'retained' | 'share-not-found' | 'status-paused' | 'member-mismatch';
 
 export interface ProviderShareGuestEvents {
   catalogChanged?(agentDeviceId: string): void;
@@ -83,7 +83,7 @@ export interface ProviderShareGuestPorts {
   crossRegion: ProviderShareGuestCrossRegion;
   prefs: {
     captureRemoval(shareId: string): () => Promise<void>;
-    isCredentialConsentSkipped(shareId: string): boolean;
+    isCredentialConsentSkipped(shareId: string, mode?: 'diagnostic'): boolean;
     prune(present: ReadonlySet<string>, confirmedRegions: readonly Region[]): Promise<void> | void;
   };
   invalidateMetadata(target: string, options?: { keepDenialNotifications: true }): void;
@@ -190,6 +190,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     const at = performance.now();
     const previous = consentDiagnostics.get(shareId);
     if (previous?.reason === reason && at - previous.at < CONSENT_DIAGNOSTIC_INTERVAL_MS) return false;
+    if (!ports.prefs.isCredentialConsentSkipped(shareId, 'diagnostic')) return false;
     consentDiagnostics.delete(shareId);
     if (consentDiagnostics.size >= MAX_CONSENT_DIAGNOSTICS) {
       const oldest = consentDiagnostics.keys().next().value;
@@ -650,7 +651,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (!share) return declineCredentialConsentSkip(shareId, 'share-not-found');
       if (share.status !== 'active') return declineCredentialConsentSkip(shareId, 'status-paused');
       if (rt.knownMembers.get(shareId) !== share.memberId) return declineCredentialConsentSkip(shareId, 'member-mismatch');
-      if (!ports.prefs.isCredentialConsentSkipped(shareId)) return declineCredentialConsentSkip(shareId, 'pref-off');
+      if (!ports.prefs.isCredentialConsentSkipped(shareId)) return false;
       consentDiagnostics.delete(shareId);
       return true;
     },

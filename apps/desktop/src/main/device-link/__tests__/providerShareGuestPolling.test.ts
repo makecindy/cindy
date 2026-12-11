@@ -141,7 +141,7 @@ describe('received share credential consent at remote startup', () => {
     ]);
   });
 
-  it('can resolve a retained share for startup while its credential actions still require consent', async () => {
+  it('can resolve a retained trusted share while requiring consent and limiting the diagnostic to once per 30 seconds', async () => {
     state.credentialConsentSkipped = true;
     state.listed = [[row]];
     guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
@@ -153,13 +153,32 @@ describe('received share credential consent at remote startup', () => {
     await expect(guest.resolveRemoteAgentTargetWhenReady(target)).resolves.toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
     const gate = gateForStartup();
     expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    await vi.advanceTimersByTimeAsync(29_999);
     expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
     expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason: 'retained' }]]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    expect(state.consentInfo).toHaveBeenCalledTimes(2);
 
     state.listed = [[row]];
     await guest.refreshReceivedShares('confirmed-list');
     expect(gate.needsCredentialConsent(credentialRead)).toBe(false);
-    expect(state.consentInfo).toHaveBeenCalledTimes(1);
+    expect(state.consentInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires consent silently for an untrusted share before startup and in both confirmed and retained directory states', async () => {
+    const gate = gateForStartup();
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+
+    state.listed = [[row]];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await guest.refreshReceivedShares('initial-list');
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+
+    state.listed = [Object.assign([row], { retainedShareIds: [row.shareId], authorityIncomplete: true as const })];
+    await guest.refreshReceivedShares('retained-list');
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    expect(state.consentInfo).not.toHaveBeenCalled();
   });
 
   it('requires consent and fails route lookup during a directory outage despite the saved trust', async () => {
@@ -177,15 +196,14 @@ describe('received share credential consent at remote startup', () => {
   });
 
   it.each([
-    { reason: 'status-paused', candidate: { ...row, status: 'paused' as const }, trusted: true },
-    { reason: 'member-mismatch', candidate: { ...row, memberId: 'synthetic-replacement-member' }, trusted: true },
-    { reason: 'pref-off', candidate: row, trusted: false },
-  ])('requires consent for $reason and only logs the share prefix and reason', async ({ reason, candidate, trusted }) => {
+    { reason: 'status-paused', candidate: { ...row, status: 'paused' as const } },
+    { reason: 'member-mismatch', candidate: { ...row, memberId: 'synthetic-replacement-member' } },
+  ])('requires consent for $reason and only logs the share prefix and reason', async ({ reason, candidate }) => {
     state.crossReceived = [row];
     guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
     await guest.refreshReceivedShares('initial-list');
     state.crossReceived = [candidate];
-    state.credentialConsentSkipped = trusted;
+    state.credentialConsentSkipped = true;
 
     expect(gateForStartup().needsCredentialConsent(credentialRead)).toBe(true);
     expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason }]]);
