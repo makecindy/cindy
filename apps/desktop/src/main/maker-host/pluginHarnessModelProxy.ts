@@ -170,6 +170,22 @@ interface ParsedGeminiInferencePath {
   action: 'streamGenerateContent' | 'generateContent';
 }
 
+function hasUnsafeGeminiRequestPath(rawPathname: string): boolean {
+  if (
+    !rawPathname.startsWith('/')
+    || rawPathname.startsWith('//')
+    || rawPathname.includes(String.fromCharCode(92))
+    || rawPathname.includes('#')
+    || /%(?:2f|5c)/i.test(rawPathname)
+  ) {
+    return true;
+  }
+  return rawPathname.split('/').some((segment) => {
+    const normalizedDots = segment.replace(/%2e/gi, '.');
+    return normalizedDots === '.' || normalizedDots === '..';
+  });
+}
+
 function parseGeminiInferencePath(rawPathname: string): ParsedGeminiInferencePath | null {
   if (/%(?:2f|5c)/i.test(rawPathname) || /(?:^|\/)\.\.?(?:\/|$)/.test(rawPathname)) {
     return null;
@@ -347,7 +363,14 @@ export async function openPluginHarnessModelProxy(
     if (!(await enforceAuthorized(res))) return;
 
     const method = (req.method ?? 'GET').toUpperCase();
-    const incomingUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const requestTarget = req.url ?? '/';
+    const queryStart = requestTarget.indexOf('?');
+    const rawPathname = queryStart === -1 ? requestTarget : requestTarget.slice(0, queryStart);
+    if (isGemini && hasUnsafeGeminiRequestPath(rawPathname)) {
+      sendJson(res, 404, { error: { message: 'Unsupported route ' + method + ' ' + rawPathname } });
+      return;
+    }
+    const incomingUrl = new URL(requestTarget, 'http://127.0.0.1');
     const pathname = incomingUrl.pathname;
 
     if (method === 'GET' && (pathname === '/v1/api-key' || pathname === '/api-key')) {

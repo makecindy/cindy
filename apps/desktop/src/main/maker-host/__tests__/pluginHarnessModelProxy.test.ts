@@ -1,3 +1,5 @@
+import { request as httpRequest } from 'node:http';
+
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
@@ -1113,6 +1115,49 @@ describe('pluginHarnessModelProxy', () => {
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent',
       );
       expect(forwarded[1].body).not.toHaveProperty('model');
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('rejects raw Gemini dot-segment request targets', async () => {
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    const proxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'my-gemini-api',
+        protocol: 'google-generative-ai',
+        upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        upstreamModelId: 'gemini-4-neon',
+        resolveUpstreamHeaders: async () => ({}),
+      },
+      { outboundFetch },
+    );
+
+    try {
+      const target = new URL(proxy.url);
+      const rawRequest = (method: string, path: string) => new Promise<number>((resolve, reject) => {
+        const request = httpRequest({
+          hostname: target.hostname,
+          port: Number(target.port),
+          agent: false,
+          method,
+          path,
+          headers: {
+            'x-goog-api-key': proxy.token,
+            ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+          },
+        }, (response) => {
+          response.resume();
+          response.once('end', () => resolve(response.statusCode ?? 0));
+        });
+        request.once('error', reject);
+        request.end(method === 'POST' ? JSON.stringify({ contents: [] }) : undefined);
+      });
+
+      await expect(rawRequest('POST', '/v1beta/other/../models/forged:generateContent')).resolves.toBe(404);
+      await expect(rawRequest('POST', '/v1beta/other/%2e%2e/models/forged:generateContent')).resolves.toBe(404);
+      await expect(rawRequest('GET', '/v1beta/other/../models')).resolves.toBe(404);
+      expect(outboundFetch).not.toHaveBeenCalled();
     } finally {
       await proxy.close();
     }
