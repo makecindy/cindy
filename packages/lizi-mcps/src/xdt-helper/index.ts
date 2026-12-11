@@ -29,8 +29,11 @@ export {
 } from './rename_sessions.js';
 export {
   registerSendToSessionTool,
+  type SendToRemoteSessionCallback,
   type SendToSessionCallback,
   type SendToSessionDeps,
+  type SessionMessageDelivery,
+  type SessionSteerFallbackReason,
 } from './send_to_session.js';
 export {
   registerArchiveSessionsTool,
@@ -195,6 +198,15 @@ export {
   type TeammateProjectsCallback,
   type TeammateProjectToolDeps,
 } from './teammate_projects.js';
+export {
+  registerListDispatchedTasksTool,
+  boundDispatchedTasks,
+  toDispatchedTaskWire,
+  DISPATCHED_TASKS_MAX_ROWS,
+  type DispatchedTaskHostRow,
+  type DispatchedTaskWire,
+  type ListDispatchedTasksToolDeps,
+} from './list_dispatched_tasks.js';
 export {
   registerGetTaskDigestTool,
   boundTaskDigest,

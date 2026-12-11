@@ -2182,6 +2182,166 @@ const GENERATED_DEFAULTS = {
     "light": "var(--surface-hover)",
     "dark": "var(--surface-hover)"
   },
+  "project-icon-soft-peach": {
+    "light": "#f49876",
+    "dark": "#fab79e"
+  },
+  "project-icon-soft-apricot": {
+    "light": "#ef9c3e",
+    "dark": "#f9cf9f"
+  },
+  "project-icon-soft-butter": {
+    "light": "#d5aa1a",
+    "dark": "#f5e2a3"
+  },
+  "project-icon-soft-lime": {
+    "light": "#88be37",
+    "dark": "#d2ebad"
+  },
+  "project-icon-soft-mint": {
+    "light": "#55c38c",
+    "dark": "#b0e8cc"
+  },
+  "project-icon-soft-aqua": {
+    "light": "#3cbebe",
+    "dark": "#aeeaea"
+  },
+  "project-icon-soft-sky": {
+    "light": "#63b8e9",
+    "dark": "#a3d7f5"
+  },
+  "project-icon-soft-periwinkle": {
+    "light": "#9baced",
+    "dark": "#a4b4f4"
+  },
+  "project-icon-soft-lilac": {
+    "light": "#bba0e9",
+    "dark": "#c2a8f0"
+  },
+  "project-icon-soft-orchid": {
+    "light": "#d69adf",
+    "dark": "#e2adeb"
+  },
+  "project-icon-soft-sakura": {
+    "light": "#ed91b9",
+    "dark": "#f5a3c7"
+  },
+  "project-icon-soft-rosy": {
+    "light": "#f0949d",
+    "dark": "#f6a2ab"
+  },
+  "project-icon-gradient-sunset-0": {
+    "light": "#ff7a1a",
+    "dark": "#ff7a1a"
+  },
+  "project-icon-gradient-sunset-1": {
+    "light": "#ff2d87",
+    "dark": "#ff2d87"
+  },
+  "project-icon-gradient-glow-0": {
+    "light": "#ffa64d",
+    "dark": "#ffa64d"
+  },
+  "project-icon-gradient-glow-1": {
+    "light": "#ff5c8a",
+    "dark": "#ff5c8a"
+  },
+  "project-icon-gradient-glow-2": {
+    "light": "#c86bff",
+    "dark": "#c86bff"
+  },
+  "project-icon-gradient-grape-0": {
+    "light": "#7b3dff",
+    "dark": "#8e5cff"
+  },
+  "project-icon-gradient-grape-1": {
+    "light": "#ff4fa8",
+    "dark": "#ff5fb2"
+  },
+  "project-icon-gradient-ocean-0": {
+    "light": "#2563ff",
+    "dark": "#4a82ff"
+  },
+  "project-icon-gradient-ocean-1": {
+    "light": "#12c8a0",
+    "dark": "#1fd3ab"
+  },
+  "project-icon-gradient-forest-0": {
+    "light": "#1f6f6a",
+    "dark": "#3fa596"
+  },
+  "project-icon-gradient-forest-1": {
+    "light": "#8fd16a",
+    "dark": "#a6e07f"
+  },
+  "project-icon-gradient-lime-0": {
+    "light": "#9ccf00",
+    "dark": "#b6e000"
+  },
+  "project-icon-gradient-lime-1": {
+    "light": "#0fb989",
+    "dark": "#19d39b"
+  },
+  "project-icon-gradient-rainbow-0": {
+    "light": "#ff4d6d",
+    "dark": "#ff5c7a"
+  },
+  "project-icon-gradient-rainbow-1": {
+    "light": "#ffb02e",
+    "dark": "#ffbb40"
+  },
+  "project-icon-gradient-rainbow-2": {
+    "light": "#2ecf8b",
+    "dark": "#3ad897"
+  },
+  "project-icon-gradient-rainbow-3": {
+    "light": "#3a7bff",
+    "dark": "#5a8fff"
+  },
+  "project-icon-gradient-holo-0": {
+    "light": "#2fd3f5",
+    "dark": "#4fdcf8"
+  },
+  "project-icon-gradient-holo-1": {
+    "light": "#8a7dff",
+    "dark": "#9d92ff"
+  },
+  "project-icon-gradient-holo-2": {
+    "light": "#ff6fd8",
+    "dark": "#ff85de"
+  },
+  "project-icon-gradient-holo-3": {
+    "light": "#ffb84d",
+    "dark": "#ffc266"
+  },
+  "project-icon-gradient-polar-0": {
+    "light": "#1fd17a",
+    "dark": "#2fdc88"
+  },
+  "project-icon-gradient-polar-1": {
+    "light": "#1fb6ff",
+    "dark": "#33c0ff"
+  },
+  "project-icon-gradient-polar-2": {
+    "light": "#6a5cff",
+    "dark": "#8478ff"
+  },
+  "project-icon-gradient-polar-3": {
+    "light": "#e04dff",
+    "dark": "#e86bff"
+  },
+  "project-icon-gradient-tropic-0": {
+    "light": "#ff4f7b",
+    "dark": "#ff6a8e"
+  },
+  "project-icon-gradient-tropic-1": {
+    "light": "#ffc61a",
+    "dark": "#ffd040"
+  },
+  "project-icon-gradient-tropic-2": {
+    "light": "#16c9a0",
+    "dark": "#24d6ad"
+  },
   "task-tag-red": {
     "light": "#ed615f",
     "dark": "#ed615f"
@@ -2961,6 +3121,47 @@ registerColor('segmented-selected-border', GENERATED_DEFAULTS["segmented-selecte
 registerColor('segmented-selected-shadow', GENERATED_DEFAULTS["segmented-selected-shadow"], 'Desktop segmented control: selected pill elevation');
 registerColor('segmented-option-fg', GENERATED_DEFAULTS["segmented-option-fg"], 'Desktop segmented control: unselected label');
 registerColor('segmented-hover-bg', GENERATED_DEFAULTS["segmented-hover-bg"], 'Desktop segmented control: hover plate');
+
+registerColor('project-icon-soft-peach', GENERATED_DEFAULTS["project-icon-soft-peach"], 'Project icon identity color');
+registerColor('project-icon-soft-apricot', GENERATED_DEFAULTS["project-icon-soft-apricot"], 'Project icon identity color');
+registerColor('project-icon-soft-butter', GENERATED_DEFAULTS["project-icon-soft-butter"], 'Project icon identity color');
+registerColor('project-icon-soft-lime', GENERATED_DEFAULTS["project-icon-soft-lime"], 'Project icon identity color');
+registerColor('project-icon-soft-mint', GENERATED_DEFAULTS["project-icon-soft-mint"], 'Project icon identity color');
+registerColor('project-icon-soft-aqua', GENERATED_DEFAULTS["project-icon-soft-aqua"], 'Project icon identity color');
+registerColor('project-icon-soft-sky', GENERATED_DEFAULTS["project-icon-soft-sky"], 'Project icon identity color');
+registerColor('project-icon-soft-periwinkle', GENERATED_DEFAULTS["project-icon-soft-periwinkle"], 'Project icon identity color');
+registerColor('project-icon-soft-lilac', GENERATED_DEFAULTS["project-icon-soft-lilac"], 'Project icon identity color');
+registerColor('project-icon-soft-orchid', GENERATED_DEFAULTS["project-icon-soft-orchid"], 'Project icon identity color');
+registerColor('project-icon-soft-sakura', GENERATED_DEFAULTS["project-icon-soft-sakura"], 'Project icon identity color');
+registerColor('project-icon-soft-rosy', GENERATED_DEFAULTS["project-icon-soft-rosy"], 'Project icon identity color');
+registerColor('project-icon-gradient-sunset-0', GENERATED_DEFAULTS["project-icon-gradient-sunset-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-sunset-1', GENERATED_DEFAULTS["project-icon-gradient-sunset-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-glow-0', GENERATED_DEFAULTS["project-icon-gradient-glow-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-glow-1', GENERATED_DEFAULTS["project-icon-gradient-glow-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-glow-2', GENERATED_DEFAULTS["project-icon-gradient-glow-2"], 'Project icon identity color');
+registerColor('project-icon-gradient-grape-0', GENERATED_DEFAULTS["project-icon-gradient-grape-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-grape-1', GENERATED_DEFAULTS["project-icon-gradient-grape-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-ocean-0', GENERATED_DEFAULTS["project-icon-gradient-ocean-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-ocean-1', GENERATED_DEFAULTS["project-icon-gradient-ocean-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-forest-0', GENERATED_DEFAULTS["project-icon-gradient-forest-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-forest-1', GENERATED_DEFAULTS["project-icon-gradient-forest-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-lime-0', GENERATED_DEFAULTS["project-icon-gradient-lime-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-lime-1', GENERATED_DEFAULTS["project-icon-gradient-lime-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-rainbow-0', GENERATED_DEFAULTS["project-icon-gradient-rainbow-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-rainbow-1', GENERATED_DEFAULTS["project-icon-gradient-rainbow-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-rainbow-2', GENERATED_DEFAULTS["project-icon-gradient-rainbow-2"], 'Project icon identity color');
+registerColor('project-icon-gradient-rainbow-3', GENERATED_DEFAULTS["project-icon-gradient-rainbow-3"], 'Project icon identity color');
+registerColor('project-icon-gradient-holo-0', GENERATED_DEFAULTS["project-icon-gradient-holo-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-holo-1', GENERATED_DEFAULTS["project-icon-gradient-holo-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-holo-2', GENERATED_DEFAULTS["project-icon-gradient-holo-2"], 'Project icon identity color');
+registerColor('project-icon-gradient-holo-3', GENERATED_DEFAULTS["project-icon-gradient-holo-3"], 'Project icon identity color');
+registerColor('project-icon-gradient-polar-0', GENERATED_DEFAULTS["project-icon-gradient-polar-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-polar-1', GENERATED_DEFAULTS["project-icon-gradient-polar-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-polar-2', GENERATED_DEFAULTS["project-icon-gradient-polar-2"], 'Project icon identity color');
+registerColor('project-icon-gradient-polar-3', GENERATED_DEFAULTS["project-icon-gradient-polar-3"], 'Project icon identity color');
+registerColor('project-icon-gradient-tropic-0', GENERATED_DEFAULTS["project-icon-gradient-tropic-0"], 'Project icon identity color');
+registerColor('project-icon-gradient-tropic-1', GENERATED_DEFAULTS["project-icon-gradient-tropic-1"], 'Project icon identity color');
+registerColor('project-icon-gradient-tropic-2', GENERATED_DEFAULTS["project-icon-gradient-tropic-2"], 'Project icon identity color');
 
 registerColor(
   'task-tag-red',

@@ -1,10 +1,18 @@
 import crypto, { webcrypto } from 'node:crypto';
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { WebSocket } from 'ws';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BrowserExtensionBridge, type BrowserExtensionRelayNotice } from '../bridge';
+import { BrowserExtensionBridge, type BrowserExtensionRelayNotice, type BrowserLaunchHint } from '../bridge';
+import { createBrowserRuntime } from '../../mcp-integrations/browser.js';
+import * as browserLaunch from '../../mcp-integrations/browser-backend/open-extension-store.js';
+import { createBrowserBackendSettingsStore } from '../../browser-backend-settings-store.js';
+import { createUserRecipeLoader } from '../../browser-recipes/loader.js';
+import { createUserRecipeWriter } from '../../browser-recipes/writer.js';
 import {
   checkBrowserExtensionTarget,
   normalizeBrowserExtensionHost,
@@ -57,6 +65,7 @@ async function credential() {
 }
 
 interface ClientOptions {
+  identity?: { id: string; key: Awaited<ReturnType<typeof credential>> };
   browser?: 'chrome' | 'edge' | 'safari';
   extensionId?: string;
   origin?: string;
@@ -92,8 +101,8 @@ async function fixture(
     const browser = opts.browser ?? 'chrome';
     const extensionId = opts.extensionId ?? EXT_ID;
     const origin = opts.origin ?? 'chrome-extension://' + extensionId;
-    const id = crypto.randomUUID();
-    const key = await credential();
+    const id = opts.identity?.id ?? crypto.randomUUID();
+    const key = opts.identity?.key ?? await credential();
     let session: string | undefined;
     const headers = (extra: Record<string, string> = {}) => ({
       'X-My-Browser-Extension': extensionId,
@@ -170,6 +179,70 @@ async function fixture(
   }
   return { bridge, url, client, ready, relays, nativeToken };
 }
+
+it('cold starts the authenticated Edge installation through the user-browser runtime with Firefox as default', async () => {
+  const changed = vi.fn<(hint: BrowserLaunchHint | null) => void>();
+  const paired = await fixture({ onLaunchHintChanged: changed });
+  const edge = await paired.client({ browser: 'edge' });
+  await edge.health();
+  const saved = changed.mock.lastCall?.[0];
+  expect(saved?.browser).toBe('edge');
+  await paired.bridge.close();
+  const cold = await fixture();
+  cold.bridge.restoreLaunchHint(saved);
+  const reconnect = await cold.client({ browser: 'edge', identity: edge });
+  const launch = vi.fn(async (file: string) => {
+    expect(path.basename(file)).toBe('msedge.exe');
+    await reconnect.health();
+  });
+  const listProcesses = vi.fn<NonNullable<browserLaunch.OpenExtensionStoreDeps['listProcesses']>>(async () => []);
+  const createLauncher = browserLaunch.createUserBrowserLauncher;
+  const launcher = vi.spyOn(browserLaunch, 'createUserBrowserLauncher').mockImplementation(bridge =>
+    createLauncher(bridge, {
+      platform: 'win32', env: { PROGRAMFILES: 'C:/PF' }, run: () => 'ProgId REG_SZ FirefoxURL',
+      exists: file => /[\\/](chrome|msedge)\.exe$/.test(file),
+    }, { listProcesses, launch }));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-edge-launch-'));
+  try {
+    const settings = createBrowserBackendSettingsStore(() => dir);
+    await settings.writeBrowserBackendKind('user-browser');
+    const loader = createUserRecipeLoader(() => dir);
+    const runtime = createBrowserRuntime({
+      tempDir: () => dir, settings, secretIo: { readStrict: () => null, write: () => true },
+      recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: vi.fn() }) },
+      createEmbeddedBackend: () => { throw new Error('unexpected embedded backend'); },
+    });
+    runtime.setUserBrowserPageControlProvider(() => ({
+      bridge: cold.bridge, ghostId: 'my-browser', instanceId: 'my-browser', pluginName: 'Cindy Chrome',
+    }));
+    const browser = runtime.getBrowserMcpDeps().getRuntime();
+    expect(await browser.call({ action: 'status' })).toMatchObject({ data: { ready: false } });
+    expect(launcher).not.toHaveBeenCalled();
+    expect(await browser.call({ action: 'start' })).toMatchObject({ ok: true, data: { ready: true } });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(listProcesses.mock.calls.length).toBeGreaterThan(0);
+    for (const [inspected] of listProcesses.mock.calls) {
+      expect(inspected).toMatchObject({ kind: 'edge', executablePath: launch.mock.calls[0][0] });
+    }
+    await runtime.disposeBrowserRuntime();
+  } finally {
+    launcher.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('uses a paired browser family only after a verified connection and while its pairing is valid', async () => {
+  const f = await fixture({ nativeToken: undefined });
+  const edge = await f.client({ browser: 'edge', native: false });
+  await edge.health();
+  expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
+  await edge.pair();
+  expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
+  await edge.health();
+  expect(f.bridge.preferredLaunchBrowser()).toBe('edge');
+  f.bridge.setTrustedClients([]);
+  expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
+});
 
 it('retains connection history and logs expiry/reconnection without credentials', async () => {
   let now = Date.now();
@@ -356,6 +429,53 @@ describe('bridge · 连接与身份', () => {
     const status = await bridge.status();
     expect(status.extension_ids).toEqual([EXT_ID, STORE_ID]);
     expect((bridge as unknown as { pins: Array<{ extensionId: string }> }).pins.map((p) => p.extensionId)).toEqual([EXT_ID]);
+  });
+
+  it('keeps a paired client unavailable while its challenge is pending', async () => {
+    const { bridge, client } = await fixture();
+    const browser = await client({ paired: true });
+    await browser.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false, trusted: false }] });
+    expect(bridge.connectedClients()).toHaveLength(0);
+    await browser.health();
+    expect(bridge.connectedClients()).toMatchObject([{ authenticationPending: false, connected: true }]);
+  });
+
+  it('allows a short automatic native bind before reporting that pairing is needed', async () => {
+    let now = Date.now();
+    const { bridge, client } = await fixture({ now: () => now });
+    const browser = await client({ native: false });
+    await browser.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, trusted: false }] });
+    await browser.health();
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    now += 1_500;
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: false, trusted: false }] });
+  });
+
+  it('allows native rebinding when a connected browser changes keys within its heartbeat window', async () => {
+    let now = Date.now();
+    const { bridge, client } = await fixture({ now: () => now });
+    const browser = await client();
+    await browser.health();
+    now += 2_000;
+    const rotated = await client({ identity: { id: browser.id, key: await credential() } });
+    await rotated.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    await rotated.health();
+    expect(bridge.connectedClients()).toMatchObject([{ authenticationPending: false, connected: true }]);
+  });
+
+  it('allows native rebinding when a previously connected browser wakes after expiry', async () => {
+    let now = Date.now();
+    const { bridge, client } = await fixture({ now: () => now });
+    const browser = await client();
+    await browser.health();
+    now += 181_000;
+    await browser.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    await browser.health();
+    expect(bridge.connectedClients()).toMatchObject([{ authenticationPending: false, connected: true }]);
   });
 
   it('官方扩展经 native 绑定后无需手工配对即可认证;伪造调用方不能自称官方', async () => {

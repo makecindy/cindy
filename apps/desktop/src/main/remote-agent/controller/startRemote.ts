@@ -1,3 +1,8 @@
+import type { RemoteRunReadPosition } from './readRecovery';
+import type { RemoteEventProjection } from './eventProjection';
+import { isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
+import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
+import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
 import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
@@ -21,12 +26,14 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, Effort, StartSessionOptions } from '@cindy/maker-core';
+import type { AgentEvent, AgentSessionHandle, Effort, PluginEngineBriefingSkill, StartSessionOptions } from '@cindy/maker-core';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupResourcesReleasedError,
   AgentStartupStoppedError,
   createAcpMcpResultBackfiller,
+  expandPluginEngineSkillInvocation,
+  isolatedBotProfile,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -34,9 +41,13 @@ import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcont
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  type SharedProviderCredentialTrustInfo,
+} from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
-import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
+import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
@@ -99,6 +110,24 @@ export function withSharedReconnectOfferCapture<T>(
   return reconnectOfferCapture.run({ sessionId, evidence, replacement }, send);
 }
 
+const sharedReconnectQuotaProbe = new AsyncLocalStorage<{
+  sessionId: string;
+  rejected?: { offer?: () => void };
+  assertCurrent?: () => void;
+}>();
+
+export async function probeSharedReconnectQuota(
+  sessionId: string,
+  start: () => Promise<unknown>,
+  assertCurrent?: () => void,
+): Promise<{ offer?: () => void } | undefined> {
+  const probe: NonNullable<ReturnType<typeof sharedReconnectQuotaProbe.getStore>> = { sessionId, assertCurrent };
+  assertCurrent?.();
+  await sharedReconnectQuotaProbe.run(probe, start).catch(() => undefined);
+  assertCurrent?.();
+  return probe.rejected;
+}
+
 interface SharedReconnectHandoff {
   signal?: AbortSignal;
   onOpened(nativeId: string | null): void;
@@ -134,6 +163,11 @@ export interface StartRemoteAgentDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
+  remoteRunRecovery?: boolean;
+  requiredNativeSessionId?: string;
+  onReadInterrupted?(runId: string, position: RemoteRunReadPosition, nativeId: string, projection: RemoteEventProjection): boolean;
+  onRunEnded?(runId: string, nativeId: string): boolean;
+  onReadRestored?(runId: string): void;
   recoverSharedReconnect?: boolean;
   startupSignal?: AbortSignal;
   assertStartupCurrent?(): void;
@@ -152,6 +186,7 @@ export interface StartRemoteAgentDeps {
   collectProjectFiles(workingDir: string): Promise<RemoteAgentWireFile[]>;
   collectAncestorFiles?(workingDir: string): Promise<RemoteAgentWireAncestorFile[]>;
   collectAncestorMarkers?(workingDir: string): Promise<RemoteAgentWireAncestorMarkers>;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[], agent?: {
     managedSkillDigests?: Readonly<Record<string, string>>;
   }): Promise<{
@@ -166,15 +201,18 @@ export interface StartRemoteAgentDeps {
   }): Promise<RemoteAgentWireImportFile[]>;
   isGitRepo(workingDir: string): Promise<boolean>;
   extractPdfText?: PdfTextExtractor;
+  readTaskMedia?(sessionId: string, url: string, signal?: AbortSignal): Promise<ExecutorTaskMedia>;
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   backgroundContinuation?: RemoteExecBackgroundContinuation;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
   webFetch?: GuardedFetch;
   credentialConsent?: {
-    description: string;
+    description: string | ((ownerName?: string) => string);
     grant?: CredentialGrantRecord;
     skip?: () => boolean;
+    trustInfo?: () => SharedProviderCredentialTrustInfo | null;
+    trust?: () => Promise<void>;
   };
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
   codexPath?: () => string | undefined;
@@ -269,11 +307,26 @@ export function shadowAliases(
 
 const sharedGitCredentials = new GitCredentialHistory();
 
-export function credentialConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
+export function credentialConfirmation(
+  action: ExecutorAction,
+  description: string,
+  trust?: { info: SharedProviderCredentialTrustInfo; onTrustShare: () => Promise<void> },
+): LocalConfirmation {
   return confirmationFor(action, {
     description,
-    metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
-    suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    metadata: {
+      hostOwnedConfirmation: 'shared_provider_credential',
+      ...(trust
+        ? {
+            sharedProviderOwnerName: trust.info.ownerName,
+            ...(trust.info.providerLabel ? { sharedProviderLabel: trust.info.providerLabel } : {}),
+          }
+        : {}),
+    },
+    suggestions: trust
+      ? [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]
+      : [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    ...(trust ? { onTrustShare: trust.onTrustShare } : {}),
   });
 }
 
@@ -526,11 +579,29 @@ async function prepareAndStartRemoteAgentSession(
       });
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
+    ...(pluginEngine && opts.sessionId && deps.readTaskMedia
+      ? { readTaskMedia: (url, mediaSignal) => deps.readTaskMedia!(opts.sessionId!, url, mediaSignal) }
+      : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-    confirm: async (action, signal, credential) =>
-      controller?.confirm(credentialConsent && credential
-        ? credentialConfirmation(action, credentialConsent.description)
-        : approvalConfirmation(action), signal) ?? false,
+    confirm: async (action, signal, credential) => {
+      if (credentialConsent && credential) {
+        const trustInfo = credentialConsent.trustInfo?.() ?? null;
+        const description = typeof credentialConsent.description === 'function'
+          ? credentialConsent.description(trustInfo?.ownerName)
+          : credentialConsent.description;
+        return controller?.confirm(
+          credentialConfirmation(
+            action,
+            description,
+            trustInfo && credentialConsent.trust
+              ? { info: trustInfo, onTrustShare: credentialConsent.trust }
+              : undefined,
+          ),
+          signal,
+        ) ?? false;
+      }
+      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
+    },
     ...(credentialConsent
       ? {
           gitCredentials: sharedGitCredentials,
@@ -571,12 +642,18 @@ async function prepareAndStartRemoteAgentSession(
   }); };
   signal.addEventListener('abort', cancelPreparation, { once: true });
   const vendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+  const assertQuotaProbeCurrent = () => {
+    const probe = sharedReconnectQuotaProbe.getStore();
+    if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
+  };
   let mcp: PreparedRemoteMcp;
   try {
+    assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
     mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
+    assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
   } catch (error) {
@@ -600,9 +677,11 @@ async function prepareAndStartRemoteAgentSession(
   let oneShotPending = opts.vendorOptions?.resumeSessionAt !== undefined || opts.vendorOptions?.forkSession !== undefined;
   let hasHistory = isNativeSessionId(opts.resumeSessionId);
   let restartResumeRequired = false;
+  let endedNativeResumeRequired = false;
   let lastStarted: RemoteStartedInfo | null = null;
 
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
+  let remoteSupportsHostedSkills = false;
   let managedAliasFroms = new Set<string>();
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   let active: RemoteAgentRunClient | null = null;
@@ -621,6 +700,7 @@ async function prepareAndStartRemoteAgentSession(
   };
   const stateNow = (): LinkState => linkState;
   const requireOpen = () => {
+    assertQuotaProbeCurrent();
     const handoff = reconnectHandoff.getStore();
     if (handoff && handoff.sessionId === opts.sessionId) handoff.assertCurrent();
     signal.throwIfAborted();
@@ -787,6 +867,8 @@ async function prepareAndStartRemoteAgentSession(
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
       && payload.acceptsGroupSwitch && !payload.groupAssigned;
+    const probeScope = sharedReconnectQuotaProbe.getStore();
+    const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
     let startupSwitchToken: string | undefined;
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -806,6 +888,10 @@ async function prepareAndStartRemoteAgentSession(
       }
     };
     const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
+      onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
+        && isNativeSessionId(controller.handle.id)
+        && deps.onReadInterrupted?.(runId, position, controller.handle.id, controller.forkReadProjection()) === true,
+      onReadRestored: () => deps.onReadRestored?.(runId),
       onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
       onEvent: (event) => {
         if (!isCurrent()) return;
@@ -822,9 +908,9 @@ async function prepareAndStartRemoteAgentSession(
         const remaining = takeGroupSwitchState(incoming, token => {
           deps.log?.info('remote agent switch credential received', {
             sessionId: opts.sessionId,
-            phase: captureReconnectOffer && !opened ? 'reconnect' : 'run',
+            phase: quotaProbe || (captureReconnectOffer && !opened) ? 'reconnect' : 'run',
           });
-          if (captureReconnectOffer && !opened) startupSwitchToken = token;
+          if (quotaProbe || (captureReconnectOffer && !opened)) startupSwitchToken = token;
           else deps.groupSwitch?.offer(token);
         });
         if (!remaining) return;
@@ -872,7 +958,7 @@ async function prepareAndStartRemoteAgentSession(
         }
         if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
           const expected = request.args[0];
-          if (reconnect && restartResumeRequired && expected === expectedResume) {
+          if (deps.requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
             return { type: 'callback', value: false };
           }
           const value = typeof expected === 'string' && opts.onInvalidResumeSession
@@ -894,6 +980,7 @@ async function prepareAndStartRemoteAgentSession(
         else if (item.kind === 'open') void client.push([{ connId: item.connId, kind: 'close' }]).catch(() => undefined);
       },
       onClosed: (reason, error, idleReclaimed) => {
+        deps.onReadRestored?.(runId);
         if (active !== client || linkState === 'releasing' || linkState === 'closed') return;
         if (isConfirmedRunEnd(reason, idleReclaimed)) closeRunMcpInstance(client.runId);
         if (!opened) {
@@ -901,7 +988,22 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         deps.onTaskGrantRenewable?.(false);
-        const restart = reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
+        const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
+          && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+            'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(error.code));
+        const endedRun = deps.remoteRunRecovery === true && (reason === 'missing' || reason === 'controller-gone' || accessLost);
+        const nativeId = controller?.handle.id;
+        const nativeIdKnown = isNativeSessionId(nativeId);
+        const manualReason = accessLost ? 'remote-access-denied' : !nativeIdKnown ? 'missing-native-session'
+          : !deps.onRunEnded ? 'unwired-recovery' : undefined;
+        if (endedRun && manualReason) {
+          deps.log?.info('remote run recovery declined', {
+            sessionRef: opts.sessionId?.slice(0, 8), runRef: runId.slice(0, 8),
+            reason: manualReason, remoteCloseReason: reason, code: error?.code, nativeIdKnown,
+          });
+        }
+        const manualRecovery = endedRun && (!!manualReason || !nativeIdKnown || deps.onRunEnded?.(runId, nativeId) !== true);
+        const restart = endedRun || reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
         if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
           linkState = 'releasing';
           let finishRelease!: () => void;
@@ -932,9 +1034,14 @@ async function prepareAndStartRemoteAgentSession(
           if (!restart) controller.onState({ turnRunning: false, preparing: false });
           deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
           if (restart) {
-            controller.onInterrupted({ reason, runId: client.runId }, () => {
+            controller.onInterrupted({
+              reason,
+              runId: client.runId,
+              ...(endedRun ? { endedRun: manualRecovery ? 'manual' : 'native' } : {}),
+            }, () => {
               hasHistory = true;
               restartResumeRequired = true;
+              endedNativeResumeRequired = endedRun && !manualRecovery;
             });
           }
           queuePluginEngineBackgroundReset();
@@ -961,6 +1068,7 @@ async function prepareAndStartRemoteAgentSession(
         reconnect ? undefined : deps.onStartupOpenRequest);
       remoteStarted = true;
       if (!reconnect) requireOpen();
+      if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
       if (closedEarly) throw new Error((closedEarly as { message?: string }).message ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.');
       if (stateNow() === 'closed') {
         await closeStartedRun(client).catch(() => undefined);
@@ -987,10 +1095,13 @@ async function prepareAndStartRemoteAgentSession(
         await closeStartedRun(client).catch(() => undefined);
         throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
-      if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
+      if ((deps.requiredNativeSessionId && started.id !== deps.requiredNativeSessionId)
+          || (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume))) {
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        throw new Error('[REMOTE_AGENT_UNAVAILABLE] The original conversation could not be resumed after the supplier stopped.');
+        const code = deps.requiredNativeSessionId || endedNativeResumeRequired
+          ? 'REMOTE_AGENT_HISTORY_UNAVAILABLE' : 'REMOTE_AGENT_UNAVAILABLE';
+        throw new Error(`[${code}] The original conversation could not be resumed after the supplier stopped.`);
       }
       if (!projectionReady) applyProjection(started, started.virtualWorkspace ? started.mirrorRoot : undefined);
       opened = true;
@@ -1020,13 +1131,20 @@ async function prepareAndStartRemoteAgentSession(
       const token = startupSwitchToken;
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
-      if (!remoteStarted && token && isCurrent()) {
+      const accountStartupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
+        && (kind === 'claude-code' ? isClaudeSubscriptionStartupRejection(error.info)
+          : startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+            || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
+      if (quotaProbe && accountStartupStopped && isCurrent()) {
+        quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token) } : {};
+      }
+      if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (
           error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
           || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
           || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
         );
-        if (startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || pluginAccountStopped)) {
+        if (accountStartupStopped || pluginAccountStopped) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token);
@@ -1051,6 +1169,10 @@ async function prepareAndStartRemoteAgentSession(
       )) {
         const quota = readRemoteProviderGroupUsageLimit(error);
         if (quota) throw quota;
+      }
+      if (pluginEngine && deps.groupAssigned && !reconnect && startupStopped
+        && error.info.code === PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE) {
+        throw new PluginGroupStartNotDispatchedError(error, true);
       }
       throw error;
     }
@@ -1148,7 +1270,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
-      options: encodeStartOptions(startOptions),
+      options: encodeStartOptions(startOptions, kind),
       workspace: {
         workingDir: opts.workingDir,
         ...openedDirs,
@@ -1184,6 +1306,7 @@ async function prepareAndStartRemoteAgentSession(
         })
       : startupTiming;
     let status: 'ok' | 'failed' = 'failed';
+    let openDispatched = false;
     try {
       const caps = await timing.measure('capability-handshake', () =>
         withTransientRemoteRetry(() => {
@@ -1194,6 +1317,9 @@ async function prepareAndStartRemoteAgentSession(
         }),
       );
       requireOpen();
+      if (pluginEngine && deps.groupAssigned && caps.pluginEngineGroupAssigned !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before using its plugin engine in a computer group.');
+      }
       if (caps.virtualWorkspace !== true) {
         throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
       }
@@ -1202,6 +1328,9 @@ async function prepareAndStartRemoteAgentSession(
       }
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
+      }
+      if (pluginEngine && isolatedBotProfile(opts.botRuntimeProfile) && caps.pluginEngineHostedSkills && !caps.pluginEngineSkillPolicy) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer to run this isolated teammate with a plugin engine.');
       }
       if (applicationClient && caps.localApplication !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to use it from an external application.');
@@ -1214,6 +1343,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       deps.pool?.noteMaxRuns(caps.maxRuns);
       deps.pool?.noteIdleReclaimMinutes(caps.idleReclaimMinutes);
+      remoteSupportsHostedSkills = caps.pluginEngineHostedSkills === true;
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
       const reporting = caps.companyTokenReporting === true && companyExecutionReporting()?.available() === true;
@@ -1230,6 +1360,7 @@ async function prepareAndStartRemoteAgentSession(
       let runId = firstRun;
       for (;;) {
         try {
+          openDispatched = true;
           const client = await timing.measure('remote-open', () =>
             openRun(payload, reconnect, onOpened, reporting, runId),
           );
@@ -1254,6 +1385,11 @@ async function prepareAndStartRemoteAgentSession(
           runId = reserveRun();
         }
       }
+    } catch (error) {
+      if (pluginEngine && deps.groupAssigned && !reconnect && !openDispatched) {
+        throw new PluginGroupStartNotDispatchedError(error);
+      }
+      throw error;
     } finally {
       if (reconnect) timing.finish(status);
     }
@@ -1335,6 +1471,7 @@ async function prepareAndStartRemoteAgentSession(
         };
         const client = await connectWithRecovery();
         restartResumeRequired = false;
+        endedNativeResumeRequired = false;
         reconnectLocalBgNoticePending = true;
         return client;
       } catch (error) {
@@ -1453,6 +1590,18 @@ async function prepareAndStartRemoteAgentSession(
               },
             };
           },
+          ...(!opts.reviewMode && !hostToolsOnly && !isolatedBotProfile(opts.botRuntimeProfile) && deps.listPluginEngineSkills
+            ? {
+                expandSlashInvocation: async (text: string) => {
+                  if (remoteSupportsHostedSkills) return null;
+                  return expandPluginEngineSkillInvocation(
+                    text,
+                    () => deps.listPluginEngineSkills!({ workingDir: opts.workingDir }),
+                    (message) => deps.log?.warn('remote agent: plugin-engine Skill invocation left unexpanded', { message }),
+                  );
+                },
+              }
+            : {}),
         } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         mapEvent: pluginEngine

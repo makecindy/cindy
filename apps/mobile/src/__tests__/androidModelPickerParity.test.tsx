@@ -304,6 +304,8 @@ vi.mock("@/session/goalStatusLabel", () => ({
   goalStatusLabel: (status: string) => `status:${status}`,
 }));
 vi.mock("@/session/modelPickerRows", () => ({
+  buildRowMetaLine: () => null,
+  presentPickerPrice: () => null,
   budgetDisabledHint: () => "needs key",
   budgetRowDisabled: () => native.budgetDisabled,
   effortLabelFor: (_model: unknown, effort: string) => `effort:${effort}`,
@@ -329,6 +331,7 @@ vi.mock("@/session/MobileAgentSwitcher", () => ({
 }));
 
 import { UnifiedModelPickerView } from "@/session/UnifiedModelPickerView";
+import { ModelOptionsSheetView } from "@/session/ModelOptionsSheetView";
 import { ModelPickerSheet } from "@/session/ModelPickerSheet";
 import { MobileModelPickerList } from "@/session/MobileModelPickerList";
 import { MobilePermissionPickerList } from "@/session/MobilePermissionPickerList";
@@ -1077,6 +1080,31 @@ describe("Android legacy model sheet exposes permissions as a standalone row lik
       ...overrides,
     };
   }
+
+  it("orders model effort options and submits the original effort id", () => {
+    const setEffort = vi.fn();
+    render(createElement(ModelOptionsSheetView, {
+      model: { id: "relay-model", efforts: ["max", "low", "xhigh"], defaultEffort: "max" },
+      provider: null,
+      providerId: null,
+      displayName: "Relay model",
+      contextWindow: 100_000,
+      selected: true,
+      selectedEffort: "max",
+      selectedFastMode: false,
+      onChangeSelectedEffort: setEffort,
+      agentKind: "codex",
+      capabilities: null,
+      fastEditable: false,
+      testID: "modelOptions",
+    }));
+    const options = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="modelOptions.effortOption"]')];
+    expect(options.map((option) => option.textContent)).toEqual([
+      "effort:low", "effort:xhigh", "effort:max",
+    ]);
+    act(() => options[1].click());
+    expect(setEffort).toHaveBeenCalledExactlyOnceWith("xhigh");
+  });
 
   it("shows a Permissions row with the current mode and opens the permission page", () => {
     const props = sheetProps();

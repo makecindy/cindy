@@ -1,3 +1,5 @@
+import { remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from './readRecovery';
+import type { RemoteEventProjection } from './eventProjection';
 import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
@@ -16,6 +18,7 @@ import type {
   McpProvider,
   PiExtraSpawnConfig,
   PiExtraSpawnConfigContext,
+  PluginEngineBriefingSkill,
   StartSessionOptions,
 } from '@cindy/maker-core';
 import {
@@ -28,16 +31,18 @@ import {
 } from '@cindy/maker-core';
 import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import { createLogger } from '../../logger.js';
+import { createSleepTimeoutGate, isLocalSleepExecution } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
-import { findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch,
-  onProviderShareReceivedChanged } from '../../device-link/providerShareGuest.js';
+import type { SharedProviderCredentialTrustInfo } from '../../../shared/providerShareCredentialConsent.js';
+import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, getConfirmedReceivedShareIds,
+  isReceivedShareExplicitlyLeft, onProviderShareReceivedChanged, parseProviderShareAgentDeviceId, providerShareAccessEpoch } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
-import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { credentialGrantFor } from '../executor/credentialGrants';
-import type { ExecutorCaptureHooks } from '../executor/executor';
+import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
@@ -86,7 +91,9 @@ export interface DeviceAgentServiceDeps {
   noteOpaqueTurnChange(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string }): void;
   mapEvent?: (kind: AgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
   extractPdfText?: PdfTextExtractor;
+  readTaskMedia?(sessionId: string, url: string, signal?: AbortSignal): Promise<ExecutorTaskMedia>;
   isGroupAssigned?(sessionId: string): boolean;
+  isPluginGroupAssigned?(sessionId: string, deviceId: string, providerId: string): Promise<boolean>;
   groupSwitch?: {
     takeForOpen(sessionId: string): string | undefined;
     release?(sessionId: string): void;
@@ -95,12 +102,18 @@ export interface DeviceAgentServiceDeps {
   };
   isSharedProviderDevice?(deviceId: string): boolean;
   skipSharedProviderCredentialConsent?(deviceId: string): boolean;
+  sharedProviderCredentialTrustInfo?(deviceId: string): SharedProviderCredentialTrustInfo | null;
+  trustSharedProviderCredentialConsent?(deviceId: string): Promise<void>;
   webFetch?: GuardedFetch;
-  sharedProviderCredentialNotice?(): string;
+  sharedProviderCredentialNotice?(ownerName?: string): string;
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
+  onRemoteReadInterrupted?(sessionId: string, read: RemoteRunReadCheckpoint, projection: RemoteEventProjection): boolean;
+  onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): boolean;
+  onRemoteReadRestored?(sessionId: string, runId: string): void;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   logger: Logger;
 }
 
@@ -110,7 +123,14 @@ const SHARED_PROVIDER_CREDENTIAL_NOTICE =
   + 'Always allow for this session skips further shared-provider credential confirmations in this task. '
   + 'Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.';
 
+function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
+  if (!ownerName) return SHARED_PROVIDER_CREDENTIAL_NOTICE;
+  return `This task uses a provider shared by ${ownerName}, so what the agent reads passes through their computer or another computer they arrange. `
+    + 'This step may involve credentials (such as keys or .env files) and needs your confirmation to continue.';
+}
+
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
+const remoteReadSleepGate = createSleepTimeoutGate('remote-agent-stream');
 
 export interface DirectGuestRecovery {
   ownerRoute: string;
@@ -165,6 +185,8 @@ export function remoteAgentPollerFor(
       (listener) => onPeerRestartRecovered(deviceId, listener),
       () => notePeerRestartAuthorized(deviceId),
       () => notePeerRestartAuthorized(deviceId),
+      isLocalSleepExecution({ createOpts: { agentDeviceId: deviceId } }, getSelfDeviceId())
+        ? undefined : remoteReadSleepGate,
     );
     byDevice.set(deviceId, poller);
   }
@@ -210,6 +232,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialEndpoint = getClientEndpoint('deviceLinkApiBaseUrl');
     const initialRouteCloseEpoch = getRemoteLinkCloseEpoch(input.deviceId);
     const initialOwner = initialShareId ? findReceivedShareForExecution(initialShareId) : null;
+    const shareIdentity = initialOwner ? remoteReadShareIdentity(initialOwner) : undefined;
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
       ? providerShareHostPeer(initialShareId, initialOwner.hostDeviceId) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
@@ -254,8 +277,18 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     requireCurrent();
     const sessionId = opts.sessionId;
+    const pin = remoteRunResume.getStore();
+    const pinned = pin && pin.sessionId === sessionId ? pin : undefined;
+    if (pinned && (pinned.deviceId !== input.deviceId || pinned.nativeId !== opts.resumeSessionId
+      || pinned.shareIdentity !== shareIdentity)) {
+      throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation is no longer available on this device.');
+    }
     const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
     const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
+    const pluginGroupAssigned = pluginEngine && !!sessionId && !!opts.providerId
+      && !shared && !isScopedPeer(input.deviceId) && !opts[LOCAL_AGENT_CLIENT]
+      && await deps.isPluginGroupAssigned?.(sessionId, input.deviceId, opts.providerId) === true;
+    requireCurrent();
     const groupSwitch = (!pluginEngine || !!shareId) && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
     const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
     if (switchToken && sessionId) {
@@ -737,11 +770,79 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const offStartupLink = startupOwnerPeer ? onRemoteLinkClosed(startupOwnerPeer, recheckStartup) : undefined;
     const offStandbyOwner = openingDirectRoute?.standby && initialOwnerPeer && initialOwnerPeer !== startupOwnerPeer
       ? onRemoteLinkClosed(initialOwnerPeer, recheckStartup) : undefined;
+    const runTarget = target === input.deviceId && initialOwnerPeer ? initialOwnerPeer : target;
+    if (pinned && runTarget !== pinned.target) {
+      throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation moved to another device.');
+    }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       startupSignal: attempt.signal,
+      ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,
       ...(preparedAdmission ? { onStartupOpenRequest: () => { standbyOpenRequested = true; } } : {}),
       nativeHistoryBackup: !shared && !isProviderSharePeer(target) && !opts[LOCAL_AGENT_CLIENT],
+      ...(opts[LOCAL_AGENT_CLIENT] || !sessionId ? {} : {
+        remoteRunRecovery: deps.onRemoteRunEnded !== undefined,
+        onReadInterrupted: (runId, position, nativeId, projection) => {
+          if (shared && (!shareId || !shareIdentity || runTarget === input.deviceId)) return false;
+          return deps.onRemoteReadInterrupted?.(sessionId, {
+            ...position, runId, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
+          }, projection) === true;
+        },
+        onRunEnded: (runId: string, nativeId: string) => {
+          if (shared) {
+            const sameOwner = activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
+            const currentShare = shareId && sameOwner ? findReceivedShare(shareId, { retainUnavailable: true }) : null;
+            const currentIdentity = currentShare ? remoteReadShareIdentity(currentShare) : undefined;
+            const currentAccessEpoch = shareId && sameOwner ? providerShareAccessEpoch(shareId) : undefined;
+            const executor = parseProviderSharePeer(runTarget);
+            let removed = false;
+            if (shareId && sameOwner) {
+              try { assertReceivedShareNotRemoved(shareId); } catch { removed = true; }
+              removed ||= isReceivedShareExplicitlyLeft(shareId)
+                || (currentShare === null && getConfirmedReceivedShareIds()?.has(shareId) === false);
+            }
+            let reason: string | undefined;
+            if (!shareId || !initialOwner || !shareIdentity || executor?.role !== 'host' || executor.shareId !== shareId) {
+              reason = 'unverified-share-route';
+            } else if (!sameOwner) {
+              reason = 'account-changed';
+            } else if (removed) {
+              reason = 'share-removed';
+            } else if (currentShare && currentShare.status !== 'active') {
+              reason = 'share-inactive';
+            } else if (currentShare && currentIdentity !== shareIdentity) {
+              if (currentShare.memberId !== initialOwner.memberId) reason = 'share-member-changed';
+              else if (currentShare.hostDeviceId !== initialOwner.hostDeviceId) reason = 'share-host-changed';
+              else if (currentShare.providerId !== initialOwner.providerId) reason = 'share-provider-changed';
+              else reason = 'share-identity-changed';
+            }
+            if (reason || currentAccessEpoch !== initialAccessEpoch) {
+              log.info(reason ? 'remote run recovery declined' : 'remote run recovery checking share after access epoch changed', {
+                sessionRef: sessionId.slice(0, 8),
+                runRef: runId.slice(0, 8),
+                reason,
+                sameOwner,
+                originalEpoch: initialAccessEpoch,
+                currentEpoch: currentAccessEpoch,
+                originalIdentity: shareIdentity?.slice(0, 12),
+                currentIdentity: currentIdentity?.slice(0, 12),
+                originalShareStatus: initialOwner?.status,
+                currentShareStatus: currentShare?.status,
+                executorRef: executor?.deviceId.slice(0, 8),
+                originalShareHostRef: initialOwner?.hostDeviceId.slice(0, 8),
+                currentShareHostRef: currentShare?.hostDeviceId.slice(0, 8),
+                originalMemberRef: initialOwner?.memberId?.slice(0, 8),
+                currentMemberRef: currentShare?.memberId?.slice(0, 8),
+              });
+            }
+            if (reason) return false;
+          }
+          return deps.onRemoteRunEnded?.(sessionId, {
+            runId, cursor: 0, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
+          }) === true;
+        },
+        onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
+      }),
       recoverSharedReconnect: shared && target === input.deviceId,
       canRecoverAuthorization: () => canRecoverAuthorization?.() ?? false,
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
@@ -759,6 +860,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 return targetContinuation.dispatch(req);
               },
               cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
+              isDelivering: (sid, cid) => deps.backgroundContinuation?.()?.isDelivering?.(sid, cid) ?? false,
             },
             ...(deps.backgroundCommandWork
               ? {
@@ -771,11 +873,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(deps.onRemotePluginEngineReset
         ? { onRemotePluginEngineReset: (sid: string) => deps.onRemotePluginEngineReset?.(sid) }
         : {}),
+      ...(deps.listPluginEngineSkills ? { listPluginEngineSkills: deps.listPluginEngineSkills } : {}),
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),
       rgPath: deps.rgPath(),
       codexPath: () => deps.codexPath?.(),
+      ...(pluginGroupAssigned && target === input.deviceId && !handoffPlacement ? { groupAssigned: true } : {}),
       ...(target !== input.deviceId
         || (!handoffPlacement && (opts[LOCAL_AGENT_CLIENT]?.groupAssigned
           || (!pluginEngine && sessionId && deps.isGroupAssigned?.(sessionId))))
@@ -794,8 +898,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(shared
         ? {
             credentialConsent: {
-              description: deps.sharedProviderCredentialNotice?.() ?? SHARED_PROVIDER_CREDENTIAL_NOTICE,
+              description: (ownerName?: string) =>
+                deps.sharedProviderCredentialNotice?.(ownerName) ?? sharedProviderCredentialFallbackNotice(ownerName),
               skip: () => deps.skipSharedProviderCredentialConsent?.(input.deviceId) === true,
+              ...(deps.sharedProviderCredentialTrustInfo
+                ? { trustInfo: () => deps.sharedProviderCredentialTrustInfo?.(input.deviceId) ?? null }
+                : {}),
+              ...(deps.trustSharedProviderCredentialConsent
+                ? { trust: () => deps.trustSharedProviderCredentialConsent!(input.deviceId) }
+                : {}),
               ...(sessionId ? { grant: credentialGrantFor(sessionId, input.deviceId) } : {}),
             },
           }
@@ -836,7 +947,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           noteOpaqueWrite: () => deps.noteOpaqueTurnChange({ sessionId, provider, cwd: startOpts.workingDir }),
         };
       },
-      collectProjectFiles: (workingDir) => collectProjectInstructionFiles(workingDir, collect),
+      collectProjectFiles: async (workingDir) => {
+        const disabledSkillPaths = isolatedBot
+          ? undefined
+          : [...(await deps.disabledSkillPaths?.(agentKind) ?? [])];
+        return collectProjectInstructionFiles(workingDir, {
+          ...collect,
+          ...(disabledSkillPaths?.length ? { disabledSkillPaths } : {}),
+        });
+      },
       collectAncestorFiles: agentKind === 'codex'
         ? undefined
         : (workingDir) => collectAncestorInstructionFiles(workingDir, collect),
@@ -858,6 +977,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         return collectPersonalConfig(kind, projectFiles, {
           ...collect,
+          workingDir: opts.workingDir,
           ...(isolatedBot ? {} : { disabledSkillPaths }),
           ...(managedSkills ? { managedSkills } : {}),
           ...(managedSkills && agent?.managedSkillDigests ? { agentDigests: agent.managedSkillDigests } : {}),
@@ -866,6 +986,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       collectImports: (imports) => collectInstructionImports(imports, collect),
       isGitRepo,
       ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
+      ...(deps.readTaskMedia ? { readTaskMedia: deps.readTaskMedia } : {}),
       mapEvent: kind => {
         const map = (deps.mapEvent ?? remoteAgentEventMapper)(kind);
         if (kind !== 'codex' || !sessionId || !initialShareId || initialAccessEpoch === undefined) return map;
@@ -900,6 +1021,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (expiryTimer) clearTimeout(expiryTimer);
       const ownsDirectIdentity = !!sessionId
         && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity;
+      if (pinned) throw error;
       if (target !== input.deviceId && shareId && sessionId) {
         if ((opts.resumeSessionId || standbyPlacement) && recoverLostHistoryGrant && !startupAbort.signal.aborted
           && isSharedTaskAuthorizationDenied(error)) {
@@ -1255,6 +1377,17 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           : RENEWAL_TICK_MS;
         renewTimer = setTimeout(tick, Math.max(1, phase));
         renewTimer.unref?.();
+      }
+      if (handle.requiresModelSwitchRebuild) {
+        const requiresModelSwitchRebuild = handle.requiresModelSwitchRebuild.bind(handle);
+        handle.requiresModelSwitchRebuild = (model, options) => serializeAuthorization(async () => {
+          assertLeaseAlive();
+          if (stopped || !permissionCurrent()) {
+            throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task authorization has ended');
+          }
+          if (model !== authorizedModel) return true;
+          return requiresModelSwitchRebuild(model, options);
+        });
       }
       if (handle.setModel) {
         const setModel = handle.setModel.bind(handle);

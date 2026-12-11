@@ -9,6 +9,7 @@ import {
   refreshSessionListPreview,
 } from '../sessionTaskSummary.js';
 
+import { PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { createLogger } from '../logger.js';
 import {
   consumeLastAssistantPersistId,
@@ -20,6 +21,7 @@ import {
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
@@ -66,6 +68,7 @@ export interface FinishSessionTerminalEventDeps {
   readonly silentStopAutoResumeGuard: { noteProgress(sessionId: string): void };
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
   readonly sessionListActivityTracker: SessionListActivityTracker;
+  readonly onTeammateTaskRefused?: (owner: ProductTurnFailureOwner) => Promise<void>;
   readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string, inputClientIds?: string[]) => void;
   readonly onSuccessfulProductTurn?: (
     sessionId: string,
@@ -104,7 +107,7 @@ export interface FinishSessionTerminalEventDeps {
     ProductTurnUsageTargetTracker,
     'remember' | 'finish'
   >;
-  readonly agentInputCoordinatorHolder: Pick<
+  readonly agentInputCoordinatorHolder: (Pick<
     AgentInputCoordinator,
     | 'getQueueControlSnapshot'
     | 'getAutoResumeAttemptToken'
@@ -113,7 +116,7 @@ export interface FinishSessionTerminalEventDeps {
     | 'isAutoResumeDeferred'
     | 'getActiveInputClientId'
     | 'getProviderGroupSwitchHoldId'
-  > | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isExecutionPaused'>>) | null;
   readonly contextOverflowRolloverHolder: Pick<
     ReturnType<typeof createContextOverflowRollover>,
     'claim' | 'tryRecover'
@@ -135,6 +138,9 @@ export interface FinishSessionTerminalEventDeps {
   ) => void;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly workerTurnStartSequencer: Pick<
     ReturnType<typeof createWorkerTurnStartSequencer>,
@@ -402,6 +408,9 @@ export function finishSessionTerminalEvent(
           : null;
       persistCodexPlanOnTerminalError(session.id, errorTurnId);
     }
+    if (!isContinuationBoundary && session.agentKind === 'acp') {
+      persistAcpPlanTerminal(session.id, event);
+    }
     if (!isContinuationBoundary && event.source === 'codex' && event.type === 'done') {
       persistCodexPlanOnDone(
         session.id,
@@ -410,7 +419,20 @@ export function finishSessionTerminalEvent(
       );
     }
     if (!isContinuationBoundary) {
-      deps.markTurnEndedAfterPersistDrain(session.id, event);
+      const holdTurnEndForAutoResume =
+        event.turnScope !== 'background' &&
+        (deps.hasPendingInMemoryAutoResumeRecovery
+          ? deps.hasPendingInMemoryAutoResumeRecovery(session.id)
+          : deps.agentInputCoordinatorHolder?.isExecutionPaused?.(session.id) !== true &&
+            (autoResumeSuppressesPersist ||
+              deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
+              deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
+      if (holdTurnEndForAutoResume) {
+        deps.noteTurnEndHeldForAutoResume?.(session.id, event);
+      } else {
+        deps.clearHeldTurnEndForAutoResume?.(session.id);
+        deps.markTurnEndedAfterPersistDrain(session.id, event);
+      }
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
       }
@@ -462,7 +484,7 @@ export function finishSessionTerminalEvent(
           }
         }
       }
-      clearCodexPlanRowsForSession(session.id);
+      if (session.agentKind !== 'acp') clearCodexPlanRowsForSession(session.id);
     }
     preserveTurnPersistStateForBackground(session.id);
     resetTurnPersistState(session.id);
@@ -570,6 +592,10 @@ export function finishSessionTerminalEvent(
         !recoveryOwnsUnsuccessfulBoundary &&
         !autoResumeSuppressesPersist
       ) {
+        if (terminalOwner && isTerminalTurnErrorEvent(event) && event.turnScope !== 'background'
+          && !eventAgentMeta?.parentUuid && workerTerminalDoneData?.reason === PROVIDER_SAFETY_REFUSAL_REASON) {
+          void deps.onTeammateTaskRefused?.(terminalOwner).catch(() => deps.log.warn('Teammate refusal receipt could not be delivered'));
+        }
         notifyUnsuccessfulProductTurn();
       }
       if (

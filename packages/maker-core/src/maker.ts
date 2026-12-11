@@ -2,6 +2,9 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
 import path from 'node:path';
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from 'node:timers';
+import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js';
+import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
+import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
 
 import type { AgentKind, EngineKind } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
@@ -100,6 +103,7 @@ export interface MakerDeps {
     deviceId: string;
     options: StartSessionOptions;
   }) => Promise<AgentSessionHandle>;
+  listFallbackPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   storage: SessionStorage;
   logger: Logger;
   lifecycleHooks?: SessionLifecycleHooks;
@@ -115,6 +119,11 @@ export class SessionCreationCleanupPendingError extends Error {
   }
 }
 
+interface SessionCreationObserver {
+  assertStartCurrent(): void;
+  onCreated(session: Session): void;
+}
+
 export interface CreateSessionOptions extends StartSessionOptions {
   preserveStartupStoppedError?: boolean;
   hostStartupPreferences?: SessionStartupPreferences;
@@ -122,6 +131,7 @@ export interface CreateSessionOptions extends StartSessionOptions {
   title?: string;
   parentSessionId?: string;
   agentDeviceId?: string;
+  hiddenAt?: number | null;
   id?: string;
 }
 
@@ -135,6 +145,8 @@ export interface MakerSessionCloseFacts {
   reason: MakerSessionCloseReason;
   transient: boolean;
 }
+
+type SessionCloseRequest = Exclude<MakerSessionCloseReason, 'unexpected'> | 'orca-archive';
 
 export type MakerEvent =
   | { type: 'session:created'; session: Session }
@@ -419,6 +431,7 @@ export class Maker {
   public readonly makerMemory: MakerMemoryManager | undefined;
   private readonly toolLoopReviewer: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer | undefined;
   private readonly startDeviceAgentSession: MakerDeps['startDeviceAgentSession'];
+  private readonly listFallbackPluginEngineSkills: MakerDeps['listFallbackPluginEngineSkills'];
   private readonly createOneShotUsageRecorder: MakerDeps['createOneShotUsageRecorder'];
 
   constructor(deps: MakerDeps) {
@@ -426,6 +439,7 @@ export class Maker {
     this.createOneShotUsageRecorder = deps.createOneShotUsageRecorder;
     this.storage = deps.storage;
     this.startDeviceAgentSession = deps.startDeviceAgentSession;
+    this.listFallbackPluginEngineSkills = deps.listFallbackPluginEngineSkills;
     this.toolLoopReviewer = deps.toolLoopReviewer;
     this.logger = deps.logger;
     this.lifecycleHooks = deps.lifecycleHooks ?? {};
@@ -513,12 +527,12 @@ export class Maker {
     }
   }
 
-  async createSession(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  async createSession(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     if (this.shutdownStarted) {
       throw new Error('Maker is shutting down; refusing to create a new session');
     }
-    const creation = this.createSessionWhileRunning(opts, signal);
+    const creation = this.createSessionWhileRunning(opts, signal, observer);
     this.pendingSessionCreations.add(creation);
     try {
       return await creation;
@@ -546,10 +560,10 @@ export class Maker {
     });
   }
 
-  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     if (!opts.id) {
-      return this.createSessionOnce(opts, signal);
+      return this.createSessionOnce(opts, signal, observer);
     }
 
     if (this.failedHandleCleanups.has(opts.id)) {
@@ -560,13 +574,13 @@ export class Maker {
     const cancelled = this.inFlightSessionCreations.get(opts.id);
     if (cancelled?.signal?.aborted) {
       await this.waitForSessionCleanup(cancelled.promise.then(() => undefined, () => undefined), signal);
-      return this.createSessionWhileRunning(opts, signal);
+      return this.createSessionWhileRunning(opts, signal, observer);
     }
 
     const existing = this.activeSessions.get(opts.id);
     if (existing?.hasStartedClosing()) {
       await this.waitForSessionCleanup(existing.close(), signal);
-      return this.createSessionWhileRunning(opts, signal);
+      return this.createSessionWhileRunning(opts, signal, observer);
     }
     if (existing?.getStatus() === 'error') {
       try {
@@ -583,7 +597,7 @@ export class Maker {
     const inFlight = this.inFlightSessionCreations.get(opts.id);
     if (inFlight) return inFlight.promise;
 
-    const creation = { promise: this.createSessionOnce(opts, signal), signal };
+    const creation = { promise: this.createSessionOnce(opts, signal, observer), signal };
     this.inFlightSessionCreations.set(opts.id, creation);
     try {
       return await creation.promise;
@@ -594,7 +608,7 @@ export class Maker {
     }
   }
 
-  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
       ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
@@ -735,6 +749,7 @@ export class Maker {
           threadId: startOpts.resumeSessionId,
         });
       }
+      observer?.assertStartCurrent();
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
@@ -887,6 +902,7 @@ export class Maker {
       existingRowBeforePersistence = opts.id ? await this.storage.get(opts.id) : null;
       signal?.throwIfAborted();
       checkPluginOwner(existingRowBeforePersistence);
+      observer?.assertStartCurrent();
       if (existingRowBeforePersistence) {
         if (opts.agentKind !== 'acp') nativeOwner.sdkSessionId = existingRowBeforePersistence.sdkSessionId;
         updatedSdkSessionId = handle.id !== '<pending>'
@@ -905,13 +921,14 @@ export class Maker {
           workspaceKind: opts.workspaceKind,
           projectDir: opts.projectDir,
           effort: opts.effort,
-          permissionMode: opts.permissionMode,
+          permissionMode: opts[LOCAL_AGENT_CLIENT] ? 'ask' : opts.permissionMode,
           fastMode: opts.fastMode,
           ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
           reviewMode: opts.reviewMode,
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
           ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}),
+          ...(opts.hiddenAt != null ? { hiddenAt: opts.hiddenAt } : {}),
           sdkSessionId: handle.id !== '<pending>' ? handle.id : undefined,
         });
         createdMetadata = true;
@@ -1135,6 +1152,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    observer?.onCreated(session);
     return session;
   }
 
@@ -1262,7 +1280,7 @@ export class Maker {
 
   async closeSessionIfCurrent(
     session: Session,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
     opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
@@ -1277,7 +1295,7 @@ export class Maker {
       previous.reason === 'runtime-refresh' && !opts?.afterCurrentTurn && !session.hasStartedClosing()
     )) {
       this.closeFacts.set(session, {
-        reason,
+        reason: reason === 'orca-archive' ? 'requested' : reason,
         transient: this.lifecycleHooks.isTransientCloseRequest?.(session.id) ?? false,
       });
     }
@@ -1286,7 +1304,7 @@ export class Maker {
       return 'closed';
     }
     if (opts?.afterCurrentTurn) return session.closeAfterCurrentTurn(opts);
-    await session.close();
+    await session.close(reason === 'orca-archive' ? { reason: 'navigation', origin: reason } : undefined);
     return 'closed';
   }
 
@@ -1299,7 +1317,7 @@ export class Maker {
 
   async closeSession(
     id: string,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
   ): Promise<void> {
     const session = this.activeSessions.get(id);
     if (session) await this.closeSessionIfCurrent(session, reason);
@@ -1495,18 +1513,27 @@ export class Maker {
         && sessionMeta.reviewMode !== true
         && !sessionMeta.remoteHostId
       ));
-    const agent = this.requireAgent(agentKind);
+    const fallbackPluginSkills = agentKind === 'acp' && !this.agents?.acp
+      ? this.listFallbackPluginEngineSkills
+      : undefined;
+    const agent = fallbackPluginSkills ? undefined : this.requireAgent(agentKind);
     const session = sessionId ? this.getSession(sessionId) : undefined;
+    const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
     const filter = async (result: ListAgentSkillsResult) => {
-      const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
       const snapshot = session?.agentKind === agentKind ? session.getDisabledSkillPaths() : undefined;
       const current = !remoteHostId && snapshot === undefined ? await readDisabledSkillPaths?.() : undefined;
-      return agent.filterActiveSkillCommands(result, remoteHostId, snapshot, current);
+      if (agent) return agent.filterActiveSkillCommands(result, remoteHostId, snapshot, current);
+      const disabled = remoteHostId ? [] : snapshot ?? current ?? [];
+      return disabled.length === 0
+        ? result
+        : { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
     };
-    const result = await filter(await agent.listAgentSkills({
-      ...agentOpts,
-      includeManagedPiPackages,
-    }));
+    const raw = agent
+      ? await agent.listAgentSkills({ ...agentOpts, includeManagedPiPackages })
+      : remoteHostId
+        ? { skills: [] }
+        : formatPluginEngineAgentSkills(await fallbackPluginSkills!({ workingDir: agentOpts.workingDir }));
+    const result = await filter(raw);
     if (agentKind !== 'pi' || !sessionId) return result;
     if (
       session?.agentKind !== 'pi'

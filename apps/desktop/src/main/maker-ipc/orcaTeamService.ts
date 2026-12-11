@@ -1,3 +1,5 @@
+import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
+import { publishMemberChange } from '../device-link/invoke-context.js';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
@@ -410,12 +412,13 @@ export interface OrcaTeamServiceDeps {
   ): Promise<void>;
   hasPendingAgentSwitch?(sessionId: string): boolean;
   updateWorkerIdentity: (input: {
+    leadSessionId?: string;
     workerId: string;
     role: string;
     label: string | null;
     previousRole: string;
     previousLabel: string | null;
-  }) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
+  }, assertCurrent?: () => void) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
   cancelWorkerResume?(sessionId: string): void;
   updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
   markWorkerIdle(workerId: string): Promise<void>;
@@ -432,7 +435,7 @@ export interface OrcaTeamServiceDeps {
   clearManualInterrupt(sessionId: string): void;
   restoreManualInterrupt(sessionId: string, snapshot: OrcaManualInterruptSnapshot): void;
   forgetWorkerSession?(sessionId: string): void;
-  broadcastOrcaWorkerChanged(leadSessionId: string): void;
+  broadcastOrcaWorkerChanged(leadSessionId: string, scope?: DataOwnerBroadcastScope): void;
   onLeadWorkerReportsSettled?(leadSessionId: string): void;
   dispatchWorkerMessage(params: {
     targetSessionId: string;
@@ -532,7 +535,7 @@ export interface OrcaTeamService {
     workerId: string;
     role?: string;
     label?: string;
-  }): Promise<UpdateWorkerResult>;
+  }, assertCurrent?: () => void): Promise<UpdateWorkerResult>;
   resolveWorkerSession(params: { callerLeadSessionId: string; workerId: string }): Promise<
     | { ok: true; workerId: string; sessionId: string }
     | { ok: false; errorCode: 'WORKER_NOT_FOUND' | 'INTERNAL'; message: string }
@@ -1740,7 +1743,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerId: string;
     role?: string;
     label?: string;
-  }): Promise<UpdateWorkerResult> {
+  }, assertCurrent?: () => void): Promise<UpdateWorkerResult> {
+    assertCurrent?.();
     const initial = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
     if (!initial.ok) {
       if (initial.errorCode === 'NOT_FOUND') {
@@ -1774,17 +1778,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         label = normalized.value;
       }
 
+      assertCurrent?.();
       if (role === worker.role && label === worker.label) {
         return { ok: true as const, workerId: worker.id, role, label };
       }
 
       const updated = await deps.updateWorkerIdentity({
+        leadSessionId: params.callerLeadSessionId,
         workerId: worker.id,
         role,
         label,
         previousRole: worker.role,
         previousLabel: worker.label,
-      });
+      }, assertCurrent);
       if (!updated.ok) {
         if (updated.errorCode === 'DUPLICATE_LABEL') {
           return {
@@ -1795,7 +1801,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         }
         return { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: `worker ${params.workerId} not found` };
       }
-      deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+      publishMemberChange(deps.broadcastOrcaWorkerChanged, link.leadSessionId);
       return { ok: true as const, workerId: worker.id, role, label };
     });
   }

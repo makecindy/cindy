@@ -1,6 +1,15 @@
-import { app, ipcMain, BrowserWindow, dialog } from 'electron';
+import { createSshUpgradeSessions } from './remoteSshUpgradeCore.js';
+import { isDeviceHost, projectSshHost, redactHostLocalPaths, type HostSnapshotWithPrefs } from './remoteSshSnapshotCore.js';
+export type { HostSnapshotWithPrefs } from './remoteSshSnapshotCore.js';
+import { createSshAgentTransport, shellQuoteSh } from './remoteSshAgentTransportCore.js';
+export { buildRemotePiQuickTestModelsJson } from './remoteSshAgentTransportCore.js';
+import { createSshAgentActions } from './remoteSshActionsCore.js';
+import { reconcileSshDirectory, remoteConnectionFieldsChanged, reloadSshDirectory, SshHostOwnershipConflictError } from './remoteSshReloadCore.js';
+import { normalizeAgentProxyInput } from './sshHostPrefsCore.js';
+import { app, ipcMain, BrowserWindow } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,12 +27,9 @@ import {
   installRemoteAgent as installRemoteAgentPackage,
   PINNED_PI_VERSION,
   probeRemoteAgent,
-  uninstallRemoteAgent,
   checkRemoteCodexAuth,
   pushRemoteCodexAuth,
   expandHome,
-  effectiveAuthenticationFingerprint,
-  redactAuthFailureDetail,
   redactSshSensitiveText,
   MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE,
   MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE,
@@ -32,7 +38,6 @@ import {
   hostKeyId,
   RemoteHost,
   type AddHostInput,
-  type AuthFailureDetail,
   type ConnectOpts,
   type CodexAuthState,
   type HostConfig,
@@ -61,7 +66,6 @@ import { piManagerKill, piManagerList, runPiManagerUpgrade } from '../maker-host
 import { ensurePiManagerDaemon } from '@cindy/maker-remote-ssh';
 import { PROTOCOL_VERSION as PI_MANAGER_PROTOCOL_VERSION } from '@cindy/maker-pi-manager';
 import { invalidateRemotePiPathCaches, redactCredentialText } from '../maker-host/pi-remote-transport.js';
-import { serializeEnvBlock } from './env-block.js';
 import { confirmHostKeyChange } from './host-key-recovery.js';
 import { createProfileHostKeyStore } from './profileHostKeyStore.js';
 import { classifyConnectFailure } from './connect-failure.js';
@@ -78,9 +82,6 @@ import {
   getSshHostAutoConnect,
   getSshHostDisplayName,
   hasAnyAutoConnectHost,
-  isAllowedAgentProxyRemotePort,
-  LEGACY_AGENT_PROXY_REMOTE_PORT,
-  normalizeAgentProxyUrl,
   readSshHostPrefs,
   patchSshHostPref,
   removeSshHostPref,
@@ -101,7 +102,6 @@ import {
   killRemoteCodexDaemon,
   reconcileCodexAgentProxyEnv,
   teardownAgentProxyOnUserDisconnect,
-  type AgentProxyTunnelState,
 } from './agent-proxy.js';
 import {
   clearCcManagerInstallCache,
@@ -122,7 +122,6 @@ import { getRemoteCodexLiveTurnChecker } from '../maker-host/remote-session-star
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
 import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
-import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
 
 export { redactSshSensitiveText };
@@ -181,9 +180,9 @@ export const REMOTE_SSH_INVOKE = {
   CC_MGR_DISMISS_PENDING_UPGRADE: 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade',
 } as const;
 
-const inflightCcMgrUpgradeSessions = new Set<string>();
+const upgradeSessions = createSshUpgradeSessions();
 export function isCcMgrUpgradeInFlight(sessionId: string | null | undefined): boolean {
-  return !!sessionId && inflightCcMgrUpgradeSessions.has(sessionId);
+  return upgradeSessions.has(sessionId);
 }
 
 export const REMOTE_SSH_PUSH = {
@@ -227,13 +226,6 @@ const SSH_CONFIG_READ_FAILED_MESSAGE =
 const SSH_CONFIG_WRITE_FAILED_MESSAGE =
   'Unable to write SSH configuration. Check file permissions, then try again.';
 
-class SshHostOwnershipConflictError extends Error {
-  constructor(readonly aliases: readonly string[]) {
-    super(`SSH host ownership changed while adding: ${aliases.join(', ')}`);
-    this.name = 'SshHostOwnershipConflictError';
-  }
-}
-
 let sharedHostKeyStore: FileHostKeyStore | null = null;
 
 function getSharedHostKeyStore(): FileHostKeyStore {
@@ -274,21 +266,6 @@ export function setRemoteFileBrowserEndpointInvalidator(
   invalidator: ((hostId: string) => Promise<void>) | null,
 ): void {
   remoteFileBrowserEndpointInvalidator = invalidator;
-}
-
-export function buildRemotePiQuickTestModelsJson(endpoint: string): string {
-  const trimmed = endpoint.trim().replace(/\/+$/, '');
-  const baseUrl = trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`;
-  return JSON.stringify({
-    providers: {
-      cindy: {
-        baseUrl,
-        api: 'openai-responses',
-        apiKey: '$CINDY_PI_API_KEY',
-        models: [{ id: 'dummy-quick', name: 'Quick Test' }],
-      },
-    },
-  });
 }
 
 export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
@@ -499,19 +476,6 @@ export async function ensureRemoteAgentInstalledOrInstall(
   }
 }
 
-function remoteConnectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
-  return left.hostname !== right.hostname
-    || left.port !== right.port
-    || left.user !== right.user
-    || left.hostKeyAlias !== right.hostKeyAlias
-    || left.strictHostKeyChecking !== right.strictHostKeyChecking
-    || effectiveAuthenticationFingerprint(left) !== effectiveAuthenticationFingerprint(right);
-}
-
-function isDeviceHost(config: HostConfig): boolean {
-  return config.managedByCindy && isDeviceHostKeyAlias(config.hostKeyAlias);
-}
-
 const pinnedDeviceHostKeys = new Map<string, boolean>();
 
 function deviceHostKeyPinned(config: HostConfig): boolean {
@@ -656,28 +620,9 @@ async function hydrateRemoteHostsUnqueued(
   }
   sshConfigDiagnostic = null;
 
-  const nextById = new Map(result.hosts.map((host) => [host.id, host]));
-  const ownershipConflicts = Array.from(requiredManagedAliases).filter(
-    (alias) => nextById.get(alias)?.managedByCindy !== true,
-  );
-  if (ownershipConflicts.length > 0) {
-    throw new SshHostOwnershipConflictError(ownershipConflicts);
-  }
-  const changedOrRemoved: string[] = [];
-  for (const current of getPool().list()) {
-    const next = nextById.get(current.config.id);
-    if ((!next || remoteConnectionFieldsChanged(current.config, next))
-      && !alreadyInvalidated.has(current.config.id)) {
-      changedOrRemoved.push(current.config.id);
-    }
-  }
-  if (preserveExistingEndpoints && changedOrRemoved.length > 0) {
-    throw new Error(
-      `SSH config changed for existing aliases during add: ${changedOrRemoved.join(', ')}`,
-    );
-  }
-  await Promise.all(changedOrRemoved.map((hostId) => invalidateHostRuntimeState(hostId)));
-  await getPool().hydrate(result.hosts);
+  await reconcileSshDirectory(result.hosts, getPool(), invalidateHostRuntimeState, () => {}, {
+    requiredManagedAliases, alreadyInvalidated, preserveExistingEndpoints,
+  });
   log.info('ssh hosts hydrated', {
     count: result.hosts.length,
     warnings: result.warnings.length,
@@ -697,83 +642,16 @@ async function ensureHydrated(): Promise<void> {
   return initPromise;
 }
 
-type RendererHostConfig = Pick<HostConfig,
-  | 'id'
-  | 'displayName'
-  | 'hostname'
-  | 'port'
-  | 'user'
-  | 'authMethod'
-  | 'source'
-  | 'managedByCindy'
-  | 'managedAliasConflict'
-> & {
-  identityFileConfigured: boolean;
-  identityFileName?: string;
-  deviceHost?: true;
-};
-
-export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError' | 'authFailure'> & {
-  config: RendererHostConfig;
-  lastError?: string;
-  authFailure?: AuthFailureDetail;
-  autoConnect: boolean;
-  agentProxy: SshHostAgentProxyPref | null;
-  agentProxyTunnel: AgentProxyTunnelState | null;
-  device?: SshHostDeviceLabel;
-  hostKeyPinned?: true;
-};
-
-function portableBasename(value: string): string {
-  const index = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
-  return index >= 0 ? value.slice(index + 1) : value;
-}
-
-function redactHostLocalPaths(config: HostConfig, message: string | undefined): string | undefined {
-  if (!message) return message;
-  return redactSshSensitiveText(config, message);
-}
-
-function toRendererHostConfig(config: HostConfig): RendererHostConfig {
-  return {
-    id: config.id,
-    ...(config.displayName !== undefined ? { displayName: config.displayName } : {}),
-    hostname: config.hostname,
-    port: config.port,
-    user: config.user,
-    authMethod: config.authMethod,
-    identityFileConfigured: config.identityFile !== undefined,
-    ...(config.identityFile !== undefined
-      ? { identityFileName: portableBasename(config.identityFile) }
-      : {}),
-    source: config.source,
-    managedByCindy: config.managedByCindy,
-    ...(config.managedAliasConflict ? { managedAliasConflict: true } : {}),
-    ...(isDeviceHost(config) ? { deviceHost: true as const } : {}),
-  };
-}
-
 function withPrefs(snapshot: HostSnapshot): HostSnapshotWithPrefs {
   const id = snapshot.config.id;
-  const device = isDeviceHost(snapshot.config) ? deviceHostResolver?.(id) ?? null : null;
-  return {
-    ...snapshot,
-    config: {
-      ...toRendererHostConfig(snapshot.config),
-      displayName: getSshHostDisplayName(id),
-    },
-    ...(snapshot.lastError
-      ? { lastError: redactHostLocalPaths(snapshot.config, snapshot.lastError) }
-      : {}),
-    authFailure: snapshot.authFailure
-      ? redactAuthFailureDetail(snapshot.config, snapshot.authFailure)
-      : undefined,
+  return projectSshHost(snapshot, {
+    displayName: getSshHostDisplayName(id),
     autoConnect: getSshHostAutoConnect(id),
-    agentProxy: getSshHostAgentProxy(id),
-    agentProxyTunnel: getAgentProxyTunnelState(id),
-    ...(device ? { device } : {}),
-    ...(deviceHostKeyPinned(snapshot.config) ? { hostKeyPinned: true as const } : {}),
-  };
+    proxy: getSshHostAgentProxy(id),
+    tunnel: getAgentProxyTunnelState(id),
+    device: isDeviceHost(snapshot.config) ? deviceHostResolver?.(id) : null,
+    pinned: deviceHostKeyPinned(snapshot.config),
+  });
 }
 
 export async function listRemoteSshHostsForAgent() {
@@ -803,40 +681,6 @@ function broadcastStatus(snapshot: HostSnapshot): void {
     if (win.isDestroyed()) continue;
     win.webContents.send(REMOTE_SSH_PUSH.STATUS_CHANGED, payload);
   }
-}
-
-function normalizeAgentProxyInput(raw: unknown): SshHostAgentProxyPref | null | undefined {
-  if (raw === undefined) return undefined;
-  if (raw === null) return null;
-  const obj = requireObject(raw, 'agentProxy');
-  const enabled = obj.enabled === true;
-  if (!enabled) return null;
-  const mode = obj.mode === 'env' ? 'env' : 'tunnel';
-  if (mode === 'env') {
-    const proxyUrl = normalizeAgentProxyUrl(obj.proxyUrl);
-    if (!proxyUrl) {
-      throwIpcError(
-        'INVALID_PARAMS',
-        'agentProxy.proxyUrl must be a remote-reachable http(s)/socks5 URL without whitespace/quotes, e.g. http://127.0.0.1:7890',
-      );
-    }
-    return { enabled: true, mode: 'env', proxyUrl };
-  }
-  const localHost = requireString(obj.localHost, 'agentProxy.localHost').trim();
-  if (!localHost || /\s/.test(localHost) || localHost.includes("'") || localHost.includes('"')) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.localHost must be a plain host (no whitespace/quotes), e.g. 127.0.0.1');
-  }
-  const localPort = typeof obj.localPort === 'number' && Number.isInteger(obj.localPort) && obj.localPort > 0 && obj.localPort < 65536
-    ? obj.localPort
-    : NaN;
-  if (!Number.isInteger(localPort)) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.localPort must be an integer in 1..65535');
-  }
-  const remotePortRaw = obj.remotePort === undefined ? LEGACY_AGENT_PROXY_REMOTE_PORT : obj.remotePort;
-  if (!isAllowedAgentProxyRemotePort(remotePortRaw)) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.remotePort must be an integer in 1024..65535 (privileged/service ports are rejected)');
-  }
-  return { enabled: true, mode: 'tunnel', localHost, localPort, remotePort: remotePortRaw };
 }
 
 function normalizeAddInput(
@@ -1090,13 +934,12 @@ export async function addRemoteSshHost(rawHost: unknown): Promise<{ host: HostSn
 }
 
 export async function reloadRemoteSshConfig(): Promise<ReturnType<typeof currentRemoteSshListResult>> {
-  try {
-    await hydrateRemoteHosts();
-  } catch (err) {
-    log.warn('failed to reload SSH config', { error: String(err) });
-  }
-  await refreshPinnedDeviceHostKeys();
-  return currentRemoteSshListResult();
+  return reloadSshDirectory({
+    hydrate: hydrateRemoteHosts,
+    refreshPinned: refreshPinnedDeviceHostKeys,
+    snapshot: currentRemoteSshListResult,
+    reportFailure: err => log.warn('failed to reload SSH config', { error: String(err) }),
+  }, () => {});
 }
 
 export async function updateRemoteSshHost(rawHost: unknown, options: { patch?: boolean } = {}) {
@@ -1557,22 +1400,18 @@ export function registerRemoteSshIpc(): void {
         getHost: () => getPool().get(id),
         store,
         isWindowAlive: () => !parent.isDestroyed(),
-        confirm: async (mismatch) => {
-          const result = await dialog.showMessageBox(parent, {
-            type: 'warning',
+        confirm: async (mismatch) =>
+          confirmInWindow(parent, {
             title: t('settings.remote.hostKey.title'),
             message: t('settings.remote.hostKey.explanation').replace('{{host}}', () => mismatch.host),
             detail: t('settings.remote.hostKey.details')
               .replace('{{trusted}}', () => mismatch.trusted)
               .replace('{{presented}}', () => mismatch.presented)
               .replace('{{file}}', () => store.filePath),
-            buttons: [t('settings.remote.hostKey.cancel'), t('settings.remote.hostKey.trust')],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-          });
-          return result.response === 1;
-        },
+            confirmText: t('settings.remote.hostKey.trust'),
+            cancelText: t('settings.remote.hostKey.cancel'),
+            confirmVariant: 'destructive',
+          }),
       });
       return { updated };
     } catch {
@@ -1635,12 +1474,7 @@ export function registerRemoteSshIpc(): void {
 
   ipcMain.handle(REMOTE_SSH_INVOKE.PROBE_AGENT, async (_event, args: unknown) => {
     const { host, agentKind } = pickHostAndAgent(args);
-    try {
-      const probe = await probeRemoteAgent(host, agentKind);
-      return { probe };
-    } catch (err) {
-      throwIpcError('SSH_EXEC_FAILED', `probe failed: ${String((err as Error).message ?? err)}`);
-    }
+    return desktopAgentActions(host).probe(agentKind);
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.INSTALL_AGENT, async (event, args: unknown) => {
@@ -1696,23 +1530,7 @@ export function registerRemoteSshIpc(): void {
 
   ipcMain.handle(REMOTE_SSH_INVOKE.UNINSTALL_AGENT, async (_event, args: unknown) => {
     const { host, agentKind } = pickHostAndAgent(args);
-    try {
-      if (agentKind === 'pi') {
-        try {
-          await cleanupRemotePiDaemonsOnHost(host);
-        } catch (err) {
-          log.warn('pi daemon cleanup before uninstall failed (installer will re-attempt)', {
-            hostId: host.id,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-      await uninstallRemoteAgent(host, agentKind);
-      remoteAgentInstalledCache.get(host.id)?.delete(agentKind);
-      return { ok: true as const };
-    } catch (err) {
-      throwIpcError('SSH_EXEC_FAILED', String((err as Error).message ?? err));
-    }
+    return desktopAgentActions(host).uninstall(agentKind);
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.RUN_AGENT_ONE_SHOT, async (_event, args: unknown) => {
@@ -1722,96 +1540,7 @@ export function registerRemoteSshIpc(): void {
     const prompt = requireString(obj.prompt, 'prompt');
     const host = requireConnectedHost(id);
 
-    const probe = await probeRemoteAgent(host, agentKind);
-    if (!probe.installed || !probe.binaryPath) {
-      throwIpcError(
-        'SSH_AGENT_NOT_INSTALLED',
-        `${agentKind} is not installed on ${id}; click Install first`,
-      );
-    }
-
-    let envBlock: string | null = null;
-    if (agentKind === 'claude-code') {
-      const env = getRemoteClaudeEnv();
-      if (!env) {
-        throwIpcError(
-          'SSH_AGENT_NOT_INSTALLED',
-          'Cindy AI is not connected in Cindy; connect it in Settings → Model Providers first',
-        );
-      }
-      const proxyEnv = await getRemoteAgentProxyEnvUppercase(host);
-      const envWithProxy = proxyEnv ? { ...env, ...proxyEnv } : env;
-      envBlock = serializeEnvBlock(envWithProxy);
-    } else if (agentKind === 'pi') {
-      const apiKey = readClaudeApiKey();
-      const endpoint = claudeUpstreamEndpoint().trim();
-      if (!apiKey || !endpoint) {
-        throwIpcError(
-          'SSH_AGENT_NOT_INSTALLED',
-          'Cindy AI is not connected in Cindy; connect it in Settings → Model Providers first',
-        );
-      }
-      if (/[\r\n]/.test(endpoint)) {
-        throwIpcError('SSH_EXEC_FAILED', 'pi endpoint contains newline — refusing to build remote models.json');
-      }
-      const modelsDir = '$HOME/.xdt-server/v1/pi-oneshot';
-      const modelsJson = buildRemotePiQuickTestModelsJson(endpoint);
-      const mkModelsCmd = [
-        `mkdir -p ${modelsDir}`,
-        `cat > ${modelsDir}/models.json <<'PIEOF'`,
-        modelsJson,
-        'PIEOF',
-      ].join('\n');
-      const mkResult = await host.exec(`bash -c ${shellQuoteSh(mkModelsCmd)}`, {
-        timeoutMs: 15_000,
-        label: 'pi-oneshot-mkmodels',
-      });
-      if (mkResult.exitCode !== 0) {
-        throwIpcError('SSH_EXEC_FAILED', `pi models.json write failed: ${mkResult.stderr.trim().slice(0, 200)}`);
-      }
-      const proxyEnv = await getRemoteAgentProxyEnvUppercase(host);
-      envBlock = serializeEnvBlock({
-        CINDY_PI_API_KEY: apiKey,
-        PI_CODING_AGENT_DIR: modelsDir,
-        ...(proxyEnv ?? {}),
-      });
-    } else {
-      const reconciled = await reconcileCodexAgentProxyEnv(host);
-      if (reconciled.deferredForLiveTurn) {
-        throwIpcError(
-          'INTERNAL',
-          'agent-proxy settings changed while a remote turn is running; quick test deferred — retry after the current task finishes',
-        );
-      }
-      if (reconciled.markerChanged && !reconciled.daemonRestarted) {
-        throwIpcError(
-          'INTERNAL',
-          'codex daemon survived pkill after agent-proxy env change; quick test would run with the wrong network route (retry or restart the host)',
-        );
-      }
-    }
-
-    const cmd = oneShotCommand(agentKind, probe.binaryPath, envBlock != null);
-    const input = envBlock != null ? `${envBlock}\n\n${prompt}` : prompt;
-    const started = Date.now();
-    try {
-      const result = await host.exec(cmd, {
-        input,
-        timeoutMs: 120_000,
-        label: `${agentKind} one-shot`,
-      });
-      return {
-        result: {
-          stdout: result.stdout,
-          stderr: result.stderr,
-          exitCode: result.exitCode,
-          signal: result.signal,
-          durationMs: Date.now() - started,
-        },
-      };
-    } catch (err) {
-      throwIpcError('SSH_EXEC_FAILED', String((err as Error).message ?? err));
-    }
+    return desktopAgentActions(host).oneShot(agentKind, prompt);
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.LIST_CODEX_MODELS, async (event, args: unknown) => {
@@ -2032,35 +1761,7 @@ export function registerRemoteSshIpc(): void {
     const agent: 'cc' | 'pi' = obj.agent === 'pi' ? 'pi' : 'cc';
     const sessionId = typeof obj.sessionId === 'string' ? obj.sessionId : undefined;
     const host = requireConnectedHost(id);
-    if (sessionId) inflightCcMgrUpgradeSessions.add(sessionId);
-    try {
-      if (agent === 'pi') {
-        await softClosePiSessionsForHost(id, { onlySessionId: sessionId });
-        await runPiManagerUpgrade(host, log);
-      } else {
-        await softCloseCcSessionsForHost(id, { onlySessionId: sessionId });
-        await runCcMgrUpgrade(host);
-      }
-      let daemonReady = true;
-      try {
-        if (agent === 'pi') {
-          await ensurePiManagerDaemon(host, { protocolVersion: PI_MANAGER_PROTOCOL_VERSION });
-        } else {
-          await ensureDaemonRunning(host);
-        }
-      } catch (err) {
-        daemonReady = false;
-        log.warn(`${agent}-mgr force upgrade: post-upgrade daemon spawn failed (will retry on next send)`, {
-          hostId: id,
-          error: String((err as Error)?.message ?? err),
-        });
-      }
-      return { ok: true as const, daemonReady };
-    } catch (err) {
-      throwIpcError('SSH_INSTALL_FAILED', `${agent}-mgr upgrade failed: ${String((err as Error)?.message ?? err)}`);
-    } finally {
-      if (sessionId) inflightCcMgrUpgradeSessions.delete(sessionId);
-    }
+    return upgradeSessions.run(sessionId, () => desktopAgentActions(host).forceUpgrade(agent, sessionId));
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.CC_MGR_LIST_PENDING_UPGRADES, () => {
@@ -2283,6 +1984,42 @@ interface InstallProgressPushPayload {
   event: InstallProgressEvent;
 }
 
+function desktopAgentActions(host: RemoteHost) {
+  const check = () => {};
+  return createSshAgentActions(host.id, {
+    assertCurrent: check,
+    ...createSshAgentTransport(host, {
+      getRemoteClaudeEnv, readClaudeApiKey, claudeUpstreamEndpoint,
+      proxyEnv: getRemoteAgentProxyEnvUppercase,
+      reconcileCodexProxy: reconcileCodexAgentProxyEnv,
+      cleanupPi: cleanupRemotePiDaemonsOnHost,
+      reportCleanupFailure(hostId, err) {
+        log.warn('pi daemon cleanup before uninstall failed (installer will re-attempt)', {
+          hostId, error: err instanceof Error ? err.message : String(err),
+        });
+      },
+      forgetInstalled(id, kind) { remoteAgentInstalledCache.get(id)?.delete(kind); },
+    }, check),
+    async closeSessions(agent, sessionId) {
+      const close = agent === 'pi' ? softClosePiSessionsForHost : softCloseCcSessionsForHost;
+      await close(host.id, { onlySessionId: sessionId });
+    },
+    async upgrade(agent) {
+      if (agent === 'pi') await runPiManagerUpgrade(host, log);
+      else await runCcMgrUpgrade(host);
+    },
+    async ensureDaemon(agent) {
+      if (agent === 'pi') await ensurePiManagerDaemon(host, { protocolVersion: PI_MANAGER_PROTOCOL_VERSION });
+      else await ensureDaemonRunning(host);
+    },
+    reportDaemonFailure(agent, error) {
+      log.warn(`${agent}-mgr force upgrade: post-upgrade daemon spawn failed (will retry on next send)`, {
+        hostId: host.id, error: String((error as Error)?.message ?? error),
+      });
+    },
+  });
+}
+
 function pickHostAndAgent(args: unknown): { host: RemoteHost; agentKind: RemoteAgentKind } {
   const obj = requireObject(args);
   const id = requireString(obj.id, 'id');
@@ -2298,72 +2035,6 @@ function requireConnectedHost(id: string): RemoteHost {
     throwIpcError('SSH_NOT_CONNECTED', `host "${id}" is not connected (status=${host.getStatus()})`);
   }
   return host;
-}
-
-function oneShotCommand(
-  agentKind: RemoteAgentKind,
-  binaryPath: string,
-  expectEnvBlock: boolean,
-): string {
-  let envSetup: string;
-  if (agentKind === 'codex') {
-    const codexHome = binaryPath.replace(/\/packages\/standalone\/current\/codex$/, '');
-    const installRoot = codexHome.replace(/\/codex-home$/, '');
-    const markerPath = `${installRoot}/agent-proxy.env`;
-    envSetup = [
-      `export CODEX_HOME=${shellQuoteSh(codexHome)}`,
-      `if [ -f ${shellQuoteSh(markerPath)} ]; then . ${shellQuoteSh(markerPath)}; fi`,
-    ].join('\n');
-  } else if (agentKind === 'pi') {
-    envSetup = '';
-  } else {
-    const installDir = binaryPath.replace(/\/node_modules\/\.bin\/[^/]+$/, '');
-    const nodeBinDir = `${installDir}/node/bin`;
-    envSetup = `export PATH=${shellQuoteSh(nodeBinDir)}:"$PATH"`;
-  }
-
-  const agentArgs = agentKind === 'codex' ? 'exec --skip-git-repo-check -' : agentKind === 'pi' ? '--print --model cindy/dummy-quick --offline' : '--print';
-  const exec = `exec ${shellQuoteSh(binaryPath)} ${agentArgs}`;
-
-  let script: string;
-  if (expectEnvBlock) {
-    script = `
-      while IFS= read -r LINE; do
-        [ -z "$LINE" ] && break
-        # 轮 42 P2(codex-connector):export "$LINE" 赋值时不递归展开 \$HOME,
-        # 值为 \$HOME/... 的 env(如 PI_CODING_AGENT_DIR)会以字面 \$HOME 传给
-        # 远端 agent(找不到 models.json → Unknown provider)。对 \$HOME/ 前缀
-        # 显式展开为 \$HOME/... (只改前缀, 无 eval, 注入安全)。
-        # 注意: pattern 用纯 POSIX glob(*=\$HOME/*), **禁用 extglob**(?(...)
-        # 在 Bash 默认 extglob=off 时是语法错误, 会让整个 wrapper 失败)。
-        # 注意2(轮 42 P2 fresh evidence):pattern/参数展开里的 \$HOME 必须转义成
-        # 字面 \$ —— 不转义时 bash 会把 pattern 里的 \$HOME 先展开成 /home/user,
-        # 匹配不到 env 值里的字面 \$HOME 前缀(KEY 取整行, models.json 仍找不到)。
-        # KEY/value 里的 \$KEY / \$HOME 保持展开(前者取变量名, 后者取实际 home)。
-        # 转义层级:JS 模板里反斜杠+左花括号输出参数展开标记, 反斜杠+反斜杠+美元符
-        # 输出字面美元符(bash 不展开)。
-        case "$LINE" in
-          *=\\$HOME/*)
-            KEY="\${LINE%%=\\$HOME/*}"
-            export "\$KEY"="$HOME/\${LINE#*=\\$HOME/}"
-            ;;
-          *) export "$LINE" ;;
-        esac
-      done
-      ${envSetup}
-      ${exec}
-    `;
-  } else {
-    script = `
-      ${envSetup}
-      ${exec}
-    `;
-  }
-  return `bash -c ${shellQuoteSh(script.trim())}`;
-}
-
-function shellQuoteSh(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
 export async function disposeRemoteSshPool(): Promise<void> {

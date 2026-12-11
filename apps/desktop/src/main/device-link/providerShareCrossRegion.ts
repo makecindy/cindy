@@ -31,7 +31,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { deviceName } from './deviceName.js';
 import { desktopDirectRuntime } from './directLink.js';
-import { invokeProviderMetadataContinuity } from './providerMetadataContinuity.js';
+import { type ProviderMetadataReadOptions, invokeProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { fetchIdentityCard, rethrowProviderShareError, sha256Hex } from './providerShareApi.js';
 import type { ProviderShareRegionBudget } from '../../shared/providerShare.js';
 
@@ -884,7 +884,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  options?: ProviderMetadataReadOptions & { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -903,7 +903,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
   return invokeProviderMetadataContinuity(peerKey, channel, args,
     () => crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions),
     () => { try { preSend(); return true; } catch { return false; } },
-    options?.ownFreshness ? { ownFreshness: true } : undefined);
+    options);
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,

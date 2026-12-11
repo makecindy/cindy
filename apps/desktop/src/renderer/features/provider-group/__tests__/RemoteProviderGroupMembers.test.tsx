@@ -511,4 +511,72 @@ describe('RemoteProviderGroupMembers', () => {
       vi.useRealTimers();
     }
   });
+
+  it('stops blocked directory version polling and recovers on connection or account change', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    let rejectStale!: (error: Error) => void;
+    const stale = new Promise<DeviceVersions>((_resolve, reject) => {
+      rejectStale = reject;
+    });
+    const getState = vi.fn().mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi
+      .fn()
+      .mockResolvedValueOnce({ devices: [{ deviceId: 'vm', appVersion: '0.1.103' }] })
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockReturnValueOnce(stale)
+      .mockResolvedValue({ devices: [{ deviceId: 'vm', appVersion: '0.1.105' }] });
+    const command = vi.fn(async () => viewWithBudget(CONFIG));
+    Object.assign(window, {
+      electronAPI: {
+        providerGroup: { command },
+        deviceLink: {
+          getState,
+          listDevices,
+          onStatusChanged: (cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusChanged = cb;
+            return () => { statusChanged = undefined; };
+          },
+        },
+      },
+    });
+    render(<RemoteProviderGroupMembers deviceId="mini" providerId="anthropic" config={CONFIG} />);
+    await flushAsync();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('v0.1.103')).toBeTruthy();
+
+    act(() => statusChanged?.({ status: 'stopped' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('v0.1.103')).toBeNull();
+
+    act(() => statusChanged?.({ status: 'online' }));
+    await flushAsync();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    act(() => setDataOwnerGeneration('owner-b', 2));
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(listDevices).toHaveBeenCalledTimes(3);
+
+    act(() => statusChanged?.({ status: 'online' }));
+    await flushAsync();
+    expect(listDevices).toHaveBeenCalledTimes(4);
+    expect(screen.getByText('v0.1.105')).toBeTruthy();
+
+    await act(async () => {
+      rejectStale(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(5);
+  });
 });

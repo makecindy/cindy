@@ -50,6 +50,7 @@ vi.mock('../BotGroupTimelineItem', () => ({
   BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
 }));
 
+import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { BotDmThreadPanel } from '../BotDmThreadViews';
@@ -117,6 +118,37 @@ afterEach(() => {
 });
 
 describe('private topic panel resize', () => {
+  it('distinguishes an unavailable topic list from a successful empty list', async () => {
+    h.list.mockRejectedValueOnce(createIpcError('UNSUPPORTED_CAPABILITY', 'topic list'));
+    const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" mentions={[]}>chat</BotDmThreadHost>);
+    await screen.findByText('bots.dmThread.clientUnavailable');
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    view.unmount();
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" mentions={[]}>chat</BotDmThreadHost>);
+    await act(async () => {});
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('bots.dmThread.clientUnavailable')).toBeNull();
+  });
+
+  it.each([true, false])('offers a topic retry only for a temporary failure (unsupported=%s)', async unsupported => {
+    h.ensure.mockRejectedValueOnce(createIpcError(unsupported ? 'UNSUPPORTED_CAPABILITY' : 'CONNECTION_FAILED', 'open topic'));
+    const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" mentions={[]}><OpenThreadButton rootClientId="c1" /></BotDmThreadHost>);
+    fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
+    await screen.findByText(unsupported ? 'bots.dmThread.clientUnavailable' : 'bots.dmThread.openFailed');
+    const retry = screen.queryByRole('button', { name: 'bots.retry' });
+    if (unsupported) {
+      expect(retry).toBeNull();
+      expect(h.ensure).toHaveBeenCalledTimes(1);
+    } else {
+      fireEvent.click(retry!);
+      await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+      expect(h.ensure).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it('fetches just the old root when a detached topic becomes visible', async () => {
     h.detached = true;
     h.around.mockResolvedValue([{ clientId: 'older', role: 'assistant', content: 'old root message' }]);

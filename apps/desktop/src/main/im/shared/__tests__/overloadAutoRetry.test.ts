@@ -11,11 +11,13 @@ import {
   extractChannelTurnErrorSignals,
   formatChannelOverloadSwitchNotice,
   formatChannelRecoveryNotice,
+  isAcpTransientRetryableChannelError,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
+  requiresAcpTransientRuntimeRebuild,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
@@ -534,6 +536,17 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
+  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+    const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);
+    expect(isPreDispatchAccountSwitchError({ message: errorData.message })).toBe(false);
+    expect(decideChannelFallbackRecovery(input)).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: false });
+    expect(decideChannelFallbackRecovery({ ...input, hasOutput: true })).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: true });
+    expect(decideChannelFallbackRecovery({ ...input, canSwitchAccount: false })).toEqual({ action: 'stop' });
+    expect(decideChannelFallbackRecovery({ ...input, errorData: { ...errorData, providerGroupUsageLimit: true } })).toEqual({ action: 'stop' });
+  });
+
   it('switches Smart Routing off an offline remote computer with locationUnavailable while blocking unconfirmed/local startup errors', async () => {
     const offlineErr = new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
     const timeoutErr = new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time');
@@ -648,5 +661,258 @@ describe('createChannelModelGroupOverloadFallback', () => {
   ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
     expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
     expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
+  });
+
+  it('recovers Antigravity transient 404 and 400 with continuation-only bounded retries and blocks non-Antigravity or fresh first beats', () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const otherAcpProvider = 'acp-plugin:grok-acp:grok';
+    const agy404 = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      providerId: agyProvider,
+    };
+    const agy400 = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(agy404)).toMatchObject({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      providerId: agyProvider,
+    });
+    expect(extractChannelTurnErrorSignals(Object.assign(new Error(agy404.message), {
+      reason: 'acp-request-failed',
+      providerId: agyProvider,
+    }))).toMatchObject({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      providerId: agyProvider,
+    });
+
+    expect(requiresAcpTransientRuntimeRebuild(agy404)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild(agy400)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...agy404, providerId: otherAcpProvider })).toBe(false);
+    expect(requiresAcpTransientRuntimeRebuild({
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    }, undefined, otherAcpProvider)).toBe(false);
+    expect(requiresAcpTransientRuntimeRebuild({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): Resource not found',
+      providerId: agyProvider,
+    })).toBe(false);
+
+    expect(decideChannelFallbackRecovery({
+      errorData: agy404,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 2,
+      forceContinuation: true,
+    });
+
+    const unbindEnabled = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(agy404)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        random: () => 0.5,
+      })).toMatchObject({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: 2,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy400,
+        sameSourceAttempt: 1,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        random: () => 0.5,
+      })).toMatchObject({
+        action: 'retry-same-source',
+        attempt: 2,
+        maxAttempts: 2,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 2,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: { ...agy404, providerId: otherAcpProvider },
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+
+      for (const blocked of [
+        { ...agy400, sdkError: 'invalid_request' },
+        { ...agy404, sdkError: 'model_not_found' },
+        { ...agy404, sdkError: 'authentication_failed' },
+        { ...agy404, usageLimit: true },
+        { ...agy404, toolLoop: { repeatedToolName: 'Bash', count: 5 } },
+        { ...agy404, outputLimit: { kind: 'max_tokens' } },
+      ]) {
+        expect(requiresAcpTransientRuntimeRebuild(blocked)).toBe(false);
+        expect(decideChannelFallbackRecovery({
+          errorData: blocked,
+          sameSourceAttempt: 0,
+          hasOutput: true,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch: false,
+        })).toEqual({ action: 'stop' });
+      }
+
+      expect(isChannelFallbackCandidateError({
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        message: agy400.message,
+      }, undefined, otherAcpProvider)).toBe(false);
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+        random: () => 0.5,
+      })).toMatchObject({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: 2,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 2,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+      })).toMatchObject({
+        action: 'switch-model-group',
+        allowBotFallback: true,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+      })).toMatchObject({
+        action: 'switch-model-group',
+        allowBotFallback: true,
+        forceContinuation: true,
+      });
+    } finally {
+      unbindEnabled();
+    }
+
+    const unbindDisabled = bindImRuntimeFixture({ interruptedTurnsResume: () => false });
+    try {
+      expect(isAcpTransientRetryableChannelError(agy404)).toBe(false);
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+    } finally {
+      unbindDisabled();
+    }
+  });
+
+  it('retries upstream-server-error on the same source twice before switching model group in IM channels', () => {
+    const errorData = {
+      reason: 'upstream-server-error',
+      message: 'The upstream model service returned a server error.',
+    };
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 2,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 2,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      cause: 'overload',
+      accountUnavailable: false,
+      forceContinuation: true,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      allowBotFallback: true,
+    });
   });
 });

@@ -10,8 +10,10 @@ import { useVendorAuthGate } from '../../../hooks/useVendorAuthGate';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '../../../lib/navigationCommands';
 
-const { revalidate, confirm, navigate } = vi.hoisted(() => ({
+const { revalidate, confirm, navigate, cachedProviders, receivedShare } = vi.hoisted(() => ({
   revalidate: vi.fn(), confirm: vi.fn(async () => false), navigate: vi.fn(),
+  cachedProviders: vi.fn(() => null as unknown),
+  receivedShare: vi.fn(() => null as unknown),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -19,12 +21,22 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: ()
 vi.mock('@/hooks/useVendorReadiness', () => ({ useVendorReadiness: () => ({ revalidate }) }));
 vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useDeviceProviders')>()),
-  getCachedDeviceProviders: () => null,
+  getCachedDeviceProviders: () => cachedProviders(),
+}));
+vi.mock('@/features/provider-share/providerShareStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/provider-share/providerShareStore')>()),
+  getReceivedProviderShare: () => receivedShare(),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { getDeviceName: () => 'Source Mac' },
 }));
-afterEach(() => { ownerTesting.reset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => {
+  ownerTesting.reset();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  cachedProviders.mockReturnValue(null);
+  receivedShare.mockReturnValue(null);
+});
 import { projectSessionRuntimeControl } from '../../../../main/maker-ipc/sessionRuntimeControl';
 import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
@@ -116,7 +128,7 @@ it('authenticates the recovered Harness on subsequent sends after a legacy proje
 function setup(options: {
   proceed: boolean; remoteDeviceId?: string | null; rebalance?: boolean; status?: string;
   catalogDeviceId?: string; remoteHostId?: string; gate?: ReturnType<typeof useVendorAuthGate>;
-  vendor?: 'codex' | 'claude-code'; pendingVendor?: 'pi'; switchAgentDeviceId?: string | null;
+  vendor?: 'codex' | 'claude-code' | 'pi'; pendingVendor?: 'pi'; switchAgentDeviceId?: string | null;
   currentAgentDeviceId?: string; catalogHostDeviceId?: string;
   agentKind?: 'codex' | 'claude-code' | 'pi'; slashCatalog?: Promise<UnifiedCommand[]>;
   cachedCommands?: UnifiedCommand[];
@@ -130,11 +142,14 @@ function setup(options: {
   });
   const recordRebalance = vi.fn(async () => { order.push('rebalance'); });
   let storeOpts: { beforeEnqueue?: () => Promise<boolean>; onInputCreated?: (id: string) => void } | undefined;
+  const enqueue = vi.fn();
   const storeSend = vi.fn(async (...args: unknown[]) => {
     order.push('store');
     storeOpts = args[7] as typeof storeOpts;
     storeOpts?.onInputCreated?.('client-1');
-    return storeOpts?.beforeEnqueue ? await storeOpts.beforeEnqueue() : true;
+    if (storeOpts?.beforeEnqueue && !await storeOpts.beforeEnqueue()) return false;
+    enqueue();
+    return true;
   });
   const dispatchCommand = vi.fn(async () => undefined);
   const insertSystemCard = vi.fn();
@@ -178,7 +193,7 @@ function setup(options: {
   const dispatchPendingSlash = runInNewContext(slashCode, environment);
   Object.assign(environment, { maybeDispatchDesktopSlashCommand: dispatchPendingSlash });
   const send = bindSend(environment);
-  return { send, auth, storeSend, dispatchCommand, dispatchPendingSlash, insertSystemCard, recordRebalance, order, loadAllCommands: environment.loadAllCommands, getStoreOpts: () => storeOpts };
+  return { send, auth, storeSend, enqueue, dispatchCommand, dispatchPendingSlash, insertSystemCard, recordRebalance, order, loadAllCommands: environment.loadAllCommands, getStoreOpts: () => storeOpts };
 }
 
 it.each(['codex', 'claude-code', 'pi'] as const)(
@@ -406,6 +421,336 @@ it.each([undefined, 'ssh-host'])('keeps local/SSH sends on the existing local re
     .resolves.toBe(true);
   expect(revalidate).toHaveBeenCalledExactlyOnceWith({ includeSuspended: true, skipBinary: Boolean(remoteHostId) });
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['REMOTE_AGENT_SHARE_PAUSED', 'providers', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_PAUSED'],
+  ['REMOTE_AGENT_SHARE_REMOVED', 'providers', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_REMOVED'],
+  ['REMOTE_AGENT_SHARE_PAUSED', 'status', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_PAUSED'],
+  ['REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'providers', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_LEGACY_DISABLED'],
+  ['REMOTE_AGENT_SHARE_UNAVAILABLE', 'providers', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'status', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['DEVICE_LINK_DEVICE_OFFLINE', 'status', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['DEVICE_LINK_TIMEOUT', 'providers', 'task-host', 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['DEVICE_LINK_NOT_CONNECTED', 'status', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['DEVICE_LINK_DEVICE_UNRESPONSIVE', 'providers', undefined, 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['PRECONDITION_FAILED', 'providers', 'task-host', 'logic.confirm.remoteModelUnavailableDescription'],
+  ['empty', 'providers', undefined, 'logic.confirm.remoteModelUnavailableDescription'],
+  ['unknown', 'providers', 'task-host', 'logic.confirm.remoteModelUnavailableDescription'],
+] as const)('restores a denied Pi share send with its reason (%s, %s, %s)', async (failure, failedProbe, taskHost, description) => {
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    const operation = taskHost ? (args[0] as { channel: string }).channel : channel;
+    const probe = operation === 'maker:agent:status' ? 'status' : 'providers';
+    if (probe === failedProbe && failure !== 'empty') throw new Error(
+      failure === 'unknown' ? 'unexpected read failure' : `[${failure}] synthetic denial`,
+    );
+    return probe === 'status' ? { binaryReady: true, authReady: false } : { providers: [] };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send, recordRebalance } = setup({ proceed: true, vendor: 'pi', gate: result.current,
+    catalogDeviceId: modelCatalogKey('share:selected', taskHost), rebalance: true });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    title: 'logic.confirm.remoteModelUnavailableTitle', description, showCancel: false,
+  }));
+  expect(navigate).not.toHaveBeenCalled();
+  expect(recordRebalance).not.toHaveBeenCalled();
+  expect(revalidate).not.toHaveBeenCalled();
+});
+
+it.each(['offline', 'stale'] as const)('queues a shared-source send during a temporary %s without a live standby', async (probeState) => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: false });
+  const providerList = { providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: { pi: {} }, models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
+  cachedProviders.mockReturnValue(providerList);
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status' && probeState === 'stale') {
+      return { binaryReady: true, authReady: true, providerContinuity: { stale: true, remainingMs: 60_000 } };
+    }
+    throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] peer restarting');
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send, enqueue } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+
+  await expect(send('wait for the source', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(true);
+  expect(enqueue).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it('lets the first send use the queue for a selected share whose cached provider is temporarily offline', async () => {
+  cachedProviders.mockReturnValue({ providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: { pi: {} }, models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke: vi.fn(async () => {
+    throw new Error('[DEVICE_LINK_NOT_CONNECTED] reconnecting');
+  }) } });
+  const { result } = renderHook(() => useVendorAuthGate());
+
+  await expect(result.current.checkAndConfirm('pi', { deviceId: 'share:selected' }))
+    .resolves.toEqual({ proceed: true });
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it('explains host offline when standby catalog returns an empty disconnected provider and status fails offline', async () => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: false, hostDeviceOnline: false, standbyOnline: false });
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status') throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] peer offline");
+    return { providers: [{ id: 'shared', name: 'Shared', connected: false, agents: [], routing: {}, models: {} }] };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    title: 'logic.confirm.remoteModelUnavailableTitle',
+    description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    showCancel: false,
+  }));
+});
+
+it('blocks a share with stale continuity status when the host is offline without standby', async () => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: false });
+  cachedProviders.mockReturnValue({ providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }] });
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status') return { binaryReady: true, providerContinuity: { stale: true, remainingMs: 60_000 } };
+    throw new Error('unexpected provider list call when standby is absent');
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    title: 'logic.confirm.remoteModelUnavailableTitle',
+    description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    showCancel: false,
+  }));
+});
+
+it.each([
+  [false, true, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, true, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [false, false, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, false, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [false, true, 'DEVICE_LINK_BUSY'],
+  [true, true, 'DEVICE_LINK_BUSY'],
+] as const)(
+  'allows sending via a live standby catalog (cached=%s, renderer standby=%s, owner error=%s)', async (useCache, standbyOnline, statusCode) => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: standbyOnline, hostDeviceOnline: false, standbyOnline });
+  const standbyProviders = { providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: {}, models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
+  if (useCache) cachedProviders.mockReturnValue(standbyProviders);
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status') throw new Error(`[${statusCode}] owner status unavailable`);
+    return standbyProviders;
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith('share:selected', 'maker:provider:list', useCache ? [{ liveShareCatalog: true }] : []);
+});
+
+it.each([
+  ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', false],
+  ['REMOTE_AGENT_SHARE_UNAVAILABLE', true],
+] as const)('does not rely on a usable catalog when share status returns %s (standby=%s)', async (code, standbyOnline) => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: standbyOnline, standbyOnline });
+  const providers = { providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }] };
+  cachedProviders.mockReturnValue(providers);
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status') throw new Error(`[${code}] share status unavailable`);
+    return providers;
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+  }));
+});
+
+it.each([
+  [false, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, 'DEVICE_LINK_BUSY'],
+] as const)('checks the live standby behind a recently cached owner catalog (routed=%s, owner error=%s)', async (routed, statusCode) => {
+  const share = 'share:selected';
+  const deviceId = routed ? modelCatalogKey(share, 'controlled')! : share;
+  const providers = [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: {},
+    models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }];
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    const request = routed ? args[0] as { channel: string; args: unknown[] } : { channel, args };
+    if (request.channel === 'maker:agent:status') throw new Error(`[${statusCode}] owner status unavailable`);
+    if (request.args.length === 0) return { providers, providerContinuity: { stale: false, remainingMs: 60_000 } };
+    expect(request.args).toEqual([{ liveShareCatalog: true }]);
+    return { providers };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: deviceId });
+  await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true })).resolves.toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
+it.each(['standby', 'remembered owner', 'denied'])(
+  'keeps the routed send decision trustworthy with an older controlled host (%s)', async outcome => {
+    const deviceId = modelCatalogKey('share:selected', 'controlled')!;
+    const catalog = { providers: [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: {},
+      models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
+    const remembered = { ...catalog, providerContinuity: { stale: false, remainingMs: 60_000 } };
+    const reads: unknown[][] = [];
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+      const request = args[0] as { channel: string; args: unknown[] };
+      if (request.channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+      reads.push(request.args);
+      if (request.args.length > 0) {
+        throw new Error(outcome === 'denied' ? '[REMOTE_AGENT_SHARE_PAUSED] paused'
+          : '[INVALID_PARAMS] Invalid model catalog arguments');
+      }
+      return reads.length === 1 || outcome === 'remembered owner' ? remembered : catalog;
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const { send, enqueue } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: deviceId });
+    await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+      .resolves.toBe(outcome !== 'denied');
+    const expectedReads: unknown[][] = [[], [{ liveShareCatalog: true }]];
+    if (outcome !== 'denied') expectedReads.push([]);
+    expect(reads).toEqual(expectedReads);
+    if (outcome === 'denied') {
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        description: 'chat.remoteError.REMOTE_AGENT_SHARE_PAUSED',
+      }));
+    } else {
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(confirm).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each([
+  ['DEVICE_LINK_DEVICE_OFFLINE', true],
+  ['DEVICE_LINK_BUSY', false],
+] as const)('only queues a send backed by remembered share metadata on a temporary disconnect (%s)', async (statusCode, shouldQueue) => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: true, hostDeviceOnline: false, standbyOnline: true });
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status') throw new Error(`[${statusCode}] owner status unavailable`);
+    return { providers: [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }],
+      providerContinuity: { stale: false, remainingMs: 12_000 } };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send, enqueue } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('send with remembered metadata', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(shouldQueue);
+  expect(invoke).toHaveBeenCalledWith('share:selected', 'maker:provider:list', [{ liveShareCatalog: true }]);
+  if (shouldQueue) {
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+  } else {
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: 'logic.confirm.remoteModelUnavailableDescription',
+    }));
+  }
+});
+
+it('blocks a cached standby share when standby also becomes unavailable', async () => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: true, hostDeviceOnline: false, standbyOnline: true });
+  cachedProviders.mockReturnValue({ providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }] });
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+    return { providers: [{ id: 'shared', name: 'Shared', connected: false, agents: [], routing: {}, models: {} }] };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    title: 'logic.confirm.remoteModelUnavailableTitle',
+    description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+  }));
+});
+
+it('allows sending when the host recovers online before local share presence refreshes', async () => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: false });
+  const invoke = vi.fn(async (_device: string, channel: string) => (
+    channel === 'maker:agent:status'
+      ? { binaryReady: true, providerContinuity: { stale: false, remainingMs: 60_000 } }
+      : { providers: [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }],
+          providerContinuity: { stale: false, remainingMs: 60_000 } }
+  ));
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('host is back', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it.each(['claude-code', 'codex', 'pi'] as const)(
+  'rejects a cached %s share on a typed status denial, then allows the next send after recovery', async (agentKind) => {
+  const providers = { providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: [agentKind], routing: { [agentKind]: {} }, models: { [agentKind]: [] } }] };
+  cachedProviders.mockReturnValue(providers);
+  const invoke = vi.fn().mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_PAUSED] synthetic denial'))
+    .mockResolvedValue({ binaryReady: true, authReady: true });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: agentKind, gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    description: 'chat.remoteError.REMOTE_AGENT_SHARE_PAUSED',
+  }));
+  await expect(send('retry this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(true);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(invoke.mock.calls).toEqual([
+    ['share:selected', 'maker:agent:status', [agentKind]],
+    ['share:selected', 'maker:agent:status', [agentKind]],
+  ]);
+});
+
+it('keeps an unknown cached-share status failure neutral and restores the draft', async () => {
+  cachedProviders.mockReturnValue({ providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['claude-code'], routing: { 'claude-code': {} }, models: { 'claude-code': [] } }] });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke: vi.fn().mockRejectedValue(new Error('read failed')) } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'claude-code', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'logic.confirm.remoteModelUnavailableTitle', description: 'logic.confirm.remoteModelUnavailableDescription',
+  }));
+});
+
+it('names Pi when a non-share remote device has no connected source', async () => {
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:agent:status'
+    ? { binaryReady: true, authReady: false } : { providers: [] });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'source-mac' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'logic.confirm.remotePiNoSourceTitle', description: 'logic.confirm.remotePiNoSourceDescription',
+  }));
 });
 
 it.each([

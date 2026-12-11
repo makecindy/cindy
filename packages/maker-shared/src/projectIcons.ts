@@ -81,8 +81,26 @@ export const PROJECT_SYMBOLS = [
   { name: "MapPin", keywords: "" },
   { name: "Coffee", keywords: "咖啡" },
 ] as const;
-export const PROJECT_ICON_COLORS = ["default", ...TASK_TAG_COLORS] as const;
+export const PROJECT_ICON_SOFT_COLORS = [
+  "peach", "apricot", "butter", "lime", "mint", "aqua",
+  "sky", "periwinkle", "lilac", "orchid", "sakura", "rosy",
+] as const;
+export const PROJECT_ICON_GRADIENT_COLORS = [
+  "gradient-sunset", "gradient-glow", "gradient-grape", "gradient-ocean",
+  "gradient-forest", "gradient-lime", "gradient-rainbow", "gradient-holo",
+  "gradient-polar", "gradient-tropic",
+] as const;
+export const PROJECT_ICON_GRADIENT_STOP_COUNTS = [2, 3, 2, 2, 2, 2, 4, 4, 4, 3] as const;
+export function projectIconGradientStopCount(color: ProjectIconColor): number {
+  const index = PROJECT_ICON_GRADIENT_COLORS.findIndex((item) => item === color);
+  return index < 0 ? 0 : PROJECT_ICON_GRADIENT_STOP_COUNTS[index];
+}
+export const PROJECT_ICON_COLORS = ["default", ...PROJECT_ICON_SOFT_COLORS, ...TASK_TAG_COLORS, ...PROJECT_ICON_GRADIENT_COLORS] as const;
 export type ProjectIconColor = (typeof PROJECT_ICON_COLORS)[number];
+export type ProjectIconGradientColor = (typeof PROJECT_ICON_GRADIENT_COLORS)[number];
+export function isProjectIconGradient(color: ProjectIconColor): color is ProjectIconGradientColor {
+  return (PROJECT_ICON_GRADIENT_COLORS as readonly string[]).includes(color);
+}
 export function parseProjectSymbol(value: string | null | undefined): {
   name: (typeof PROJECT_SYMBOLS)[number]["name"];
   color: ProjectIconColor;
@@ -117,7 +135,8 @@ export function parseProjectLetters(value: string | null | undefined): {
   if (
     parts.length > 3 ||
     !/^[\p{L}\p{N}]{1,2}$/u.test(text) ||
-    !PROJECT_ICON_COLORS.some((item) => item === color)
+    !PROJECT_ICON_COLORS.some((item) => item === color) ||
+    (PROJECT_ICON_GRADIENT_COLORS as readonly string[]).includes(color)
   )
     return null;
   return { text, color: color as ProjectIconColor };

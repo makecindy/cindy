@@ -8,7 +8,11 @@ import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
 import type { ScheduleWebhookRemoteDeps } from '../remote';
 
 const dirs = vi.hoisted(() => ({ root: '' }));
-const remoteTransport = vi.hoisted(() => ({ deps: null as ScheduleWebhookRemoteDeps | null, syncs: 0 }));
+const remoteTransport = vi.hoisted(() => ({
+  deps: null as ScheduleWebhookRemoteDeps | null,
+  syncs: 0,
+  healthyUrls: new Set<string>(),
+}));
 
 vi.mock('../remote.js', () => ({
   ScheduleWebhookRemote: class {
@@ -20,6 +24,7 @@ vi.mock('../remote.js', () => ({
     problem() { return undefined; }
     canDeliver() { return true; }
     canDeliverGithub() { return true; }
+    githubEventsHealthy(url: string) { return remoteTransport.healthyUrls.has(url.toLowerCase()); }
     view() { return { id: 'cloud-endpoint' }; }
   },
 }));
@@ -52,6 +57,7 @@ class FakeScheduler extends EventEmitter {
     this.emit('changed');
     return this.schedules.find((s) => s.id === id)!;
   });
+  rearmDeferredPrSchedules = vi.fn(async (_urls?: readonly string[]) => 0);
   async list(filter?: { status?: Schedule['status'] }) {
     return filter?.status ? this.schedules.filter((s) => s.status === filter.status) : this.schedules;
   }
@@ -84,6 +90,7 @@ describe('ScheduleWebhookHost', () => {
 
   beforeEach(() => {
     dirs.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-'));
+    remoteTransport.healthyUrls.clear();
     scheduler = new FakeScheduler();
     host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { local: true });
   });
@@ -479,5 +486,51 @@ describe('ScheduleWebhookHost', () => {
     expect(scheduler.schedules[0]?.status).toBe('active');
     expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 5 });
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
+  });
+
+  it.each(['notified', 'silent', 'unverified'] as const)('rearms deferred PR schedules on %s webhook health loss', async (mode) => {
+    const prUrl = 'https://github.com/example/project/pull/42';
+    scheduler.schedules = [{
+      id: 'pr-follow-42',
+      name: 'Follow PR #42',
+      status: 'active',
+      recurring: true,
+      manual: false,
+      prTrigger: { url: prUrl, change: 'any' },
+    } as Schedule];
+    await host.stop();
+    host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, {
+      remote: {
+        baseUrl: () => 'https://example.invalid',
+        isSignedIn: () => true,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => false,
+        fetch: vi.fn(),
+        socketOptions: async () => ({}),
+        logger: {},
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await host.start();
+      expect(host.githubEventsHealthy(prUrl)).toBe(false);
+      if (mode !== 'unverified') {
+        remoteTransport.healthyUrls.add(prUrl.toLowerCase());
+        remoteTransport.deps?.onChanged?.();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.githubEventsHealthy(prUrl)).toBe(true);
+      }
+      expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
+      remoteTransport.healthyUrls.clear();
+      if (mode === 'notified') remoteTransport.deps?.onChanged?.();
+      else await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledExactlyOnceWith([prUrl.toLowerCase()]);
+      await host.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.stop();
+      vi.useRealTimers();
+    }
   });
 });

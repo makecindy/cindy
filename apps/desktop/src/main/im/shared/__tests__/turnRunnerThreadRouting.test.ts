@@ -8,6 +8,7 @@ import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletio
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
 import type { ChannelIM } from '@cindy/im';
+import type { AgentHandoffHistoryRow } from '../../../localDb/agentHandoffHistory';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -52,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   resolveXdtImageUrl: vi.fn(),
   generateAndPersistFbotTitle: vi.fn(),
   dbSelect: vi.fn(),
+  listPlanHistory: vi.fn<() => Promise<AgentHandoffHistoryRow[]>>(),
   readRemoteRoute: vi.fn(),
   materializeLocalMarkdownImages: vi.fn(),
 }));
@@ -71,6 +73,9 @@ vi.mock('../../../localDb/client/current', () => ({
   })),
 }));
 vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
+vi.mock('../../../localDb/agentHandoffHistory', () => ({
+  listMessagesForAgentHandoff: mocks.listPlanHistory,
+}));
 vi.mock('../../../imageCacheStore.desktop', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
 vi.mock('../sessionRepo', () => ({
   touchUserSent: mocks.touchUserSent,
@@ -275,6 +280,7 @@ function streamingHandleStub() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.listPlanHistory.mockReset().mockResolvedValue([]);
   rows.clear();
   harnesses.clear();
   mocks.readXdGatewayApiKey.mockReturnValue('sk-test');
@@ -455,6 +461,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -483,6 +490,21 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     );
   });
 
+  it.each(['archived', 'deleted'])('detaches a %s binding and creates a new task for the thread', async (status) => {
+    const scopeKey = '300.3';
+    mocks.bindingGet.mockReturnValue('desktop-sess-1');
+    mocks.dbSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: async () => [{ ...rowFor('desktop-sess-1'), status }] }) }),
+    });
+
+    await runTurn(scopeKey);
+
+    expect(mocks.bindingDetach).toHaveBeenCalledWith({ channel: 'slack', botContextId: 'T1', userId: 'U1', scopeKey });
+    expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
+    expect(harnesses.has('desktop-sess-1')).toBe(false);
+    expect(harnesses.get('slack_T1_U1_300_3')?.send).toHaveBeenCalledTimes(1);
+  });
+
   it('replacement detach keeps the old listener until its active turn drains', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) =>
@@ -494,6 +516,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -582,6 +605,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-new-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -998,6 +1022,26 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { activateImAccountBoundary(); }
   });
 
+  it.each([true, false])('rechecks the recovered WeCom destination before one top-level final (current=%s)', async current => {
+    const h = makeSessionHarness('wecom-recovery');
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'wecom' }, fakeRepo, fakeCards);
+    const finalRouteCurrent = vi.fn(async () => current);
+    const route = { attached: false, companionChannel: true, finalRouteCurrent };
+    for (let i = 0; i < 2; i++) runner.attachSessionOutput(h.session, 'U1', route, 'other-task');
+    h.emit({ type: 'text', turnScope: 'background', data: { text: 'internal report' } });
+    h.emit({ type: 'text', data: { text: 'conclusion', isFinal: true } });
+    expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: {} });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+    if (current) {
+      await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('conclusion'));
+      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { activeOnly: true, threadTs: undefined });
+    } else expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+  });
+
   it('重启后仅恢复输出监听，不新建会话；重复恢复不会重复回复', async () => {
     const h = makeSessionHarness('cold-session');
     const stub = streamingHandleStub();
@@ -1011,6 +1055,72 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(h.send).not.toHaveBeenCalled();
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
   });
+
+  it.each(['progress', 'done', 'cancelled', 'error', 'persisted-result'] as const)(
+    'recovers a prior task for a scheduled or relayed turn when history arrives after %s',
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+        const harness = makeSessionHarness('background-plan');
+        const handle = streamingHandleStub();
+        mocks.slackIm.startStreamingText.mockResolvedValue(handle);
+        let resolveHistory!: (rows: AgentHandoffHistoryRow[]) => void;
+        mocks.listPlanHistory.mockReturnValueOnce(new Promise(resolve => { resolveHistory = resolve; }));
+        const origin = stage === 'done'
+          ? undefined
+          : { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily' };
+        runner.attachSessionOutput(harness.session, 'U1', { attached: Boolean(origin) }, 'other-task');
+        const emit = (event: AgentEvent) => harness.emit({ ...event, ...(origin ? { turnOrigin: origin } : {}) });
+        const persistedOnly = stage === 'persisted-result';
+        const update = persistedOnly
+          ? { toolName: 'TaskList', toolUseId: 'live-update', input: {} }
+          : { toolName: 'TaskUpdate', toolUseId: 'live-update', input: { taskId: '1', status: 'completed' } };
+        emit({ type: 'tool_use', data: update });
+        if (!persistedOnly) {
+          emit({ type: 'tool_result_full', data: { toolUseId: 'live-update', fullText: 'Updated task #1 status' } });
+        }
+        const finish = () => {
+          if (stage === 'error') emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+          else emit({ type: 'done', data: stage === 'cancelled' ? { cancelled: true } : {} });
+        };
+        if (stage !== 'progress') finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.listPlanHistory).toHaveBeenCalledExactlyOnceWith(harness.session.id, 1000);
+        expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+        const historyRow = (role: 'tool_use' | 'tool_result', toolUseId: string, content: unknown, createdAt: number) =>
+          ({ clientId: 'row-' + createdAt, role, toolUseId, content, createdAt, agentMeta: null });
+        resolveHistory(persistedOnly ? [
+          historyRow('tool_use', 'live-update', update, 3),
+          historyRow('tool_result', 'live-update', { tasks: [{ id: '1', subject: '准备环境', status: 'completed' }] }, 4),
+        ] : [
+          historyRow('tool_use', 'old-create', { toolName: 'TaskCreate', input: { subject: '准备环境' } }, 1),
+          historyRow('tool_result', 'old-create', { content: 'Task #1 created successfully: 准备环境' }, 2),
+          historyRow('tool_use', 'live-update', update, 3),
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+
+        const plan = {
+          title: '1/1 · 准备环境',
+          items: [{ content: '准备环境', status: 'completed' }],
+        };
+        if (stage === 'progress') {
+          expect(handle.replace).toHaveBeenLastCalledWith(expect.not.stringContaining('准备环境'), { plan });
+          finish();
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          expect(handle.replace).not.toHaveBeenCalled();
+        }
+        const finalOptions = stage === 'cancelled' || stage === 'error'
+          ? { plan }
+          : { process: expect.objectContaining({ plan }) };
+        expect(handle.finalize).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining('准备环境'), finalOptions);
+      } finally {
+        await runner.disposeAllSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])('cold takeover restores scheduler-only topic output (replace runtime: %s)', async (replace) => {
     const old = makeSessionHarness('cold-takeover');
@@ -1032,6 +1142,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledTimes(1));
     expect(stub.finalize).toHaveBeenCalledWith(expect.stringContaining('scheduled result'));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { threadTs: '300.3' });
+    expect(mocks.listPlanHistory).not.toHaveBeenCalled();
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
     expect(h.session.setInteractionListener).not.toHaveBeenCalled();
     runner.detachFromSession(h.session.id);
@@ -1394,6 +1505,7 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -1520,6 +1632,56 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     h.emit(withOrigin({ type: 'done', data: {} }));
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith(''));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1);
+  });
+
+  it('successful Feishu background work with only a plan keeps the structured plan in the final', async () => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+    const h = await attachAndIdle();
+    h.emit(withOrigin({
+      type: 'tool_use',
+      data: { toolName: 'TaskCreate', toolUseId: 'task-create-1', input: { subject: '计划步骤' } },
+    }));
+    h.emit(withOrigin({
+      type: 'tool_result_full',
+      data: { toolUseId: 'task-create-1', fullText: 'Task #1 created successfully: 计划步骤' },
+    }));
+    await vi.waitFor(() => expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1));
+    h.emit(withOrigin({ type: 'done', data: {} }));
+    await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalled());
+    expect(stub.finalize).toHaveBeenCalledWith(expect.stringContaining('🤖 自动任务'), expect.objectContaining({
+      process: expect.objectContaining({
+        plan: expect.objectContaining({ items: [{ content: '计划步骤', status: 'pending' }] }),
+      }),
+    }));
+  });
+
+  it('successful chunked-text background work with only a plan keeps the checklist', async () => {
+    const previousOutput = fakeAdapter.output;
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.slackIm as unknown as ChannelIM,
+      commitFinal: vi.fn(async () => undefined),
+    };
+    await runner.disposeAllSessions();
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+    try {
+      const h = await attachAndIdle();
+      h.emit(withOrigin({
+        type: 'tool_use',
+        data: { toolName: 'update_plan', toolUseId: 'plan:chunk', input: { plan: [{ step: '计划步骤', status: 'in_progress' }] } },
+      }));
+      h.emit(withOrigin({ type: 'done', data: {} }));
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', expect.stringContaining('计划步骤'), { threadTs: '300.3' },
+      ));
+      const sent = String(mocks.slackIm.sendMarkdownText.mock.calls.at(-1)?.[1] ?? '');
+      expect(sent.indexOf('🤖 自动任务')).toBeLessThan(sent.indexOf('计划步骤'));
+    } finally {
+      await runner.disposeAllSessions();
+      fakeAdapter.output = previousOutput;
+    }
   });
 
   it('does not forward child output or settle on a child terminal during scheduled turns', async () => {

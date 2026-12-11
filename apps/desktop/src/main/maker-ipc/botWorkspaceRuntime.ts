@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 import { ensureDialogueWorkspaceDir, isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
@@ -8,8 +8,8 @@ import { registeredTaskProject } from '../mcp-integrations/projectManagementCore
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { ensureBotChatOnlyWorkspaceDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
-import { readBotProjectMode } from '../../shared/botProjectMode.js';
+import { botGroupPlans, botSessionLinks, sessions } from '../localDb/schema.js';
+import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
@@ -22,6 +22,7 @@ export interface BotWorkspaceRuntimeDeps {
   ownerUserDataPath?: () => string;
   legacyUserDataPath?: () => string;
   isDirectory?: (dir: string) => Promise<boolean>;
+  assertWritable?: () => void;
 }
 
 export async function privateBotWorkspace(botId: string, projectMode: boolean, deps: BotWorkspaceRuntimeDeps = {}) {
@@ -32,7 +33,9 @@ export async function privateBotWorkspace(botId: string, projectMode: boolean, d
     const workingDir = projectDir ?? (await probeWorkspace(deps, workspace) ? workspace : undefined);
     return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir };
   }
-  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? getUserDataDir)());
+  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(
+    root, botId, (deps.legacyUserDataPath ?? getUserDataDir)(), deps.assertWritable,
+  );
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };
 }
 
@@ -159,19 +162,4 @@ export async function prepareBotWorkspaceRuntime(
   }
 }
 
-export async function readTeammateProjectMode(botId: string): Promise<boolean> {
-  const [row] = await getDbClient().drizzle
-    .select({ config: botProfileVersions.capabilitiesJson })
-    .from(botProfiles)
-    .innerJoin(botProfileVersions, and(
-      eq(botProfileVersions.botId, botProfiles.id),
-      eq(botProfileVersions.version, botProfiles.currentVersion),
-    ))
-    .where(eq(botProfiles.id, botId))
-    .limit(1);
-  try {
-    return readBotProjectMode(JSON.parse(row?.config ?? '{}') as Record<string, unknown>);
-  } catch {
-    return false;
-  }
-}
+export { readTeammateProjectMode };

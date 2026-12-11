@@ -138,6 +138,7 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  usageRefreshTimedOut?: true;
   capacity?: SubscriptionCapacityEstimate[];
   coolingScopes?: Record<string, number>;
 }
@@ -156,9 +157,10 @@ export interface PluginEnginePoolInfo {
   methods: GhostHarnessAccountMethod[];
   separate?: true;
   statusReadOnly?: true;
+  canRefreshUsage?: true;
 }
 export type SubscriptionAccountCommand =
-  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string }
+  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string; refreshUsageAccountId?: string }
   | { action: 'preview'; providerId: SubscriptionProvider }
   | { action: 'add'; providerId: string; loginKey: string; methodId?: string; secret?: string }
   | {

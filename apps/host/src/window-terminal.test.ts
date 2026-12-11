@@ -1,3 +1,5 @@
+import { hostMaintenanceSources } from './maintenance-drain.ts';
+import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,6 +7,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createHostWindowTerminal } from './window-terminal.ts';
+import { routeHostTerminal } from './ipc-bindings/terminal.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
 import type { AddressInfo } from 'node:net';
@@ -156,7 +159,23 @@ test('a fresh window can attach to retained running and exited PTYs at capacity 
   pty.exit(13);
   const running = await create('running');
   for (const index of Array.from({ length: 9 }, (_, index) => index)) await create('running-' + index);
-  await assert.rejects(create('new'), /TERMINAL_JOB_LIMIT/);
+  const createNewTab = () => routeHostTerminal({
+    pathname: '/api/terminal/create', body: { id: 'new', cwd, owner: stamp('owner') },
+    trustedNativeClient: true, held: false, service: terminal,
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await createNewTab();
+    assert.deepEqual(reply.finalizeReply!(), {
+      status: 409,
+      body: { error: 'TERMINAL_JOB_LIMIT', message: 'TERMINAL_JOB_LIMIT' },
+    });
+    const jobs = await invoke('/api/terminal/list') as PtySnapshot[];
+    assert.equal(jobs.filter(job => job.status !== 'exited').length, 10);
+  }
+  await invoke('/api/terminal/dispose', { id: 'running-0' });
+  const recovered = await createNewTab();
+  assert.equal(recovered.status, 200);
+  assert.equal((recovered.body as PtySnapshot).id, 'new');
   fs.rmdirSync(cwd);
   assert.deepEqual(await create('running'), running);
   const reattached = await create('exited');
@@ -506,4 +525,37 @@ test('window terminal replay returns the current PTY grid even for read-only rec
   assert.equal(next.resetRequired, false);
   assert.deepEqual(next.session, page.session);
   assert.equal(fs.existsSync(path.join(root, 'prefs.json')), false);
+});
+
+test('maintenance checks a window PTY at spawn, preserves existing PTYs and permits explicit close', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'maintenance-terminal-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  let closed = false;
+  const term = createHostWindowTerminal({
+    currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    assertNewWork() { if (closed) throw Error('maintenance'); },
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs'), publish() {}, spawn: fake.spawn,
+  });
+  const call = (route: string, id: string) => term.invoke('/api/terminal/' + route, { id, cwd: root, owner: stamp('owner') });
+  await call('create', 'old');
+  const pending = call('create', 'new');
+  closed = true;
+  await assert.rejects(pending, /maintenance/);
+  assert.equal(term.service.maintenanceActiveCount(), 1);
+  const [pty] = fake.sessions.values();
+  assert.equal(pty!.killed, false);
+  await call('stop', 'old');
+  assert.equal(term.service.maintenanceActiveCount(), 0);
+  await assert.rejects(call('restart', 'old'), /maintenance/);
+  closed = false;
+  await call('create', 'dying');
+  const retiring = [...fake.sessions.values()].at(-1)!;
+  let kills = 0;
+  retiring.kill = () => { kills++; };
+  term.service.disposeScoped();
+  assert.equal(kills, 1);
+  assert.equal(hostMaintenanceSources({ ...idleMaintenanceSources(),
+    terminal: () => term.service.maintenanceActiveCount() }).terminal(), null);
+  retiring.exit(0);
 });

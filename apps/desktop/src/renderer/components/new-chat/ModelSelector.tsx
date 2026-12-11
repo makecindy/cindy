@@ -883,6 +883,7 @@ export interface ModelSelectorContentBaseProps {
     engine: 'cc' | 'codex' | 'pi';
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
+    fromRecent?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void | boolean | Promise<void | boolean>;
@@ -3622,6 +3623,7 @@ function ModelSelectorContentView({
                     engine: rowConfig.engine,
                     fast: rowConfig.fast,
                     favoriteUid: rowConfig.favoriteUid,
+                    ...(rowConfig.fromRecent ? { fromRecent: true as const } : {}),
                     ...(rowConfig.resetToRecommended
                       ? { resetToRecommended: true as const }
                       : {}),
@@ -5997,6 +5999,7 @@ export function ModelSelector({
   if (morphEnabled) {
     return (
       <MorphPopover
+        motion="fade"
         open={open || keepOpenForAgentSwitch}
         onOpenChange={handleOpenChange}
         side={popoverSide}

@@ -221,7 +221,7 @@ export class SessionLanes {
       const body = this.inboundBodies.get(frame.z[0]);
       if (!body || (!body.ended && body.length < frame.z[1])) return false;
     }
-    if (frame.p && frame.p.some((count, index) => index !== lane && this.deliveredPushes[index] < count)) return false;
+    if (frame.p && frame.p.some((count, index) => this.deliveredPushes[index] < count)) return false;
     if (frame.r !== undefined && this.deliveredNormalRequests < frame.r) return false;
     if (frame.b !== undefined && this.deliveredMovedRequests < frame.b) return false;
     return true;
@@ -239,9 +239,15 @@ export class SessionLanes {
         for (let lane = 0; lane < this.inbound.length && !this.closed; lane++) {
           const state = this.inbound[lane];
           while (!state.busy && !this.closed) {
-            const head = state.queue[0];
-            if (!head || !this.ready(lane, head.frame)) break;
-            state.queue.shift();
+            let pick = -1;
+            for (let index = 0; index < state.queue.length; index++) {
+              const entry = state.queue[index];
+              if (index > 0 && entry.frame.c !== 'result') break;
+              if (this.ready(lane, entry.frame)) { pick = index; break; }
+              if (entry.frame.c !== 'result' || !entry.frame.z) break;
+            }
+            if (pick < 0) break;
+            const head = pick === 0 ? state.queue.shift()! : state.queue.splice(pick, 1)[0];
             this.heldBytes -= head.bytes;
             let message = head.frame.m;
             if (head.frame.z) {

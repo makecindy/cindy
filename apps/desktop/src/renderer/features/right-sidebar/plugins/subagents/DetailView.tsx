@@ -43,6 +43,7 @@ import {
   childStatusLabel,
   reportedActivityLabel,
   metadata,
+  piThinkingLabel,
   providerLabel,
   runTitle,
 } from './subagentFormat';
@@ -114,6 +115,12 @@ function LegacyDetailView({
               <dd className="truncate text-[var(--text-secondary)]">{detail.model}</dd>
             </>
           ) : null}
+          {detail.provider === 'pi' ? (
+            <>
+              <dt className="text-[var(--text-tertiary)]">{t('modelGroups.settings.effort')}</dt>
+              <dd className="text-[var(--text-secondary)]">{piThinkingLabel(detail.observedThinking, t)}</dd>
+            </>
+          ) : null}
           <dt className="text-[var(--text-tertiary)]">{t('rightSidebar.subagents.context')}</dt>
           <dd className="text-[var(--text-secondary)]">
             {t(`rightSidebar.subagents.contextValues.${detail.capabilities.parentContext}`)}
@@ -183,9 +190,11 @@ function LegacyDetailView({
 
 function ChildOverviewCard({
   child,
+  provider,
   onOpen,
 }: {
   child: SubagentChildRun;
+  provider: SubagentRunDetail['provider'];
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
@@ -209,7 +218,7 @@ function ChildOverviewCard({
           </span>
         ) : null}
         <span className="mt-1 block truncate text-11 leading-4 text-[var(--text-tertiary)]">
-          {childMetadata(child, t).join(' · ')}
+          {childMetadata(child, provider, t).join(' · ')}
         </span>
       </span>
     </button>
@@ -391,7 +400,7 @@ function TranscriptDetailView({
   const displayedStatus = selectedChild
     ? childStatusLabel(selectedChild, t)
     : reportedStatus ?? t(`chat.agentTask.status.${detail.status}`);
-  const displayedMetadata = selectedChild ? childMetadata(selectedChild, t) : metadata(detail, t);
+  const displayedMetadata = selectedChild ? childMetadata(selectedChild, detail.provider, t) : metadata(detail, t, true);
   const selectedOutputTruncated = selectedChild?.outputTruncated ?? detail.returnedResultTruncated;
   const showStop = detail.status === 'running'
     && detail.capabilities.stop
@@ -494,6 +503,7 @@ function TranscriptDetailView({
                   <ChildOverviewCard
                     key={child.id}
                     child={child}
+                    provider={detail.provider}
                     onOpen={() => setSelectedChildId(child.id)}
                   />
                 ))}
