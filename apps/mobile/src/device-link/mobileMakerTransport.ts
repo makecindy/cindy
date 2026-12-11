@@ -1578,8 +1578,11 @@ export function createMobileMakerTransport({
         ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
-      createFromTemplate: (input) =>
-        call("maker:schedule:create-from-template", [input]),
+      createFromTemplate: (input) => {
+        if (input.overrides?.preRunHook !== null) return call("maker:schedule:create-from-template", [input]);
+        const { preRunHook: _empty, ...overrides } = input.overrides;
+        return call("maker:schedule:create-from-template", [{ ...input, overrides }]);
+      },
       create: (input) => call("maker:schedule:create", [input]),
       update: (id, patch) => call("maker:schedule:update", [id, patch]),
       listRuns: (id, limit) => call("maker:schedule:list-runs", [id, limit]),
