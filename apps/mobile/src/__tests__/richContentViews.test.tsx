@@ -7,12 +7,14 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { RichContentContext } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
+  onAppStateChange: undefined as ((state: 'active' | 'background') => void) | undefined,
 }));
 vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
@@ -27,7 +29,10 @@ vi.mock('react-native', async () => {
       if (props.accessibilityRole === 'button') state.play = props.onPress;
       return props.children;
     },
-    AppState: { addEventListener: () => ({ remove: () => undefined }) },
+    AppState: { addEventListener: (_event: string, callback: typeof state.onAppStateChange) => {
+      state.onAppStateChange = callback;
+      return { remove: () => { state.onAppStateChange = undefined; } };
+    } },
     Linking: { openURL: state.openURL },
     Image: (props: any) => {
       state.image = props;
@@ -41,7 +46,7 @@ vi.mock('react-native-webview', async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
     state.props = props;
-    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject }));
+    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, postMessage: vi.fn(), stopLoading: vi.fn() }));
     useEffect(() => { state.mounts++; state.live++; return () => { state.live--; }; }, []);
     return null;
   }) };
@@ -81,6 +86,28 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
+
+it('preserves one video renderer retry after resuming an interrupted load and reports a second termination', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'video', url: `https://fixture.invalid/${name}.mp4`, onStatusChange,
+  })));
+  show('first');
+  act(() => state.onAppStateChange!('background'));
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(2);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(3);
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(3);
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+
+  show('second');
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(4);
+  expect(onStatusChange).toHaveBeenCalledTimes(1);
+});
 
 it('keeps video login and return navigation inside the persistent native WebView', () => {
   act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));

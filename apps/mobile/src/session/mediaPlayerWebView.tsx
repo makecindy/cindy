@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AppState, View, type StyleProp, type ViewStyle } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import {
@@ -58,6 +58,10 @@ export function RemoteMediaPlayerWebView({
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   const mountedRef = useRef(true);
   const [reloadGeneration, setReloadGeneration] = useState(0);
+  const renderProcessRetried = useRef(false);
+  useLayoutEffect(() => {
+    renderProcessRetried.current = false;
+  }, [kind, url]);
   useEffect(() => registerMobileMessageWebView('media'), []);
   const lastLoggedStateRef = useRef<string | null>(null);
   const loggedAudioProgress = useRef(false);
@@ -174,11 +178,12 @@ export function RemoteMediaPlayerWebView({
         }}
         onRenderProcessGone={() => {
           logPlayerFailure('media player process terminated', {});
-          if (externalAudioControls || kind === 'audio') {
-            onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-          } else {
-            setReloadGeneration((value) => (value < 1 ? value + 1 : value));
+          if (kind === 'video' && !renderProcessRetried.current) {
+            renderProcessRetried.current = true;
+            setReloadGeneration(generation => generation + 1);
+            return;
           }
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onMessage={handleMessage}
         originWhitelist={['*']}

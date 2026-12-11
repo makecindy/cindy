@@ -6908,7 +6908,7 @@ function MarkdownBodyBase({
     : pinContentWidth ? undefined : {
       width: Math.max(nativeBodySize.width, layout.markdownTableAvailableWidth), maxWidth: '100%',
     };
-  const selectable = selectionAllowed && !(tableCandidate && !tableFailed);
+  const selectable = selectionAllowed;
   useLayoutEffect(() => {
     if (!mountTableDocument && tableReadyRevision !== null) setTableReadyRevision(null);
   }, [mountTableDocument, tableReadyRevision]);
