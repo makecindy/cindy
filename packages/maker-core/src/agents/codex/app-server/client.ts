@@ -33,13 +33,12 @@ type RecoveredTurn = { id: string; status: string; items: RecoveredItem[] };
 type ObservedItem = { completed: boolean; agentMessageText?: string };
 type ObservedTurn = {
   id: string;
-  startedMcpCalls: Set<string>;
+  startedTools: Set<string>;
   items: Map<string, ObservedItem>;
   restoredItems: Set<string>;
 };
 type RecoveryMessage = {
   index: number;
-  line: string;
   message: { id?: JsonRpcId; method: string; params?: unknown };
 };
 type RecoverySnapshot = {
@@ -48,6 +47,10 @@ type RecoverySnapshot = {
   observed: ObservedTurn;
   snapshotMessageCount: number;
 };
+
+function restoresToolStart(item: RecoveredItem): boolean {
+  return item.type === 'mcpToolCall' || (item.type === 'commandExecution' && item.status === 'inProgress');
+}
 
 function isTerminalRecoveryStatus(status: unknown): boolean {
   return status === 'completed' || status === 'interrupted' || status === 'failed';
@@ -841,8 +844,8 @@ export class AppServerClient {
     this.requestHandlers.set(method, handler);
   }
 
-  private handleLine(line: string, replayingRecovery = false): void {
-    if (!line || (this.recovery?.streamFailure && !replayingRecovery)) return;
+  private handleLine(line: string): void {
+    if (!line || this.recovery?.streamFailure) return;
     if (line.length > this.maxLineBytes) {
       if (this.recovery) {
         this.stopRecoveryInput(this.recovery, new Error('Codex SSH recovery exceeded the line limit'));
@@ -868,13 +871,13 @@ export class AppServerClient {
       return;
     }
 
-    if ('method' in msg && this.recovery && !replayingRecovery) {
+    if ('method' in msg && this.recovery) {
       const recovery = this.recovery;
       if (line.length > this.maxLineBytes - recovery.size) {
         this.stopRecoveryInput(recovery, new Error('Codex SSH recovery exceeded the buffer limit'));
       } else {
         recovery.size += line.length;
-        recovery.messages.push({ index: recovery.messages.length, line, message: msg });
+        recovery.messages.push({ index: recovery.messages.length, message: msg });
       }
       return;
     }
@@ -892,13 +895,16 @@ export class AppServerClient {
       return;
     }
     if ('method' in msg) {
-      const params = (msg as { params?: unknown }).params;
-      const trackTurns = this.transport?.reconnect || this.activeTurns.size || this.restoredTerminals.size;
-      if (trackTurns && this.observeTurn(msg.method, params)) return;
-      void this.dispatchNotification(msg.method, params);
+      this.handleNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
     this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+  }
+
+  private handleNotification(method: string, params: unknown): void {
+    const trackTurns = this.transport?.reconnect || this.activeTurns.size || this.restoredTerminals.size;
+    if (trackTurns && this.observeTurn(method, params)) return;
+    void this.dispatchNotification(method, params);
   }
 
   private handleOversizedLine(line: string): void {
@@ -1070,15 +1076,16 @@ export class AppServerClient {
     } else if (active && active.id === turnId && method.startsWith('item/')) {
       const id = item?.id ?? itemId;
       if (id && active.restoredItems.has(id)) return true;
-      if ((method === 'item/started' || method === 'item/updated') && item?.type === 'mcpToolCall') {
-        if (method === 'item/started' && active.startedMcpCalls.has(item.id)) return true;
-        active.startedMcpCalls.add(item.id);
+      if ((method === 'item/started' || method === 'item/updated') &&
+          (item?.type === 'mcpToolCall' || item?.type === 'commandExecution')) {
+        if (method === 'item/started' && active.startedTools.has(item.id)) return true;
+        active.startedTools.add(item.id);
       }
       if (id) {
         const agentMessageText = item?.type === 'agentMessage' && typeof item.text === 'string' ? item.text : undefined;
         if (method === 'item/completed') {
           active.items.set(id, { completed: true, agentMessageText });
-          active.startedMcpCalls.delete(id);
+          active.startedTools.delete(id);
         } else if (!active.items.has(id)) {
           const prefix = agentMessageProgress(method, item, delta);
           if (prefix !== undefined) {
@@ -1100,7 +1107,7 @@ export class AppServerClient {
   private recordActiveTurn(threadId: string, turnId: string): void {
     if (this.activeTurns.get(threadId)?.id === turnId || this.restoredTerminals.get(threadId) === turnId) return;
     this.restoredTerminals.delete(threadId);
-    this.activeTurns.set(threadId, { id: turnId, startedMcpCalls: new Set(), items: new Map(), restoredItems: new Set() });
+    this.activeTurns.set(threadId, { id: turnId, startedTools: new Set(), items: new Map(), restoredItems: new Set() });
   }
 
   private async recoverTransport(
@@ -1277,20 +1284,20 @@ export class AppServerClient {
         const id = aliases.get(item.id) ?? item.id;
         if (!observed.items.get(id)?.completed) {
           const params = { threadId, turnId: turn.id, item: { ...item, id } };
-          if (item.type === 'mcpToolCall' && !observed.startedMcpCalls.has(id)) {
-            this.handleLine(JSON.stringify({ method: 'item/started', params }), true);
+          if (restoresToolStart(item) && !observed.startedTools.has(id)) {
+            this.handleNotification('item/started', params);
           }
           if (item.status === 'inProgress') continue;
-          this.handleLine(JSON.stringify({ method: 'item/completed', params }), true);
+          this.handleNotification('item/completed', params);
         }
         observed.restoredItems.add(id);
         observed.restoredItems.add(item.id);
       }
     }
-    for (const { line } of replayMessages) this.handleLine(line, true);
+    for (const { message } of replayMessages) this.handleNotification(message.method, message.params);
     for (const { threadId, turn } of deliverable) {
       if (terminalSnapshots.has(threadId) && verifiedLiveTerminals.get(threadId) !== turn.id) {
-        this.handleLine(JSON.stringify({ method: 'turn/completed', params: { threadId, turn } }), true);
+        this.handleNotification('turn/completed', { threadId, turn });
         if (this.restoredTerminals.size >= MAX_RECOVERY_THREADS) {
           const oldest = this.restoredTerminals.keys().next().value;
           if (oldest !== undefined) this.restoredTerminals.delete(oldest);

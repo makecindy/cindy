@@ -1406,18 +1406,47 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
-  it('restores one MCP start without suppressing a later completion', async () => {
-    const mcp = { id: 'mcp-during-gap', type: 'mcpToolCall', status: 'inProgress', server: 'fixture', tool: 'test' };
-    const { client, transport, replacement, fail } = await startCase('inProgress', { items: [mcp] });
+  it.each(['mcpToolCall', 'commandExecution'])('restores one %s start without suppressing its later completion', async type => {
+    const toolItem = { id: 'tool-during-gap', type, status: 'inProgress', server: 'fixture', tool: 'test' };
+    const { client, transport, replacement, fail } = await startCase('inProgress', { items: [toolItem] });
     const events: string[] = [];
     client.onNotification('item/started', () => { events.push('start'); });
     client.onNotification('item/completed', () => { events.push('complete'); });
     try {
       transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
       await client.request(Method.ConfigRead);
-      replacement.emitLine({ method: 'item/started', params: { threadId, turnId, item: mcp } });
-      replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item: { ...mcp, status: 'completed' } } });
+      replacement.emitLine({ method: 'item/started', params: { threadId, turnId, item: toolItem } });
+      replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item: { ...toolItem, status: 'completed' } } });
       expect(events).toEqual(['start', 'complete']);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each(['snapshot', 'stream'] as const)('delivers a snapshot at the line limit before its %s terminal', async source => {
+    const { client, transport, replacement, fail, received } = await startCase('completed', {
+      onOversizedNotification: () => false,
+    });
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { id, method } = JSON.parse(line);
+      if (method !== Method.ThreadTurnsList) return write(line);
+      const largeItem = { ...item, text: '' };
+      const turn = { id: turnId, status: 'completed', items: [largeItem] };
+      const response = { id, result: { data: [turn] } };
+      largeItem.text = 'x'.repeat(4096 - JSON.stringify(response).length);
+      expect(JSON.stringify({ method: 'item/completed', params: { threadId, turnId, item: largeItem } }).length)
+        .toBeGreaterThan(4096);
+      replacement.emitLine(response);
+      if (source === 'stream') {
+        replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { ...turn, items: [] } } });
+      }
+    };
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await client.request(Method.ConfigRead);
+      expect(received).toEqual(['item', 'turn']);
       expect(fail).not.toHaveBeenCalled();
     } finally {
       await client.close();
