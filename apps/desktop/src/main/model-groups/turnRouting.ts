@@ -25,7 +25,7 @@ import {
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
-import { modelGroupFitsContext } from './alignmentCore.js';
+import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
@@ -54,6 +54,7 @@ export interface ModelGroupTurnCurrentRoute {
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
 }
 
 export interface ModelGroupTurnContext {
@@ -332,8 +333,10 @@ export async function evaluateModelGroupBeforeSend(
     const candidate = route.candidates[index];
     const fact = facts[index];
     if (candidate && alignment.targetKey !== currentKey && !currentLocation && !sshHostId && !current.readOnlyLocal
-      && !candidate.agentDeviceId && isSameEngine(candidate, current) && modelGroupCandidateHasQuota(candidate, fact, now)
-      && fitsContext(index) && (!turn.hasImages || fact.acceptsImage === true)) {
+      && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
+      && modelGroupCandidateHasQuota(candidate, fact, now)
+      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow)
+      && (!turn.hasImages || fact.acceptsImage === true)) {
       const planned = switchTo('alignment', { ...fullPick, index });
       if (planned.action === 'switch') return { ...planned, alignment };
     }

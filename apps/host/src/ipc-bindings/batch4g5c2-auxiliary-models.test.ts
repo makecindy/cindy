@@ -41,6 +41,7 @@ import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts'
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
 import { updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
@@ -514,6 +515,44 @@ test('Host model-group alignment plans and persists local changes via the four l
   assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, []);
   h.hold();
   await assert.rejects(service('/api/model-groups/alignment-apply', change), { code: 'PRECONDITION_FAILED' });
+});
+
+test('Host alignment excludes manual and pinned tasks, counts deferred route choices, and explains small windows', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = 'fixture/first';
+  const [, template] = subscriptionThenManaged(model, 'Fixture model');
+  const providers = [128_000, 24_000].map((contextWindow, i) => ({
+    ...template, id: i ? 'second' : 'first', auth: { method: 'none' as const },
+    models: { codex: template.models.codex!.map(entry => ({ ...entry, contextWindow })) },
+  }));
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  const selection = { type: 'route' as const, id: ROUTE_ID };
+  const candidates = providers.map(p => ({ agentKind: 'codex' as const, providerId: p.id, model }));
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Alignment', strategy: 'rotate', candidates }] });
+  const now = Date.now();
+  const settled = ['unknown-1', 'unknown-2', 'unknown-3', 'unknown-4'];
+  const bound = [...settled, 'manual', 'changed-route'];
+  await getDbClient().drizzle.insert(sessions).values(
+    [...bound, 'deferred', 'pinned', 'remote-deferred'].map(id => ({
+      id, createdAt: now, updatedAt: now, lastActivityAt: now, ...candidates[0], contextTokens: 0, contextWindow: 128_000,
+      ...(id === 'remote-deferred' ? { remoteHostId: 'remote-fixture' } : {}),
+    })),
+  ).run();
+  for (const id of bound) assert.equal(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidates[0])), true);
+  assert.equal(bindModelGroupSession('pinned', { ...selection, deviceId: 'pinned-device' }, modelGroupCandidateKey(candidates[0])), true);
+  const choices = createSessionModelChoiceStore(getDbClient);
+  await choices.write('deferred', { kind: 'route', selection, options: {} });
+  await choices.write('remote-deferred', { kind: 'route', selection, options: {} });
+  await choices.write('changed-route', { kind: 'route', selection: { ...selection, id: 'another-route' }, options: {} });
+  await choices.write('manual', {
+    kind: 'manual', intent: { targetAgentKind: 'codex', providerId: 'first', model, targetAgentDeviceId: 'specific-device' },
+  });
+  const plan = await h.groups.handlers.alignmentPlan({ routeId: ROUTE_ID });
+  assert.equal(plan.total, 5);
+  assert.equal(plan.unassigned, 1);
+  assert.deepEqual(plan.sources.map(item => item.actual), [4, 0]);
+  assert.deepEqual(plan.moves, []);
+  assert.deepEqual(plan.blocked, ['context']);
 });
 
 test('Host session reads and binding updates both project the live account for an automatic route', { timeout: TEST_TIMEOUT_MS }, async t => {
