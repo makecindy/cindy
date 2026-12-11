@@ -5,6 +5,12 @@ import { SUPPORTED_LOCALES } from '@/i18n/locale';
 
 export const MAX_DEVICE_NAME_LENGTH = 64;
 
+export function normalizeDeviceDisplayName(name: string): string | null {
+  const trimmed = name.trim();
+  const normalized = trimmed.toLowerCase();
+  return !normalized || normalized === 'unknown' || normalized === 'no' ? null : trimmed;
+}
+
 const LEGACY_UNKNOWN_DEVICE_LABELS = new Set([
   'another computer',
   'ein anderer computer',
@@ -42,7 +48,7 @@ function unnamedDeviceLabel(): string {
 }
 
 function isUnknownDevicePlaceholder(label: string): boolean {
-  const base = label.replace(/\s+\(\d+\)$/, '').trim().toLowerCase();
+  const base = normalizeDeviceDisplayName(label.replace(/\s+\(\d+\)$/, ''))?.toLowerCase();
   if (!base) return true;
   if (LEGACY_UNKNOWN_DEVICE_LABELS.has(base) || CURRENT_UNKNOWN_DEVICE_LABELS.has(base)) return true;
   if (!i18n.isInitialized) return false;

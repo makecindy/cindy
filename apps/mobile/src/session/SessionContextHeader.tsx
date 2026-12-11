@@ -36,7 +36,11 @@ export function SessionContextHeader({
           === (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
     ) ?? session;
   const deviceId = current.canonicalDeviceId ?? current.deviceLinkDeviceId ?? null;
-  const knownDevices = mergeDeviceNameSources(directorySnapshot?.devices, identityDevices);
+  const knownDevices = mergeDeviceNameSources(
+    directorySnapshot?.devices,
+    identityDevices,
+    deviceId && current.deviceLinkDeviceName ? [{ deviceId, name: current.deviceLinkDeviceName }] : null,
+  );
   const aliasesByDevice = useRemoteProjectAliases();
 
   const pluginEngineTask = isPluginEngineSessionKind(current.agentKind);
@@ -49,7 +53,7 @@ export function SessionContextHeader({
   const model = buildSessionContextHeaderModel({
     session: current,
     unnamedTitle: t('session.menu.unnamedTitle'),
-    deviceName: deviceId ? deviceDisplayName(deviceId, current.deviceLinkDeviceName, knownDevices) : null,
+    deviceName: deviceId ? deviceDisplayName(deviceId, undefined, knownDevices) : null,
     projectAliases: aliasesByDevice,
     harnessLabels: {
       cc: t('devices.list.menu.filterVendor.cc'),

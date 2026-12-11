@@ -100,17 +100,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
 
   const directorySnapshot = useRemoteDeviceDirectory();
   const identityDevices = useRemoteDeviceIdentity();
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(() => {
-    const initial = knownMobileDeviceName(deviceId, deviceName);
-    return initial ? new Map([[deviceId, initial]]) : new Map();
-  });
+  const [pickerDeviceNames, setPickerDeviceNames] = useState<ReadonlyMap<string, string>>(() => new Map());
   const deviceLabel = (id: string | null) => {
     if (!id) return t('devices.cloudCompanion.unknownDevice');
-    const resolved = knownMobileDeviceName(id, names.get(id))
-      ?? knownMobileDeviceName(id, home.deviceNames?.get(id))
-      ?? knownMobileDeviceName(id, undefined, directorySnapshot?.devices)
+    const resolved = knownMobileDeviceName(id, undefined, directorySnapshot?.devices)
+      ?? knownMobileDeviceName(id, pickerDeviceNames.get(id))
       ?? knownMobileDeviceName(id, undefined, identityDevices)
-      ?? (id === deviceId ? knownMobileDeviceName(deviceId, deviceName) : undefined);
+      ?? (id === deviceId ? knownMobileDeviceName(deviceId, deviceName) : undefined)
+      ?? knownMobileDeviceName(id, home.deviceNames?.get(id));
     return resolved || t('devices.cloudCompanion.unknownDevice');
   };
   const homeName = deviceLabel(currentHome);
@@ -132,9 +129,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     pendingChoice.current = null;
     setCandidates([]);
     setPickerRosterVersion(null);
-    const initial = knownMobileDeviceName(deviceId, deviceName);
-    setNames(initial ? new Map([[deviceId, initial]]) : new Map());
-  }, [deviceId, deviceName, rosterVersion]);
+    setPickerDeviceNames(new Map());
+  }, [rosterVersion]);
 
   const openPicker = () => {
     if (picker) return;
@@ -155,13 +151,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         if (run !== request) return;
         const rows = toDeviceListItems(response.devices, Date.now(), revoked);
         const nextNames = new Map<string, string>();
-        const initial = knownMobileDeviceName(deviceId, deviceName);
-        if (initial) nextNames.set(deviceId, initial);
         for (const row of rows) {
           const known = knownMobileDeviceName(row.device.deviceId, row.device.name);
           if (known) nextNames.set(row.device.deviceId, known);
         }
-        setNames(previous => previous.size === nextNames.size && [...nextNames].every(([id, value]) => previous.get(id) === value) ? previous : nextNames);
+        setPickerDeviceNames(previous => previous.size === nextNames.size && [...nextNames].every(([id, value]) => previous.get(id) === value) ? previous : nextNames);
         const next = cloudSwitchCandidates(rows, currentHome);
         setCandidates(previous => reuseJsonSnapshot(previous, next));
         setPickerStatus(next.length ? 'ready' : 'noTargets');
@@ -180,7 +174,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     const initialState = getEffectiveAppState();
     if (initialState !== 'background' && initialState !== 'inactive') void refresh(true);
     return () => { request++; clearTimeout(timer); subscription.remove(); };
-  }, [connectionEpoch, currentHome, deviceId, deviceName, eligibilityVersion, focused, picker, readDeviceList, revoked, rosterVersion]);
+  }, [connectionEpoch, currentHome, eligibilityVersion, focused, picker, readDeviceList, revoked, rosterVersion]);
 
   const moveTo = async (target: CloudSwitchCandidate) => {
     setSwitching({ phase: 'requesting', target });

@@ -38,7 +38,7 @@ export function useResolvedDeviceName(options: {
   deviceId: string;
   routeDeviceName?: string | null;
   sessionDeviceName?: string | null;
-  readDeviceList?: (options?: { fresh?: boolean }) => Promise<{ devices: readonly DeviceView[] }>;
+  readDeviceList?: (options?: { fresh?: boolean }) => Promise<{ devices: readonly DeviceView[]; stale?: boolean }>;
   status?: DeviceLinkStatus;
   connectionEpoch?: number;
 }): {
@@ -63,14 +63,13 @@ export function useResolvedDeviceName(options: {
   const [discoveredState, setDiscoveredState] = useState<{
     generation: number;
     devices: readonly DeviceNameSource[];
-  }>({ generation: accountGeneration, devices: [] });
+    stale?: boolean;
+  } | null>(null);
 
   const cachedIdentityDevices = cachedIdentityState.generation === accountGeneration
     ? cachedIdentityState.devices
     : [];
-  const discoveredDevices = discoveredState.generation === accountGeneration
-    ? discoveredState.devices
-    : [];
+  const discovery = discoveredState?.generation === accountGeneration ? discoveredState : null;
 
   const cachedResourceDevices = useMemo(
     () => (userId ? extractResourceSnapshotDevices(userId) : []),
@@ -80,19 +79,20 @@ export function useResolvedDeviceName(options: {
   const knownDevices = useMemo(
     () => mergeDeviceNameSources(
       directorySnapshot?.devices,
+      discovery?.stale ? null : discovery?.devices,
       identityDevices,
-      discoveredDevices,
       cachedResourceDevices,
       cachedIdentityDevices,
       sessionDeviceName && deviceId ? [{ deviceId, name: sessionDeviceName }] : null,
       routeDeviceName && deviceId ? [{ deviceId, name: routeDeviceName }] : null,
+      discovery?.stale ? discovery.devices : null,
     ),
     [
       cachedIdentityDevices,
       cachedResourceDevices,
       deviceId,
       directorySnapshot?.devices,
-      discoveredDevices,
+      discovery,
       identityDevices,
       routeDeviceName,
       sessionDeviceName,
@@ -101,6 +101,7 @@ export function useResolvedDeviceName(options: {
 
   const knownDeviceName = knownMobileDeviceName(deviceId, undefined, knownDevices);
   const hasKnownName = Boolean(knownDeviceName);
+  const hasDirectoryName = Boolean(knownMobileDeviceName(deviceId, undefined, directorySnapshot?.devices));
   const sharedPeer = Boolean(deviceId && isSharedTaskPeer(deviceId));
 
   useEffect(() => {
@@ -119,15 +120,15 @@ export function useResolvedDeviceName(options: {
   }, [accountGeneration, deviceId, hasKnownName, sharedPeer, userId]);
 
   useEffect(() => {
-    if (!deviceId || sharedPeer || hasKnownName || !readDeviceList || status !== 'online') return;
+    if (!deviceId || sharedPeer || hasDirectoryName || !readDeviceList || status !== 'online') return;
     let active = true;
     void readDeviceList().then((response) => {
       if (!active) return;
       const entries = response.devices.map((device) => ({ deviceId: device.deviceId, name: device.name }));
-      setDiscoveredState({ generation: accountGeneration, devices: entries });
+      setDiscoveredState({ generation: accountGeneration, devices: entries, stale: response.stale });
     }).catch(() => undefined);
     return () => { active = false; };
-  }, [accountGeneration, connectionEpoch, deviceId, hasKnownName, readDeviceList, sharedPeer, status]);
+  }, [accountGeneration, connectionEpoch, deviceId, hasDirectoryName, readDeviceList, sharedPeer, status]);
 
   const deviceName = knownDeviceName ?? deviceDisplayName(deviceId, undefined, knownDevices);
   return { deviceName, knownDeviceName, knownDevices };

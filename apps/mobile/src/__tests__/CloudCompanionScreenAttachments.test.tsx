@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   appStateListeners: new Set<(state: AppStateStatus) => void>(),
   readNativeForegroundState: vi.fn<() => Promise<NativeForegroundState | null>>(),
   readDeviceList: vi.fn<(options?: { fresh?: boolean }) => Promise<{ devices: DeviceView[] }>>(),
+  homeDeviceNames: new Map<string, string>(),
   setHome: vi.fn(),
   t: vi.fn((key: string, _opts?: Record<string, unknown>) => key),
   availabilityVersion: 0,
@@ -64,7 +65,7 @@ vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }))
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: h.stub('avatar') }));
-vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], setHome: h.setHome, refresh: vi.fn() }) }));
+vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], deviceNames: h.homeDeviceNames, setHome: h.setHome, refresh: vi.fn() }) }));
 vi.mock('@/chat/useCloudCompanionRoom', () => ({ useCloudCompanionRoom: () => h.room }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList, availabilityVersion: h.availabilityVersion }) }));
 vi.mock('@/device-link/devices', async () => ({ toDeviceListItems: (await import('@cindy/maker-shared/device-list')).toDeviceListItems }));
@@ -142,6 +143,7 @@ beforeEach(() => {
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
   h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
+  h.homeDeviceNames.clear();
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); resetAppForegroundStateForTests(); vi.useRealTimers(); });
@@ -490,18 +492,24 @@ it.each(['drag end', 'momentum end', 'native scroll'] as const)(
   },
 );
 
-it('resolves the real main computer name from remote device directory when route deviceName is missing or a legacy placeholder', async () => {
+it.each(['', '另一台电脑'])('prefers the current directory name over saved home and picker names with route name "%s"', async deviceName => {
   const { remoteSessionStore } = await import('@/session/remoteSessionStore');
   remoteSessionStore.clear();
-  remoteSessionStore.setDeviceDirectory([
-    { deviceId: 'mac', name: 'Company Mac Studio', online: false, isSelf: false },
-  ], true);
+  h.homeDeviceNames.set('mac', 'Cached Mac Studio');
+  h.readDeviceList.mockResolvedValue({ devices: [{ ...macMini, deviceId: 'mac', name: 'Picker Mac Studio' }] });
+  const homeOfflineOptions = () => h.t.mock.calls.findLast(([key]) => key === 'devices.cloudCompanion.homeOffline')?.[1];
   try {
     h.t.mockClear();
     await act(async () => root.render(createElement(CloudCompanionScreen, {
-      actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: '另一台电脑', title: 'Mia',
+      actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName, title: 'Mia',
     })));
-    expect(h.t).toHaveBeenCalledWith('devices.cloudCompanion.homeOffline', { device: 'Company Mac Studio' });
+    expect(homeOfflineOptions()).toEqual({ device: 'Cached Mac Studio' });
+    await tap('cloudCompanion.switch');
+    expect(homeOfflineOptions()).toEqual({ device: 'Picker Mac Studio' });
+    act(() => remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'mac', name: 'Company Mac Studio', online: false, isSelf: false },
+    ], true));
+    expect(homeOfflineOptions()).toEqual({ device: 'Company Mac Studio' });
   } finally {
     act(() => { remoteSessionStore.clear(); });
   }
