@@ -351,4 +351,72 @@ describe('remotePrReadSupport', () => {
     ).resolves.toEqual([{ prNumber: 17445 }]);
     expect(freshSend).toHaveBeenCalledTimes(1);
   });
+
+  it('invalidates in-flight epoch when 256 available peers evict peer metadata before upgraded link-accept', async () => {
+    const cache = createRemotePrReadSupportCache();
+    cache.observePresence('upgraded-host', { available: true, appVersion: '1.0.0' });
+    cache.observeLinkAccept('upgraded-host', {
+      appVersion: '1.0.0',
+      allowlistHash: 'hash-old',
+      capabilities: [],
+    });
+
+    let rejectStale!: (error: unknown) => void;
+    const staleRead = runWithRemotePrReadSupport(
+      cache,
+      'upgraded-host',
+      'git-context:pr-refs:list',
+      () => new Promise((_resolve, reject) => {
+        rejectStale = reject;
+      }),
+    );
+
+    for (let i = 0; i < 256; i += 1) {
+      cache.observePresence(`available-peer-${i}`, { available: true, appVersion: '2.0.0' });
+    }
+    cache.observeLinkAccept('upgraded-host', {
+      appVersion: '2.0.0',
+      allowlistHash: 'hash-new',
+      capabilities: ['github-read'],
+    });
+
+    rejectStale(new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely"));
+    await expect(staleRead).rejects.toThrow("channel 'git-context:pr-refs:list' not allowed remotely");
+    expect(cache.getRefusal('upgraded-host', 'git-context:pr-refs:list')).toBeNull();
+
+    const freshSend = vi.fn(async () => [{ prNumber: 17445 }]);
+    await expect(
+      runWithRemotePrReadSupport(cache, 'upgraded-host', 'git-context:pr-refs:list', freshSend),
+    ).resolves.toEqual([{ prNumber: 17445 }]);
+    expect(freshSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates pre-handshake in-flight refusal when first link-accept arrives for a previously absent peer', async () => {
+    const cache = createRemotePrReadSupportCache();
+    let rejectPreHandshake!: (error: unknown) => void;
+    const preHandshakeRead = runWithRemotePrReadSupport(
+      cache,
+      'cold-host',
+      'git-context:pr-refs:list',
+      () => new Promise((_resolve, reject) => {
+        rejectPreHandshake = reject;
+      }),
+    );
+
+    cache.observeLinkAccept('cold-host', {
+      appVersion: '2.0.0',
+      allowlistHash: 'hash-v2',
+      capabilities: ['github-read'],
+    });
+
+    rejectPreHandshake(new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely"));
+    await expect(preHandshakeRead).rejects.toThrow("channel 'git-context:pr-refs:list' not allowed remotely");
+    expect(cache.getRefusal('cold-host', 'git-context:pr-refs:list')).toBeNull();
+
+    const freshSend = vi.fn(async () => [{ prNumber: 17445 }]);
+    await expect(
+      runWithRemotePrReadSupport(cache, 'cold-host', 'git-context:pr-refs:list', freshSend),
+    ).resolves.toEqual([{ prNumber: 17445 }]);
+    expect(freshSend).toHaveBeenCalledTimes(1);
+  });
 });

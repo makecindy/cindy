@@ -131,20 +131,23 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
     deviceForgetSeq.set(deviceId, nextForgetSeq);
   };
 
+  const invalidatePeer = (deviceId: string): void => {
+    peers.delete(deviceId);
+    bumpDeviceForgetSeq(deviceId);
+  };
+
   const ensurePeer = (deviceId: string): PeerRecord => {
     const existing = peers.get(deviceId);
     if (existing) return existing;
     if (peers.size >= MAX_TRACKED_PEERS) {
-      peers.delete(peers.keys().next().value!);
+      const oldestPeerId = peers.keys().next().value;
+      if (oldestPeerId !== undefined) {
+        invalidatePeer(oldestPeerId);
+      }
     }
     const created: PeerRecord = { missing: new Map() };
     peers.set(deviceId, created);
     return created;
-  };
-
-  const forgetDevice = (deviceId: string): void => {
-    peers.delete(deviceId);
-    bumpDeviceForgetSeq(deviceId);
   };
 
   const clearAll = (): void => {
@@ -197,7 +200,7 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
       snap: { available: boolean; recovered?: boolean; appVersion?: string },
     ): void {
       if (!snap.available || snap.recovered) {
-        forgetDevice(deviceId);
+        invalidatePeer(deviceId);
         if (snap.available && typeof snap.appVersion === 'string' && snap.appVersion.length > 0) {
           ensurePeer(deviceId).version = snap.appVersion;
         }
@@ -206,10 +209,8 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
       if (typeof snap.appVersion === 'string' && snap.appVersion.length > 0) {
         const existing = peers.get(deviceId);
         if (existing && existing.version !== undefined && existing.version !== snap.appVersion) {
-          forgetDevice(deviceId);
+          invalidatePeer(deviceId);
           ensurePeer(deviceId).version = snap.appVersion;
-        } else if (existing) {
-          existing.version = snap.appVersion;
         } else {
           ensurePeer(deviceId).version = snap.appVersion;
         }
@@ -225,23 +226,20 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
         : undefined;
       const offer = linkAcceptOfferKey(accepted);
       const existing = peers.get(deviceId);
-      const offerChanged = existing !== undefined && existing.offer !== offer;
+      const offerChanged = !existing || existing.offer !== offer;
       const versionChanged = existing !== undefined
         && version !== undefined
         && existing.version !== undefined
         && existing.version !== version;
-      if (
-        existing
-        && (versionChanged || (offerChanged && (existing.offer !== undefined || existing.missing.size > 0)))
-      ) {
-        forgetDevice(deviceId);
+      if (versionChanged || offerChanged) {
+        invalidatePeer(deviceId);
       }
       const peer = ensurePeer(deviceId);
       if (version !== undefined) peer.version = version;
       peer.offer = offer;
     },
 
-    forgetDevice,
+    forgetDevice: invalidatePeer,
     clearAll,
   };
 }
