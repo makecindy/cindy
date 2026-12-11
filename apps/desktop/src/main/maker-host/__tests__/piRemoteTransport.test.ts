@@ -177,6 +177,28 @@ describe('pi remote file ops command hygiene', () => {
     expect(calls[0].cmd).toContain('openssl dgst -sha256');
     expect(calls[0].cmd).not.toContain('head -c');
   });
+
+  it('rm rejects on non-zero exitCode even when stderr is empty and preserves stderr details when present', async () => {
+    const okHost = makeHostExec('', 0, '');
+    await createRemotePiFileOps(okHost.host).rm('/tmp/perm-a.json');
+    expect(okHost.calls[0].cmd).toContain('rm -f');
+
+    const recursiveHost = makeHostExec('', 0, '');
+    await createRemotePiFileOps(recursiveHost.host).rm('/tmp/dir-a', { recursive: true });
+    expect(recursiveHost.calls[0].cmd).toContain('rm -rf');
+
+    const emptyStderrHost = makeHostExec('', 1, '');
+    await expect(createRemotePiFileOps(emptyStderrHost.host).rm('/tmp/perm-b.json'))
+      .rejects.toThrow(/^remote rm failed \(exit 1\)$/);
+
+    const blankStderrHost = makeHostExec('', 2, '   \n');
+    await expect(createRemotePiFileOps(blankStderrHost.host).rm('/tmp/perm-c.json'))
+      .rejects.toThrow(/^remote rm failed \(exit 2\)$/);
+
+    const stderrHost = makeHostExec('', 1, 'Permission denied\n');
+    await expect(createRemotePiFileOps(stderrHost.host).rm('/tmp/perm-d.json'))
+      .rejects.toThrow('remote rm failed (exit 1): Permission denied');
+  });
 });
 
 describe('killRemotePiManagerSession — pi-manager exclusive path (post python retirement)', () => {

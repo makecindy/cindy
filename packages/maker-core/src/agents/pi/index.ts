@@ -3022,9 +3022,10 @@ export class PiAgent extends BaseAgent {
       ...reviewPathSnapshot,
     };
     const permissionSnapshotHash = createHash('sha256').update(JSON.stringify(requestedPermissionSnapshot)).digest('hex').slice(0, 16);
+    const permissionHandleId = remote ? randomBytes(8).toString('hex') : undefined;
     const permissionFile = joinRemotePosixPath(
       runtimeDir,
-      `perm-${sid ?? `anon-${process.pid}-${Date.now()}`}-${runtimeInstanceId}${remote ? `-${permissionSnapshotHash}` : ''}.json`,
+      `perm-${sid ?? `anon-${process.pid}-${Date.now()}`}-${runtimeInstanceId}${remote ? `-${permissionSnapshotHash}-${permissionHandleId}` : ''}.json`,
     );
     const fastModels = nativeProviders.flatMap(provider => provider.models
       .filter(model => model.supportsFastMode === true)
@@ -3064,26 +3065,45 @@ export class PiAgent extends BaseAgent {
     let permissionWriteChain: Promise<void> = Promise.resolve();
     let permissionWriteGen = 0;
     let permissionRollbackFailure: Error | undefined;
-    const permissionWriterId = remote ? randomBytes(8).toString('hex') : undefined;
-    let permissionWriteSequence = 0;
-    let ownedPermissionContent: string | undefined;
-    let persistedPermissionContent: string | undefined;
-    const serializePermissionSnapshot = (snapshot: PermissionSnapshot): string => JSON.stringify(
-      permissionWriterId ? { ...snapshot, writer: `${permissionWriterId}:${++permissionWriteSequence}` } : snapshot,
-    ) + '\n';
-    const permissionFileStillOwned = async (): Promise<boolean> => {
-      if (ownedPermissionContent === undefined || !(await statFile(permissionFile))?.isFile) return false;
-      const current = fileOps ? await fileOps.readFile(permissionFile) : await fs.readFile(permissionFile, 'utf8');
-      return current === ownedPermissionContent;
-    };
     const stopOwnedSubagentRuns = async (): Promise<unknown[]> => {
-      const activeRuns = await listPiSubagentRuns(subagentRunRoot);
-      const stopped = await Promise.allSettled(activeRuns
-        .filter((run) => !isPiSubagentTerminal(run.state) && run.runtimeOwnerId === subagentRuntimeOwnerId)
-        .map((run) => controlPiSubagentRuns(subagentRunRoot, run.taskId, 'stop', {
+      const ownedActiveRuns = (await listPiSubagentRuns(subagentRunRoot))
+        .filter((run) => !isPiSubagentTerminal(run.state) && run.runtimeOwnerId === subagentRuntimeOwnerId);
+      if (ownedActiveRuns.length === 0) return [];
+      const activeCountByTaskId = new Map<string, number>();
+      for (const run of ownedActiveRuns) {
+        activeCountByTaskId.set(run.taskId, (activeCountByTaskId.get(run.taskId) ?? 0) + 1);
+      }
+      const stopped = await Promise.allSettled(ownedActiveRuns.map(async (run) => ({
+        run,
+        count: await controlPiSubagentRuns(subagentRunRoot, run.taskId, 'stop', {
           runtimeOwnerId: subagentRuntimeOwnerId,
-        })));
-      return stopped.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+        }),
+      })));
+      const failures: unknown[] = [];
+      const unconfirmedRuns: typeof ownedActiveRuns = [];
+      for (const result of stopped) {
+        if (result.status === 'rejected') {
+          failures.push(result.reason);
+        } else if (result.value.count < (activeCountByTaskId.get(result.value.run.taskId) ?? 1)) {
+          unconfirmedRuns.push(result.value.run);
+        }
+      }
+      if (unconfirmedRuns.length > 0) {
+        try {
+          const latestByRunId = new Map(
+            (await listPiSubagentRuns(subagentRunRoot)).map((run) => [run.runId, run]),
+          );
+          for (const run of unconfirmedRuns) {
+            const latest = latestByRunId.get(run.runId);
+            if (!latest || !isPiSubagentTerminal(latest.state)) {
+              failures.push(new Error(`Pi subagent run ${run.runId} did not confirm stop`));
+            }
+          }
+        } catch (verifyError) {
+          failures.push(verifyError);
+        }
+      }
+      return failures;
     };
     let pendingExtraDirsGuard: (() => void) | undefined;
     let autoReviewDirectoryGeneration = 0;
@@ -3126,10 +3146,7 @@ export class PiAgent extends BaseAgent {
           assertCurrent?.();
           if (gen !== permissionWriteGen) return;
           const previous = persistedPermissionSnapshot;
-          const previousContent = persistedPermissionContent;
-          const content = serializePermissionSnapshot(snapshot);
-          await writeFile(permissionFile, content);
-          ownedPermissionContent = content;
+          await writeFile(permissionFile, JSON.stringify(snapshot) + '\n');
           try {
             assertCurrent?.();
             if (localSubagentSupported) {
@@ -3138,18 +3155,14 @@ export class PiAgent extends BaseAgent {
             }
           } catch (error) {
             try {
-              if (await permissionFileStillOwned()) {
-                const restored = previousContent ?? serializePermissionSnapshot(previous);
-                await writeFile(permissionFile, restored);
-                ownedPermissionContent = restored;
-              }
+              await writeFile(permissionFile, JSON.stringify(previous) + '\n');
               if (localSubagentSupported) {
                 await syncPiSubagentPermissions(subagentRunRoot, previous, subagentRuntimeOwnerId);
               }
             } catch (rollbackError) {
               permissionMode = 'ask';
               const cleanup = await Promise.allSettled([
-                permissionFileStillOwned().then((owned) => owned ? rmPath(permissionFile, undefined, true) : undefined),
+                rmPath(permissionFile, undefined, true),
                 proc?.close(),
                 localSubagentSupported ? stopPiSubagentRunsForAccountBoundary(subagentRunRoot, {
                   runtimeOwnerId: subagentRuntimeOwnerId,
@@ -3188,7 +3201,6 @@ export class PiAgent extends BaseAgent {
           throw error;
         }
         persistedPermissionSnapshot = snapshot;
-        persistedPermissionContent = ownedPermissionContent;
         mutableExtraDirs = [...snapshot.readOnlyRoots];
         mutableLibraryRoot = snapshot.libraryRoot;
         mutableWritableDirs = [...snapshot.writableRoots];

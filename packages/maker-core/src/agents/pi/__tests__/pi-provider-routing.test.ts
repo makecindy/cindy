@@ -7445,8 +7445,9 @@ describe("Pi provider-aware model routing", () => {
     try {
       const failure = await handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
         assertCurrent: () => { if (!active) throw Error("writer retired"); },
-      }).catch((error: unknown) => error as AggregateError);
+      }).then(() => undefined, (error: unknown) => error);
       expect(failure).toBeInstanceOf(AggregateError);
+      if (!(failure instanceof AggregateError)) throw new Error("expected AggregateError");
       expect(failure.message).toBe("Pi permission rollback failed and shutdown did not complete");
       expect(failure.errors).toEqual([
         new Error("writer retired"), new Error("rollback disk unavailable"),
@@ -7497,36 +7498,109 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  it("leaves a permission file rewritten by a successor in place when rollback fails", async () => {
+  it("reports owned subagent runs that return zero stop receipts while still active", async () => {
     const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
-      sessionId: "lease-permission-successor", workingDir: cwd, model: "local-model",
+      sessionId: "lease-permission-run-stop-zero", workingDir: cwd, model: "local-model",
     });
     const file = captured.env.CINDY_PI_PERMISSION_FILE!;
-    const successor = JSON.stringify({ mode: "ask", readOnlyRoots: [], writableRoots: [] }) + "\n";
-    const writeFile = fs.writeFile;
+    const previous = readFileSync(file, "utf8");
     let active = true;
-    const writes = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (...args) => {
-      await writeFile(...args);
-      await writeFile(file, successor);
-      active = false;
-    });
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(0);
     const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
-      .mockRejectedValueOnce(new Error("subagent rollback unavailable"));
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-zero",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        active = false;
+        return 1;
+      });
     try {
       await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
         assertCurrent: () => { if (!active) throw Error("writer retired"); },
-      })).rejects.toThrow("Pi permission rollback failed");
-      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(1);
-      expect(readFileSync(file, "utf8")).toBe(successor);
-      expect(captured.closes).toBe(1);
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback could not stop subagent runs",
+        errors: [new Error("writer retired"), new Error("Pi subagent run owned-run did not confirm stop")],
+      });
+      expect(readFileSync(file, "utf8")).toBe(previous);
     } finally {
-      writes.mockRestore();
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
       publish.mockRestore();
       await handle.close();
     }
   });
 
-  it("checks remote permission file ownership before rolling back a retired lease", async () => {
+  it("accepts a zero stop receipt when the owned subagent run already reached a terminal state", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-terminal", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(0);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns
+          .mockResolvedValueOnce([{
+            version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-terminal",
+            runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+          }])
+          .mockResolvedValueOnce([{
+            version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-terminal",
+            runtimeOwnerId, runnerInstanceId: "runner", state: "completed", startedAt: 1, updatedAt: 2, tasks: [],
+          }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("writer retired");
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("isolates local successor permission files when a retiring handle deletes its own file on rollback failure", async () => {
+    const start = () => new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-successor", workingDir: cwd, model: "local-model",
+    });
+    const retiring = await start();
+    const retiringFile = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const successor = await start();
+    const successorFile = captured.env.CINDY_PI_PERMISSION_FILE!;
+    expect(successorFile).not.toBe(retiringFile);
+    const successorContent = readFileSync(successorFile, "utf8");
+    const writeFile = fs.writeFile;
+    let active = true;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    try {
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("Pi permission rollback failed");
+      expect(existsSync(retiringFile)).toBe(false);
+      expect(readFileSync(successorFile, "utf8")).toBe(successorContent);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      await successor.close();
+      await retiring.close();
+    }
+  });
+
+  it("gives each remote handle an exclusive permission file so retiring rollbacks never touch a successor", async () => {
     const files = new Map<string, string>();
     const removed: string[] = [];
     const remoteEnvs: Array<Record<string, string | undefined>> = [];
@@ -7536,14 +7610,23 @@ describe("Pi provider-aware model routing", () => {
       killRemoteSession: async () => {},
     };
     let afterPermissionWrite: ((file: string, content: string) => void) | undefined;
+    let failPermissionWrite: ((file: string, content: string) => Error | undefined) | undefined;
+    let failPermissionRm: ((file: string) => Error | undefined) | undefined;
     const fileOps = {
       mkdirp: async () => {},
       writeFile: async (file: string, content: string) => {
+        const writeError = failPermissionWrite?.(file, content);
+        if (writeError) throw writeError;
         files.set(file, content);
         afterPermissionWrite?.(file, content);
       },
       stat: async (file: string) => file.includes("/perm-") ? (files.has(file) ? { isFile: true } : null) : { isFile: true },
-      rm: async (file: string) => { removed.push(file); files.delete(file); },
+      rm: async (file: string) => {
+        const rmError = failPermissionRm?.(file);
+        if (rmError) throw rmError;
+        removed.push(file);
+        files.delete(file);
+      },
       listDir: async () => [],
       readFile: async (file: string) => {
         const content = files.get(file);
@@ -7562,34 +7645,53 @@ describe("Pi provider-aware model routing", () => {
         return remoteStub;
       },
       getRemotePiFileOps: () => fileOps,
-    }).startSession({ sessionId: "remote-permission-owner", workingDir: cwd, model: "local-model", remoteHostId: "remote-host" });
+    }).startSession({
+      sessionId: "remote-permission-owner", workingDir: cwd, model: "local-model",
+      permissionMode: "auto", remoteHostId: "remote-host",
+    });
     const retiring = await start();
-    const file = remoteEnvs[0]!.CINDY_PI_PERMISSION_FILE!;
-    const original = files.get(file)!;
-    expect(JSON.parse(original).writer).toMatch(/^[0-9a-f]{16}:1$/);
+    const retiringFile = remoteEnvs[0]!.CINDY_PI_PERMISSION_FILE!;
+    const original = files.get(retiringFile)!;
+    const successorHandle = await start();
+    const successorFile = remoteEnvs[1]!.CINDY_PI_PERMISSION_FILE!;
+    expect(successorFile).not.toBe(retiringFile);
+    expect(retiringFile).toContain(remoteEnvs[0]!.CINDY_PI_PERMISSION_HASH!);
+    expect(successorFile).toContain(remoteEnvs[1]!.CINDY_PI_PERMISSION_HASH!);
+    await successorHandle.setPermissionMode!("ask");
+    const tightenedSuccessor = files.get(successorFile)!;
+    expect(JSON.parse(tightenedSuccessor).mode).toBe("ask");
     let active = true;
     const retire = { assertCurrent: () => { if (!active) throw Error("writer retired"); } };
-    afterPermissionWrite = (target) => { if (target === file) active = false; };
+    afterPermissionWrite = (target) => { if (target === retiringFile) active = false; };
     try {
       await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
-      expect(files.get(file)).toBe(original);
-      const successorHandle = await start();
-      expect(remoteEnvs[1]!.CINDY_PI_PERMISSION_FILE).toBe(file);
-      const successor = files.get(file)!;
-      expect(JSON.parse(successor).writer).not.toBe(JSON.parse(original).writer);
+      expect(files.get(retiringFile)).toBe(original);
+      expect(files.get(successorFile)).toBe(tightenedSuccessor);
+      expect(removed).not.toContain(successorFile);
+
       active = true;
-      afterPermissionWrite = (target, content) => {
-        if (target !== file || !content.includes("/refs/rejected")) return;
-        files.set(file, successor);
-        active = false;
+      const rollbackWriteError = new Error("remote rollback write failed");
+      const rmError = new Error("remote rm failed (exit 1)");
+      let writesSeen = 0;
+      failPermissionWrite = (target) => {
+        if (target !== retiringFile) return undefined;
+        writesSeen += 1;
+        return writesSeen === 2 ? rollbackWriteError : undefined;
       };
-      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
-      expect(files.get(file)).toBe(successor);
-      expect(removed).not.toContain(file);
-      afterPermissionWrite = undefined;
+      failPermissionRm = (target) => target === retiringFile ? rmError : undefined;
+      const failure = await retiring.setExtraDirs!(["/refs/rejected-2"], null, undefined, retire)
+        .then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(AggregateError);
+      if (!(failure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(failure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(failure.errors).toEqual([new Error("writer retired"), rollbackWriteError, rmError]);
+      expect(files.get(successorFile)).toBe(tightenedSuccessor);
+      expect(removed).not.toContain(successorFile);
       await successorHandle.close();
     } finally {
       afterPermissionWrite = undefined;
+      failPermissionWrite = undefined;
+      failPermissionRm = undefined;
       await retiring.close();
     }
   });
@@ -8895,7 +8997,13 @@ describe("Pi provider-aware model routing", () => {
       remoteHostId: "remote-host",
     });
     expect(registeredToken).toBe(firstToken);
-    expect(transportOptions?.env).toEqual(firstSpawnEnv);
+    expect(transportOptions?.env.CINDY_PI_PERMISSION_FILE).not.toBe(
+      firstSpawnEnv.CINDY_PI_PERMISSION_FILE,
+    );
+    expect({
+      ...transportOptions?.env,
+      CINDY_PI_PERMISSION_FILE: firstSpawnEnv.CINDY_PI_PERMISSION_FILE,
+    }).toEqual(firstSpawnEnv);
     expect(transportOptions?.env.CINDY_PI_SESSION_TOKEN).toBe(firstToken);
     await reattached.close();
     expect(disposed).toBe(2);
@@ -9133,7 +9241,13 @@ describe("Pi provider-aware model routing", () => {
       model: "local-model",
       remoteHostId: "remote-host",
     });
-    expect(capturedRemoteEnvs[1]).toEqual(firstEnv);
+    expect(capturedRemoteEnvs[1]?.CINDY_PI_PERMISSION_FILE).not.toBe(
+      firstEnv.CINDY_PI_PERMISSION_FILE,
+    );
+    expect({
+      ...capturedRemoteEnvs[1],
+      CINDY_PI_PERMISSION_FILE: firstEnv.CINDY_PI_PERMISSION_FILE,
+    }).toEqual(firstEnv);
     expect(capturedRemoteEnvs[1]?.PI_CODING_AGENT_DIR).toBe(configHome);
     await reattached.close();
     expect(remoteRm).not.toHaveBeenCalledWith(configHome, { recursive: true });

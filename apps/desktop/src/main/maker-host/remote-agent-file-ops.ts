@@ -167,7 +167,9 @@ fi
       });
       if (result.exitCode !== 0) {
         const msg = result.stderr.trim().slice(0, 200);
-        if (msg) throw new Error(`remote rm failed (exit ${result.exitCode}): ${msg}`);
+        throw new Error(
+          msg ? `remote rm failed (exit ${result.exitCode}): ${msg}` : `remote rm failed (exit ${result.exitCode})`,
+        );
       }
     },
 
