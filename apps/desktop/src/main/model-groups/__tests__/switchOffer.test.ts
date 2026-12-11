@@ -11,6 +11,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
@@ -1067,6 +1068,75 @@ describe('model group session bindings', () => {
   );
 
   it.each([
+    { outcome: 'rebuilt', failure: null },
+    { outcome: 'unknown context', failure: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' },
+    { outcome: 'unsupported remote rebuild', failure: 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED' },
+  ] as const)('applies an unavailable same-engine route through unattended window selection ($outcome)', async ({ failure }) => {
+    const sessionId = 'presend-window-handoff';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const from = { agentKind: 'pi', providerId: 'a', model: 'large' } as const;
+    const target = { agentKind: 'pi', providerId: 'b', model: 'small' } as const;
+    const row = {
+      ...from, agentDeviceId: null, source: 'desktop', sdkSessionId: 'large-native-session', contextTokens: 48_000,
+    };
+    bindModelGroupSession(sessionId, selection, modelGroupCandidateKey(from), NOW);
+    const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+      evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupSessionBinding,
+        config: () => ({ routes: [{ ...route('order'), candidates: [from, target] }] }),
+        candidateFacts: async () => [
+          { ...fact('A', null, false), contextWindow: 128_000 },
+          { ...fact('B', null), contextWindow: 24_000 },
+        ],
+        now: () => NOW,
+      }, id, current, turn),
+    );
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async (input) => {
+      if (failure) throw createIpcError(failure, 'The smaller window could not be prepared');
+      if (!input.applyingUnattendedSelection) return { contextWindowConfirmationRequired: 24_000 };
+      Object.assign(row, { model: input.model, providerId: input.providerId, sdkSessionId: null });
+      return { persistedRoute: true };
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const writeSwitchNote = vi.fn(async () => {});
+
+    const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
+      readSession: async () => ({ ...row }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch,
+      writeSwitchNote,
+    }, sessionId);
+
+    const decision = await evaluateTurnRouting.mock.results[0]?.value;
+    expect(decision).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      target: { ...target, agentDeviceId: null },
+      crossEngine: false,
+      crossLocation: false,
+      requiresHandoffForWindow: true,
+    });
+    expect(decision).not.toHaveProperty('crossAccount');
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId, model: target.model, providerId: target.providerId, applyingUnattendedSelection: true,
+      routeChangeAttribution: { by: 'model-group', reason: 'preflight-unavailable' },
+    }));
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(result.switched).toBe(!failure);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(failure ? from : target));
+    if (failure) {
+      expect(row).toMatchObject({ ...from, sdkSessionId: 'large-native-session' });
+      expect(writeSwitchNote).not.toHaveBeenCalled();
+    } else {
+      expect(row).toMatchObject({ ...target, sdkSessionId: null });
+      expect(writeSwitchNote).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
     { readOnlyLocal: false, agentDeviceId: null },
     { readOnlyLocal: true, agentDeviceId: null },
     { readOnlyLocal: true, agentDeviceId: 'other-computer' },
@@ -1367,6 +1437,7 @@ describe('model group session bindings', () => {
     }, sessionId);
 
     expect(applied.switched).toBe(switched);
+    expect(performCrossSwitch).not.toHaveBeenCalled();
     expect(order).toEqual(switched ? ['pin account', 'apply route', 'release group'] : ['pin account', 'apply route']);
     if (switched) {
       expect(releaseLocalProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, 'acct-b');
@@ -1862,7 +1933,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       expectCross: true,
     },
     {
-      name: 'same-engine route escalated to a bounded handoff',
+      name: 'same-engine route needs unattended window preparation',
       target: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', agentDeviceId: null },
       expectCross: false,
       requiresWindowConfirmation: true,
@@ -1927,9 +1998,10 @@ describe('evaluateModelGroupBeforeSend', () => {
       permissionMode: 'default',
     };
 
-    const applySameEngineRoute = vi.fn(async () => example.requiresWindowConfirmation
-      ? { contextWindowConfirmationRequired: 100_000 }
-      : {});
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async (input) =>
+      example.requiresWindowConfirmation && !input.applyingUnattendedSelection
+        ? { contextWindowConfirmationRequired: 100_000 }
+        : {});
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const retireScheduledBaseline = vi.fn(async () => true);
 
@@ -1954,9 +2026,9 @@ describe('evaluateModelGroupBeforeSend', () => {
     }, sid, { scheduled: false });
 
     expect(recovered.switched).toBe(true);
-    if (example.expectCross || example.requiresWindowConfirmation) {
+    if (example.expectCross) {
       expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
-        targetAgentKind: example.expectCross ? 'claude-code' : 'codex',
+        targetAgentKind: 'claude-code',
         providerId: example.target.providerId,
         model: example.target.model,
         agentDeviceId: null,
@@ -1970,6 +2042,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       expect(applySameEngineRoute).not.toHaveBeenCalled();
     } else {
       expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+        applyingUnattendedSelection: true,
         providerId: example.target.providerId,
         model: example.target.model,
         effort: 'high',

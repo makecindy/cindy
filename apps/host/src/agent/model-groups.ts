@@ -18,6 +18,8 @@ import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { codexSource, subscriptionAccountUsageWindows } from '../../../desktop/src/main/menubar/collect.js';
+import type { MenubarWindowInput } from '../../../desktop/src/main/menubar/snapshot.js';
 import {
   recordFailedSessionRuntimeFallbackCandidate,
   type SessionRuntimeProfile,
@@ -35,6 +37,7 @@ import {
   createModelGroupHandlers,
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
+import type { ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
@@ -57,7 +60,56 @@ import type {
 } from '../../../desktop/src/main/model-groups/turnRouting.js';
 import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-model/auxiliaryRouteRefsCore.js';
 
+import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
+import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
+import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
+
 const log = createLogger('host-model-groups');
+
+function modelGroupWindows(windows: readonly MenubarWindowInput[]) {
+  return windows.map(({ usedPercent, resetsAtMs, windowMinutes }) =>
+    ({ usedPercent, resetAtMs: resetsAtMs, windowMs: windowMinutes * 60_000 }));
+}
+
+async function readLocalSubscriptionQuota(
+  view: ProviderView,
+  accountId: string | undefined,
+  now: number,
+  model: string,
+): Promise<ModelGroupLocalSubscriptionQuota | null> {
+  const ref = resolveSubscriptionPoolProvider(view.id);
+  if (ref?.kind !== 'openai' || ref.apiKey) return null;
+  const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
+  const members = pool.accounts.filter(account => !accountId || account.id === accountId);
+  const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
+  if (eligible.length === 0 && (pool.configured || accountId)) return { available: false, credits: false };
+
+  const readStandalone = async (): Promise<ModelGroupLocalSubscriptionQuota | null> => {
+    const snapshot = await readCodexAccountUsageSnapshot(view.id);
+    if (!snapshot) return null;
+    const usage = codexSource(view, snapshot, now, model);
+    return { credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows) };
+  };
+  if (eligible.length === 0) return readStandalone();
+
+  const choices = await Promise.all(eligible.map(async account => {
+    const windows = modelGroupWindows(subscriptionAccountUsageWindows('openai', account.usage, now, model));
+    const credits = account.usage?.codex?.credits;
+    const balance = credits?.balance == null ? Number.NaN : Number(credits.balance);
+    const fact = !account.apiKey && !account.usage && account.id === ref.ownAccount ? await readStandalone() : null;
+    const quota = fact ?? {
+      windows,
+      credits: !account.apiKey && (credits?.unlimited === true
+        || (credits?.hasCredits === true && (!Number.isFinite(balance) || balance > 0))),
+    };
+    return { quota, state: quotaWindowsScheduleState(quota.windows ?? [], now) };
+  }));
+  return (choices.find(choice => !choice.state.limited)
+    ?? choices.find(choice => choice.quota.credits)
+    ?? choices.reduce((earliest, choice) =>
+      (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
+}
 
 export interface HostModelGroupsPorts {
   listProviderViews(): Promise<ProviderView[]>;
@@ -170,6 +222,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       return ports.listLocalAgents().includes(makerAgent);
     },
     quotaWindows: async () => new Map(),
+    localSubscriptionQuota: (view, accountId, now, _quota, model) => readLocalSubscriptionQuota(view, accountId, now, model).catch(() => null),
     usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
     runningSessions: () => ports.runningSessions(),
     onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),

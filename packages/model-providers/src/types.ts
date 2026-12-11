@@ -161,6 +161,7 @@ export interface ModelInterfaceSnapshot {
 export interface CatalogModel {
   opaqueModelId?: true;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
+  membershipSource?: 'account-catalog' | 'public-catalog' | 'user-configured';
   interfaceUnavailable?: boolean;
   selectedInterface?: ModelInterfaceSnapshot;
   availableInterfaces?: ModelInterfaceSnapshot[];

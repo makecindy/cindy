@@ -1219,7 +1219,7 @@
       "scrollHint": "Scrolle in der Auswahl nach oben oder unten oder wähle „Automatisch scrollen“.",
       "recordHint": "Zeichne auf der Vorschau, um die Aufnahme mit Anmerkungen zu versehen.",
       "format": "Format",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Startet nach einem 3-Sekunden-Countdown.",
       "countdown": "Aufnahme startet in {{count}}",
       "systemAudio": "Lautsprecher",
@@ -1373,6 +1373,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "connectionTimeout": "Zeitüberschreitung bei der Verbindung. Prüfe dein Netzwerk und ob der Computer online ist, und verbinde dich erneut.",
+    "lockScreenServiceRequired": "Der Windows-Computer ist gesperrt und die „Steuerung des Sperrbildschirms“ ist nicht aktiv (nach einem Update oder Neustart von Cindy ist eine erneute Autorisierung erforderlich). Entsperre zuerst den Computer, autorisiere „Steuerung des Sperrbildschirms“ in Cindy unter „Einstellungen → Remote-Verbindung → Remotedesktop“ erneut und verbinde dich dann wieder.",
     "connectionBusy": "Ein anderes Gerät ist mit diesem Remotedesktop verbunden. Beende den Remotedesktop auf diesem Gerät und versuche erneut, dich zu verbinden.",
     "takeoverConnection": "Verbindung übernehmen",
     "connectionBusyTakeover": "Ein anderes Gerät ist mit diesem Desktop verbunden. Durch die Übernahme wird das Gerät getrennt.",
@@ -4037,6 +4038,7 @@
         "imported": "Bereits importiert",
         "sourceError": "Verlauf von {{name}} konnte nicht gelesen werden"
       },
+      "directoryUnconfirmed": "Ordnerstatus noch unbestätigt",
       "missingDir": "Ordner fehlt",
       "groupTasks_one": "{{count}} Aufgabe",
       "groupTasks_other": "{{count}} Aufgaben",
@@ -5083,7 +5085,14 @@
           "writeFailed": "Der Ausführungsort konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
         "sameAccountConnections": "Gespeicherte Verbindungen für dieses Konto",
-        "sameAccountConnectionsHint": "Dieses Konto wird nur einmal angezeigt. Die Auswahl einer Verbindung ändert nur die verwalteten Einstellungen; bestehende Aufgaben behalten ihre Verbindung."
+        "sameAccountConnectionsHint": "Dieses Konto wird nur einmal angezeigt. Die Auswahl einer Verbindung ändert nur die verwalteten Einstellungen; bestehende Aufgaben behalten ihre Verbindung.",
+        "googleAiPlan": {
+          "title": "Monatliche API-Credits für Google AI Pro / Ultra",
+          "description": "Löse $10/Monat (Pro) oder $40–$100/Monat (Ultra) in AI Studio für kostenpflichtige Gemini API-Keys ein; Guthaben findest du in Google Cloud Billing.",
+          "viewBilling": "Abrechnung & Guthaben",
+          "openAntigravity": "Antigravity öffnen",
+          "connectAntigravity": "Antigravity-Abo verbinden"
+        }
       },
       "detect": {
         "groupLabel": "Auf diesem Gerät erkannt",
@@ -5192,7 +5201,48 @@
           "signInWithGoogle": "Mit Google anmelden",
           "addAnotherAccount": "Weiteres Google-Konto anmelden",
           "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
-          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen.",
+          "planSubtitle": "Wähle aus, wie dein Google AI Pro- oder Ultra-Abo verbunden werden soll.",
+          "pathGroupLabel": "Verbindungsmethode für Google AI-Abo",
+          "recommendedBadge": "Empfohlen",
+          "perMonth": "/ Mon.",
+          "pathAntigravity": {
+            "title": "Antigravity-Plugin",
+            "desc": "Nutze das wöchentliche Kontingent deines Google AI-Abos direkt mit Multi-Account-Pools.",
+            "point1": "Höheres Wochenkontingent · Kein 7-Tage-Reconnect",
+            "point2": "Inklusive Websuche und Bilderzeugung"
+          },
+          "pathApiCredits": {
+            "title": "Monatliche API-Credits",
+            "desc": "Löse monatliche Pro- oder Ultra-Credits mit einem kostenpflichtigen API-Key für alle integrierten Engines ein.",
+            "point1": "Pro $10 · Ultra $40 / $100 pro Monat",
+            "point2": "Keine CLI nötig · Für alle integrierten Engines"
+          },
+          "setupSteps": {
+            "plugin": "Offizielles Plugin installieren",
+            "cli": "Lokale CLI prüfen",
+            "signIn": "Mit Google anmelden"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Monatliche Google Cloud Credits in AI Studio einlösen",
+            "claimDesc": "Verknüpfe ein Cloud-Rechnungskonto (Prepay ab $5; monatliche Gutschriften gelten 12 Monate und werden zuerst verbraucht).",
+            "keyTitle": "Kostenpflichtigen Gemini API-Key erstellen oder kopieren",
+            "keyDesc": "Nutze einen Key aus demselben Projekt, das mit diesem Rechnungskonto verknüpft ist.",
+            "connectTitle": "API-Key in Cindy einfügen",
+            "connectDesc": "Nutze Gemini 4 in Pi, Claude Code und Codex inklusive Bilderzeugung und Suche."
+          },
+          "claimCreditsAction": "Monatliche Credits einlösen",
+          "continueApiKey": "Weiter zum API-Key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Du hast ein Google AI Pro- oder Ultra-Abo?",
+          "planHintDesc": "Persönliche Pro-Abos enthalten $10/Monat und Ultra-Abos $40 oder $100/Monat an Gemini API-Credits (jeweils 12 Monate gültig). Mit einem kostenpflichtigen API-Key direkt in allen integrierten Engines nutzbar.",
+          "switchToAntigravity": "Stattdessen Antigravity-Plugin nutzen"
         }
       },
       "local": {
@@ -7441,6 +7491,7 @@
       },
       "toast": {
         "revoked": "Zugriff für dieses Gerät widerrufen",
+        "databasePending": "Einstellungen gespeichert, Datenbankbestätigung ausstehend",
         "revokeFailed": "Zugriff konnte nicht widerrufen werden",
         "restored": "Zugriff für dieses Gerät wiederhergestellt",
         "restoreFailed": "Zugriff konnte nicht wiederhergestellt werden"
@@ -10295,6 +10346,8 @@
         "subscribeToolExecutionDetail": "Empfängt Werkzeugnamen, Eingaben, Ergebnisse und Fehler. Beobachtet, ohne die Ausführung zu ändern.",
         "subscribeNativeRecovery": "Native Wiederherstellungsereignisse",
         "subscribeNativeRecoveryDetail": "Empfängt den Status der Engine bei Wiederholungsversuchen, Kontextkomprimierung und Aufgabenstopps.",
+        "subscribeComposerState": "Eingabeentwurf abonnieren",
+        "subscribeComposerStateDetail": "Empfängt den noch nicht gesendeten Entwurf der geöffneten lokalen Aufgabe, Metadaten zu Anhängen, die nächsten Laufzeiteinstellungen und die Kontext-Tokenzahl.",
         "subscribeTaskState": "Ereignisse zum Aufgabenstatus",
         "subscribeTaskStateDetail": "Empfängt Änderungen bei Ausführung, Warten, Abschluss, Archivierung und ausgeblendeten Aufgaben.",
         "subscribeActivity": "Erkennt, wann die KI nachdenkt und wann sie auf dich wartet",
@@ -10450,6 +10503,7 @@
             "composer_toolbar": "Eingabe-Werkzeugleiste",
             "session_header": "Aufgabenkopf",
             "statusbar": "Statusleiste",
+            "statusbar_trailing": "rechter Bereich der Statusleiste",
             "message_actions": "Nachrichten-Aktionsleiste",
             "message_menu": "Mehr-Menü der Nachricht",
             "turn_footer": "Antwortfuß",
@@ -10624,7 +10678,9 @@
         "browserActivated": "Browsererweiterung ausgewählt",
         "browserActivationFailed": "Die Erweiterung konnte nicht ausgewählt werden. Prüfe, ob sie aktiviert ist, und bestätige gegebenenfalls den Verbindungswechsel.",
         "automationHostSelect": "Diesen Computer für die automatischen Aufgaben von {{name}} verwenden?",
+        "automationHostSelectOther": "{{device}} für die automatischen Aufgaben von {{name}} verwenden?",
         "automationHostClear": "Die Zuordnung dieses Computers für die automatischen Aufgaben von {{name}} aufheben?",
+        "automationHostClearCurrent": "Den aktuell ausgewählten Computer für die automatischen Aufgaben von {{name}} entfernen?",
         "browserSwitchTitle": "Verbindung der Browsererweiterung wechseln?",
         "browserSwitchMessage": "„{{name}}“ für diese Verbindung verwenden?",
         "browserSwitchDetail": "Instanz: {{instance}}\nRegistrierung: {{host}}\nDies ersetzt die aktuelle Registrierung. Die Erweiterung verbindet sich mit diesem Plugin.",
@@ -14828,12 +14884,7 @@
       },
       "failureHint": {
         "title": "Fehlgeschlagene Antworten",
-        "one": "{{name}} konnte nicht antworten",
-        "oneAnonymous": "1 fehlgeschlagene Antwort",
-        "many_one": "{{count}} fehlgeschlagene Antwort",
-        "many_other": "{{count}} fehlgeschlagene Antworten",
-        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
-        "dismissAll": "Alle löschen"
+        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
       },
       "topicCard": {
         "replyTopic": "Auf Thema antworten",
@@ -14902,6 +14953,7 @@
         "description": "Wenn dieser Freund bei einer Anmeldung, einem Passwort oder einem Code ankommt, den er nicht selbst eingeben kann, kann er dich bitten, die Eingabe auf einem deiner Geräte zu übernehmen. Deine Eingaben werden niemals mit ihm geteilt."
       },
       "intro": "Wähle, welche Skills, Tools und MCP-Server dieser Freund nutzen kann. Änderungen gelten ab der nächsten Nachricht.",
+      "projectIntro": "Dieser Freund übernimmt die Skills lokaler Plugins aus seinem Projekt.",
       "alwaysOn": "Immer an",
       "core": {
         "group": "Kern-Skill",
@@ -15132,6 +15184,8 @@
       "desktopSkillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
       "shadowTitle": "Dieser Freund läuft jetzt auf „{{device}}“",
       "shadowHint": "Auf diesem Computer bleibt der bisherige Chat schreibgeschützt. Neuere Nachrichten findest du auf dem Hauptcomputer.",
+      "localRestorePendingTitle": "Wiederherstellung dieses Freundes auf diesem Computer steht noch aus",
+      "localRestorePendingHint": "Auf diesem Computer bleibt der bisherige Chat schreibgeschützt. Starte die Wiederherstellung rechts erneut, um fortzufahren.",
       "openOnHome": "Auf „{{device}}“ öffnen",
       "runsOn": "Läuft auf „{{device}}“",
       "runsHere": "Läuft auf diesem Computer",
@@ -16251,7 +16305,14 @@
           "earlierSteps_one": "… {{count}} früherer Schritt nicht angezeigt",
           "earlierSteps_other": "… {{count}} frühere Schritte nicht angezeigt",
           "recordTitle_one": "Verlauf · {{count}} Schritt · {{elapsed}}",
-          "recordTitle_other": "Verlauf · {{count}} Schritte · {{elapsed}}"
+          "recordTitle_other": "Verlauf · {{count}} Schritte · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} früherer Schritt ausgeblendet",
+          "planOmittedBefore_other": "… {{count}} frühere Schritte ausgeblendet",
+          "planOmittedAfter_one": "… {{count}} weiterer Schritt ausgeblendet",
+          "planOmittedAfter_other": "… {{count}} weitere Schritte ausgeblendet",
+          "planRecordTitle": "Verlauf · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Verlauf · {{completed}}/{{total}} · {{count}} Schritt · {{elapsed}}",
+          "recordTitleWithPlan_other": "Verlauf · {{completed}}/{{total}} · {{count}} Schritte · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} Bild konnte nicht als Anhang gesendet werden.",
@@ -17483,6 +17544,7 @@
       "inputNotSupported": "Dieser Computer unterstützt diesen Nachrichtentyp für die Aufgabe nicht.",
       "taskClearedBeforeSend": "Die Aufgabe wurde oder wird gerade geleert. Die Nachricht bleibt auf diesem Gerät gespeichert.",
       "invalidInput": "Der Computer hat die Nachricht wegen ungültiger Inhalte abgelehnt.",
+      "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
       "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "other": "Diese Aktion wurde nicht abgeschlossen. Versuche es gleich erneut.",
       "deleteConfirmTitle": "Diese Nachricht löschen?",
@@ -18061,6 +18123,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Inaktive Worktrees & Branches bereinigen",
+      "branchOnlyTitle": "Viele lokale Branches",
+      "branchOnlyEmpty": "Der Hinweis bezieht sich auf die Anzahl lokaler Branches. Es gibt keine Worktrees für die direkte Bereinigung.",
       "entryUrgentTitle": "Inaktive Worktrees bereinigen",
       "entrySub": "{{cindyBranches}} alte Branches & {{idleWorktrees}} ungenutzte Kopien angesammelt",
       "entrySubWithFailed": "{{cindyBranches}} alte Branches, {{idleWorktrees}} ungenutzt & {{failed}} Reste",
@@ -18525,6 +18589,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "messageNotSent": "Deine Nachricht wurde nicht gesendet.",
@@ -18832,6 +18897,24 @@
       "zoomOut": "Verkleinern",
       "zoomIn": "Vergrößern",
       "close": "Schließen"
+    },
+    "svg": {
+      "viewSource": "Quelltext anzeigen",
+      "viewImage": "Bild anzeigen",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "viewOriginal": "Original anzeigen",
+      "lossyHint": "Einige Effekte werden nicht angezeigt. Original anzeigen.",
+      "unsupported": "Kann nicht als Bild angezeigt werden",
+      "background": "Hintergrund",
+      "backgroundLight": "Hell",
+      "backgroundDark": "Dunkel",
+      "backgroundChecker": "Schachbrett",
+      "fit": "An Fenster anpassen",
+      "actualSize": "1:1",
+      "download": "Herunterladen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern"
     },
     "lightbox": {
       "pathCopied": "Pfad kopiert",
@@ -19220,6 +19303,9 @@
         "directory": "Verzeichnis: ",
         "baseline": "Basis-Branch: ",
         "additionalDirectories": "Außerdem: ",
+        "deliverySent": "Die Ergebnisse wurden der ursprünglichen Aufgabe zugestellt.",
+        "deliveryNotSent": "Die Ergebnisse wurden nicht an die ursprüngliche Aufgabe gesendet.",
+        "deliveryUnknown": "Die Zustellung ist ungewiss. Prüfe vor erneutem Senden die ursprüngliche Aufgabe.",
         "unverifiedResult": "Die Überprüfung ergab diese Befunde, deren Gültigkeit jedoch nicht bestätigt werden konnte."
       }
     },
@@ -19531,6 +19617,7 @@
     },
     "turnChanges": {
       "title": "{{count}} Dateien geändert",
+      "recordedTitle": "Erfasste Dateien: {{count}}",
       "partialTitle": "Dateiänderungen wurden nicht vollständig erfasst",
       "review": "Prüfen",
       "undo": "Rückgängig",
@@ -20347,6 +20434,7 @@
         "custom": "Projektzeilen ziehen"
       },
       "filterCreatorsHeading": "Freunde",
+      "showTeammateTasks": "Aufgaben von Freunden anzeigen",
       "filterCreatorsAny": "Alle",
       "hideHeading": "Ausblenden",
       "hideOptions": {
@@ -20705,7 +20793,15 @@
       "deepLink": {
         "copied": "Link kopiert",
         "copyFailed": "Kopieren fehlgeschlagen, bitte manuell kopieren",
-        "projectNotFound": "Projekt nicht gefunden – es wurde möglicherweise archiviert oder existiert nicht auf diesem Gerät"
+        "projectNotFound": "Projekt nicht gefunden – es wurde möglicherweise archiviert oder existiert nicht auf diesem Gerät",
+        "pluginNotFound": "Plugin „{{plugin}}“ ist nicht installiert. Installiere es zuerst unter Plugins.",
+        "pluginAmbiguous": "Mehrere Instanzen des Plugins „{{plugin}}“ sind installiert. Wähle eine unter Plugins aus.",
+        "pluginUnavailable": "Plugin „{{name}}“ ist derzeit nicht verfügbar. Prüfe den Status unter Plugins.",
+        "pluginNeedsSetup": "Plugin „{{name}}“ muss vor der Nutzung eingerichtet werden. Schließe die Einrichtung unter Plugins ab.",
+        "replaceDraftTitle": "Aktuellen Entwurf ersetzen?",
+        "replaceDraftDescription": "Im Eingabefeld für neue Aufgaben gibt es bereits einen ungesendeten Entwurf. Durch die Frage aus diesem Link ersetzen?",
+        "replaceDraftConfirm": "Entwurf ersetzen",
+        "replaceDraftCancel": "Aktuellen Entwurf behalten"
       },
       "railUnreadHint": "Neue Nachricht wartet auf Antwort",
       "railNav": {
@@ -23993,6 +24089,76 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Zusammenarbeitsmodus",
+      "single": "Einzeln",
+      "team": "Team",
+      "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen"
+    },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "An Lead schreiben",
+      "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
+      "members": "Mitglieder im Team: {{names}}",
+      "sendAndEnable": "Senden und Zusammenarbeit starten",
+      "firstMessageSent": "Erste Nachricht an Lead gesendet",
+      "recheckTeam": "Prüfe vor dem Senden die Teameinstellungen für den neuen Computer.",
+      "recheckMember": "Prüfe die Einstellungen dieser Person für den neuen Computer.",
+      "teamCount_one": "Team · {{count}} Mitglied",
+      "teamCount_other": "Team · {{count}} Mitglieder"
+    },
+    "teamProgress": {
+      "title": "Fortschritt der Teamerstellung",
+      "summary": "{{created}} von {{total}} Mitgliedern erstellt",
+      "initialInstructionNotSent": "Erste Aufgabe wurde nicht gesendet",
+      "initialInstructionUnconfirmed": "Versand der ersten Aufgabe konnte nicht bestätigt werden",
+      "rosterCandidate": "Gleicher Name in der Liste: {{name}}",
+      "retry": "Erneut versuchen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut versuchen",
+      "reconcile": "Mitgliederliste prüfen",
+      "edit": "Team bearbeiten",
+      "background": "Im Hintergrund fortsetzen",
+      "done": "Fertig",
+      "softLimitExceeded": "Das Team überschreitet die empfohlene Größe.",
+      "rosterUnavailable": "Die Mitgliederliste konnte nicht bestätigt werden.",
+      "noCandidates": "Keine Mitglieder mit passendem Namen gefunden.",
+      "status": {
+        "pending": "In der Warteschlange",
+        "creating": "Wird erstellt",
+        "created": "Erstellt",
+        "not-created": "Nicht erstellt",
+        "uncertain": "Ungewiss",
+        "not-started": "Nicht begonnen"
+      },
+      "reason": {
+        "owner-changed": "Das Konto wurde gewechselt.",
+        "team-changed": "Das aktive Team hat sich geändert.",
+        "device-unavailable": "Der Zugriff auf den Computer hat sich geändert.",
+        "stopped": "Die Erstellung wurde gestoppt.",
+        "state-unavailable": "Aktives Team oder freie Plätze konnten nicht bestätigt werden.",
+        "capacity": "Das Team hat die maximale Mitgliederzahl erreicht.",
+        "first-member-failed": "Das erste Mitglied wurde nicht erstellt.",
+        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
+      }
+    },
+    "teamChatCard": {
+      "creating": "Team wird erstellt",
+      "finished": "Team ist bereit",
+      "partial": "Ein Teil des Teams ist bereit",
+      "incomplete": "Teamerstellung unvollständig",
+      "count": "{{ready}} / {{total}} bereit",
+      "readyWaiting": "Bereit · Wartet",
+      "readyWorking": "Bereit · Arbeit begonnen",
+      "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
+      "failed": "Nicht erstellt: {{reason}}",
+      "unconfirmed": "Nicht bestätigt: {{reason}}",
+      "notStarted": "Nicht gestartet: {{reason}}",
+      "branchUnavailable": "Branch nicht verfügbar",
+      "companionModel": "Eigenes Modell des Freundes",
+      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
+      "viewProgress": "Fortschritt ansehen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
+    },
     "teamView": {
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
@@ -24014,6 +24180,7 @@
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
+      "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
       "lead": "Lead · {{name}}",
@@ -24315,6 +24482,7 @@
     "toast": {
       "failed": "Review konnte nicht gestartet werden",
       "remoteUnsupported": "Diese Version kann nur lokale Aufgaben prüfen",
+      "acceptanceUnconfirmed": "Es ist unklar, ob die Prüfung begonnen hat. Versuche es hier erneut, um dieselbe Prüfung abzufragen.",
       "agentDeviceUnsupported": "Für Aufgaben, deren Agent auf einem anderen Computer läuft, ist noch kein Review verfügbar"
     },
     "externalArtifactConfirm": {
@@ -26922,6 +27090,8 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Verbleibendes Kontingent wird abgerufen…",
+    "usageTimedOut": "Zeitüberschreitung beim Abrufen des Kontingents",
     "refreshUsage": "Verbleibendes Kontingent aktualisieren",
     "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",
@@ -27104,7 +27274,9 @@
     "invalid": "Diese Cindy-Datei ist ungültig oder beschädigt. Lade sie erneut herunter.",
     "failed": "Diese Datei konnte nicht importiert werden. Versuche es erneut.",
     "themeInstalled": "Theme hinzugefügt. Wähle es in den Darstellungseinstellungen aus.",
-    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen."
+    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen.",
+    "installInCindy": "In Cindy installieren",
+    "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
     "title": "Smartes Routing",
@@ -27178,6 +27350,8 @@
       "only": "Derzeit als einzige verfügbar",
       "soonest": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst",
       "soonestUntil": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst ({{reset}})",
+      "creditsFallback": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit Credits weiter",
+      "creditsFallbackSource": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit den Credits von {{source}} weiter",
       "standby": "Diesmal nicht an der Reihe",
       "standbyQuota": "Noch {{left}} % Kontingent, Zurücksetzung erst am {{reset}} – wird aufgespart",
       "off": "In dieser Route deaktiviert",
@@ -27405,6 +27579,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
+      "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

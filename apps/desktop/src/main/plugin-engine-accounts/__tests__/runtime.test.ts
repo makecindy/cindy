@@ -218,6 +218,38 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('returns the selected quota before its model scopes and keeps the last reading on timeout', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const command = { action: 'read' as const, providerId: PROVIDER };
+    await runPluginEngineAccountCommand(command);
+    const initial = { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 48, models: [] }] };
+    const final = { ...initial, windows: [{ ...initial.windows[0]!, models: ['fixture-model'] }] };
+    let complete!: () => void;
+    const catalog = new Promise<void>(resolve => { complete = resolve; });
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        await Promise.resolve();
+        options?.onPreview?.(initial);
+        await catalog;
+        options?.onProbeResult?.(final);
+        return final;
+      });
+      const selected = { ...command, refreshUsageAccountId: B };
+      const account = (view: Awaited<ReturnType<typeof runPluginEngineAccountCommand>>) => view.accounts.find(row => row.id === B)!;
+      expect(account(await runPluginEngineAccountCommand(selected)).usage?.plugin).toEqual(initial);
+      complete();
+      await vi.waitFor(async () => expect(account(await runPluginEngineAccountCommand(command)).usage?.plugin).toEqual(final));
+      probe.mockImplementationOnce(async (_key, _dir, options) => { options?.onTimeout?.(); return final; });
+      expect(account(await runPluginEngineAccountCommand(selected))).toMatchObject({ usageRefreshTimedOut: true, usage: { plugin: final } });
+      probe.mockResolvedValueOnce(final);
+      expect(account(await runPluginEngineAccountCommand(selected)).usageRefreshTimedOut).toBeUndefined();
+    } finally {
+      complete();
+      probe.mockRestore();
+    }
+  });
+
   it('shares a pending account probe between concurrent retries', async () => {
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
@@ -1803,4 +1835,31 @@ it('exposes only scoped digests for verified plugin engine logins, never the raw
   const matchedB = matchedView.accounts.find(account => account.id === B)!;
   expect(matchedB.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
   expect(matchedB.accountKey).not.toBe(rootA.accountKey);
+});
+
+it('tags paused and disconnected plugin engine dispatch errors with SUBSCRIPTION_ACCOUNT_UNAVAILABLE', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+  }));
+  const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:pause-prefix'], { resuming: false });
+  expect(lease?.accountId).toBe(A);
+  try {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+    }));
+    expect(() => lease!.assertDispatchable()).toThrow(/^\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] The task subscription account is disabled; retry to switch accounts$/);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.filter(account => account.id !== A),
+    }));
+    expect(() => lease!.assertDispatchable()).toThrow(/^\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Subscription account was disconnected$/);
+  } finally {
+    lease?.release();
+  }
 });

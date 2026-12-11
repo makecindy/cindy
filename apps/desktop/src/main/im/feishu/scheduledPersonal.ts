@@ -19,7 +19,6 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
     return { chatId, replyTo: message.message_id, thread: true };
   }
   return { route, caller: (requestId, check) => ({ route, requestId, assertCurrent,
-    shareBaseUrl: () => im.getShareBaseUrl?.() ?? null,
     async apply(state, req, save) {
       if (lane) {
         await check(); assertCurrent();
@@ -29,7 +28,7 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
       }
       await applyCardKit({ callApi: async args => {
         await check(); assertCurrent(); return im.callApi(args);
-      }, getShareBaseUrl: () => im.getShareBaseUrl?.() ?? null }, req.op === 'create' ? await target() : { chatId }, state, req, save, assertCurrent,
+      } }, req.op === 'create' ? await target() : { chatId }, state, req, save, assertCurrent,
         state.submissions.filter(s => s.once).map(s => s.action), state.sequence);
     },
   }) };

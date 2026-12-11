@@ -2,6 +2,7 @@ import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../loca
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind } from '@cindy/maker-core';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
@@ -104,6 +105,7 @@ export interface RunModelGroupBeforeSendPorts {
     fastMode: boolean | 'ultrafast';
     effortExplicit?: boolean;
     fastExplicit?: boolean;
+    applyingUnattendedSelection: true;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
   }): Promise<{
     deferred?: boolean;
@@ -152,7 +154,10 @@ export function describeModelGroupTurnSwitchCause(
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
-  return translate('modelGroups.turnSwitch.sourceDisabled').replaceAll('{{source}}', detail?.source ?? '');
+  const key = detail?.usesCredits
+    ? 'modelGroups.turnSwitch.sourceDisabledCredits'
+    : 'modelGroups.turnSwitch.sourceDisabled';
+  return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
 function describeSwitchReason(
@@ -160,7 +165,10 @@ function describeSwitchReason(
   decision: ModelGroupTurnDecisionSwitch,
 ): string {
   if (decision.cause === 'source-disabled' && ports.describeCause) {
-    return ports.describeCause(decision.cause, { source: decision.fromSource ?? decision.groupName });
+    return ports.describeCause(decision.cause, {
+      source: decision.fromSource ?? decision.groupName,
+      ...(decision.usesCredits ? { usesCredits: true } : {}),
+    });
   }
   return `${decision.fromLabel} → ${ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause]}`;
 }
@@ -379,7 +387,7 @@ export async function runModelGroupBeforeSend(
           && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
           && Boolean(switchDecision.target.accountId || rowAccountId))
         : switchDecision.crossAccount === true;
-      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || switchDecision.requiresHandoffForWindow === true;
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount;
       const modelChoiceCommit = deferred && stored ? {
         expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
         binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
@@ -417,39 +425,37 @@ export async function runModelGroupBeforeSend(
         ? nextFastMode
         : selectedFastMode;
       if (!useCrossPath) {
+        if (switchDecision.target.agentDeviceId && switchDecision.requiresHandoffForWindow) {
+          return { switched: false, stopRetry: true };
+        }
         if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, {
             providerId: switchDecision.target.providerId,
             ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
           });
         }
-        const sameRes = await ports.applySameEngineRoute({
-          ...choiceOptions,
-          sessionId,
-          model: switchDecision.target.model,
-          providerId: switchDecision.target.providerId,
-          effort: nextEffort,
-          fastMode: nextFastMode,
-          effortExplicit: Boolean(switchDecision.target.effort),
-          fastExplicit: selectedFastMode !== undefined,
-          routeChangeAttribution,
-        });
-        if (sameRes.contextWindowConfirmationRequired) {
-          const crossRes = await ports.performCrossSwitch({
+        let sameRes: Awaited<ReturnType<RunModelGroupBeforeSendPorts['applySameEngineRoute']>>;
+        try {
+          sameRes = await ports.applySameEngineRoute({
             ...choiceOptions,
             sessionId,
-            targetAgentKind: targetMakerAgent,
-            agentDeviceId: switchDecision.target.agentDeviceId,
             model: switchDecision.target.model,
             providerId: switchDecision.target.providerId,
-            effort: crossEffort,
-            fastMode: crossFastMode,
-            skipBootstrap: !options.bootstrapAfterSwitch,
+            effort: nextEffort,
+            fastMode: nextFastMode,
+            effortExplicit: Boolean(switchDecision.target.effort),
+            fastExplicit: selectedFastMode !== undefined,
+            applyingUnattendedSelection: true,
             routeChangeAttribution,
-            ...localRoute,
           });
-          switched = crossRes.switched;
-        } else if (sameRes.deferred || sameRes.superseded) {
+        } catch (error) {
+          if (!applyingDeferredChoice && isIpcError(error) &&
+            (error.code.startsWith('MODEL_WINDOW_') || error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN')) {
+            return { switched: false, stopRetry: true };
+          }
+          throw error;
+        }
+        if (sameRes.contextWindowConfirmationRequired || sameRes.deferred || sameRes.superseded) {
           stopRetry = true;
         } else {
           switched = true;

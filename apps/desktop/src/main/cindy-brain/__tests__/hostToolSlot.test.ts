@@ -6,6 +6,7 @@ import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
 const tempDirs: string[] = [];
 const tempDir = (prefix: string) => {
@@ -1265,11 +1266,14 @@ describe('plugin model price quotes', () => {
     models: unknown,
     tool = 'quote',
     registryOverride?: unknown,
+    overrides?: () => ModelPriceOverridesSnapshot,
+    displayProvider: (id: string) => undefined = () => undefined,
   ) => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'model-prices', tool, args: { models },
   }, () => true, {
     ...f.ports,
     ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
+    modelPriceOverrides: overrides ? { read: overrides, displayProvider } : undefined,
   });
   const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
     JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
@@ -1288,6 +1292,60 @@ describe('plugin model price quotes', () => {
     expect(entries['deepseek-v4.1-flash'].quotes[0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
     expect(entries['step-5'].quotes).toEqual([]);
     expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('appends matching local overrides alongside unchanged reference quotes for approved usage callers', async () => {
+    const f = fixture();
+    const displayProvider = vi.fn(() => undefined);
+    const overrides = vi.fn((): ModelPriceOverridesSnapshot => ({
+      [JSON.stringify(['anthropic', 'claude-code', 'claude-sonnet-4-6'])]: {
+        providerId: 'anthropic', agent: 'claude-code', modelId: 'claude-sonnet-4-6',
+        values: { inputPerMtok: 2 }, baseReference: { currency: 'USD',
+          inputPerMtok: 3, outputPerMtok: 9, cacheReadPerMtok: null, cacheCreatePerMtok: null },
+        updatedAt: '2026-01-01',
+      },
+      [JSON.stringify(['custom:gateway', 'codex', 'private-model'])]: {
+        providerId: 'custom:gateway', agent: 'codex', modelId: 'private-model',
+        values: { currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null },
+        baseReference: null, updatedAt: '2026-01-01',
+      },
+    }));
+    const models = ['anthropic/sonnet', 'CUSTOM:GATEWAY/PRIVATE-MODEL', 'private-model', 'anthropic/private-model', 'missing'];
+    const publicResult = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).not.toHaveBeenCalled();
+    expect(displayProvider).not.toHaveBeenCalled();
+    expect(publicResult.capabilities).toBeUndefined();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).toHaveBeenCalledOnce();
+    expect(displayProvider.mock.calls).toEqual([['anthropic'], ['custom:gateway']]);
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.source).toBe('model-registry');
+    expect(answer.quotes[0].quotes[0]).toEqual(publicResult.quotes[0].quotes[0]);
+    expect(answer.quotes[0].quotes[1]).toMatchObject({
+      providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], source: 'user-override',
+      inputPerMtok: 2, outputPerMtok: 9,
+    });
+    for (const index of [1, 2]) {
+      expect(answer.quotes[index].quotes).toEqual([expect.objectContaining({
+        providerId: 'custom:gateway', modelId: 'private-model', agents: ['codex'], source: 'user-override',
+        currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null,
+      })]);
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('updatedAt');
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('baseReference');
+    }
+    expect(answer.quotes.slice(3)).toEqual(publicResult.quotes.slice(3));
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, models, 'quote', registry(), overrides))).toBe('PERMISSION_DENIED');
+    expect(overrides).toHaveBeenCalledOnce();
+  });
+
+  it('advertises override support for an approved usage caller with an empty local store', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, ['missing'], 'quote', registry(), () => ({})));
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.quotes).toEqual([{ model: 'missing', quotes: [] }]);
   });
 
   it('normalizes dated anthropic wire ids and bare family aliases', async () => {
@@ -1520,5 +1578,48 @@ describe('plugin model price quotes', () => {
     f.ghost.enabled = true;
     f.ghost.approval = { state: 'invalid' };
     expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
+  });
+});
+
+describe('provider-info host tool', () => {
+  const call = (f: ReturnType<typeof fixture>, args: Record<string, unknown> = { providerId: 'openai' }) =>
+    handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
+      () => true, f.ports);
+
+  it('requires approved usage before resolving any route', async () => {
+    const f = fixture();
+    f.ports.providerInfo = vi.fn();
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    expect(code(await call(f, { providerId: 'openai', sessionId: null }))).toBe('INVALID_PARAMS');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+  });
+
+  it('passes the validated session through the real host slot and redacts errors', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => ({
+      connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered',
+    } as const));
+    const args = { providerId: 'openai', sessionId: 'owned-task', agentKind: 'codex' };
+    const result = await call(f, args);
+    expect(f.ports.providerInfo).toHaveBeenCalledWith(args);
+    const response = result.content[0];
+    expect(JSON.parse(response.type === 'text' ? response.text : '{}')).toMatchObject({ connected: true, billingMode: 'metered', quota: null });
+    f.ports.providerInfo = vi.fn(async () => { throw new Error('PERMISSION_DENIED'); });
+    expect(code(await call(f, args))).toBe('PERMISSION_DENIED');
+  });
+
+  it.each(['owner', 'approval', 'uninstall'])('drops results when %s changes during lookup', async change => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => {
+      if (change === 'owner') f.changeOwner();
+      else if (change === 'approval') f.ghost.approval = { state: 'approved', revision: 'r2' };
+      else f.remove();
+      return { connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered' } as const;
+    });
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
   });
 });
