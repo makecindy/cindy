@@ -2,7 +2,7 @@ import type { AgentEvent } from '@cindy/maker-core';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import type { ForegroundHostTaskActivity, SessionActivityPayload } from '@cindy/device-link';
 import { DeferredSessionCompletions } from '../../../desktop/src/main/agent-island/deferredSessionCompletions.js';
-import { toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
+import { safeSessionActionSummary, toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
 import {
   SilencedRelayHoldRegistry,
   createSilencedHoldRunningActivity,
@@ -57,6 +57,7 @@ export interface HostSessionActivitySummary {
   phase: AgentIslandSessionPhase;
   attention: boolean;
   lastActivityAtMs?: number;
+  currentActionSummary?: string;
 }
 
 export interface HostSessionActivityTrackerPorts {
@@ -474,6 +475,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       map.set(snapshot.sessionId, {
         phase: snapshot.phase,
         attention: snapshot.attention,
+        currentActionSummary: safeSessionActionSummary(snapshot),
         ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
           ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
       });

@@ -3999,6 +3999,7 @@
         "imported": "已經匯入過的任務",
         "sourceError": "{{name}} 的記錄讀不出來"
       },
+      "directoryUnconfirmed": "資料夾狀態尚未確認",
       "missingDir": "原資料夾已不存在",
       "groupTasks_other": "{{count}} 個任務",
       "dialogue": "對話",
@@ -15113,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」無法接收技能「{{slug}}」，正文為 {{bodyBytes, number}} 位元組，超過 64 KB。「{{name}}」仍在原電腦上執行。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
       "shadowTitle": "這個夥伴已在「{{device}}」上執行",
       "shadowHint": "這裡保留這台電腦的唯讀對話記錄。請在主電腦上查看後續訊息。",
+      "localRestorePendingTitle": "這個夥伴的本機恢復尚未完成",
+      "localRestorePendingHint": "這裡保留這台電腦的唯讀對話記錄。點擊右側按鈕繼續在這台電腦恢復。",
       "openOnHome": "開啟「{{device}}」上的夥伴",
       "runsOn": "在「{{device}}」上執行",
       "runsHere": "在這台電腦上執行",

@@ -3999,6 +3999,7 @@
         "imported": "이미 가져온 작업",
         "sourceError": "{{name}} 기록을 읽을 수 없습니다"
       },
+      "directoryUnconfirmed": "폴더 상태 미확인",
       "missingDir": "원래 폴더 없음",
       "groupTasks_other": "작업 {{count}}개",
       "dialogue": "대화",
@@ -15113,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
       "shadowTitle": "이 동반자는 '{{device}}'에서 실행 중입니다",
       "shadowHint": "이 컴퓨터에는 읽기 전용 대화 기록이 남습니다. 이후 메시지는 주 컴퓨터에서 확인하세요.",
+      "localRestorePendingTitle": "이 동반자의 이 컴퓨터 복원이 아직 완료되지 않았습니다",
+      "localRestorePendingHint": "이 컴퓨터에는 읽기 전용 대화 기록이 남습니다. 오른쪽 버튼으로 복원을 다시 시도하세요.",
       "openOnHome": "“{{device}}”에서 열기",
       "runsOn": "“{{device}}”에서 실행 중",
       "runsHere": "이 컴퓨터에서 실행 중",

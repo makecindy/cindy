@@ -3999,6 +3999,7 @@
         "imported": "已经导入过的任务",
         "sourceError": "{{name}} 的记录读不出来"
       },
+      "directoryUnconfirmed": "目录状态尚未确认",
       "missingDir": "原文件夹已不存在",
       "groupTasks_other": "{{count}} 个任务",
       "dialogue": "对话",
@@ -15113,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
       "shadowTitle": "这个伙伴已在「{{device}}」上运行",
       "shadowHint": "这里保留着这台电脑的只读对话记录。请在主电脑上查看后续消息。",
+      "localRestorePendingTitle": "这个伙伴的本机恢复尚未完成",
+      "localRestorePendingHint": "这里保留着这台电脑的只读对话记录。点击右侧按钮继续在这台电脑恢复。",
       "openOnHome": "打开「{{device}}」上的伙伴",
       "runsOn": "在「{{device}}」上运行",
       "runsHere": "在这台电脑上运行",
