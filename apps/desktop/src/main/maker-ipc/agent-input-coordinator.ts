@@ -2183,6 +2183,7 @@ export class AgentInputCoordinator {
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
+      deferDrain?: boolean;
       onDuplicate?: () => void;
       beforeNewInput?: () => void;
       [startupInterruptedContinuation]?: true;
@@ -2310,10 +2311,15 @@ export class AgentInputCoordinator {
       } else this.touchUserSend(sessionId, opts?.sendAtMs);
     }
     if (this.getDrainableHead(sessionId, state) === item) {
-      if (!automaticOrigin && !uiContinuation && item.silent !== true) {
-        this.deps.previewQueuedUserTurn?.(sessionId, item);
+      if (opts?.deferDrain === true) {
+        this.emit(sessionId);
+        this.scheduleDrain(sessionId, 'enqueue-deferred');
+      } else {
+        if (!automaticOrigin && !uiContinuation && item.silent !== true) {
+          this.deps.previewQueuedUserTurn?.(sessionId, item);
+        }
+        void this.drain(sessionId, 'enqueue-immediate');
       }
-      void this.drain(sessionId, 'enqueue-immediate');
     } else {
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'enqueue');

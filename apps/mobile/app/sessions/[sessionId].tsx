@@ -6758,9 +6758,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     let reservedClientId: string | undefined;
-    if (resourceRefAtSend && finishHandoff && canUseComposer && currentSession && deviceId
-      && status === 'online' && holdBackgroundConnection && !queueEditingRef.current
-      && !attachmentsRef.current.length && !getPendingUploadCount() && !hasPastePlaceholders()) {
+    if (finishHandoff && canUseComposer && currentSession && deviceId
+      && status !== 'stopped' && holdBackgroundConnection && !queueEditingRef.current) {
       reservedClientId = createOutboxClientId();
       releaseEarlyBackgroundSend = beginOutboxBackgroundSend({
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
@@ -7189,7 +7188,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           noteLocalSend(record.item.clientId);
           const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
             ? releaseEarlyBackgroundSend : undefined;
-          const finishBackgroundSend = status === 'online' && holdBackgroundConnection && isPendingPlainText(record)
+          const finishBackgroundSend = status !== 'stopped' && holdBackgroundConnection && isPendingPlainText(record)
             ? activeEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
