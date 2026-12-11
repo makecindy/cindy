@@ -71,7 +71,7 @@ async function readInventory(file: string, authority: string): Promise<Inventory
   } finally { await handle.close(); }
 }
 
-export async function withMacUpgradeGuest<T>(pin: Readonly<Target>, share: string, launch: (readWindow: WindowReader, readBirth: (pid: number) => Promise<string | null>) => Promise<T>, ports = guestPorts) {
+export async function withMacUpgradeGuest<T>(pin: Readonly<Target>, share: string, launch: (readWindow: WindowReader, readBirth: (pid: number) => Promise<string | null>, challenge: string) => Promise<T>, ports = guestPorts) {
   const expected = { ...pin };
   let local: LocalScope;
   try { local = await ports.local(share, expected.bundle); } catch { return blocked('guest-observer-unavailable'); }
@@ -108,7 +108,7 @@ export async function withMacUpgradeGuest<T>(pin: Readonly<Target>, share: strin
     realCredentialsDenied: true, externalNetworkDenied: true, defaultKeychainUntouched: true, searchListUntouched: true }), () =>
     launch(async (target, marker) => ports === guestPorts && target.bundle === local.targetBundle
       ? readMainWindow(target, marker) : undefined, pid => ports === guestPorts && Number.isSafeInteger(pid) && pid > 0
-      ? native('birth', String(pid)) : Promise.resolve(null)));
+      ? native('birth', String(pid)) : Promise.resolve(null), nonce));
 }
 
 type Successor = { oldPid: number; pid: number; started: string; bundle: string; executable: string; version: string; commit: string };

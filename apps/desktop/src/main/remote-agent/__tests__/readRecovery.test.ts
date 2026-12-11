@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import { parseRemoteAgentRequest, REMOTE_AGENT_READ_MAX_BYTES } from '@cindy/device-link';
-import { createRemoteRunReader, type RemoteRunReadPosition } from '../controller/readRecovery';
+import { createRemoteRunReader, isRemoteRunReadCheckpoint, type RemoteRunReadPosition } from '../controller/readRecovery';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { RemoteAgentPoller } from '../controller/poller';
 import { EventLog } from '../eventLog';
+import { RemoteEventProjection } from '../controller/eventProjection';
+import { ExecutorWorkspace } from '../executor/workspace';
 
 const runId = '12345678-1234-4234-8234-123456789012';
 const checkpoint = {
@@ -21,6 +23,88 @@ const item = (row: unknown, from = checkpoint.cursor) => {
 };
 
 describe('reading the original run after a controller restart', () => {
+  const requestId = 'eeeecafe-1234-4234-8234-123456789012';
+  const request = { t: 'request', requestId, request: { type: 'http', method: 'POST', path: '/tool', headers: [] } };
+  const event = { type: 'text', data: { text: 'before' } };
+  const line = (row: unknown) => Buffer.from(JSON.stringify(row) + '\n');
+  const page = (bytes: Buffer, from = checkpoint.cursor) => ({
+    runs: [{ runId, from, cursor: from + bytes.length, data: bytes.toString('base64') }],
+  });
+
+  it.each([0, 12])('keeps the first unresolved request re-readable with %i acknowledged bytes', async split => {
+    const before = line({ t: 'event', event });
+    const bytes = Buffer.concat([before, line(request), line(request), line({ t: 'event', event })]);
+    const read = createRemoteRunReader(checkpoint);
+    const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async next => next);
+    const poll = vi.fn();
+    if (split) {
+      poll.mockResolvedValueOnce(page(bytes.subarray(0, before.length + split)));
+      await expect(read(poll, persist)).resolves.toBe('pending');
+    }
+    const consumed = split ? before.length + split : 0;
+    poll.mockResolvedValue(page(bytes.subarray(consumed), checkpoint.cursor + consumed));
+    await expect(read(poll, persist)).resolves.toBe('unresolved-request');
+    const [saved] = persist.mock.calls.at(-1)!;
+    expect(saved).toMatchObject({ readOutcome: 'unresolved-request', cursor: checkpoint.cursor + before.length + split });
+    expect(Buffer.concat([Buffer.from(saved.partialLine ?? '', 'base64'), bytes.subarray(saved.cursor - checkpoint.cursor)]))
+      .toEqual(bytes.subarray(before.length));
+    expect(persist.mock.calls.flatMap(([, events]) => events)).toEqual([{ event, offset: checkpoint.cursor }]);
+    const restored = JSON.parse(JSON.stringify(saved));
+    expect(isRemoteRunReadCheckpoint(restored)).toBe(true);
+    poll.mockClear();
+    await expect(createRemoteRunReader(restored)(poll)).resolves.toBe('unresolved-request');
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it('only releases the cancelled request and honors a subsequent product terminal', async () => {
+    const second = { ...request, requestId: runId };
+    const cancelled = { t: 'cancel', requestId };
+    const prefix = line(request);
+    const rows = Buffer.concat([prefix, line(second), line(cancelled)]);
+    const read = createRemoteRunReader(checkpoint);
+    const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async next => next);
+    await expect(read(async () => page(rows), persist)).resolves.toBe('unresolved-request');
+    expect(persist.mock.calls[0][0].cursor).toBe(checkpoint.cursor + prefix.length);
+    await expect(createRemoteRunReader(checkpoint)(async () => page(Buffer.concat([prefix, line(cancelled)])))).resolves.toBe('pending');
+    const terminal = Buffer.concat([rows, line({ t: 'event', event: { type: 'done' } })]);
+    await expect(createRemoteRunReader(checkpoint)(async () => page(terminal))).resolves.toBe('completed');
+  });
+
+  it('flushes buffered text exactly at the manual recovery boundary', async () => {
+    const workspace = new ExecutorWorkspace({ workingDir: process.cwd() });
+    workspace.setVirtualRoot('/remote/workspace');
+    const projection = new RemoteEventProjection(workspace);
+    const text = (value: string) => line({ t: 'event', event: { type: 'text', source: 'codex', data: { text: value, isFinal: false } } });
+    const before = text('before]');
+    const bytes = Buffer.concat([before, line(request), text('after')]);
+    const read = createRemoteRunReader(checkpoint, projection);
+    const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async next => next);
+    await expect(read(async () => page(bytes), persist)).resolves.toBe('unresolved-request');
+    const [next, recovered] = persist.mock.calls[0];
+    expect(next.cursor).toBe(checkpoint.cursor + before.length);
+    expect(recovered.map(({ event }) => (event.data as { text: string }).text).join('')).toBe('before]');
+  });
+
+  it.each([
+    { error: undefined, done: { cancelled: true }, expected: 'cancelled' },
+    { error: { willRetry: false }, done: {}, expected: 'failed' },
+    { error: { willRetry: true }, done: {}, expected: 'completed' },
+  ])('classifies recovered terminal events ($error, $done)', async ({ error, done, expected }) => {
+    const rows = [line({ t: 'event', event })];
+    if (error) rows.push(line({ t: 'event', event: { type: 'error', data: error } }));
+    rows.push(line({ t: 'event', event: { type: 'done', data: done } }));
+    const read = createRemoteRunReader(checkpoint);
+    const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async next => next);
+    const bytes = Buffer.concat(rows);
+    await expect(read(async () => page(bytes), persist)).resolves.toBe(expected);
+    const [saved, events] = persist.mock.calls[0];
+    expect(saved).toMatchObject({ cursor: checkpoint.cursor + bytes.length, readOutcome: expected });
+    expect(events[0]).toEqual({ offset: checkpoint.cursor, event });
+    const poll = vi.fn();
+    await expect(createRemoteRunReader(saved)(poll)).resolves.toBe(expected);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
   it('keeps the original cursor through a failed read, then recognizes a finished turn', async () => {
     const done = item({ t: 'event', event: { type: 'done' } });
     const poll = vi.fn().mockRejectedValueOnce(new Error('DEVICE_OFFLINE'))
