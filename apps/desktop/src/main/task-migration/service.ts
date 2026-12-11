@@ -74,6 +74,7 @@ import {
   type IncomingMove,
 } from './journal';
 import { setTaskMoveRunningProbe } from './moveFence';
+import { createMoveScope, isWaitingMoveRecord } from './moveScopeCore';
 import {
   readTaskMoveBindings,
   type MovedBindingTarget,
@@ -214,34 +215,18 @@ function selfId(): string {
   return id;
 }
 function captureScope(checkRequest?: () => void) {
-  const scope = migrationScope(),
-    db = getDbClient();
-  const caller = getDeviceLinkInvokeContext();
-  const executor = moveHost;
-  const checkOperation = currentDeviceOperation();
-  const assertLease = () => {
-    checkOperation?.();
-    if (executor !== moveHost) throw new Error('MIGRATION_OWNER_CHANGED');
-    scope.assertCurrent();
-    if (db !== tryGetDbClient()) throw new Error('MIGRATION_OWNER_CHANGED');
-    if (caller) {
-      const settings = readDeviceLinkSettings();
-      if (
-        caller.sharedTask ||
-        isSharedTaskPeer(caller.controllerDeviceId) ||
-        !settings.remoteControlEnabled ||
-        settings.revokedControllers.includes(caller.controllerDeviceId)
-      )
-        throw new Error('MIGRATION_ACCESS_REVOKED');
-    }
-  };
-  const assertCurrent = () => { checkRequest?.(); assertLease(); };
-  const guarded = (check: () => void) => ({
-    ...scope, db, assertCurrent: check,
-    save(record: Parameters<typeof scope.save>[0]) { check(); scope.save(record); },
+  return createMoveScope({
+    journal: migrationScope(),
+    db: getDbClient(),
+    currentDb: () => tryGetDbClient(),
+    caller: getDeviceLinkInvokeContext(),
+    executor: moveHost,
+    currentExecutor: () => moveHost,
+    readSettings: () => readDeviceLinkSettings(),
+    isSharedTaskPeer,
+    checkRequest,
+    checkOperation: currentDeviceOperation(),
   });
-  assertCurrent();
-  return { ...guarded(assertCurrent), forWaitingMove: () => guarded(assertLease) };
 }
 type Scope = ReturnType<ReturnType<typeof captureScope>['forWaitingMove']>;
 async function projects(scope: Scope): Promise<string[]> {
@@ -1240,8 +1225,7 @@ async function settleWaitingMove(pending: WaitingMove): Promise<void> {
   try {
     if (!waitingMoves.resume(pending)) return;
     const record = scope.read(leadId);
-    if (record?.id !== pending.recordId || record.kind !== 'outgoing' || !record.move ||
-        !record.waitingForTurn || record.stage !== 'preparing') {
+    if (!isWaitingMoveRecord(record, pending.recordId)) {
       waitingMoves.release(leadId, pending);
       return;
     }
