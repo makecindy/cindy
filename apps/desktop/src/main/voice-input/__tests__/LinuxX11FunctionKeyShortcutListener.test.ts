@@ -227,7 +227,9 @@ describe('LinuxX11FunctionKeyShortcutListener', () => {
     child.stdoutData('{"type":"pressed","pressed":true}\n');
     child.stdoutData('{"type":"canceled"}\n');
     child.stdoutData('{"type":"pressed","pressed":false}\n');
-    expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
+    child.stdoutData('{"type":"pressed","pressed":true}\n');
+    child.stdoutData('{"type":"pressed","pressed":false}\n');
+    expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end', 'start', 'tap']);
 
     listener.stop();
   });

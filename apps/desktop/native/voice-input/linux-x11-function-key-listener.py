@@ -114,9 +114,9 @@ class PressStateMachine:
             return None
         prev = self.state
         self.state = TargetPress.IDLE
-        if prev == TargetPress.ACTIVE:
-            return False
-        return None
+        if prev == TargetPress.IDLE:
+            return None
+        return False
 
     def on_foreign_keydown(self, is_repeat: bool = False) -> bool:
         if is_repeat:
@@ -609,20 +609,22 @@ def run_self_test() -> int:
     assert m.on_target_keydown(exact_chord=False) is None
     assert m.state == TargetPress.REJECTED
     assert m.on_target_keydown(exact_chord=True) is None
-    assert m.on_target_keyup() is None
+    assert m.on_target_keyup() is False
     assert m.state == TargetPress.IDLE
 
     assert m.on_target_keydown(exact_chord=True) is True
     assert m.on_foreign_keydown() is True
     assert m.state == TargetPress.CANCELED
     assert m.on_foreign_keydown() is False
-    assert m.on_target_keyup() is None
+    assert m.on_target_keyup() is False
     assert m.state == TargetPress.IDLE
+    assert m.on_target_keyup() is None
+    assert m.on_target_keydown(exact_chord=True) is True
 
     m2 = PressStateMachine(target_already_down=True)
     assert m2.state == TargetPress.REJECTED
     assert m2.on_target_keydown(exact_chord=True) is None
-    assert m2.on_target_keyup() is None
+    assert m2.on_target_keyup() is False
     assert m2.state == TargetPress.IDLE
     assert m2.on_target_keydown(exact_chord=True) is True
 
