@@ -103,7 +103,16 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
   const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const root: InstalledGhost = { manifest, namespace: null, instanceKey: '_root__helper', dir: '/plugins/_root/helper', enabled: true,
     approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' } };
-  const digest = 'a'.repeat(64), install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => ({ ...root, namespace: 'acme' })), update = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => root);
+  const digest = 'a'.repeat(64);
+  const install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async (...args) => {
+    const ghost = { ...root, namespace: 'acme' };
+    (args[2] as { beforeStart?(ghost: InstalledGhost): void }).beforeStart?.(ghost);
+    return ghost;
+  });
+  const update = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async (...args) => {
+    (args[11] as ((ghost: InstalledGhost) => void) | undefined)?.(root);
+    return root;
+  });
   const syncConfirmation = vi.fn();
   const prompt = vi.fn<(request: Omit<GhostInstallConsentRequest, 'requestId'>) => Promise<boolean>>(async () => {
     if (mode === 'changed') root.approval = { state: 'approved', revision: '22222222-2222-4222-8222-222222222222' };
@@ -137,6 +146,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     expect(update.mock.calls[0]?.[5]).toBe('_root__helper');
     expect(prompt.mock.calls[0]?.[0]).toMatchObject({ target: { namespace: null, sourceChanged: true } });
     expect(install).not.toHaveBeenCalled();
+    expect(syncConfirmation).toHaveBeenCalledWith(root, null, false);
   }
 });
 
@@ -573,8 +583,13 @@ it.each([
     if (typed === 'unavailable') throw new Error('no window');
     return typed;
   });
-  const syncConfirmation = vi.fn();
-  const install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => local);
+  const events: string[] = [];
+  const syncConfirmation = vi.fn(() => { events.push('confirmation recorded'); });
+  const install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async (...args) => {
+    (args[2] as { beforeStart?(ghost: InstalledGhost): void }).beforeStart?.(local);
+    events.push('resident started');
+    return local;
+  });
   const entry = forgeCallbacks({
     getGhostManager: () => ({ list: () => [], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'a'.repeat(64), trust: { level: 'unverified' } }) }),
     rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
@@ -595,6 +610,38 @@ it.each([
   expect(request).toHaveBeenCalledTimes(membershipKind === 'personal' ? 1 : 0);
   if (membershipKind === 'personal') expect(request.mock.calls[0]?.[0]).toMatchObject({ purpose: 'debug', hosts: ['api.example.com'] });
   expect(syncConfirmation).toHaveBeenCalledWith(local, 'local', recorded);
+  expect(events, 'the confirmation is recorded before the resident copy starts').toEqual(['confirmation recorded', 'resident started']);
+});
+
+it('Forge debug identity confirmation of an updated copy is recorded before the copy restarts', async () => {
+  const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper',
+    version: '1.0.1', kind: 'chip', entry: 'main.js', network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity',
+      label: 'Cindy identity', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
+  const local: InstalledGhost = { manifest, namespace: 'local', instanceKey: '_ns__local__helper', dir: '/plugins/_ns/local/helper',
+    enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' } };
+  const events: string[] = [];
+  const syncConfirmation = vi.fn(() => { events.push('confirmation recorded'); });
+  const update = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async (...args) => {
+    (args[11] as ((ghost: InstalledGhost) => void) | undefined)?.(local);
+    events.push('resident restarted');
+    return local;
+  });
+  const entry = forgeCallbacks({
+    getGhostManager: () => ({ list: () => [local], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'b'.repeat(64), trust: { level: 'unverified' } }) }),
+    rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
+    getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'personal', orgSlug: null } }),
+    forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
+    readLocalGhostUpdateSource: () => ({ sourceChanged: false, authorizationOverrides: {} }),
+    ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget, forgeOidcInstallConfirmFacts,
+    confirmForgeOidcInstall, ensureForgeOidcInstallConfirmBridge: () => ({ request: async () => true }),
+    beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
+    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation: syncConfirmation,
+    throwIpcError: (code: string) => { throw new Error(code); }, log: { info() {}, warn() {} },
+  }).installOrUpdateLocalGhostPackageFromForge;
+  await expect(entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: 'b'.repeat(64), mutationOwner: {},
+    consentPrompt: async () => true, targetInstanceId: local.instanceKey })).resolves.toMatchObject({ action: 'updated' });
+  expect(syncConfirmation).toHaveBeenCalledWith(local, 'local', true);
+  expect(events).toEqual(['confirmation recorded', 'resident restarted']);
 });
 
 it.each([false, true])('Forge same local instance with another copy: sourceChanged=%s', async sourceChanged => {

@@ -8417,6 +8417,8 @@ async function updateLocalGhostPackageLocked(
   isCurrent?: () => boolean,
   expectedSourceChanged?: boolean,
   manifestSource?: 'stored-release',
+  /** Runs after the update is committed and before a resident plugin restarts. */
+  beforeStart?: (ghost: InstalledGhost) => void,
 ): Promise<InstalledGhost> {
   if (isCurrent?.() === false) {
     throwIpcError(
@@ -8562,6 +8564,7 @@ async function updateLocalGhostPackageLocked(
     } catch {
       log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? instanceId });
     }
+    beforeStart?.(result.ghost);
     resumeAfterUpdate(result.ghost);
     await bindPluginUsage(result.ghost,
       !detachMarketRecord && previousGhost?.approval.state === 'approved' ? previousGhost.approval.revision : undefined);
@@ -8768,6 +8771,9 @@ export async function installOrUpdateLocalGhostPackageFromForge(
         throwIpcError('PRECONDITION_FAILED', '目标插件在确认后已变化，请重新选择');
       }
       const debugConfirmed = oidcConfirm === 'debug-confirmed';
+      // Record the debug identity confirmation before a resident copy starts, so it can request the identity right away.
+      const recordDebugConfirmation = (ghost: InstalledGhost) =>
+        syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
       if (!installed) {
         const ghost = await installAndDock(manager, cindyFilePath, {
           ghostId: inspected.manifest.id,
@@ -8776,6 +8782,7 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           consent: { decision: consent, manifest: inspected.manifest },
           ...(installOrigin ? { installOrigin } : {}),
           namespace: forgeNamespace,
+          beforeStart: recordDebugConfirmation,
         }).then((installedGhost) => {
           try {
             markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
@@ -8784,7 +8791,6 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           }
           return installedGhost;
         });
-        syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
         return { ghost, action: 'installed' };
       }
       const ghost = await updateLocalGhostPackageLocked(
@@ -8798,8 +8804,9 @@ export async function installOrUpdateLocalGhostPackageFromForge(
         installOrigin,
         expected.isCurrent,
         updateSource?.sourceChanged,
+        undefined,
+        recordDebugConfirmation,
       );
-      syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
       return {
         ghost,
         action: 'updated',
