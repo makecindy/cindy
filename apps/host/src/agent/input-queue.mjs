@@ -757,16 +757,24 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
+    async function awaitPreviousWriterSnapshot(id, state, admission, recheck) {
+      if (!writerAdmission || !state.snapshotWriter || (!state.pendingSnapshotWrites && !state.persistenceError)
+          || state.snapshotLease === writerAdmission.current()) {
+        return;
+      }
+      await flushed(id);
+      if (recheck) {
+        recheck();
+      } else {
+        assertCurrent();
+        if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+        assertTaskNotBeingRemoved(id);
+      }
+      if (state.persistenceError) throwIpcError('PRECONDITION_FAILED', 'Resume the queue before editing after a writer change');
+    }
     async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
-        if (writerAdmission && state.snapshotWriter && (state.pendingSnapshotWrites || state.persistenceError)
-            && state.snapshotLease !== writerAdmission.current()) {
-          await flushed(id);
-          assertCurrent();
-          if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
-          assertTaskNotBeingRemoved(id);
-          if (state.persistenceError) throwIpcError('PRECONDITION_FAILED', 'Resume the queue before editing after a writer change');
-        }
+        await awaitPreviousWriterSnapshot(id, state, admission);
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
         const pausedBeforeWrite = pauseForWrite(id);
@@ -1342,6 +1350,7 @@ export function createInputQueue(deps) {
             assertLive();
             checkNew?.();
             await input.onQueued?.(clientId);
+            await awaitPreviousWriterSnapshot(id, state, admission, assertLive);
             checkNew?.();
             assertLive();
             pausedBeforeWrite = pauseForWrite(id);
@@ -1537,6 +1546,7 @@ export function createInputQueue(deps) {
             if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           assertHostProductTaskSupported(stored.source);
+          await awaitPreviousWriterSnapshot(id, state, admission, check);
           const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
@@ -1577,6 +1587,7 @@ export function createInputQueue(deps) {
               });
               check();
             }
+            await awaitPreviousWriterSnapshot(id, state, admission, check);
             checkNew?.();
             state.lastUserActionAt = Date.now();
             let handoffSteerFallbackReason;
@@ -1624,6 +1635,8 @@ export function createInputQueue(deps) {
                 return { ok: false, errorCode: 'PERMISSION_DENIED', message: steerOutcome.message };
               }
               handoffSteerFallbackReason = steerOutcome.steerFallbackReason;
+              await awaitPreviousWriterSnapshot(id, state, admission, check);
+              checkNew?.();
             }
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
@@ -1838,14 +1851,25 @@ export function createInputQueue(deps) {
           const missingRowDelivered = async () => coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
             || (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;
           const steersStoredRow = steerOptions.removeFromQueue === true;
+          const assertSteerReady = () => {
+            assertCurrent();
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            refuseWhileHeld();
+            assertLearnRevisionAvailable(id);
+            assertTaskAcceptsInput(id);
+            assertExpectedClearBoundary(id, expectedClearBoundary);
+          };
+          if (steersStoredRow) {
+            await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+          }
           const row = steersStoredRow ? storedRow() : undefined;
           const rowSteerable = () => storedRow() === row && !coordinator.getProjection(id).queueEditLocks.includes(item.clientId);
           if (steersStoredRow) {
             if (!row) return missingRowDelivered();
             if (!canSteerStoredRow(row) || !rowSteerable()) return false;
             await coordinatorDeps.assertQueuedOrcaAuthority(id, row);
-            assertCurrent();
-            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+            assertSteerReady();
             if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
           }
           const prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
@@ -1856,7 +1880,10 @@ export function createInputQueue(deps) {
           let accepted = false;
           try {
             await control?.beforeMutation?.();
-            if (steersStoredRow && !rowSteerable()) return storedRow() ? false : await missingRowDelivered();
+            if (steersStoredRow) {
+              await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+              if (!rowSteerable()) return storedRow() ? false : await missingRowDelivered();
+            }
             checkNew?.();
             accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
               expectedTurnSession: control.expectedTurn.session,
@@ -1914,13 +1941,14 @@ export function createInputQueue(deps) {
         if (caller && !caller.assertInputDeliveryAccess)
           throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
         const expectedClearBoundary = readExpectedClearBoundary(options);
-        return command(id, async state => {
+        return command(id, async (state, admission) => {
           if (!clientId.trim() || clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
           refuseWhileHeld();
           const row = await deps.readSession(id, { allowInactive: true });
           if (!supportsInputDelivery(row)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Input delivery cancellation is unavailable for this task');
           caller?.assertInputDeliveryAccess?.();
           await coordinator.ensureQueueRestored(id);
+          await awaitPreviousWriterSnapshot(id, state, admission);
           assertCurrent();
           caller?.assertInputDeliveryAccess?.();
           refuseWhileHeld();
@@ -1994,6 +2022,7 @@ export function createInputQueue(deps) {
             assertEditBoundary(id, boundary);
             if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
           };
+          await awaitPreviousWriterSnapshot(id, state, admission);
           assertEditAdmitted();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
@@ -2006,9 +2035,11 @@ export function createInputQueue(deps) {
           const composed = composeInput(edited, stored);
           const prepared = await prepareAttachments(id, composed, admission, remoteHostId ? { old, remoteHostId } : undefined);
           let accepted = false;
-          const pausedBeforeWrite = pauseForWrite(id);
+          let pausedBeforeWrite;
           try {
+            await awaitPreviousWriterSnapshot(id, state, admission);
             assertEditAdmitted();
+            pausedBeforeWrite = pauseForWrite(id);
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
@@ -2049,13 +2080,15 @@ export function createInputQueue(deps) {
       },
       acquirePendingEdit(id, clientId, holder, expected) {
         if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
-        return command(id, () => {
+        return command(id, async (state, admission) => {
+          await awaitPreviousWriterSnapshot(id, state, admission);
           refuseWhileHeld();
           return coordinator.acquirePendingEdit(id, clientId, holder, expected);
         });
       },
       confirmPendingEdit(id, clientId, handle, savedText) {
-        return command(id, () => {
+        return command(id, async (state, admission) => {
+          await awaitPreviousWriterSnapshot(id, state, admission);
           refuseWhileHeld();
           return coordinator.confirmPendingEdit(id, clientId, handle, savedText);
         });

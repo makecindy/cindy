@@ -11812,6 +11812,194 @@ test('session writer resume rebuilds from committed input after the previous lea
   assert.equal(written.flat().includes('revoked'), false);
 });
 
+test('successor updateContent, enqueue, durable remove, and queued steer wait for an in-flight previous writer snapshot', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  let holdText = null;
+  let oldCommitted = null;
+  let finishOldWrite = null;
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    readSession: async id => ({
+      id,
+      workingDir: '/tmp',
+      agentKind: 'claude-code',
+      model: 'stored-model',
+      providerId: 'xd',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+      status: 'active',
+      ...(id === 'writer-handoff-durable-remove'
+        ? { orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task","workerLabel":"w1"}' }
+        : {}),
+    }),
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      beforeCommit();
+      committed = structuredClone(rows);
+      if (holdText && rows.some(row => row.text === holdText)) {
+        holdText = null;
+        oldCommitted?.resolve();
+        await finishOldWrite?.promise;
+      }
+    },
+  });
+  t.after(() => { finishOldWrite?.resolve(); return h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+
+  const holdNextWrite = async (id, triggerText) => {
+    oldCommitted = Promise.withResolvers();
+    finishOldWrite = Promise.withResolvers();
+    holdText = triggerText;
+    coordinator.updateText(id, 'row', triggerText);
+    await oldCommitted.promise;
+    lease = makeLease();
+  };
+
+  const idUpdate = 'writer-handoff-update-content';
+  coordinator.setExecutionPaused(idUpdate, true);
+  await h.queue.enqueue(idUpdate, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idUpdate, 'previous-update-content');
+  const updatePromise = h.queue.updateContent(idUpdate, 'row', { text: 'successor-content' });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.queue.projection(idUpdate).pendingQueue[0].text, 'previous-update-content');
+  } finally {
+    finishOldWrite.resolve();
+    await updatePromise;
+  }
+  assert.equal(h.queue.projection(idUpdate).error, null);
+  assert.deepEqual(committed.map(row => row.text), ['successor-content']);
+
+  const idEnqueue = 'writer-handoff-enqueue';
+  coordinator.setExecutionPaused(idEnqueue, true);
+  await h.queue.enqueue(idEnqueue, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idEnqueue, 'previous-enqueue');
+  const enqueuePromise = h.queue.enqueue(idEnqueue, { clientId: 'next', text: 'successor-enqueue' });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.queue.projection(idEnqueue).pendingQueue.map(row => row.clientId), ['row']);
+  } finally {
+    finishOldWrite.resolve();
+    await enqueuePromise;
+  }
+  assert.equal(h.queue.projection(idEnqueue).error, null);
+  assert.deepEqual(committed.map(row => row.clientId), ['row', 'next']);
+
+  const idRemove = 'writer-handoff-durable-remove';
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [idRemove]);
+  coordinator.setExecutionPaused(idRemove, true);
+  await h.queue.enqueue(idRemove, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idRemove, 'previous-remove');
+  const removePromise = h.queue.remove(idRemove, 'row', { durableDelivery: true });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.queue.projection(idRemove).pendingQueue.map(row => row.clientId), ['row']);
+  } finally {
+    finishOldWrite.resolve();
+    await removePromise;
+  }
+  assert.equal(h.queue.projection(idRemove).error, null);
+  assert.deepEqual(committed, []);
+
+  const idSteer = 'writer-handoff-queued-steer';
+  const turnStarted = Promise.withResolvers();
+  const offSent = h.maker.onSent(sentId => { if (sentId === idSteer) turnStarted.resolve(); });
+  t.after(offSent);
+  await h.queue.enqueue(idSteer, { clientId: 'running', text: 'live turn' });
+  await turnStarted.promise;
+  await h.queue.enqueue(idSteer, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idSteer, 'previous-steer');
+  const steerPromise = h.queue.steer(idSteer, { clientId: 'row', text: 'previous-steer' }, undefined, { removeFromQueue: true });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.queue.projection(idSteer).pendingQueue.map(row => row.clientId), ['row']);
+  } finally {
+    finishOldWrite.resolve();
+    assert.equal(await steerPromise, true);
+  }
+  assert.equal(h.queue.projection(idSteer).error, null);
+  assert.deepEqual(committed, []);
+});
+
+test('successor updateContent, enqueue, durable remove, and queued steer reject before mutating memory or attachments when previous writer snapshot failed', async t => {
+  const id = 'writer-dirty-direct-commands';
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  let revoke = false;
+  let stagedAttachments = 0;
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    readSession: async sid => ({
+      id: sid,
+      workingDir: '/tmp',
+      agentKind: 'claude-code',
+      model: 'stored-model',
+      providerId: 'xd',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+      status: 'active',
+      orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task","workerLabel":"w1"}',
+    }),
+    loadQueueSnapshot: async () => structuredClone(committed),
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      if (revoke) { revoke = false; lease = makeLease(); }
+      beforeCommit();
+      committed = structuredClone(rows);
+    },
+    attachments: {
+      stage: async (_sid, item) => { stagedAttachments += 1; return item; },
+      collectRefs: () => new Set(),
+      discardRefs: async () => {},
+      prepareUserMessage: async (_sid, text) => text,
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'saved', text: 'committed' });
+  stagedAttachments = 0;
+  revoke = true;
+  await assert.rejects(h.queue.updateText(id, 'saved', 'revoked'), /admission changed/);
+  assert.deepEqual(committed.map(row => row.text), ['committed']);
+
+  await assert.rejects(
+    h.queue.updateContent(id, 'saved', { text: 'too early content' }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.text), ['revoked']);
+  assert.equal(stagedAttachments, 0);
+
+  await assert.rejects(
+    h.queue.enqueue(id, { clientId: 'too-early', text: 'too early enqueue' }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.clientId), ['saved']);
+  assert.equal(stagedAttachments, 0);
+
+  await assert.rejects(
+    h.queue.remove(id, 'saved', { durableDelivery: true }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.clientId), ['saved']);
+
+  await assert.rejects(
+    h.queue.steer(id, { clientId: 'saved', text: 'revoked' }, undefined, { removeFromQueue: true }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.clientId), ['saved']);
+
+  const recovered = await h.queue.resume(id, { resumeExecution: false });
+  assert.equal(recovered.error, null);
+  assert.deepEqual(recovered.pendingQueue.map(row => row.text), ['committed']);
+
+  await h.queue.updateContent(id, 'saved', { text: 'accepted content' });
+  assert.deepEqual(committed.map(row => row.text), ['accepted content']);
+  await h.queue.enqueue(id, { clientId: 'accepted-new', text: 'accepted enqueue' });
+  assert.deepEqual(committed.map(row => row.text), ['accepted content', 'accepted enqueue']);
+});
+
 test('session writer controls refuse every input operation when the writer is unavailable', async t => {
   const legacy = createHarness();
   t.after(() => legacy.queue.dispose());
