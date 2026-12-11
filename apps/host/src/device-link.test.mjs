@@ -1208,6 +1208,24 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
   });
+  await t.test('a paired controller receives redacted buddy delegation history only while the session is visible', async t => {
+    const id = 'remote-delegation-parent';
+    await db.drizzle.insert(sessions).values({ id, title: 'Delegation parent', source: 'bot', status: 'active', createdAt: 1, updatedAt: 1 }).run();
+    await db.drizzle.insert(botSessionLinks).values({ id, sessionId: id, botId: 'home-bot', role: 'canonical', createdAt: 1 }).run();
+    await db.drizzle.insert(botDelegations).values({ id, requestingBotId: 'home-bot', parentSessionId: id,
+      objective: 'Read the report', permissionSnapshotJson: '{"detail":"private-canary"}',
+      outputArtifactsJson: '[{"path":"report.md","absolutePath":"/private-canary/report.md","status":"added"}]', createdAt: 1, updatedAt: 1 }).run();
+    t.after(() => {
+      for (const table of [botDelegations, botSessionLinks, sessions]) sqlite.prepare('DELETE FROM ' + getTableName(table) + ' WHERE id=?').run(id);
+    });
+    const list = () => clients[2].invoke('host', { channel: 'maker:bot-delegations:list', args: [id] });
+    const visible = await list();
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.deepEqual(visible.result.delegations[0].artifacts, [{ path: 'report.md', status: 'added' }]);
+    assert.ok(!JSON.stringify(visible).includes('private-canary'));
+    await db.drizzle.update(sessions).set({ hiddenAt: 1 }).where(eq(sessions.id, id)).run();
+    assert.equal((await list()).ok, false);
+  });
   await t.test('Host Pi kernel resource exposes status and explicit install through Device Link', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale: 'en' };
     const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });

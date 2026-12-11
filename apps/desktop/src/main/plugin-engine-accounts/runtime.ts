@@ -23,6 +23,7 @@ import {
   readPublishedPluginHarness,
   type PluginHarness,
 } from '../cindy-brain/pluginHarnesses.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { AccountServiceUnreachableError } from '../subscription-accounts/accountServiceError.js';
@@ -114,6 +115,7 @@ interface QuotaDispatch {
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   failed: boolean;
+  lastKnownSignedOut?: boolean;
   confirmedPlan?: { email: string; plan: string };
   quotaLogin?: QuotaLogin;
   at: number;
@@ -583,6 +585,7 @@ async function readStatus(
     const previous = state.status.get(key);
     const status = snapshot.status;
     if (snapshot.failed) {
+      snapshot.lastKnownSignedOut = previous?.status?.state === 'signed-out' || previous?.lastKnownSignedOut;
       if (!hasActiveLogin(state, ref.engineKey, accountId)) snapshot.confirmedPlan = previous?.confirmedPlan;
     } else if (status?.state === 'signed-in' && !status.verification && status.plan && status.identity?.email?.trim()) {
       snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
@@ -882,6 +885,40 @@ function accountBlocked(state: AccountViewState, engineKey: string, account: Plu
   if (snapshot && !snapshot.failed
     && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
+}
+
+export async function checkBoundPluginAccountForNetworkRecovery(
+  sessionId: string,
+  row: { providerId: string | null; sdkSessionId?: string | null; model?: string | null },
+  connectivityCheckedAt: number,
+): Promise<boolean> {
+  const ref = parsePluginEngineProviderId(row.providerId);
+  if (!ref || ref.hostProviderId || !pluginEngineHasAccountPool(ref.engineKey)) return true;
+  const state = currentRuntime();
+  assertOwner(state);
+  const task = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
+  const native = row.sdkSessionId ? readPluginEngineBinding(ref.engineKey, `native:${row.sdkSessionId}`) : undefined;
+  const binding = task ?? native;
+  if (!binding || (native && native.accountId !== binding.accountId)) return true;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const account = pool.accounts.find(entry => entry.id === binding.accountId);
+  if (!account || account.paused || hasActiveLogin(state, ref.engineKey, account.id)
+    || ((binding.via ?? pluginEngineProviderId(ref.engineKey)) !== ref.providerId
+      && accountSuffix(pool, account.id) !== ref.suffix)) return true;
+  const key = accountKey(ref.engineKey, account.id);
+  const cached = state.status.get(key);
+  if (cached?.status?.state !== 'signed-out' && !cached?.lastKnownSignedOut) return true;
+  if (accountCooling(state, ref.engineKey, account.id, row.model ?? undefined)
+    || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now()).limited) return true;
+  const routed = await readModelGroupRoutedAccount(sessionId, ref.providerId);
+  assertOwner(state);
+  if (routed && routed !== binding.accountId) return true;
+  const prior = await (state.statusFlights.get(key) ?? state.status.get(key));
+  assertOwner(state);
+  if (prior && prior.requestedAt >= connectivityCheckedAt && isStatusFresh(prior, Date.now())) return !prior.failed;
+  const snapshot = await readStatus(state, ref, account.id, 'retry');
+  assertOwner(state);
+  return !snapshot.failed;
 }
 
 export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string): Promise<void> {

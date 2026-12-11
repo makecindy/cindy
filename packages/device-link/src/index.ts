@@ -24,6 +24,7 @@ export * from "./remoteDesktop.js";
 export * from "./aiVirtualDisplay.js";
 export * from "./remoteDesktopViewerSession.js";
 export * from "./remoteDesktopViewerMedia.js";
+export * from "./remoteDesktopVideoRoute.js";
 export * from "./deviceIdentity.js";
 export * from "./remoteCredentials.js";
 export * from "./remoteDesktopIce.js";

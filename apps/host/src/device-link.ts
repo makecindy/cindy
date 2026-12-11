@@ -98,6 +98,8 @@ import { TASK_TAG_CHANNEL } from '../../desktop/src/main/localDb/ipc/taskTagServ
 import { createRemoteHistoryHandler } from '../../desktop/src/main/localDb/ipc/history.js';
 import { listPluginSessionStatuses } from '../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../desktop/src/shared/pluginObserve.js';
+import { listBotDelegationHistory } from '../../desktop/src/main/maker-ipc/botDelegationHistory.js';
+import { projectRemoteBotDelegations } from '../../desktop/src/main/maker-ipc/remoteBotDelegations.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { createInteractionProjection, projectInteractionDismissedForRemote } from '../../desktop/src/main/cindy-brain/interactionProjection.js';
 import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
@@ -595,6 +597,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       throwIpcError('PRECONDITION_FAILED', 'Task visibility is not ready');
     }
   };
+  registry.register('maker:bot-delegations:list', async ([sessionId]) => {
+    const { controllerDeviceId } = remoteResourceContext('maker:bot-delegations:list');
+    const check = captureResourceAccess(controllerDeviceId, false);
+    const database = getCurrentDbClientSnapshot();
+    if (!database) throwIpcError('PRECONDITION_FAILED', 'Companion database is not ready');
+    const assertOwner = () => {
+      check();
+      if (database !== getCurrentDbClientSnapshot() || database.userId !== getActiveDataOwnerPushStamp().dataOwnerId)
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
+    };
+    assertOwner();
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) throwIpcError('INVALID_PARAMS', 'parentSessionId required');
+    const visible = async () => {
+      const access = await readRemoteBotSessionAccess(sessionId);
+      assertOwner();
+      if (access !== 'visible') throwIpcError('NOT_FOUND', 'Session unavailable');
+    };
+    await visible();
+    const result = await listBotDelegationHistory(sessionId, database.client);
+    await visible();
+    assertOwner();
+    return projectRemoteBotDelegations(result);
+  });
   const readRemoteHistory = createRemoteHistoryHandler();
   registry.register(DL_HISTORY_MESSAGES_CHANNEL, ([request]) => {
     assertSameAccountHistoryAccess();

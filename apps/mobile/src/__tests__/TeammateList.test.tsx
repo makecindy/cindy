@@ -24,7 +24,7 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? el('i', { 'data-testid': 'ring' }) : null }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
-  BotGroupListRow: ({ row, onPress, statusOverride }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, 'data-group-status': statusOverride, onClick: onPress }, row.item.display.title) }));
+  BotGroupListRow: ({ row, active, onPress, statusOverride }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, 'data-group-status': statusOverride, 'data-active': String(!!active), onClick: onPress }, row.item.display.title) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children), TextInput: ({ testID, autoFocus }: any) => el('input', { 'data-testid': testID, 'data-autofocus': String(autoFocus) }) }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title, copy }: any) => el('div', null, title, copy),
   RemoteListSyncingPlaceholder: ({ testID }: any) => el('div', { 'data-testid': testID }),
@@ -49,6 +49,7 @@ vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => 
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
 import { palettes } from '@/theme/tokens';
 import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import { groupHomeTeammateTasks } from '../session/teammateWorkspaceTasks';
 import * as markdown from '../session/messageMarkdown';
@@ -287,4 +288,50 @@ it('does not turn an unreachable computer into a request when asked quietly, yet
   expect(state(true)).toBe('idle');
   h.unread.add('bot');
   expect(state(true)).toBe('unread');
+});
+
+it.each(['light', 'dark'] as const)('highlights only the active bot or group row from HomeActiveSelectionContext in %s mode', async mode => {
+  h.mode = mode;
+  h.selected = 'none';
+  const botWithSession = {
+    ...item,
+    item: {
+      ...item.item,
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'bot-s1' } }],
+    },
+  };
+  const group = {
+    ...item,
+    key: 'host:g1',
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, display: { title: 'Team', timestamp: 20 } },
+  };
+  await act(async () => root.render(
+    el(selection.Provider, { value: 'none' },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', sessionId: 'bot-s1' } },
+        el(Rows, {
+          items: [botWithSession],
+          isOnline: () => true,
+          onSelect: vi.fn(),
+          groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+        }),
+      ),
+    ),
+  ));
+  expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBe(palettes[mode].surfaceChip);
+  expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('false');
+
+  await act(async () => root.render(
+    el(selection.Provider, { value: 'none' },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'g1' } },
+        el(Rows, {
+          items: [botWithSession],
+          isOnline: () => true,
+          onSelect: vi.fn(),
+          groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+        }),
+      ),
+    ),
+  ));
+  expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBeNull();
+  expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('true');
 });
