@@ -4,11 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { COMPANION_LIVE_VERSION } from '@cindy/device-link';
+import { answerLocalAgentConfirmation, createLocalAgentSettingsCore } from '../../../desktop/src/main/local-agent/settingsCore.ts';
+import { WindowConfirmationBridge } from '../../../desktop/src/main/windowConfirmationBridge.ts';
 import { createLocalAgentServer } from '../../../desktop/src/main/local-agent/server.ts';
 import { createCompanionCloudCommandCore, mergeCompanionHere } from '../../../desktop/src/main/companion-cloud/commandCore.ts';
 import { createProviderModelRefreshCore } from '../../../desktop/src/main/maker-ipc/providerModelRefreshCore.ts';
 import { createProviderGroupCommandDispatch } from '../../../desktop/src/main/provider-group/commandDispatchCore.ts';
-import { createHostCompanionLiveReader, createHostLocalAgentSettings } from './profile-models-stage5.ts';
+import { createHostCompanionLiveReader, createHostLocalAgentConnectionsReader } from './profile-models-stage5.ts';
 
 const lease = { run: operation => operation(() => {}) };
 
@@ -24,32 +26,36 @@ test('local grants persist visibility and bind revocation to the requesting wind
     return createLocalAgentServer({ directory, version: 'test', scope: () => owner, warn() {},
       approve: () => assert.fail(), models: () => assert.fail(), open: () => assert.fail() });
   })();
+  const bridge = new WindowConfirmationBridge();
   const ports = {
     current: () => server, startupFailure: () => undefined, owner: () => owner, boundaryPending: () => false,
     operation: run => run(), t: key => key,
-    target: () => ({ id: 8, send(value) { request.resolve(value.requestId); return true; }, dismiss() {} }),
+    confirm: copy => bridge.request({ id: 8, send(value) { request.resolve(value.requestId); return true; }, dismiss() {} }, copy),
   };
-  const settings = createHostLocalAgentSettings(ports, lease);
+  const settings = createLocalAgentSettingsCore(ports);
+  const connections = createHostLocalAgentConnectionsReader(settings, lease);
+  const answer = (sender, id) => answerLocalAgentConfirmation(id, true, ports.boundaryPending,
+    (key, confirmed) => bridge.resolve(sender, key, confirmed));
   try {
-    assert.throws(() => createHostLocalAgentSettings(ports).setVisible('grant', true), /lease required/);
-    assert.deepEqual(await settings.connections(), [{ id: 'grant', name: 'App', clientId: 'app' }]);
-    assert.equal(await settings.setVisible('grant', true), true);
+    assert.throws(() => createHostLocalAgentConnectionsReader(settings)(), /lease required/);
+    assert.deepEqual(await connections(), [{ id: 'grant', name: 'App', clientId: 'app' }]);
+    assert.equal(await settings.setLocalAgentCreateVisibleSessions('grant', true), true);
     assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).grants[0].createVisibleSessions, true);
-    const stale = settings.revoke();
+    const stale = settings.revokeLocalAgentConnections();
     const firstId = await request.promise;
-    assert.equal(settings.answer(9, firstId, true), false);
+    assert.equal(answer(9, firstId), false);
     owner = 'two';
-    assert.equal(settings.answer(8, firstId, true), true);
+    assert.equal(answer(8, firstId), true);
     assert.equal(await stale, false);
     owner = 'one';
-    assert.equal((await settings.connections()).length, 1);
+    assert.equal((await connections()).length, 1);
     request = Promise.withResolvers();
-    const revoked = settings.revoke('grant');
-    assert.equal(settings.answer(8, await request.promise, true), true);
+    const revoked = settings.revokeLocalAgentConnections('grant');
+    assert.equal(answer(8, await request.promise), true);
     assert.equal(await revoked, true);
     assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).grants, []);
   } finally {
-    settings.close();
+    bridge.cancelAll();
     await (await server).close();
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -101,4 +107,17 @@ test('Host companion history requires current admission through delivery', async
   current = false;
   await assert.rejects(stale, /lease expired/);
   assert.deepEqual(calls, [['a', 50]]);
+});
+
+test('Host rejects completed companion history when admission expires before delivery', async () => {
+  let current = true;
+  const read = createHostCompanionLiveReader({
+    async localHistory(id, limit, check) {
+      check();
+      current = false;
+      return [];
+    },
+    invalid: assert.fail,
+  }, { run: operation => operation(() => assert.ok(current, 'lease expired before delivery')) });
+  await assert.rejects(read({ version: COMPANION_LIVE_VERSION, kind: 'history', companionId: 'a' }), /lease expired before delivery/);
 });
