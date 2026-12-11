@@ -609,6 +609,7 @@ describe('subscriptionCapacity', () => {
 
   it.each([
     { label: 'one sample reads far above the rest', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [5, 1_000]], expected: { status: 'ready', sampleCount: 4, fullUsd: 100 } },
+    { label: 'one contaminated sample spans most of the quota', samples: [[5, 1_000], [5, 1_000], [5, 1_000], [70, 100]], expected: { status: 'ready', sampleCount: 3, observedDeltaPercent: 15, fullUsd: 1_000 } },
     { label: 'trimming leaves too little quota to trust', samples: [[5, 400], [5, 150]], expected: { status: 'warming', sampleCount: 1, fullUsd: null } },
   ])('keeps the estimate honest when $label', ({ samples, expected }) => {
     const record = parseSubscriptionCapacityFile({
@@ -635,6 +636,32 @@ describe('subscriptionCapacity', () => {
       },
     }).pools['openai:a|weekly']!;
     expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject(expected);
+  });
+
+  it.each([
+    { pricedCount: 1, weightedCount: 3, fullUsd: null, fullWeightedTokens: 8_000_000, count: 3 },
+    { pricedCount: 3, weightedCount: 1, fullUsd: 100, fullWeightedTokens: undefined, count: 3 },
+  ])('reports only the capacity metrics with sufficient independent coverage ($pricedCount priced, $weightedCount weighted)', ({
+    pricedCount, weightedCount, fullUsd, fullWeightedTokens, count,
+  }) => {
+    const record: SubscriptionCapacityPoolRecord = {
+      accountScopeKey: 'openai:a', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: WEEK_MINUTES,
+      updatedAtMs: BASE_MS, active: null,
+      samples: Array.from({ length: 3 }, (_, index) => ({
+        resetsAtMs: RESET_MS, deltaPercent: 5, tokens: 1_000_000, cacheReadTokens: 0,
+        usd: index < pricedCount ? 5 : 0, fullUsd: index < pricedCount ? 100 : 0,
+        fullTokens: 20_000_000, turnCount: 1, observedAtMs: BASE_MS - index * 1_000,
+        ...(index < weightedCount ? { weightedTokens: 400_000, fullWeightedTokens: 8_000_000 } : {}),
+      })),
+    };
+    const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS, remainingPercent: 50 });
+    expect(estimate).toMatchObject({
+      status: 'ready', fullUsd, fullTokens: 20_000_000,
+      sampleCount: count, observedDeltaPercent: 15,
+      remainingUsd: fullUsd === null ? null : fullUsd / 2,
+    });
+    expect(estimate.fullWeightedTokens).toBe(fullWeightedTokens);
+    expect(estimate.remainingWeightedTokens).toBe(fullWeightedTokens === undefined ? undefined : fullWeightedTokens / 2);
   });
 
   const readyEstimate = (fullUsd: number): SubscriptionCapacityEstimate => ({

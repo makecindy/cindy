@@ -545,7 +545,7 @@ export function percentileSorted(sortedAscending: readonly number[], p: number):
   return sortedAscending[lo]! * (1 - weight) + sortedAscending[hi]! * weight;
 }
 
-function deltaWeightedQuantile(
+function cappedDeltaWeightedQuantile(
   samples: readonly SubscriptionCapacitySample[],
   full: (sample: SubscriptionCapacitySample) => number,
   p: number,
@@ -554,11 +554,13 @@ function deltaWeightedQuantile(
     .map((sample) => ({ value: full(sample), weight: sample.deltaPercent }))
     .filter((point) => point.value > 0 && Number.isFinite(point.value) && point.weight > 0)
     .sort((a, b) => a.value - b.value);
-  const totalWeight = points.reduce((sum, point) => sum + point.weight, 0);
-  if (totalWeight <= 0) return null;
+  if (points.length === 0) return null;
+  const sortedDeltas = points.map((point) => point.weight).sort((a, b) => a - b);
+  const typicalDelta = sortedDeltas[Math.floor((sortedDeltas.length - 1) / 2)]!;
+  const totalWeight = points.reduce((sum, point) => sum + Math.min(point.weight, typicalDelta), 0);
   let cumulative = 0;
   for (const point of points) {
-    cumulative += point.weight;
+    cumulative += Math.min(point.weight, typicalDelta);
     if (cumulative >= totalWeight * p) return point.value;
   }
   return points[points.length - 1]!.value;
@@ -568,8 +570,8 @@ function robustSampleCapacity(
   samples: readonly SubscriptionCapacitySample[],
   full: (sample: SubscriptionCapacitySample) => number,
   part: (sample: SubscriptionCapacitySample) => number,
-): { full: number; kept: SubscriptionCapacitySample[] } | null {
-  const reference = deltaWeightedQuantile(samples, full, CAPACITY_REFERENCE_DELTA_QUANTILE);
+): { full: number; kept: SubscriptionCapacitySample[]; deltaPercent: number; ready: boolean } | null {
+  const reference = cappedDeltaWeightedQuantile(samples, full, CAPACITY_REFERENCE_DELTA_QUANTILE);
   if (reference === null) return null;
   const kept = samples.filter((sample) => {
     const value = full(sample);
@@ -578,7 +580,13 @@ function robustSampleCapacity(
   const keptDeltaPercent = kept.reduce((sum, sample) => sum + sample.deltaPercent, 0);
   const keptAmount = kept.reduce((sum, sample) => sum + part(sample), 0);
   if (keptDeltaPercent <= 0 || keptAmount <= 0) return null;
-  return { full: keptAmount / (keptDeltaPercent / 100), kept };
+  return {
+    full: keptAmount / (keptDeltaPercent / 100),
+    kept,
+    deltaPercent: keptDeltaPercent,
+    ready: keptDeltaPercent >= CAPACITY_REQUIRED_DELTA_PERCENT &&
+      (kept.length >= CAPACITY_MIN_SAMPLES_FOR_READY || keptDeltaPercent >= CAPACITY_SINGLE_SAMPLE_READY_DELTA_PERCENT),
+  };
 }
 
 export function computeCapacityEstimate(
@@ -598,13 +606,13 @@ export function computeCapacityEstimate(
     (sample) => sample.fullWeightedTokens ?? 0,
     (sample) => finitePositive(sample.weightedTokens),
   );
-  const basis = usdCapacity?.kept ?? weightedCapacity?.kept ?? [];
-  const sampleCount = basis.length;
-  const observedDeltaPercent = basis.reduce((sum, sample) => sum + sample.deltaPercent, 0);
-  const isReady =
-    observedDeltaPercent >= CAPACITY_REQUIRED_DELTA_PERCENT &&
-    (sampleCount >= CAPACITY_MIN_SAMPLES_FOR_READY ||
-      observedDeltaPercent >= CAPACITY_SINGLE_SAMPLE_READY_DELTA_PERCENT);
+  const readyUsd = usdCapacity?.ready ? usdCapacity : null;
+  const readyWeighted = weightedCapacity?.ready ? weightedCapacity : null;
+  const basis = readyUsd ?? readyWeighted ?? (
+    (weightedCapacity?.deltaPercent ?? 0) > (usdCapacity?.deltaPercent ?? 0) ? weightedCapacity : usdCapacity
+  );
+  const sampleCount = basis?.kept.length ?? 0;
+  const observedDeltaPercent = basis?.deltaPercent ?? 0;
 
   const liveRemaining =
     typeof options.remainingPercent === 'number' && Number.isFinite(options.remainingPercent)
@@ -616,7 +624,7 @@ export function computeCapacityEstimate(
   const currentWindowUsd = record.active?.windowUsd ?? 0;
   const currentWindowTokens = record.active?.windowTokens ?? 0;
 
-  if (!isReady) {
+  if (!basis?.ready) {
     return {
       poolKey: record.poolKey,
       ...(record.poolLabel ? { poolLabel: record.poolLabel } : {}),
@@ -637,11 +645,11 @@ export function computeCapacityEstimate(
     };
   }
 
-  const fullUsd = usdCapacity?.full ?? null;
-  const fullWeightedTokens = weightedCapacity ? Math.round(weightedCapacity.full) : null;
+  const fullUsd = readyUsd?.full ?? null;
+  const fullWeightedTokens = readyWeighted ? Math.round(readyWeighted.full) : null;
 
-  const keptPricedSamples = usdCapacity?.kept ?? [];
-  const keptWeightedSamples = weightedCapacity?.kept ?? [];
+  const keptPricedSamples = readyUsd?.kept ?? [];
+  const keptWeightedSamples = readyWeighted?.kept ?? [];
   const totalPricedUsd = keptPricedSamples.reduce((sum, sample) => sum + sample.usd, 0);
   const totalPricedTokens = keptPricedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
   const totalWeighted = keptWeightedSamples.reduce((sum, sample) => sum + finitePositive(sample.weightedTokens), 0);
@@ -1100,11 +1108,12 @@ export function resolveMemberCapacityWeights(
     const windowMinutes = member.primaryWindowMinutes === undefined
       ? member.estimate?.windowMinutes ?? null
       : member.primaryWindowMinutes;
-    const cohort = JSON.stringify([family, member.quotaGroupKey ?? null, windowMinutes]);
+    const quotaGroupKey = member.quotaGroupKey ?? (family === 'plugin:agy' ? member.planGroupKey : null) ?? null;
+    const cohort = JSON.stringify([family, quotaGroupKey, windowMinutes]);
     const est = member.estimate?.status === 'ready' && member.estimate.windowMinutes === windowMinutes
       ? member.estimate : null;
     const shortEst = member.shortEstimate?.status === 'ready' ? member.shortEstimate : null;
-    return { member, cohort, tier, est, shortEst };
+    return { member, cohort, quotaGroupKey, tier, est, shortEst };
   });
 
   const usdPerWeightedByCohort = new Map<string, number[]>();
@@ -1232,7 +1241,7 @@ export function resolveMemberCapacityWeights(
       return {
         id: row.member.id,
         cohort: row.cohort,
-        weight: planPriorWeeklyUsd(row.tier, row.member.quotaGroupKey ?? row.member.planGroupKey),
+        weight: planPriorWeeklyUsd(row.tier, row.quotaGroupKey),
         source: 'plan-prior' as CapacityWeightSource,
         fullUsd: null,
         fullTokens: null,

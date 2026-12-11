@@ -792,6 +792,26 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it.each([
+    { target: 'Claude & GPT', plan: 'Pro', weight: 15, weightSource: 'plan-prior' },
+    { target: 'Claude & GPT', plan: 'Ultra', weight: 150, weightSource: 'plan-prior' },
+    { target: 'Gemini', plan: 'Pro', weight: 900, weightSource: 'tier-calibrated' },
+  ])('uses the named Antigravity pool for calibration with one online group ($target, $plan)', ({ target, plan, weight, weightSource }) => {
+    const weekly = (label: string) => ({ label: `${label} · weekly`, remainingPercent: 50, resetsAt: NOW + DAY, windowMinutes: 10_080 });
+    const account = { family: 'plugin:agy', name: 'Antigravity' };
+    const measured = {
+      ...account, id: 'measured', plan: 'Pro', usage: { plugin: { windows: [weekly('Gemini')] } },
+      capacity: [readyEst({ fullUsd: 900 })],
+    };
+    const unmeasured = { ...account, id: 'unmeasured', plan, usage: { plugin: { windows: [weekly(target)] } } };
+    expect(extractAccountQuotaState(measured, NOW)).toMatchObject({ quotaGroupKey: null });
+    expect(extractAccountQuotaState(unmeasured, NOW)).toMatchObject({ quotaGroupKey: null });
+    const pool = computeWeightedQuotaPool([measured, unmeasured], NOW);
+    const targetMember = pool.members.find((member) => member.id === 'unmeasured');
+    expect(targetMember?.weightSource).toBe(weightSource);
+    expect(targetMember?.share).toBeCloseTo(weight / (900 + weight), 6);
+  });
+
+  it.each([
     { donor: 'Claude', donorMinutes: 10_080, expectedWeight: 60 },
     { donor: 'Gemini', donorMinutes: 43_200, expectedWeight: 60 },
     { donor: 'Gemini', donorMinutes: 10_080, expectedWeight: 100 },
