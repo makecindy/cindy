@@ -162,7 +162,9 @@ export function AwayGuardShortcutDescription({
         title={description}
         className="flex min-w-0 items-center gap-1.5 text-12 leading-[1.4] text-[var(--text-secondary)]"
       >
-        <span className="truncate">{note.text}</span>
+        <span className="truncate" title={note.text}>
+          {note.text}
+        </span>
         {routed && (
           <>
             <span aria-hidden="true" className="shrink-0 text-[var(--text-tertiary)]">

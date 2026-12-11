@@ -419,7 +419,8 @@ describe('KeyboardShortcutsSection redesign', () => {
     it('replaces the second line with an inline switch link while off', async () => {
       installAwayGuard({});
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.inactive')).toBeTruthy();
+      const statusText = await screen.findByText('settings.windowBehavior.awayGuard.shortcut.inactive');
+      expect(statusText.getAttribute('title')).toBe('settings.windowBehavior.awayGuard.shortcut.inactive');
       expect(screen.queryByText('settings.shortcuts.items.away-guard.description')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'settings.awayFromComputer.title' }));
       expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
@@ -448,7 +449,8 @@ describe('KeyboardShortcutsSection redesign', () => {
     it('replaces the second line with an inline permission link while on without permission', async () => {
       installAwayGuard({ enabled: true, permission: 'missing' });
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing')).toBeTruthy();
+      const statusText = await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing');
+      expect(statusText.getAttribute('title')).toBe('settings.windowBehavior.awayGuard.shortcut.permissionMissing');
       expect(screen.queryByText('settings.shortcuts.items.away-guard.description')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.grant' }));
       expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
