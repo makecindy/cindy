@@ -169,14 +169,21 @@ const MCP_DUPLICATE_REPORT_FIELDS = {
 
 export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:create': { result: OK_TRUE_FIELDS },
+  'maker:mcp:custom:create:v2': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:delete': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
     'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
   },
+  'maker:mcp:custom:list:v2': {
+    result: CUSTOM_MCP_LIST_RESULT_FIELDS,
+    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
+    'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
+  },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:update': { result: OK_TRUE_FIELDS },
+  'maker:mcp:custom:update:v2': { result: OK_TRUE_FIELDS },
   'maker:mcp:duplicates:choose': { result: OK_TRUE_FIELDS },
   'maker:mcp:duplicates:list': {
     result: MCP_DUPLICATE_REPORT_FIELDS,
@@ -374,7 +381,7 @@ export function makerMcpIpcBindings(
     }
   };
 
-  return {
+  const bindings: Record<string, HostIpcBinding> = {
     'maker:mcp:custom:create': async ([input], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
@@ -475,5 +482,11 @@ export function makerMcpIpcBindings(
       const duplicates = deps.getMcpDuplicates();
       return duplicates ? duplicates.listMcpDuplicates() : { connections: [], complete: false };
     },
+  };
+  return {
+    ...bindings,
+    'maker:mcp:custom:create:v2': bindings['maker:mcp:custom:create'],
+    'maker:mcp:custom:list:v2': bindings['maker:mcp:custom:list'],
+    'maker:mcp:custom:update:v2': bindings['maker:mcp:custom:update'],
   };
 }

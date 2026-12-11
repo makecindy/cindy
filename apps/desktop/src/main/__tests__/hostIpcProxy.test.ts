@@ -321,6 +321,30 @@ describe('host IPC proxy', () => {
     expect(current.host.ipc[0]?.body.args).toEqual(args);
   });
 
+  it('negotiates stdio custom MCP writes and keeps HTTP/SSE compatibility on an old Host', async () => {
+    const create = findHostIpcEntry('maker:mcp:custom:create')!;
+    const extendedCreate = findHostIpcEntry('maker:mcp:custom:create:v2')!;
+    const list = findHostIpcEntry('maker:mcp:custom:list')!;
+    const extendedList = findHostIpcEntry('maker:mcp:custom:list:v2')!;
+    const config = { id: 'local-tools', name: 'Local tools', transport: 'stdio', url: 'stdio://local-tools', stdio: { command: 'npx', args: ['-y', 'local-tools'], env: {} } };
+    const old = fakeHost();
+    old.host.offered.set(create.channel, hostIpcFingerprint(create));
+    old.host.offered.set(list.channel, hostIpcFingerprint(list));
+    old.host.replies.push(() => ({ status: 200, body: { ok: true, result: { servers: [] } } }));
+    await expect(old.proxy().invoke(create, [config])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.host.ipc).toHaveLength(0);
+    await expect(old.proxy().invoke(list, [])).resolves.toEqual({ servers: [] });
+
+    const current = fakeHost();
+    current.host.offered.set(create.channel, hostIpcFingerprint(create));
+    current.host.offered.set(extendedCreate.channel, hostIpcFingerprint(extendedCreate));
+    current.host.offered.set(list.channel, hostIpcFingerprint(list));
+    current.host.offered.set(extendedList.channel, hostIpcFingerprint(extendedList));
+    await current.proxy().invoke(create, [config]);
+    expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(extendedCreate));
+    expect(current.host.ipc[0]?.body.args).toEqual([config]);
+  });
+
   it('sends the real edit form as clear keys on update and drops them on create', async () => {
     const { host, proxy } = fakeHost();
     const updateEntry = findHostIpcEntry('maker:schedule:update', HOST_IPC_ENTRIES)!;
