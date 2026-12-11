@@ -144,7 +144,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       : signals.reason === 'session_event_loop_crashed'
       ? !!item && workerInputs?.has(item.createOpts) === true && isUnexpectedWorkerStreamEnd(signals)
       : item && modelGroupInputs?.get(item.createOpts) === 'enabled'
-      ? modelGroupFailureScope(signals) !== null
+      ? modelGroupFailureScope(signals, 'coordinated-turn') !== null
       : isInterruptedTurnError(signals) ||
         (!!item &&
           modelGroupInputs?.get(item.createOpts) !== 'disabled' &&
@@ -185,7 +185,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const signals = enrichTurnErrorSignals(rawSignals, item);
       if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
-      const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
+      const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals, 'coordinated-turn') : null;
       const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';

@@ -207,7 +207,10 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
   );
 }
 
-export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+export function modelGroupFailureScope(
+  input: InterruptedTurnErrorSignals,
+  recoveryPath?: 'coordinated-turn',
+): ModelGroupFailureScope | null {
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
@@ -218,7 +221,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason);
-  if (reason && !startupFailure && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return null;
+  const verifiedServerError = reason === UPSTREAM_SERVER_ERROR_REASON && recoveryPath === 'coordinated-turn';
+  if (reason && !startupFailure && !verifiedServerError && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return null;
   const message = input.message ?? tag;
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;

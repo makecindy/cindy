@@ -98,6 +98,7 @@ import {
   createPiTranslateContext, disposePiTranslateContext, translatePiEvent,
 } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events.js';
+import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
 import {
   InterruptedTurnAutoResumeGuard, INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
@@ -19593,6 +19594,146 @@ describe('Orca report durable recovery', () => {
     await restored.coordinator.ensureQueueRestored('lead');
     await flush();
     expect(restored.sendToAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('Codex Responses server error on a smart route', () => {
+  function terminalServerError(): AgentEvent {
+    const classified = classifyCodexError({
+      codexErrorInfo: 'other',
+      message: 'stream disconnected before completion: The response stream failed before completion.',
+    }, undefined, true);
+    return { type: 'error', source: 'codex', data: { ...classified.data, isTerminal: true } };
+  }
+
+  function routeHarness(policy: 'enabled' | 'disabled' | 'standalone' = 'enabled') {
+    const h = createHarness();
+    const sid = 'codex-smart-route';
+    const text = 'Write a short greeting';
+    const item = makeItem('greeting', text);
+    item.model = 'probe-model';
+    item.createOpts = { ...item.createOpts, agentKind: 'codex', model: item.model, providerId: 'probe-a' };
+    h.setAgentKind('codex');
+    const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: mocks.logger, random: () => 0.5 });
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: vi.fn(), markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(),
+      abandonTakeover: (id, message, token) => h.coordinator.abandonAutoResume(id, message, token),
+    });
+    const sourceSwitch = { from: 'Probe · A', to: 'Probe · B' };
+    let source = 'A';
+    const dispatches: Array<{ source: string; text: string }> = [];
+    h.onDispatchedUserTurn.mockImplementation((id, sent) => {
+      dispatches.push({ source, text: sent.text });
+      if (sent.autoResumeInfo) guard.noteAttemptEvent(id, sent.autoResumeInfo.sessionTotal);
+    });
+    const hooks = createInterruptedTurnAutoResumeHooks<Session>({
+      inputCoordinator: h.coordinator, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
+      botFallbackInputs: new WeakSet([item.createOpts]),
+      modelGroupInputs: {
+        get: () => policy === 'standalone' ? undefined : policy,
+        isInterruptedTurnAutoResumeEnabled: () => true,
+      },
+      saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(), getStableSessionForTurnBoundary: () => null,
+      pendingContinuationOnlyAutoResumeRebuilds: new Map(), pendingSessionRuntimeFallbackRebuilds: new Set(),
+      providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null, log: mocks.logger,
+      maybeApplySessionRuntimeFallback: async (_id, _episode, _token, requireRouteChange) => {
+        if (!requireRouteChange) return { session: null, outcome: 'unchanged' };
+        source = 'B';
+        return { session: null, outcome: 'switched', sourceSwitch };
+      },
+    });
+    h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
+    h.onResumableTurnError.mockImplementation(hooks.onResumableTurnError);
+    const fail = (event = terminalServerError()) => {
+      h.setRunning(false);
+      const { message, signals } = readTerminalTurnErrorSignals(event, event);
+      h.coordinator.onTurnEvent(sid, 'error', message, signals);
+    };
+    const start = async () => {
+      h.coordinator.enqueue(sid, item);
+      await flush();
+    };
+    return { h, sid, text, sourceSwitch, dispatches, start, fail, projection: () => h.coordinator.getProjection(sid) };
+  }
+
+  it('retries the current source twice and dispatches to the next source with a switch notice', async () => {
+    vi.useFakeTimers();
+    try {
+      const r = routeHarness();
+      await r.start();
+      for (const [index, delay] of [3_000, 6_000].entries()) {
+        r.fail();
+        expect(r.projection().autoResumePending).toMatchObject({
+          reason: 'upstream-server-error', recoveryAction: 'retry-source', attempt: index + 1, maxAttempts: 2,
+        });
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(r.dispatches).toHaveLength(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(r.dispatches.at(-1)).toEqual({ source: 'A', text: r.text });
+      }
+      r.fail();
+      expect(r.projection().autoResumePending).toMatchObject({ recoveryAction: 'switch-source' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(r.dispatches).toEqual(['A', 'A', 'A', 'B'].map(source => ({ source, text: r.text })));
+      expect(r.h.sendToAgent.mock.lastCall?.[3].persistUserMessage).toMatchObject({
+        autoResumeInfo: { agentSwitch: { ...r.sourceSwitch, cause: 'failed' } },
+      });
+      r.h.setRunning(false);
+      r.h.coordinator.onTurnEvent(r.sid, 'done');
+      expect(r.projection()).toMatchObject({ error: null, recovery: null });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['disabled', 'standalone'] as const)('leaves verified server errors manual for %s routing', async policy => {
+    vi.useFakeTimers();
+    try {
+      const r = routeHarness(policy);
+      await r.start();
+      r.fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(r.dispatches).toEqual([{ source: 'A', text: r.text }]);
+      expect(r.projection()).toMatchObject({
+        errorReason: 'upstream-server-error', recovery: { kind: 'active-turn' },
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['another reason whose message claims server_error', { reason: 'user-cancelled', message: 'upstream-server-error (server_error)' }],
+    ['a structured safety block', { codexErrorInfo: 'misalignmentPolicyViolation' }],
+    ['a provider refusal message', { message: 'Output blocked by content filtering policy' }],
+    ['a rejected request', { errorStatus: 422 }],
+  ] as const)('does not retry %s', async (_label, override) => {
+    vi.useFakeTimers();
+    try {
+      const r = routeHarness();
+      await r.start();
+      const error = terminalServerError();
+      r.fail({ ...error, data: { ...(error.data as object), ...override } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(r.dispatches).toEqual([{ source: 'A', text: r.text }]);
+      expect(r.projection().error).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['tool progress', 'unknown progress'] as const)('does not replay an accepted request with %s', async evidence => {
+    vi.useFakeTimers();
+    try {
+      const r = routeHarness();
+      r.h.setHasAssistantProgressAfter(async () => {
+        if (evidence === 'unknown progress') throw new Error('Progress could not be read');
+        return true;
+      });
+      await r.start();
+      r.fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(r.dispatches.map(sent => sent.text)).toEqual(
+        evidence === 'tool progress' ? [r.text, CONTINUE_AFTER_ERROR_PROMPT] : [r.text],
+      );
+      expect(r.projection().autoResumePending).toBeUndefined();
+    } finally { vi.useRealTimers(); }
   });
 });
 
