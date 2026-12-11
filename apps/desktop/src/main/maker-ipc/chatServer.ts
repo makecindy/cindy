@@ -13,7 +13,7 @@ import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
-import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult } from '@cindy/maker-shared/optimistic-read-state';
@@ -1600,7 +1600,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     deps.onChatGroupAttention(s.room.id, {
       groupId: s.room.id, name: s.room.name, messageId: selected.id,
       ...(selected.threadRootId ? { threadRootId: selected.threadRootId } : {}),
-      mentioned: selected.mentions?.includes(selfId) === true && !s.mentionReadIds?.includes(selected.id),
+      mentioned: isUnreadGroupMentionForSelf(selected, selfId, s.mentionReadIds),
       preview: `${context}${notificationPreview(view.authorName)}: ${preview}`,
       lastMessageAt: Date.parse(selected.createdAt),
       members: s.members.filter(m => m.state === 'joined').slice(0, 5).map(m => ({
@@ -1700,7 +1700,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (m.threadRootId !== rootId || m.deleted || m.origin === 'system' || m.authorId === selfId || BigInt(m.seq) <= read) continue;
       count += 1;
       latest = Math.max(latest, Number(m.seq));
-      if (m.mentions?.includes(selfId) && !mentionReadIds.includes(m.id)) mentioned = true;
+      if (isUnreadGroupMentionForSelf(m, selfId, mentionReadIds)) mentioned = true;
     }
     return count ? { count, mentioned, latest } : { count, mentioned };
   }
@@ -2545,12 +2545,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (assistantComputers && selfDeviceId && !assistantComputers.some(device => device.id === selfDeviceId))
       assistantComputers.unshift({ id: selfDeviceId, name: localDeviceName() });
     const planById = new Map(serverPlans.map(plan => [plan.id, plan]));
+    const memberById = new Map(s.members.map(member => [member.id, { assistant: isAssistant(member), isOwned: member.ownerActorId === selfId }]));
     const teammateActivity = teammateChatActivity({
       executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)),
       plans: serverPlans,
       planning: !!deciding,
       archived: s.room.archived,
       lastMessageAt: projected.lastMessage?.createdAt ?? 0,
+      selfId,
+      isRelevantInteraction: row => isRelevantBotGroupInteraction(row, {
+        selfId,
+        member: row.bot_id ? memberById.get(row.bot_id) : undefined,
+        planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
+      }),
     });
     const enrichedExecutionFailures = executionFailures?.map(failure => {
       const planCreatorId = failure.planId ? planById.get(failure.planId)?.creator_id : undefined;
