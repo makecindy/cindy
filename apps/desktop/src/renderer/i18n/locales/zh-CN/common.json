@@ -18199,7 +18199,8 @@
       "transcriptKept": "已保留识别出的文字",
       "permissionRequired": "需要授权",
       "error": "语音输入失败",
-      "copiedToClipboard": "已复制到剪贴板"
+      "copiedToClipboard": "已复制到剪贴板",
+      "clipboardUnconfirmed": "请手动复制"
     },
     "hint": "再次按快捷键输入",
     "placeholder": "开始说话…",
@@ -18211,7 +18212,8 @@
       "permission": "需要开启辅助功能权限，才能自动把语音输入到当前应用。授权后可再次尝试。",
       "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「System & App Protection Override」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
       "failed": "未能自动输入。你可以复制文本后手动输入。",
-      "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。"
+      "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。",
+      "clipboardUnconfirmed": "未能确认系统剪贴板是否已更新。请点击复制按钮手动复制后粘贴。"
     },
     "permissionPrompts": {
       "microphone": {

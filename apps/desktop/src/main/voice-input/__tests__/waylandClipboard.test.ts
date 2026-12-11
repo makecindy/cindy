@@ -1,0 +1,215 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  isRestorableWaylandClipboardFormats,
+  WaylandVoiceClipboard,
+} from '../waylandClipboard.js';
+
+function createFakeWriter() {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const endSpy = vi.spyOn(stdin, 'end');
+  const child = Object.assign(new EventEmitter(), {
+    stdin,
+    stdout,
+    stderr,
+    exitCode: null as number | null,
+    kill: vi.fn(() => {
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+    }),
+  });
+  return {
+    child: child as unknown as ChildProcessWithoutNullStreams,
+    raw: child,
+    endSpy,
+  };
+}
+
+describe('WaylandVoiceClipboard', () => {
+  it('never trusts Electron in-process clipboard readback when system clipboard still holds old content', async () => {
+    let electronInProcess = 'OLD-CLIP';
+    const systemClipboard = 'OLD-CLIP';
+    const clipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => {
+        throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      },
+      spawnWriter: vi.fn(),
+      readSnapshot: async () => ({
+        formats: ['text/plain;charset=utf-8'],
+        content: { text: systemClipboard },
+      }),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from(systemClipboard, 'utf8'),
+      electronWriteText: (value) => {
+        electronInProcess = value;
+      },
+    });
+
+    const result = await clipboard.writeAndVerifyText('recognized voice text');
+    expect(electronInProcess).toBe('recognized voice text');
+    expect(result).toEqual({
+      ok: false,
+      verified: false,
+      reason: 'system_readback_mismatch',
+    });
+  });
+
+  it('writes via zwlr_data_control, verifies via system wl-paste, replaces previous writer, and stops cleanly', async () => {
+    const firstWriter = createFakeWriter();
+    const secondWriter = createFakeWriter();
+    let systemText = 'OLD-CLIP';
+    const spawnWriter = vi
+      .fn()
+      .mockImplementationOnce(async (_exe: string, content: { text?: string }) => {
+        systemText = content.text ?? '';
+        return firstWriter.child;
+      })
+      .mockImplementationOnce(async (_exe: string, content: { text?: string }) => {
+        systemText = content.text ?? '';
+        return secondWriter.child;
+      });
+    const electronWriteText = vi.fn();
+    const clipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/usr/lib/cindy/resources/tools/remote-desktop/cindy-linux-desktop-clipboard',
+      spawnWriter,
+      readSnapshot: async () => ({
+        formats: ['text/plain;charset=utf-8'],
+        content: { text: systemText },
+      }),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from(systemText, 'utf8'),
+      electronWriteText,
+    });
+
+    const res1 = await clipboard.writeAndVerifyText('first dictation');
+    expect(res1).toEqual({ ok: true, verified: true, backend: 'data-control' });
+    expect(electronWriteText).not.toHaveBeenCalled();
+
+    const res2 = await clipboard.writeAndVerifyText('second dictation');
+    expect(res2).toEqual({ ok: true, verified: true, backend: 'data-control' });
+    expect(firstWriter.endSpy).toHaveBeenCalled();
+
+    clipboard.stopWriter();
+    expect(secondWriter.endSpy).toHaveBeenCalled();
+  });
+
+  it('stops the newly spawned data-control writer when system readback does not match', async () => {
+    const writer = createFakeWriter();
+    const clipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => writer.child,
+      readSnapshot: async () => ({
+        formats: ['text/plain;charset=utf-8'],
+        content: { text: 'OLD-CLIP' },
+      }),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from('OLD-CLIP', 'utf8'),
+      electronWriteText: vi.fn(),
+    });
+
+    const result = await clipboard.writeAndVerifyText('dictated');
+    expect(result).toEqual({
+      ok: false,
+      verified: false,
+      reason: 'system_readback_mismatch',
+    });
+    expect(writer.endSpy).toHaveBeenCalled();
+  });
+
+  it('falls back to Electron write without claiming verification when data-control and wl-paste are unavailable (GNOME)', async () => {
+    const electronWriteText = vi.fn();
+    const clipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => false,
+      resolveBinary: async () => {
+        throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      },
+      spawnWriter: vi.fn(),
+      readSnapshot: vi.fn(),
+      readTypes: vi.fn(),
+      readMimeBuffer: vi.fn(),
+      electronWriteText,
+    });
+
+    const result = await clipboard.writeAndVerifyText('hello gnome');
+    expect(electronWriteText).toHaveBeenCalledWith('hello gnome');
+    expect(result).toEqual({
+      ok: true,
+      verified: false,
+      backend: 'electron',
+      reason: 'no_system_verifier',
+    });
+  });
+
+  it('captures and restores portable snapshots via system clipboard, skips unsupported formats, and skips restore if user copied new content', async () => {
+    expect(isRestorableWaylandClipboardFormats(['text/plain;charset=utf-8', 'text/plain', 'UTF8_STRING'])).toBe(true);
+    expect(isRestorableWaylandClipboardFormats(['text/html', 'text/plain;charset=utf-8'])).toBe(true);
+    expect(isRestorableWaylandClipboardFormats(['text/uri-list', 'text/plain'])).toBe(false);
+    expect(isRestorableWaylandClipboardFormats(['application/x-kde-cutselection', 'text/plain'])).toBe(false);
+
+    let systemFormats = ['text/plain;charset=utf-8', 'UTF8_STRING'];
+    let systemText = 'OLD-CLIP';
+    const spawned: Array<{ text?: string }> = [];
+    const writers: ReturnType<typeof createFakeWriter>[] = [];
+    const clipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async (_exe, content) => {
+        const w = createFakeWriter();
+        writers.push(w);
+        spawned.push(content);
+        if (content.text !== undefined) {
+          systemText = content.text;
+          systemFormats = ['text/plain;charset=utf-8'];
+        }
+        return w.child;
+      },
+      readSnapshot: async () => ({
+        formats: systemFormats,
+        content: systemText ? { text: systemText } : {},
+      }),
+      readTypes: async () => systemFormats,
+      readMimeBuffer: async () => Buffer.from(systemText, 'utf8'),
+      electronWriteText: vi.fn(),
+    });
+
+    const snap = await clipboard.captureSystemSnapshot();
+    expect(snap).toEqual({ kind: 'native', content: { text: 'OLD-CLIP' } });
+
+    await expect(clipboard.writeAndVerifyText('dictated')).resolves.toEqual({
+      ok: true,
+      verified: true,
+      backend: 'data-control',
+    });
+
+    systemText = 'USER-COPIED-NEWER';
+    await expect(clipboard.restoreSystemSnapshot(snap, 'dictated')).resolves.toBe('skipped-changed');
+    expect(systemText).toBe('USER-COPIED-NEWER');
+
+    systemText = 'dictated';
+    await expect(clipboard.restoreSystemSnapshot(snap, 'dictated')).resolves.toBe('restored');
+    expect(systemText).toBe('OLD-CLIP');
+    expect(spawned.at(-1)).toEqual({ text: 'OLD-CLIP' });
+    expect(writers[0]!.endSpy).toHaveBeenCalled();
+
+    systemFormats = ['text/uri-list', 'text/plain'];
+    const unsupportedSnap = await clipboard.captureSystemSnapshot();
+    expect(unsupportedSnap.kind).toBe('unsupported');
+    await expect(clipboard.restoreSystemSnapshot(unsupportedSnap, 'dictated')).resolves.toBe('skipped-unsupported');
+
+    systemFormats = [];
+    systemText = '';
+    const emptySnap = await clipboard.captureSystemSnapshot();
+    expect(emptySnap).toEqual({ kind: 'empty' });
+    await clipboard.writeAndVerifyText('temp');
+    await expect(clipboard.restoreSystemSnapshot(emptySnap, 'temp')).resolves.toBe('restored');
+    expect(writers.at(-1)!.endSpy).toHaveBeenCalled();
+  });
+});

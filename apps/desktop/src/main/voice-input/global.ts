@@ -96,6 +96,7 @@ import {
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
 import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
+import { waylandVoiceClipboard } from './waylandClipboard.js';
 import { t } from '../i18n.desktop.js';
 import { resolveWaylandVoicePreferredTrigger } from '../../shared/waylandGlobalShortcuts.js';
 import {
@@ -213,6 +214,7 @@ type VoiceInputGlobalErrorCode =
   | 'permission'
   | 'appNotAllowed'
   | 'copiedToClipboard'
+  | 'clipboardUnconfirmed'
   | 'failed'
   | 'superseded';
 
@@ -998,6 +1000,13 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
             errorCode: 'copiedToClipboard',
           };
         }
+        if (pasteOutcome === 'clipboardUnconfirmed') {
+          return {
+            ok: false,
+            error: 'Could not confirm clipboard copy. Click Copy to copy the text manually.',
+            errorCode: 'clipboardUnconfirmed',
+          };
+        }
         return { ok: true };
       } catch (error) {
         const presentation = getPasteErrorPresentation(error);
@@ -1292,6 +1301,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     disposeWaylandPortalShortcut = null;
     waylandPortalHoldController.reset();
     waylandGlobalShortcutsService.stop();
+    waylandVoiceClipboard.stopWriter();
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
@@ -2384,10 +2394,36 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
   };
 }
 
+async function copyTextToWaylandClipboard(
+  text: string,
+): Promise<'copiedToClipboard' | 'clipboardUnconfirmed'> {
+  const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
+  if (!writeResult.ok) {
+    throw new PasteCommandError(
+      'Could not copy voice input text to the clipboard.',
+      writeResult.reason,
+      'failed',
+    );
+  }
+  if (!writeResult.verified) {
+    log.info('wrote global voice input text on Wayland without system clipboard confirmation', {
+      chars: text.length,
+      backend: writeResult.backend,
+      reason: writeResult.reason,
+    });
+    return 'clipboardUnconfirmed';
+  }
+  log.info('copied global voice input text to Wayland clipboard', {
+    chars: text.length,
+    backend: writeResult.backend,
+  });
+  return 'copiedToClipboard';
+}
+
 async function pasteTextToFocusedTarget(
   text: string,
   rawTranscriptText?: string,
-): Promise<'pasted' | 'copiedToClipboard'> {
+): Promise<'pasted' | 'copiedToClipboard' | 'clipboardUnconfirmed'> {
   const toastAnchor = captureOverlayToastAnchor();
   const pasteTarget = await resolveOverlayPasteTarget();
   log.debug(PASTE_DEBUG_TAG, 'paste start', {
@@ -2410,18 +2446,7 @@ async function pasteTextToFocusedTarget(
       return 'pasted';
     }
     if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
-      clipboard.writeText(text, 'clipboard');
-      if (clipboard.readText('clipboard') !== text) {
-        throw new PasteCommandError(
-          'Could not copy voice input text to the clipboard.',
-          'Wayland clipboard verification failed.',
-          'failed',
-        );
-      }
-      log.info('copied global voice input text to Wayland clipboard', {
-        chars: text.length,
-      });
-      return 'copiedToClipboard';
+      return copyTextToWaylandClipboard(text);
     }
     await pasteTextToLinuxX11Target(text, pasteTarget);
     return 'pasted';

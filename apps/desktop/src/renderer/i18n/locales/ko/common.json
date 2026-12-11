@@ -18199,7 +18199,8 @@
       "transcriptKept": "인식된 텍스트는 유지됨",
       "permissionRequired": "권한 필요",
       "error": "음성 입력 실패",
-      "copiedToClipboard": "클립보드에 복사됨"
+      "copiedToClipboard": "클립보드에 복사됨",
+      "clipboardUnconfirmed": "직접 복사 필요"
     },
     "hint": "단축키를 다시 눌러 입력",
     "placeholder": "말씀해 주세요…",
@@ -18211,7 +18212,8 @@
       "permission": "현재 앱에 음성 입력을 자동으로 넣으려면 손쉬운 사용 권한이 필요합니다. 권한을 허용한 뒤 다시 시도하세요.",
       "appNotAllowed": "{{app}}이(가) 현재 앱을 제어하도록 허용되지 않아 자동 입력하지 못했습니다. System & App Protection Override에서 {{app}}에 이 앱을 추가하거나, 텍스트를 복사해 직접 붙여넣으세요.",
       "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요.",
-      "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요."
+      "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요.",
+      "clipboardUnconfirmed": "시스템 클립보드가 업데이트되었는지 확인할 수 없습니다. 복사를 클릭해 텍스트를 직접 복사하세요."
     },
     "permissionPrompts": {
       "microphone": {

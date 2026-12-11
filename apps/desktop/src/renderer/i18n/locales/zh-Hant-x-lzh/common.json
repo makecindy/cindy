@@ -18199,7 +18199,8 @@
       "transcriptKept": "所識之文已存",
       "permissionRequired": "需授權",
       "error": "聲入未成",
-      "copiedToClipboard": "已錄於剪貼簿"
+      "copiedToClipboard": "已錄於剪貼簿",
+      "clipboardUnconfirmed": "請手自錄之"
     },
     "hint": "再按快捷鍵以輸入",
     "placeholder": "洗耳恭聽…",
@@ -18211,7 +18212,8 @@
       "permission": "須開輔助使用權柄，方能將聲文自動輸入此應用。授權後可再試。",
       "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「System & App Protection Override」為 {{app}} 添此應用，或複製文字後手動貼上。",
       "failed": "未能自動輸入。君可錄其文，再手自輸入。",
-      "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。"
+      "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。",
+      "clipboardUnconfirmed": "未能確知系統剪貼簿是否已新。請點複製鈕手自錄而貼之。"
     },
     "permissionPrompts": {
       "microphone": {

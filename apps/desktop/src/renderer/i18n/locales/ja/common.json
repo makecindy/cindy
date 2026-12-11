@@ -18199,7 +18199,8 @@
       "transcriptKept": "認識したテキストは保持しています",
       "permissionRequired": "権限が必要です",
       "error": "音声入力に失敗しました",
-      "copiedToClipboard": "クリップボードにコピーしました"
+      "copiedToClipboard": "クリップボードにコピーしました",
+      "clipboardUnconfirmed": "手動でコピーしてください"
     },
     "hint": "もう一度ショートカットで入力",
     "placeholder": "話し始めてください…",
@@ -18211,7 +18212,8 @@
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
       "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
       "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
-      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。"
+      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。",
+      "clipboardUnconfirmed": "システムのクリップボードが更新されたか確認できませんでした。コピーをクリックして手動でコピーしてください。"
     },
     "permissionPrompts": {
       "microphone": {

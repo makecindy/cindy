@@ -18278,7 +18278,8 @@
       "transcriptKept": "Teks hasil pengenalan disimpan",
       "permissionRequired": "Perlu izin",
       "error": "Input suara gagal",
-      "copiedToClipboard": "Disalin ke papan klip"
+      "copiedToClipboard": "Disalin ke papan klip",
+      "clipboardUnconfirmed": "Salin manual"
     },
     "hint": "Tekan pintasan lagi untuk input",
     "placeholder": "Mulai bicara…",
@@ -18290,7 +18291,8 @@
       "permission": "Izin Aksesibilitas diperlukan agar input suara bisa masuk ke aplikasi ini. Setelah diizinkan, coba lagi.",
       "appNotAllowed": "{{app}} tidak diizinkan mengendalikan aplikasi ini, jadi teksnya tidak dimasukkan. Tambahkan aplikasi ini untuk {{app}} di Penggantian Perlindungan Sistem & Aplikasi, atau salin teksnya dan tempel sendiri.",
       "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual.",
-      "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini."
+      "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini.",
+      "clipboardUnconfirmed": "Tidak bisa dipastikan apakah papan klip sistem telah diperbarui. Klik Salin untuk menyalin teks secara manual."
     },
     "permissionPrompts": {
       "microphone": {

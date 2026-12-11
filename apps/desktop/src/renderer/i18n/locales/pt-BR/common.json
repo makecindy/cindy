@@ -18469,7 +18469,8 @@
       "transcriptKept": "Texto reconhecido preservado",
       "permissionRequired": "Permissão necessária",
       "error": "Falha na entrada por voz",
-      "copiedToClipboard": "Copiado para a área de transferência"
+      "copiedToClipboard": "Copiado para a área de transferência",
+      "clipboardUnconfirmed": "Copiar manualmente"
     },
     "hint": "Pressione o atalho novamente para inserir",
     "placeholder": "Comece a falar…",
@@ -18481,7 +18482,8 @@
       "permission": "A permissão de acessibilidade é necessária para inserir o texto de voz no aplicativo atual. Conceda a permissão e tente novamente.",
       "appNotAllowed": "{{app}} não tem permissão para controlar este app, por isso o texto não foi inserido. Adicione este app para {{app}} em “System & App Protection Override” ou copie o texto e cole você mesmo.",
       "failed": "Falha na inserção automática. Copie a transcrição e insira manualmente.",
-      "copiedToClipboard": "Pressione Ctrl+V para colar no aplicativo atual."
+      "copiedToClipboard": "Pressione Ctrl+V para colar no aplicativo atual.",
+      "clipboardUnconfirmed": "Não foi possível confirmar se a área de transferência do sistema foi atualizada. Clique em Copiar para copiar o texto manualmente."
     },
     "permissionPrompts": {
       "microphone": {

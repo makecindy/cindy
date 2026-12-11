@@ -118,6 +118,7 @@ type PasteErrorCode =
   | 'permission'
   | 'appNotAllowed'
   | 'copiedToClipboard'
+  | 'clipboardUnconfirmed'
   | 'failed'
   | 'retained';
 type PermissionPromptKind = 'microphone' | 'accessibility';
@@ -158,6 +159,7 @@ function normalizePasteErrorCode(errorCode: string | undefined): PasteErrorCode 
     errorCode === 'permission' ||
     errorCode === 'appNotAllowed' ||
     errorCode === 'copiedToClipboard' ||
+    errorCode === 'clipboardUnconfirmed' ||
     errorCode === 'failed'
   ) {
     return errorCode;
@@ -177,6 +179,8 @@ function getPasteErrorHintKey(errorCode: PasteErrorCode | null): string {
       return 'voiceInputOverlay.pasteErrors.permission';
     case 'copiedToClipboard':
       return 'voiceInputOverlay.pasteErrors.copiedToClipboard';
+    case 'clipboardUnconfirmed':
+      return 'voiceInputOverlay.pasteErrors.clipboardUnconfirmed';
     case 'retained':
       return 'voiceInputOverlay.status.transcriptKept';
     case 'failed':
@@ -1433,7 +1437,12 @@ export function VoiceInputOverlay() {
     pasteAttemptIdRef.current = pasteAttemptId;
 
     stateRef.current = 'done';
-    const hiddenPromise = closeOverlay({ preservePasteTarget: true });
+    const deferOverlayCloseToMain =
+      window.electronAPI.platform === 'linux' &&
+      !window.electronAPI.voiceInput?.supportsGlobalShortcut;
+    const hiddenPromise = deferOverlayCloseToMain
+      ? Promise.resolve()
+      : closeOverlay({ preservePasteTarget: true });
     pastePendingTextInBackground(text, pasteAttemptId, hiddenPromise, rawTranscriptTextRef.current || undefined);
     window.setTimeout(commitUsageStats, 0);
   }, [
@@ -1775,7 +1784,12 @@ export function VoiceInputOverlay() {
     const pasteAttemptId = pasteAttemptIdRef.current + 1;
     pasteAttemptIdRef.current = pasteAttemptId;
     stateRef.current = 'done';
-    const hiddenPromise = closeOverlay({ preservePasteTarget: true });
+    const deferOverlayCloseToMain =
+      window.electronAPI.platform === 'linux' &&
+      !window.electronAPI.voiceInput?.supportsGlobalShortcut;
+    const hiddenPromise = deferOverlayCloseToMain
+      ? Promise.resolve()
+      : closeOverlay({ preservePasteTarget: true });
     pastePendingTextInBackground(text, pasteAttemptId, hiddenPromise, rawTranscriptTextRef.current || undefined);
     window.setTimeout(commitUsageStats, 0);
   }, [
@@ -1848,6 +1862,7 @@ export function VoiceInputOverlay() {
   const statusLabel = useMemo(() => {
     if (hasPermissionPrompt) return t('voiceInputOverlay.status.permissionRequired');
     if (pasteErrorCode === 'copiedToClipboard') return t('voiceInputOverlay.status.copiedToClipboard');
+    if (pasteErrorCode === 'clipboardUnconfirmed') return t('voiceInputOverlay.status.clipboardUnconfirmed');
     if (pasteErrorCode === 'retained') return t('voiceInputOverlay.status.transcriptKept');
     if (hasPasteError) return t('voiceInputOverlay.status.inputFailed');
     if (hasBlockingError) return t('voiceInputOverlay.status.error');

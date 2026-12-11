@@ -18469,7 +18469,8 @@
       "transcriptKept": "Texte reconnu conservé",
       "permissionRequired": "Autorisation requise",
       "error": "Échec de la saisie vocale",
-      "copiedToClipboard": "Copié dans le presse-papiers"
+      "copiedToClipboard": "Copié dans le presse-papiers",
+      "clipboardUnconfirmed": "Copier manuellement"
     },
     "hint": "Appuyez à nouveau sur le raccourci pour saisir",
     "placeholder": "Parlez…",
@@ -18481,7 +18482,8 @@
       "permission": "L'autorisation d'accessibilité est requise pour saisir le texte dicté dans l'application actuelle. Accordez l'autorisation, puis réessayez.",
       "appNotAllowed": "{{app}} n’est pas autorisé à contrôler cette app, le texte n’a donc pas été saisi. Ajoutez cette app pour {{app}} dans « System & App Protection Override », ou copiez le texte et collez-le vous-même.",
       "failed": "Échec de la saisie automatique. Copiez la transcription et saisissez-la manuellement.",
-      "copiedToClipboard": "Appuyez sur Ctrl+V pour coller dans l’application active."
+      "copiedToClipboard": "Appuyez sur Ctrl+V pour coller dans l’application active.",
+      "clipboardUnconfirmed": "Impossible de confirmer la mise à jour du presse-papiers système. Cliquez sur Copier pour copier le texte manuellement."
     },
     "permissionPrompts": {
       "microphone": {

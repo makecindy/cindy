@@ -18296,7 +18296,8 @@
       "transcriptKept": "Erkannter Text beibehalten",
       "permissionRequired": "Berechtigung erforderlich",
       "error": "Spracheingabe fehlgeschlagen",
-      "copiedToClipboard": "In die Zwischenablage kopiert"
+      "copiedToClipboard": "In die Zwischenablage kopiert",
+      "clipboardUnconfirmed": "Manuell kopieren"
     },
     "hint": "Tastenkürzel erneut drücken, um Text einzugeben",
     "placeholder": "Sprich jetzt…",
@@ -18308,7 +18309,8 @@
       "permission": "Für die Spracheingabe in der aktuellen App ist die Bedienungshilfen-Berechtigung erforderlich. Erteile sie und versuche es erneut.",
       "appNotAllowed": "{{app}} darf diese App nicht steuern, daher wurde der Text nicht eingegeben. Füge die App in „System & App Protection Override“ für {{app}} hinzu oder kopiere den Text und füge ihn selbst ein.",
       "failed": "Automatische Eingabe fehlgeschlagen. Kopiere das Transkript und gib es manuell ein.",
-      "copiedToClipboard": "Drücke Strg+V, um in der aktuellen App einzufügen."
+      "copiedToClipboard": "Drücke Strg+V, um in der aktuellen App einzufügen.",
+      "clipboardUnconfirmed": "Es konnte nicht bestätigt werden, ob die System-Zwischenablage aktualisiert wurde. Klicke auf Kopieren, um den Text manuell zu kopieren."
     },
     "permissionPrompts": {
       "microphone": {

@@ -18469,7 +18469,8 @@
       "transcriptKept": "Se conservó el texto reconocido",
       "permissionRequired": "Se requiere permiso",
       "error": "Falló la entrada de voz",
-      "copiedToClipboard": "Copiado al portapapeles"
+      "copiedToClipboard": "Copiado al portapapeles",
+      "clipboardUnconfirmed": "Copiar manualmente"
     },
     "hint": "Vuelve a presionar el atajo para insertar el texto",
     "placeholder": "Empieza a hablar…",
@@ -18481,7 +18482,8 @@
       "permission": "Se requiere permiso de accesibilidad para insertar la entrada de voz en la aplicación actual. Concede el permiso y vuelve a intentarlo.",
       "appNotAllowed": "{{app}} no tiene permiso para controlar esta app, así que no se insertó el texto. Añade esta app para {{app}} en «System & App Protection Override», o copia el texto y pégalo tú.",
       "failed": "Falló la inserción automática. Copia la transcripción e introdúcela manualmente.",
-      "copiedToClipboard": "Pulsa Ctrl+V para pegar en la aplicación actual."
+      "copiedToClipboard": "Pulsa Ctrl+V para pegar en la aplicación actual.",
+      "clipboardUnconfirmed": "No se pudo confirmar que se actualizara el portapapeles del sistema. Haz clic en Copiar para copiar el texto manualmente."
     },
     "permissionPrompts": {
       "microphone": {
