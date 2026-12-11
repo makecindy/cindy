@@ -5,13 +5,14 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test, type TestContext } from 'node:test';
 import { bindSessionHistoryRestore } from './session-history-restore.js';
-import { bindHistoryRoot, digestHistoryBytes } from '../../../desktop/src/main/turn-change-set/workspaceHistoryWriteCore.js';
+import { bindHistoryRoot, digestHistoryBytes, type BoundHistoryRoot } from '../../../desktop/src/main/turn-change-set/workspaceHistoryWriteCore.js';
 import { applyHistoryPatch } from '../../../desktop/src/main/turn-change-set/turnChangeApplyCore.js';
 import { commitGuardedRewind } from '../../../desktop/src/main/maker-orchestration/sessionRewindCommitCore.js';
 import { listTurnChangeSets } from '../../../desktop/src/main/turn-change-set/store.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { WorkerThreadTransport } from '../../../desktop/src/main/localDb/client/WorkerThreadTransport.js';
 import { readRewindHistoryState, tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
+import Database from 'better-sqlite3';
 import { openForkDatabase } from '../test-support/fork-receipt-fixture.js';
 
 function fixture(t: TestContext) {
@@ -142,16 +143,31 @@ function rewindHarness(t: TestContext) {
   t.after(() => db.close());
   db.raw.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
     VALUES ('q2', 'q2', 'source', 'user', '"again"', 3), ('a2', 'reply2', 'source', 'assistant', '"later"', 4)`).run();
-  const counts = { stops: 0, sends: 0, commits: 0, publications: 0 };
-  const faults = { stop: false, send: false, receipt: false, revokeBeforeSend: false, revoked: false };
+  const counts = { stops: 0, restores: 0, sends: 0, commits: 0, publications: 0 };
+  const faults = { stop: false, send: false, receipt: false, revokeBeforeSend: false, revoked: false,
+    revokeBeforeRestore: false, revokeAfterRestore: false, restoredReceiptFails: false };
   const original = {};
-  const run = (values = args) => commitGuardedRewind({
-    args: values, allowFileRestore: false, records: bindHistoryRoot(root), record: 'receipt',
+  const receipts = (): BoundHistoryRoot => {
+    const bound = bindHistoryRoot(root);
+    return { ...bound, publish(relative, value, beforeWrite) {
+      if (faults.restoredReceiptFails && (value as { restored?: boolean }).restored)
+        throw Object.assign(Error('EIO: restored receipt'), { code: 'EIO' });
+      bound.publish(relative, value, beforeWrite);
+    } };
+  };
+  const run = (values = args, allowFileRestore = false) => commitGuardedRewind({
+    args: values, allowFileRestore, records: receipts(), record: 'receipt',
     authority: { original, current: () => original, clearBoundary: () => null, assertRecipient() {},
       assertWriter() { if (faults.revoked) throw Error('retired writer'); } },
     effects: {
       historyState: ({ anchor, clear, requireLatestUser }) => readRewindHistoryState(db.raw, { ...anchor, clear, requireLatestUser }),
       async stop(_, check) { check(); counts.stops++; if (faults.stop) throw Error('stop failed'); },
+      async restoreWorkspace(beforeWrite) {
+        if (faults.revokeBeforeRestore) faults.revoked = true;
+        beforeWrite();
+        counts.restores++;
+        if (faults.revokeAfterRestore) faults.revoked = true;
+      },
       native: { finalDispatchGuard: true, async send(_, beforeSend) {
         await Promise.resolve();
         if (faults.revokeBeforeSend) faults.revoked = true;
@@ -216,6 +232,53 @@ test('a rewind interrupted after native dispatch is reconciled by retrying the s
   assert.deepEqual([h.counts.sends, h.counts.commits], [3, 2]);
 });
 
+test('reconciling a dispatched rewind does not restore the workspace files a second time', async t => {
+  const h = rewindHarness(t);
+  h.faults.send = true;
+  await assert.rejects(h.run(h.later, true), /native failed/);
+  h.faults.send = false;
+  await h.run(h.later, true);
+  assert.equal(h.visible('q2'), false);
+  assert.deepEqual([h.counts.restores, h.counts.sends, h.counts.commits], [1, 2, 1]);
+});
+
+test('a dispatched rewind first sent without file restore still restores files once when retried with restore', async t => {
+  const h = rewindHarness(t);
+  h.faults.send = true;
+  await assert.rejects(h.run(h.later, false), /native failed/);
+  h.faults.send = false;
+  h.faults.stop = true;
+  await assert.rejects(h.run(h.later, true), /stop failed/);
+  h.faults.stop = false;
+  await h.run(h.later, true);
+  assert.equal(h.visible('q2'), false);
+  assert.deepEqual([h.counts.restores, h.counts.commits, h.counts.publications], [1, 1, 1]);
+});
+
+test('a restore whose completion was never recorded is not replayed over later edits', async t => {
+  for (const fault of ['restoredReceiptFails', 'revokeAfterRestore'] as const) {
+    const h = rewindHarness(t);
+    h.faults[fault] = true;
+    await assert.rejects(h.run(h.later, true), fault === 'revokeAfterRestore' ? /retired writer/ : /EIO/);
+    h.faults[fault] = false;
+    h.faults.revoked = false;
+    await assert.rejects(h.run(h.later, true), /restore requires reconciliation/);
+    await assert.rejects(h.run(args, true), /restore requires reconciliation/);
+    assert.deepEqual([h.counts.restores, h.counts.sends, h.counts.commits], [1, 0, 0], fault);
+  }
+});
+
+test('a lease withdrawn before the restore writes leaves a clean retry', async t => {
+  const h = rewindHarness(t);
+  h.faults.revokeBeforeRestore = true;
+  await assert.rejects(h.run(h.later, true), /retired writer/);
+  h.faults.revokeBeforeRestore = false;
+  h.faults.revoked = false;
+  await h.run(h.later, true);
+  assert.equal(h.visible('q2'), false);
+  assert.deepEqual([h.counts.restores, h.counts.sends, h.counts.commits], [1, 1, 1]);
+});
+
 test('retrying a dispatched rewind keeps it unreconciled even when the retry fails before dispatch', async t => {
   const h = rewindHarness(t);
   h.faults.send = true;
@@ -226,6 +289,31 @@ test('retrying a dispatched rewind keeps it unreconciled even when the retry fai
   h.faults.stop = false;
   await assert.rejects(h.run(), /requires reconciliation/);
   assert.deepEqual([h.counts.sends, h.counts.commits], [1, 0]);
+});
+
+test('the eligibility read sees one snapshot when a clear commits between its statements', async t => {
+  const root = fixture(t);
+  const db = openForkDatabase(root);
+  t.after(() => db.close());
+  db.raw.pragma('journal_mode = WAL');
+  const other = new Database(path.join(root, 'sessions.db'));
+  t.after(() => other.close());
+  const clearBetweenReads = () => other.transaction(() => {
+    other.prepare('UPDATE sessions SET cleared_at = 5 WHERE id = ?').run('source');
+    other.prepare('UPDATE messages SET rewind_at = 5 WHERE id = ?').run('q');
+  })();
+  const interleaved = new Proxy(db.raw, { get(target, key) {
+    if (key === 'prepare') return (sql: string) => {
+      const statement = target.prepare(sql);
+      if (!sql.includes('cleared_at FROM sessions')) return statement;
+      return { get: (...values: unknown[]) => { const row = statement.get(...values); clearBetweenReads(); return row; } };
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const target = { sessionId: 'source', messageId: 'q', clientId: 'q', createdAt: 1, clear: null, requireLatestUser: false };
+  assert.equal(readRewindHistoryState(interleaved, target), 'eligible');
+  assert.equal(readRewindHistoryState(db.raw, target), 'clear_mismatch');
 });
 
 test('a writer withdrawn at the final send guard leaves no dispatch to reconcile', async t => {

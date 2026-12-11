@@ -68,6 +68,8 @@ export async function commitGuardedRewind<S>(input: {
     check();
   };
   let dispatched = false;
+  let restored = false;
+  let restoring = false;
   const saved = records.read(record);
   if (saved) {
     const prior = JSON.parse(saved.toString('utf8'));
@@ -78,9 +80,12 @@ export async function commitGuardedRewind<S>(input: {
     const priorState = effects.historyState({ anchor: prior.anchor, clear: prior.clear ?? null, requireLatestUser: false });
     check();
     const landed = priorState === 'anchor_absent';
+    if (prior.phase === 'pending' && prior.restoring === true && prior.restored !== true)
+      throw new Error('Rewind workspace restore requires reconciliation');
     dispatched = prior.phase === 'pending' && priorState === 'eligible' && prior.dispatched === true;
     if (dispatched && !repeated)
       throw new Error('Rewind requires reconciliation');
+    restored = repeated && prior.phase === 'pending' && priorState === 'eligible' && prior.restored === true;
     if (prior.phase === 'pending' && landed && repeated) throw new Error('Rewind already committed');
     if (prior.phase === 'committed' && landed && repeated) {
       if (!Array.isArray(prior.ids) || !prior.ids.every((id: unknown) => typeof id === 'string'))
@@ -102,16 +107,29 @@ export async function commitGuardedRewind<S>(input: {
   assertTarget();
   const intent = { operation: randomUUID(), sessionId: args.sessionId, anchor,
     clear: target.clear, directory: records.identities(), restore: input.allowFileRestore };
-  records.publish(record, { ...intent, phase: 'pending', ...(dispatched ? { dispatched } : {}) }, check);
+  const pending = () => ({ ...intent, phase: 'pending', ...(dispatched ? { dispatched } : {}),
+    ...(restoring ? { restoring } : {}), ...(restored ? { restored } : {}) });
+  records.publish(record, pending(), check);
   await effects.stop?.(authority.original, assertTarget);
   assertTarget();
-  if (input.allowFileRestore) await effects.restoreWorkspace!(assertTarget);
+  if (input.allowFileRestore && !restored) {
+    await effects.restoreWorkspace!(() => {
+      assertTarget();
+      if (restoring) return;
+      restoring = true;
+      try { records.publish(record, pending(), assertTarget); }
+      catch (error) { restoring = false; throw error; }
+    });
+    restored = true;
+    records.publish(record, pending(), check);
+  }
   assertTarget();
   const native = await effects.native.send(authority.original, () => {
     assertTarget();
     if (dispatched) return;
-    records.publish(record, { ...intent, phase: 'pending', dispatched: true }, assertTarget);
     dispatched = true;
+    try { records.publish(record, pending(), assertTarget); }
+    catch (error) { dispatched = false; throw error; }
   });
   check();
   const ids = await effects.commit({ ...args, ...native, requireHistoryWriter: true }, check);

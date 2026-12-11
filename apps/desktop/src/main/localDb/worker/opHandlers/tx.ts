@@ -2947,6 +2947,10 @@ export function readRewindHistoryState(db: Database.Database, target: {
   clear: number | null;
   requireLatestUser: boolean;
 }): RewindHistoryState {
+  return db.transaction(() => readRewindHistorySnapshot(db, target))();
+}
+
+function readRewindHistorySnapshot(db: Database.Database, target: Parameters<typeof readRewindHistoryState>[1]): RewindHistoryState {
   const session = db.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get(target.sessionId) as
     { cleared_at: number | null } | undefined;
   if (!session) return 'session_absent';
