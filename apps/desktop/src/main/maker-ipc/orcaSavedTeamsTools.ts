@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { getManagedWorktreeReservedName } from '../../shared/managedWorktreeBranches.js';
-import { qualifyLocalWorkerBranch } from '../../shared/orca-worker-project.js';
+import { getManagedWorktreeNameFromBranch } from '../../shared/managedWorktreeBranches.js';
+import { qualifyLocalWorkerBranch, qualifyWorkerRemoteSource } from '../../shared/orca-worker-project.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import type { WorktreeMeta } from '../worktree/types.js';
 import { matchDialogueWorkspacePath } from '../localDb/dialogueWorkdirSelfHeal.js';
@@ -69,16 +69,18 @@ function reusableWorktreeSource(
   while (sourceBranch !== undefined) {
     const checked = checkWorktreeSourceRef(sourceBranch);
     if (!checked.ok) return;
-    const branch = localBranch(checked.value);
-    const upstream = byBranch.get(branch);
+    const sourceRef = qualifyWorkerRemoteSource(checked.value);
+    const isRemote = sourceRef.startsWith('refs/remotes/');
+    const branch = isRemote ? sourceRef.replace(/^refs\/remotes\/[^/]+\//, '') : localBranch(sourceRef);
+    const upstream = isRemote ? undefined : byBranch.get(branch);
     if (upstream) {
       if (!isCompleteWorktree(upstream) || visited.has(branch)) return;
       visited.add(branch);
       sourceBranch = upstream.sourceBranch;
       continue;
     }
-    if (getManagedWorktreeReservedName(branch.replace(/^(?:refs\/remotes\/[^/]+|origin)\//, ''))) return;
-    return checked.value.startsWith('refs/remotes/') ? checked.value : qualifyLocalWorkerBranch(branch);
+    if (getManagedWorktreeNameFromBranch(branch)) return;
+    return isRemote ? sourceRef : qualifyLocalWorkerBranch(branch);
   }
   return undefined;
 }
