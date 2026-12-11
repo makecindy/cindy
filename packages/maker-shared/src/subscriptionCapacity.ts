@@ -29,6 +29,7 @@ export interface SubscriptionCapacitySegmentTotals {
 
 export interface SubscriptionCapacityPendingCut extends SubscriptionCapacitySegmentTotals {
   baselineUsedPercent: number;
+  baselineAtMs: number;
   usedPercent: number;
   atMs: number;
 }
@@ -282,9 +283,12 @@ function addTurnToSegment<T extends SubscriptionCapacitySegmentTotals>(segment: 
 }
 
 function pendingCutShare(pending: SubscriptionCapacityPendingCut | undefined, input: RecordCapacityTurnInput): number {
-  if (!pending || typeof input.spanStartMs !== 'number' || !Number.isFinite(input.spanStartMs)) return 0;
-  if (input.spanStartMs >= pending.atMs || input.atMs <= input.spanStartMs) return 0;
-  return clamp((pending.atMs - input.spanStartMs) / (input.atMs - input.spanStartMs), 0, 1);
+  if (!pending) return 0;
+  if (input.atMs <= pending.atMs) return 1;
+  if (typeof input.spanStartMs !== 'number' || !Number.isFinite(input.spanStartMs)) return 0;
+  const spanStartMs = Math.max(input.spanStartMs, pending.baselineAtMs);
+  if (spanStartMs >= pending.atMs) return 0;
+  return clamp((pending.atMs - spanStartMs) / (input.atMs - spanStartMs), 0, 1);
 }
 
 export function recordCapacityTurn(
@@ -300,7 +304,8 @@ export function recordCapacityTurn(
   if (!Number.isFinite(input.atMs)) return record;
 
   const active = record.active;
-  if (input.atMs <= active.baselineAtMs) return record;
+  const openedAtMs = active.pendingCut?.baselineAtMs ?? active.baselineAtMs;
+  if (input.atMs <= openedAtMs) return record;
   if (active.resetsAtMs !== null && input.atMs > active.resetsAtMs + CAPACITY_RESET_TOLERANCE_MS) {
     return record;
   }
@@ -313,12 +318,11 @@ export function recordCapacityTurn(
     unpriced: usd <= 0,
   });
   const pendingShare = pendingCutShare(active.pendingCut, input);
-  const segment = addTurnToSegment(active, portion(1 - pendingShare));
   return {
     ...record,
     ...(input.poolLabel && !record.poolLabel ? { poolLabel: input.poolLabel } : {}),
     active: {
-      ...segment,
+      ...(pendingShare < 1 ? addTurnToSegment(active, portion(1 - pendingShare)) : active),
       ...(active.pendingCut && pendingShare > 0
         ? { pendingCut: addTurnToSegment(active.pendingCut, portion(pendingShare)) }
         : {}),
@@ -635,6 +639,7 @@ export function observeCapacityQuota(
         ...nextActive,
         pendingCut: {
           baselineUsedPercent: active.baselineUsedPercent,
+          baselineAtMs: active.baselineAtMs,
           usedPercent,
           atMs,
           ...capacitySegmentTotals(active),
@@ -936,6 +941,7 @@ function parsePendingCut(raw: unknown): { pendingCut?: SubscriptionCapacityPendi
   return {
     pendingCut: {
       baselineUsedPercent: clamp(p.baselineUsedPercent, 0, 100),
+      baselineAtMs: typeof p.baselineAtMs === 'number' && Number.isFinite(p.baselineAtMs) ? p.baselineAtMs : p.atMs,
       usedPercent: clamp(p.usedPercent, 0, 100),
       atMs: p.atMs,
       ...parseCapacitySegmentTotals(p),

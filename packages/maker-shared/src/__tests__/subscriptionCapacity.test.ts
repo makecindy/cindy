@@ -112,10 +112,13 @@ describe('subscriptionCapacity', () => {
     expect(frozen.record.active).toMatchObject({
       baselineUsedPercent: 22,
       segmentUsd: 0,
-      pendingCut: { baselineUsedPercent: 12, usedPercent: 22, atMs: at(200), segmentUsd: 100 },
+      pendingCut: { baselineUsedPercent: 12, baselineAtMs: at(0), usedPercent: 22, atMs: at(200), segmentUsd: 100 },
     });
     const restored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: frozen.record } }).pools.weekly;
     expect(restored?.active?.pendingCut).toEqual(frozen.record.active?.pendingCut);
+    const writtenAfterFreeze = recordCapacityTurn(restored, { ...pool, usd: 10, tokens: 1_000, atMs: at(195), spanStartMs: at(150) });
+    expect(writtenAfterFreeze?.active).toMatchObject({ segmentUsd: 0, pendingCut: { segmentUsd: 110 } });
+    expect(recordCapacityTurn(restored, { ...pool, usd: 10, tokens: 1_000, atMs: at(0) })).toBe(restored);
 
     const secondTurn = recordCapacityTurn(restored, { ...pool, usd: 160, tokens: 3_000, atMs: at(300), spanStartMs: at(100) });
     const stillRunning = observeCapacityQuota(secondTurn, {
