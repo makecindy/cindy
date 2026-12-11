@@ -339,7 +339,7 @@ export async function evaluateModelGroupBeforeSend(
       !route.candidates[idx].off
       && fact.available
       && fact.acceptsImage === true
-      && !isLimitedInTrace(fullPick.trace[idx]),
+      && (fact.credits === true || !isLimitedInTrace(fullPick.trace[idx])),
     );
     const pickInput: ModelGroupStatefulPickInput = {
       selection,

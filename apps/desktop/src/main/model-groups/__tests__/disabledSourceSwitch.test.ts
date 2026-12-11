@@ -229,6 +229,33 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision.target).toMatchObject({ providerId: 'openai', agentDeviceId: 'share:peer' });
   });
 
+  it.each([
+    { hasImages: true, excludeVision: false, expected: 'openai-vision' },
+    { hasImages: false, excludeVision: false, expected: 'openai-b' },
+    { hasImages: true, excludeVision: true, expected: 'openai-b' },
+  ])('selects $expected from credits alternatives with images=$hasImages and vision excluded=$excludeVision', async ({
+    hasImages, excludeVision, expected,
+  }) => {
+    const vision: ModelGroupCandidate = { ...LOCAL_B, providerId: 'openai-vision' };
+    const route = autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B, vision], { autoSwitch: false });
+    const { deps, resolver, recordDecision } = setup(route, {
+      facts: (candidate) => ({
+        acceptsImage: candidate.providerId === vision.providerId,
+        windows: [EXHAUSTED_WINDOW],
+        credits: true,
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(
+      deps(modelGroupCandidateKey(LOCAL_A)),
+      's1',
+      CURRENT,
+      { hasImages, ...(excludeVision ? { excludedCandidateKeys: new Set([modelGroupCandidateKey(vision)]) } : {}) },
+    ));
+    expect(decision).toMatchObject({ cause: 'source-disabled', target: { providerId: expected } });
+    expect(resolver.commit(decision.decisionId!)).toBe(true);
+    expect(recordDecision).toHaveBeenCalledWith(SELECTION, expect.objectContaining({ why: 'creditsFallback' }));
+  });
+
   it('moves an image message to a source without image support when the image-capable alternative has no quota left', async () => {
     const vision: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai-vision', model: 'gpt' };
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, vision, LOCAL_B], { autoSwitch: false }), {
