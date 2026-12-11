@@ -52,11 +52,21 @@
 
 `byokModelRelay` 允许插件引擎经 Cindy 转发调用 BYOK 模型，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
 
-在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].byokModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedByokModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。发布该能力前的宿主保留未知的引擎扩展，但不会启用企业转发。理解本期协议的宿主安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
+在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].byokModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。普通手动安装仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedByokModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。发布该能力前的宿主保留未知的引擎扩展，但不会启用企业转发。理解本期协议的宿主安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
 
 Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执已批准、`PUT /harnesses` 上报 `available: true`，且生效的路由包含 `anthropic-messages` 时才配对。与普通路由相同，运行时提供路由则整份覆盖 `ghost.json` 静态声明；省略路由时回退到静态声明。生效的路由须省略 `providers` 或在名单中包含 `byok`；名单条目按并集匹配。上报 `available: false`，或运行时路由不再支持 Messages 或匹配企业 BYOK 时，已运行的引擎立即撤权；仅省略路由且静态声明仍匹配时不撤权。`byok` 已符合原 slug 校验，wire 格式、拒绝空数组及拒绝 `byok-<UUID>` 的规则不变。从支持本类别的版本起，`byok` 是保留类别，不再按精确 ID 匹配同名个人供应商。旧版 Cindy 接受上报，但只按精确 ID 匹配，不会匹配企业 BYOK；若个人供应商的 ID 恰好是 `byok`，则可能匹配该行。只允许配对企业 BYOK 的插件必须把 `minCindyVersion` 设为首次支持该类别的 Cindy 版本或更高版本。新版 Node Host 的普通代理不匹配此类别。入口使用 `CINDY_HOST_MODEL_PROXY_URL`（带 `/v1`）、`CINDY_HOST_MODEL_PROXY_TOKEN`、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`；口令可复用，可放在 `Authorization: Bearer` 或 `x-api-key`。所有宿主模型路由可追加 `CINDY_HOST_MODEL_CONTEXT_WINDOW` 和 `CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`，为已确认的十进制 token 数，未知时省略，旧插件可忽略。安装授权项、确认指纹和回执字段不变。
 
+企业 BYOK 目录 v3 可选能力 `byok_plugin_engines` 使用现有 `X-Cindy-Model-Capabilities` 请求头。服务端在 v3 响应顶层以 `capabilities: ["byok_plugin_engines"]` 确认能力，声明并收到确认的客户端接收供应商 `pluginEngine: { market: "organization", pluginId, ghostId, name }` 和模型 `pluginEngine: { wireProtocol: "anthropic-messages" }`。模型可仅有插件引擎，此时 `agents: []`，不伪造内置引擎路由；未协商时保留原解析规则。能力集合随目录缓存保存，能力变化不做同 revision 内容比较。缓存不能授予本次运行的绑定授权；请求失败或旧服务端返回未确认能力的目录时，仍可保留本次运行最后一次确认的绑定。旧响应照常更新普通模型，但不能授予新绑定或判定解绑。同一供应商的连接换代不撤销绑定；如果旧响应明确给出的模型 nativeApi 与已确认的 wireProtocol 不同，则在本次运行中按供应商与模型暂停该插件路由；后续未确认的目录即使显示格式匹配、没有给出格式或省略了模型，也不会解除暂停。重新收到确认能力且通过校验的目录时再判断；切换账号清除暂停记录。模型行手动重试或审阅安装会先刷新目录；没有取到确认时只提示稍后再试，不开始安装。已经关联的成员安装不能借未知状态恢复到不限供应商。账号切换时绑定授权失效。绑定要求当前企业市场、ghostId 和已核实的 pluginId 交付身份；规范 ID 对应市场区域别名时，以按规范 ID 请求返回的实际交付 ID 写入账本和维护路径，另记规范绑定 ID。非法绑定或模型插件字段暂停授权而不解释为解绑，未协商或未成功取得实时目录同样不触发卸载；管理员授权不写入成员批准回执。绑定安装复用市场下载与账本，按 ID 取详情，不依赖市场可见列表或默认安装开关。后续维护使用账本内 pluginId 经 `POST /api/plugins/resolve?usage=none` 获取版本摘要与下架通知，复用现有空闲静默升级与下架卸载流程。绑定安装由供应商管理，解绑先撤权再卸载；此前已有的成员安装不接管，解绑后仅按独立成员批准恢复旧行为。
+
 BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
+
+## 插件下载确认
+
+- 新桌面宿主提供 `cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText? })`。插件先检查 `typeof cindy.downloads.confirm === 'function'`；旧宿主没有这个方法，保留插件原有确认和 `downloads.start({ id, url, sha256, bytes? })` 流程。旧插件无需修改调用。
+- `bytes` 是必填的精确字节数。`body` 为 1–300 个 UTF-16 单元的纯文本；可选的 `confirmText` 为 1–12 个 UTF-16 单元的纯文本。宿主独立显示插件名、域名、URL 文件名和易读的大小；插件文本不替换这些事实，不解析链接或富文本。
+- 用户确认后返回 `{ ok: true, start() }`，此时尚未访问网络或下载。无参 `start()` 只能启动原样确认的 `id`、`url`、`sha256`、`bytes`，结果与直接下载相同。许可只可使用一次，5 分钟内未用即失效；插件实例、版本、批准状态、运行页面或账号范围改变也失效。内部许可不作为插件 API 的字段，不与实际下载后交给 Node 入口的凭证混用。
+- 用户取消或发起确认的插件页关闭／重载时，返回 `{ ok: false, cancelled: true, message: string }`，并收起确认框。确认超时或宿主无法打开确认框时，返回 `{ ok: false, message: string }`，分别说明超时或确认不可用，不带 `cancelled`。这些情况均不发网络请求、不发放凭证；通用 `cindy.confirm` 超时仍按未确认处理。
+- 托管插件没有成员联网批准时，直接调用 `downloads.start` 仍由宿主逐次询问；带确认的 `start()` 不再二次询问。已批准联网的插件直接下载行为不变，主动调用 `confirm` 则同样显示一次。确认不授予一般联网；经确认的下载不跨域跳转，仍校验公网地址、SHA-256 和大小。
 
 ## 任务重试进度
 

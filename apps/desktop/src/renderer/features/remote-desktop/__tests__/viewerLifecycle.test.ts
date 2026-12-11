@@ -170,7 +170,7 @@ it('refreshes a renamed target without restarting an in-flight or live connectio
   expect(snapshot).toMatchObject({ target: { name: 'Studio Pro' }, status: 'live', ready: true });
   expect(current.hostLease()).toBe('lease-one');
   expect(current.requests.filter(({ op }) => op === 'start' || op === 'stop')).toEqual([
-    { op: 'start', displayId: 'one', lockOnExit: true },
+    { op: 'start', displayId: 'one', lockOnExit: false },
   ]);
 });
 
@@ -247,7 +247,7 @@ it('retries an initial capabilities timeout on a legacy host without inventing a
   runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
   expect(snapshot).toMatchObject({ ready: true, controlling: true, error: null });
   expect(current.requests.filter((request) => request.op === 'start')).toEqual([
-    { op: 'start', displayId: 'one', lockOnExit: true },
+    { op: 'start', displayId: 'one', lockOnExit: false },
   ]);
 });
 
@@ -424,8 +424,8 @@ it.each([['two'], ['two', 'three']])(
     });
     expect(current.hostLease()).toBe('lease-' + latest);
     expect(current.requests.filter((request) => request.op === 'start')).toEqual([
-      { op: 'start', displayId: 'one', lockOnExit: true },
-      { op: 'start', displayId: latest, lockOnExit: true },
+      { op: 'start', displayId: 'one', lockOnExit: false },
+      { op: 'start', displayId: latest, lockOnExit: false },
     ]);
   },
 );
@@ -441,7 +441,7 @@ it('still requires explicit confirmation to take over another viewer', async () 
     op: 'start',
     displayId: 'one',
     takeover: true,
-    lockOnExit: true,
+    lockOnExit: false,
   });
 });
 

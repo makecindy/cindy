@@ -995,6 +995,7 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
       return true;
     });
     const onStopSettledLate = vi.fn();
+    const onUninstallCanResume = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       spawnProcess: () => child as unknown as NodeWorkerProcess,
@@ -1002,14 +1003,16 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     });
     await broker.startResident(ghost);
 
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow('插件 Node 进程停止超时');
+    const stopping = expect(broker.stopAndWait('node-ghost', undefined, undefined, onUninstallCanResume)).rejects.toThrow('插件 Node 进程停止超时');
     await vi.advanceTimersByTimeAsync(3_000);
     await stopping;
+    expect(onUninstallCanResume).not.toHaveBeenCalled();
     if (stoppedAgain) broker.stop('node-ghost');
 
     child.emit('exit', 0);
     await vi.advanceTimersByTimeAsync(0);
     expect(onStopSettledLate).toHaveBeenCalledTimes(stoppedAgain ? 0 : 1);
+    expect(onUninstallCanResume).toHaveBeenCalledTimes(stoppedAgain ? 0 : 1);
     if (!stoppedAgain) expect(onStopSettledLate).toHaveBeenCalledWith('node-ghost');
   });
 
