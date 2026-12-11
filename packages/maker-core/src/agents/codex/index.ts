@@ -4853,9 +4853,12 @@ assertRouteCurrent();
       : undefined;
     if (guestCodexHome) await fs.mkdir(guestCodexHome, { recursive: true, mode: 0o700 });
     const subscriptionHistoryHome = !opts.remoteHostId ? nativeSubscriptionAccount?.historyDir : undefined;
+    const subscriptionSourceHome = subscriptionHistoryHome ? nativeSubscriptionAccount?.configDir : undefined;
     if (subscriptionHistoryHome) await fs.mkdir(subscriptionHistoryHome, { recursive: true, mode: 0o700 });
     const resolvedResumeStorage = !opts.remoteHostId && !localApplicationHome && !guestCodexHome && opts.resumeSessionId
-      ? await this.deps.resolveCodexThreadStorage?.(opts.resumeSessionId)
+      ? await this.deps.resolveCodexThreadStorage?.(
+          opts.resumeSessionId, subscriptionHistoryHome ? { skipLegacyDiscovery: true } : undefined,
+        )
       : undefined;
     const sessionStorage = localApplicationHome
       ? {historyHome:localApplicationHome,sqliteHome:localApplicationHome}
@@ -5089,8 +5092,10 @@ assertRouteCurrent();
       assertCurrentHost('initialize');
       if (!opts.remoteHostId && this.deps.prepareCodexSkills && !hostedGuest) {
         if (!initResp.codexHome) throw new Error('Codex did not report its local Skill home');
-        await this.deps.prepareCodexSkills(initResp.codexHome);
-        assertCurrentHost('Skill projection refresh');
+        if (!subscriptionHistoryHome || path.resolve(sessionStorage?.historyHome ?? initResp.codexHome) === path.resolve(subscriptionHistoryHome)) {
+          await this.deps.prepareCodexSkills(initResp.codexHome, subscriptionSourceHome);
+          assertCurrentHost('Skill projection refresh');
+        }
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
         refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
@@ -6555,7 +6560,11 @@ assertRouteCurrent();
       && this.deps.prepareCodexResumeSession && !opts.remoteHostId && !hostedGuest) {
       try {
         preparedResumePath = accountSessionHost && sessionCodexHome
-          ? await this.deps.prepareCodexResumeSession(opts.resumeSessionId, { codexHome: sessionCodexHome, providerId: accountProviderId })
+          ? await this.deps.prepareCodexResumeSession(opts.resumeSessionId, {
+              codexHome: sessionCodexHome, providerId: accountProviderId,
+              ...(!resolvedResumeStorage && !localApplicationHome && subscriptionSourceHome
+                ? { sourceCodexHome: subscriptionSourceHome } : {}),
+            })
           : await this.deps.prepareCodexResumeSession(opts.resumeSessionId);
       } catch (e) {
         if (accountSessionHost || sessionStorage?.rolloutPath || e instanceof CodexResumePreparationBlockedError) {
@@ -14271,10 +14280,12 @@ assertRouteCurrent();
       const contextWindow = opts.reviewMode ? null
         : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
       const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-      const storage = await this.deps.resolveCodexThreadStorage?.(opts.threadId);
+      const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const storage = await this.deps.resolveCodexThreadStorage?.(
+        opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
+      );
       const companionEnvironment = opts.sessionId
         ? await this.deps.resolveSessionEnvironment?.(opts.sessionId) : undefined;
-      const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
       const effectiveStorage = storage ?? (subscriptionAccount?.historyDir
         ? { historyHome: subscriptionAccount.historyDir, sqliteHome: subscriptionAccount.historyDir }
         : undefined);
@@ -14336,10 +14347,10 @@ assertRouteCurrent();
     let stage: CodexForkStage = 'source-prepare';
     let operationFailed = false;
     let forkFailure: CodexForkError | undefined;
-    const createdThreadIds = new Set<string>();
-    const cleanupCreatedThreads = async (): Promise<void> => {
-      if (!forkHost || createdThreadIds.size === 0) return;
-      for (const threadId of createdThreadIds) {
+    const subscribedThreadIds = new Set<string>();
+    const cleanupSubscribedThreads = async (): Promise<void> => {
+      if (!forkHost || subscribedThreadIds.size === 0) return;
+      for (const threadId of subscribedThreadIds) {
         try {
           await forkHost.unsubscribeThread(threadId);
         } catch (error) {
@@ -14350,7 +14361,7 @@ assertRouteCurrent();
           throw error;
         }
       }
-      createdThreadIds.clear();
+      subscribedThreadIds.clear();
     };
     const retireForkHost = async (throwOnShutdownFailure: boolean): Promise<void> => {
       if (!forkHost || forkHostRetired) return;
@@ -14377,7 +14388,9 @@ assertRouteCurrent();
       const subscriptionHistoryHome = nativeSubscriptionAccount?.historyDir;
       const resolvedForkStorage = guestCodexHome
         ? undefined
-        : await this.deps.resolveCodexThreadStorage?.(opts.sourceSdkSessionId);
+        : await this.deps.resolveCodexThreadStorage?.(
+            opts.sourceSdkSessionId, subscriptionHistoryHome ? { skipLegacyDiscovery: true } : undefined,
+          );
       if (!guestCodexHome && !resolvedForkStorage && subscriptionHistoryHome) {
         await fs.mkdir(subscriptionHistoryHome, { recursive: true, mode: 0o700 });
       }
@@ -14390,14 +14403,16 @@ assertRouteCurrent();
       if (forkStorage?.rolloutPath && !(await fs.lstat(forkStorage.rolloutPath)).isFile()) {
         throw new CodexResumePreparationBlockedError('Codex fork history is unavailable');
       }
+      const sourceCodexHome = !guestCodexHome && !resolvedForkStorage && subscriptionHistoryHome
+        ? nativeSubscriptionAccount?.configDir : undefined;
       const forkFallbackCodexHome = forkStorage?.historyHome ?? nativeSubscriptionAccount?.configDir;
-      let preparedSourcePath = opts.stripEncryptedReasoning && !guestCodexHome
+      let preparedSourcePath = opts.stripEncryptedReasoning && !guestCodexHome && !sourceCodexHome
         ? nativeSubscriptionAccount
           ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: forkFallbackCodexHome! })
           : await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId)
         : undefined;
       let historyChecked = false;
-      if (opts.stripEncryptedReasoning && (preparedSourcePath || this.codexHome)) {
+      if (opts.stripEncryptedReasoning && !sourceCodexHome && (preparedSourcePath || this.codexHome)) {
         await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkFallbackCodexHome));
         historyChecked = true;
       }
@@ -14444,10 +14459,29 @@ assertRouteCurrent();
             if (forkCodexHome && !forkAccountId && !nativeSubscriptionAccount && !forkStorage) this.codexHome = forkCodexHome;
             stage = 'source-prepare';
             if (!guestCodexHome) preparedSourcePath ??= nativeSubscriptionAccount
-              ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: forkCodexHome ?? nativeSubscriptionAccount.configDir })
+              ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, {
+                  codexHome: forkCodexHome ?? nativeSubscriptionAccount.configDir,
+                  ...(sourceCodexHome ? { sourceCodexHome } : {}),
+                })
               : await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId);
             if (opts.stripEncryptedReasoning && !historyChecked) {
               await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkCodexHome ?? nativeSubscriptionAccount?.configDir));
+            }
+            if (sourceCodexHome && preparedSourcePath) {
+              const { thread } = await host.request<ThreadResumeResponse>(Method.ThreadResume, {
+                threadId: opts.sourceSdkSessionId,
+                path: preparedSourcePath,
+                ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
+              }, {
+                timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+                beforeDispatch: () => {
+                  forkRouteSignal.throwIfAborted();
+                  if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
+                  nativeSubscriptionAccount?.assertCurrent();
+                },
+              });
+              subscribedThreadIds.add(thread.id);
+              if (thread.id !== opts.sourceSdkSessionId) throw new Error('Codex fork source changed during resume');
             }
             if (
               !lastTurnId && (tailTurnsToDrop > 0 || opts.forkAtTimestampMs !== undefined) && !opts.stripEncryptedReasoning
@@ -14515,7 +14549,7 @@ assertRouteCurrent();
       if (forkCodexHome && typeof resp.thread.path === 'string') {
         await this.deps.recordCodexThreadLocation?.(newSdkSessionId, forkSqliteHome ?? forkCodexHome, resp.thread.path);
       }
-      createdThreadIds.add(newSdkSessionId);
+      subscribedThreadIds.add(newSdkSessionId);
       if (!usedNativeForkAnchor && tailTurnsToDrop > 0) {
         const rollbackParams: ThreadRollbackParams = {
           threadId: newSdkSessionId,
@@ -14532,7 +14566,7 @@ assertRouteCurrent();
           rollbackParams,
         );
         const rollbackThreadId = rollbackResp.thread.id || newSdkSessionId;
-        createdThreadIds.add(rollbackThreadId);
+        subscribedThreadIds.add(rollbackThreadId);
         newSdkSessionId = rollbackThreadId;
         if (forkCodexHome && typeof rollbackResp.thread.path === 'string') {
           await this.deps.recordCodexThreadLocation?.(newSdkSessionId, forkSqliteHome ?? forkCodexHome, rollbackResp.thread.path);
@@ -14540,7 +14574,7 @@ assertRouteCurrent();
       }
       if (opts.stripEncryptedReasoning) {
         stage = 'child-cleanup';
-        await cleanupCreatedThreads();
+        await cleanupSubscribedThreads();
         stage = 'host-retire';
         await retireForkHost(true);
         stage = 'child-sanitize';
@@ -14571,7 +14605,7 @@ assertRouteCurrent();
       throw forkFailure;
     } finally {
       try {
-        await cleanupCreatedThreads();
+        await cleanupSubscribedThreads();
       } catch (error) {
         if (!operationFailed) {
           operationFailed = true;

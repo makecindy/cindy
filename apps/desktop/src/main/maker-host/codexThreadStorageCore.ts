@@ -56,19 +56,31 @@ export function createCodexThreadStorage(ports: CodexThreadStoragePorts) {
     return storage;
   }
 
-  async function prepareCodexResumeSession(threadId: string) {
+  async function prepareCodexResumeSession(
+    threadId: string, context?: { codexHome: string; sourceCodexHome?: string },
+  ) {
+    if (context?.sourceCodexHome) {
+      const owner = ports.activeOwnerScopeKey();
+      const prepared = await ports.prepareExternalCodexSessionForResume(threadId, {
+        codexHome: context.codexHome, sourceCodexHome: context.sourceCodexHome,
+      });
+      if (owner !== ports.activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+        throw new Error('Codex history owner changed during preparation');
+      }
+      return prepared;
+    }
     if (!ports.getActiveAppSession().dataOwnerId) return ports.prepareExternalCodexSessionForResume(threadId);
     return ownerCodexThreadLocations().prepareResume(threadId, ports.prepareExternalCodexSessionForResume);
   }
 
-  async function resolveCodexThreadStorage(threadId: string, options?: { readOnly?: boolean }) {
+  async function resolveCodexThreadStorage(threadId: string, options?: { readOnly?: boolean; skipLegacyDiscovery?: boolean }) {
     if (!ports.getActiveAppSession().dataOwnerId) return options?.readOnly ? readCodexThreadStorageReadOnly(threadId) : undefined;
     const ownerScope = ports.activeOwnerScopeKey();
     const storage = options?.readOnly
       ? await readCodexThreadStorageReadOnly(threadId)
       : await ownerCodexThreadLocations().readStorage(threadId, {
       home: ports.getCodexHome(),
-      prepare: ports.prepareExternalCodexSessionForResume,
+      prepare: options?.skipLegacyDiscovery ? async () => undefined : ports.prepareExternalCodexSessionForResume,
     });
     if (ports.activeOwnerScopeKey() !== ownerScope) throw new Error('Codex history owner changed during preparation');
     return storage;

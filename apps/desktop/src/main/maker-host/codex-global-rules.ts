@@ -31,6 +31,7 @@ export interface CodexGlobalRulesPrepareResult {
 
 interface PrepareOptions {
   homeDir?: string;
+  sourceCodexHome?: string;
 }
 
 interface PathState {
@@ -51,10 +52,10 @@ function rememberVerifiedRulesStamp(cacheKey: string, stamp: string): void {
   }
 }
 
-export function codexGlobalRulesPaths(codexHome: string, homeDir = os.homedir()) {
+export function codexGlobalRulesPaths(codexHome: string, homeDir = os.homedir(), sourceCodexHome = path.join(homeDir, '.codex')) {
   return {
     codexHome,
-    sourceRulesFile: path.join(homeDir, '.codex', CODEX_GLOBAL_RULES_FILE_NAME),
+    sourceRulesFile: path.join(sourceCodexHome, CODEX_GLOBAL_RULES_FILE_NAME),
     managedRulesFile: path.join(codexHome, CODEX_GLOBAL_RULES_FILE_NAME),
     markerFile: path.join(codexHome, CODEX_GLOBAL_RULES_MARKER_FILE_NAME),
   };
@@ -320,7 +321,7 @@ export async function prepareCodexGlobalRulesCopy(
   codexHome: string,
   opts: PrepareOptions = {},
 ): Promise<CodexGlobalRulesPrepareResult> {
-  const paths = codexGlobalRulesPaths(codexHome, opts.homeDir);
+  const paths = codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
   try {
     return await prepareCodexGlobalRulesCopyInner(paths);
   } catch (err) {

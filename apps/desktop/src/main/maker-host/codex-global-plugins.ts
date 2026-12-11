@@ -38,6 +38,7 @@ export interface CodexGlobalPluginsPrepareResult {
 
 interface PrepareOptions {
   homeDir?: string;
+  sourceCodexHome?: string;
   capabilityRouting?: CapabilityRoutingPolicy;
 }
 
@@ -132,13 +133,13 @@ function groupOverlaysByMarketplace(
   return grouped;
 }
 
-export function codexGlobalPluginsPaths(codexHome: string, homeDir = os.homedir()) {
+export function codexGlobalPluginsPaths(codexHome: string, homeDir = os.homedir(), sourceCodexHome = path.join(homeDir, '.codex')) {
   return {
     codexHome,
     cacheDir: path.join(codexHome, 'plugins', 'cache'),
     configFile: path.join(codexHome, 'config.toml'),
-    sourceCacheDir: path.join(homeDir, '.codex', 'plugins', 'cache'),
-    sourceConfigFile: path.join(homeDir, '.codex', 'config.toml'),
+    sourceCacheDir: path.join(sourceCodexHome, 'plugins', 'cache'),
+    sourceConfigFile: path.join(sourceCodexHome, 'config.toml'),
   };
 }
 
@@ -1205,7 +1206,7 @@ export async function prepareCodexGlobalPluginsBridge(
   codexHome: string,
   opts: PrepareOptions = {},
 ): Promise<CodexGlobalPluginsPrepareResult> {
-  const paths = codexGlobalPluginsPaths(codexHome, opts.homeDir);
+  const paths = codexGlobalPluginsPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
   const warnings: string[] = [];
   const overlaysByMarketplace = groupOverlaysByMarketplace(
     codexCapabilityOverlays(opts.capabilityRouting),

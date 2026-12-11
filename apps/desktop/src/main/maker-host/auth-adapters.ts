@@ -935,12 +935,12 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return false;
   }
 
-  async ensureGlobalCodexAssets(): Promise<void> {
+  async ensureGlobalCodexAssets(home = this.codexHome, sourceCodexHome?: string): Promise<void> {
     const scope = preparationScope();
-    await this.pendingAssetsPrep.ensure(scope.key, async () => {
+    await this.pendingAssetsPrep.ensure(JSON.stringify([scope.key, home, sourceCodexHome]), async () => {
       const [skillsResult, pluginsResult] = await Promise.allSettled([
-        this.runEnsureGlobalCodexSkills(scope.ownerId),
-        this.runEnsureGlobalCodexPlugins(),
+        this.runEnsureGlobalCodexSkills(scope.ownerId, home, sourceCodexHome),
+        this.runEnsureGlobalCodexPlugins(home, sourceCodexHome),
       ]);
       if (skillsResult.status === 'rejected') throw skillsResult.reason;
       if (pluginsResult.status === 'rejected') throw pluginsResult.reason;
@@ -989,17 +989,17 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     });
   }
 
-  private async runEnsureGlobalCodexSkills(ownerId: string | null): Promise<boolean> {
+  private async runEnsureGlobalCodexSkills(ownerId: string | null, home: string, sourceCodexHome?: string): Promise<boolean> {
     await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
 
     const [skillsOutcome, rulesOutcome] = await Promise.all([
       withSharedGlobalSkillProjectionMutation(ownerId, async () =>
-        prepareCodexGlobalSkillsLinks(this.codexHome, { managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
+        prepareCodexGlobalSkillsLinks(home, { sourceCodexHome, managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
       ).then(
         (r) => ({ ok: true as const, label: 'skills' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'skills' as const, err }),
       ),
-      prepareCodexGlobalRulesCopy(this.codexHome).then(
+      prepareCodexGlobalRulesCopy(home, { sourceCodexHome }).then(
         (r) => ({ ok: true as const, label: 'rules' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'rules' as const, err }),
       ),
@@ -1022,8 +1022,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return outcomes.every((outcome) => outcome.ok && outcome.warnings.length === 0);
   }
 
-  private async runEnsureGlobalCodexPlugins(): Promise<void> {
-    const pluginsOutcome = await prepareCodexGlobalPluginsBridge(this.codexHome, {
+  private async runEnsureGlobalCodexPlugins(home: string, sourceCodexHome?: string): Promise<void> {
+    const pluginsOutcome = await prepareCodexGlobalPluginsBridge(home, {
+      sourceCodexHome,
       capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
     }).then(
       (r) => ({ ok: true as const, warnings: r.warnings, routingFailures: r.routingFailures }),
@@ -2013,8 +2014,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (options?.nativeSubscriptionAccount) {
       const account = options.nativeSubscriptionAccount;
       account.assertCurrent();
-      if (account.historyDir && path.resolve(account.historyDir) === path.resolve(this.codexHome)) {
-        await this.ensureGlobalCodexAssets();
+      if (account.historyDir) {
+        await this.ensureGlobalCodexAssets(account.historyDir, account.configDir);
         account.assertCurrent();
       }
       return { CODEX_HOME: account.configDir };

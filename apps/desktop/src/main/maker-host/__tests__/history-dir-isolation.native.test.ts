@@ -4,10 +4,9 @@ import path from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CodexAgent } from '../index.js';
-import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../../interfaces/auth-adapter.js';
-import type { AgentDeps } from '../../base-agent.js';
-import type { Logger } from '../../../interfaces/logger.js';
+import { CodexAgent } from '@cindy/maker-core/agents/codex';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type AgentDeps, type Logger, type NativeSubscriptionAccount } from '@cindy/maker-core';
+import { createCodexLocalSessions } from '../codexLocalSessionsCore.js';
 
 const binaryPath = process.env.CINDY_CODEX_TEST_BINARY;
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
@@ -32,10 +31,10 @@ function syntheticAccessToken(account: string): string {
 }
 
 describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolation (native)', () => {
-  it('writes new session rollouts and sqlite state to historyDir and never touches external ~/.codex', async () => {
+  it('writes new conversations and forks of unindexed external history only to private homes', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-history-iso-'));
     roots.push(root);
-    const externalHome = path.join(root, '.codex');
+    const externalHome = path.join(root, '.codex-work');
     const cindyHome = path.join(root, 'cindy-codex-home');
     const workDir = path.join(root, 'workspace');
     await fs.mkdir(externalHome, { recursive: true });
@@ -96,6 +95,8 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
       readCodexTokens: async () => ({ accessToken: token, chatgptAccountId: 'external-acct' }),
     };
 
+    const storage = createCodexLocalSessions({ getUserDataDir: () => root });
+    const prepareExternal = storage.prepareExternalCodexSessionForResume;
     const deps: AgentDeps = {
       logger,
       binaryPath: binaryPath!,
@@ -123,6 +124,9 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
         codexDefaultModelProviderId: 'cindy_openai',
         codexRemoteCompactionProviderId: 'cindy_openai',
       }),
+      prepareCodexResumeSession: async (threadId, context) => context?.sourceCodexHome
+        ? prepareExternal(threadId, { codexHome: context.codexHome, sourceCodexHome: context.sourceCodexHome })
+        : undefined,
       resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
       recordCodexThreadLocation: async (threadId, home, rolloutPath) => {
         indexed.set(threadId, { historyHome: home, sqliteHome: home, rolloutPath });
@@ -169,6 +173,46 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
       const cindyEntries = await fs.readdir(cindyHome);
       expect(cindyEntries).toContain('sessions');
       expect(cindyEntries.some((entry) => /^state_.*\.sqlite/.test(entry))).toBe(true);
+
+      const sourceRollout = recorded!.rolloutPath!;
+      const externalRollout = path.join(externalHome, path.relative(await fs.realpath(cindyHome), await fs.realpath(sourceRollout)));
+      await fs.mkdir(path.dirname(externalRollout), { recursive: true });
+      await fs.copyFile(sourceRollout, externalRollout);
+      const beforeFork = await fs.readFile(externalRollout, 'utf8');
+      indexed.delete(handle.id);
+      const forkHome = path.join(root, 'linked-private-home');
+      const forked = await agent.forkSdkSession({
+        sourceSdkSessionId: handle.id,
+        forkAtTimestampMs: Date.now() + 5_000,
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: workDir,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: { ...profile, historyDir: forkHome },
+      });
+      const child = indexed.get(forked.newSdkSessionId);
+      expect(child?.sqliteHome).toBe(forkHome);
+      expect(child?.rolloutPath && (await fs.realpath(child.rolloutPath)).startsWith(await fs.realpath(forkHome) + path.sep)).toBe(true);
+      expect(forked.usedNativeForkAnchor).toBe(true);
+      expect(await fs.readFile(child!.rolloutPath!, 'utf8')).toContain(handle.id);
+
+      const resumeHome = path.join(root, 'resume-private-home');
+      const resumed = await agent.startSession({
+        sessionId: 'native-history-iso-resume',
+        resumeSessionId: handle.id,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: workDir,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: { ...profile, historyDir: resumeHome },
+      });
+      expect(resumed.id).toBe(handle.id);
+      expect(indexed.get(resumed.id)?.sqliteHome).toBe(resumeHome);
+      await resumed.close();
+
+      expect(await fs.readdir(externalHome)).toEqual(['auth.json', 'sessions']);
+      expect(await fs.readdir(path.dirname(externalRollout))).toEqual([path.basename(externalRollout)]);
+      expect(await fs.readFile(externalRollout, 'utf8')).toBe(beforeFork);
+      expect((await fs.stat(authPath)).mtimeMs).toBe(authStatBefore.mtimeMs);
     } finally {
       await agent.dispose();
     }

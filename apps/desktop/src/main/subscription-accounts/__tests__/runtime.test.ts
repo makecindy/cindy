@@ -224,6 +224,7 @@ vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remote 
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => [h.owner, ...parts].join('/'),
   activeOwnerScopeKey: () => h.owner,
+  getActiveAppSession: () => ({ dataOwnerId: h.owner }),
   isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
 }));
 vi.mock('../../maker-host/nativeProviderAuthBinding.js', () => ({
@@ -10527,7 +10528,7 @@ it('does not lock out the sole unpaused subscription account with cooling when s
   failover?.release();
 });
 
-it('sets isolated historyDir to Cindy codex-home only for external OpenAI subscription profiles', async () => {
+it('assigns separate private history homes to default and linked external OpenAI profiles', async () => {
   h.pools.openai = {
     strategy: 'order',
     accounts: [account('default')],
@@ -10556,7 +10557,7 @@ it('sets isolated historyDir to Cindy codex-home only for external OpenAI subscr
   };
   h.read.mockResolvedValue({ authenticated: true, identity: 'linked@example.test', planType: 'plus' });
   const linkedExternal = await acquireSubscriptionAccount('openai', 'gpt-6', []);
-  expect(linkedExternal?.account?.historyDir).toBe('/existing-cindy/codex-home');
+  expect(linkedExternal?.account?.historyDir).toMatch(/^\/existing-cindy\/codex-accounts\/[a-f0-9]{64}\/linked-[a-f0-9]{32}$/);
   linkedExternal?.release();
 
   h.pools.openai = {

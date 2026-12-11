@@ -6,6 +6,8 @@ import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { getActiveAppSession } from '../appSessionState.js';
+import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
@@ -641,11 +643,12 @@ function directoryFor(provider: SubscriptionProvider, id: string): string {
 }
 function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, authDir: string): string | undefined {
   if (provider !== 'openai') return undefined;
-  const external = (id === 'default' && !legacyCodexDefault(provider))
-    || Boolean(readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin);
-  if (!external) return undefined;
   const appHome = getCodexHome();
-  return path.resolve(appHome) !== path.resolve(authDir) ? appHome : undefined;
+  if (path.resolve(appHome) === path.resolve(authDir)) return undefined;
+  if (id === 'default') return legacyCodexDefault(provider) ? undefined : appHome;
+  if (!readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin) return undefined;
+  const key = createHash('sha256').update(JSON.stringify([id, authDir])).digest('hex').slice(0, 32);
+  return legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, `linked-${key}`);
 }
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
