@@ -11,6 +11,9 @@ import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer } from '@cindy/device-link';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+import type { Session } from '@/lib/ccAgent.types';
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -1372,6 +1375,88 @@ it('shows opt-in composer actions only for established local drafts', async () =
   }
   expect(onSend).not.toHaveBeenCalled();
   expect(h.providerCall).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ op: 'open-resource' }));
+});
+
+it('renders global-view composer.header entries on same-account remote and SSH sessions while hiding local-only entries and shared guest entries', async () => {
+  h.ghosts = [{
+    enabled: true,
+    dir: '/fixture',
+    approval: { state: 'approved', revision: 'one' },
+    manifest: {
+      schemaVersion: 3,
+      id: 'memo',
+      name: 'Memo',
+      kind: 'chip',
+      entry: 'main.js',
+      version: '1',
+      tools: [{ name: 'apply', description: 'Apply' }],
+      mcpApps: {
+        ui: {
+          resources: [{ uri: 'ui://memo', file: 'memo.html' }],
+          tools: { apply: { visibility: ['app'] } },
+        },
+        host: {
+          views: [{ id: 'memo-global', title: 'Memo', resourceUri: 'ui://memo', scope: 'global' }],
+          contributions: [
+            { id: 'composer-memo', title: 'Watch Points', position: 'composer.header', view: 'memo-global', presentation: 'popover', visible: true },
+            { id: 'local-tool', title: 'Local Tool', position: 'composer.header', tool: 'apply' },
+          ],
+        },
+      },
+    },
+  }];
+  h.providerCall.mockImplementation(async (...args) => {
+    const input = args[1] as { op: string; entries?: PluginUiInterest[] };
+    return { updates: input.op === 'native-interest' ? (input.entries ?? []).flatMap(interest =>
+      interest.id === 'composer-memo' ? [{
+        key: pluginUiInterestKey(interest),
+        revision: 1,
+        state: { title: interest.sessionId === 'remote-task' ? 'Watch 2' : 'Watch Points' },
+      }] : []) : [] };
+  });
+  remoteProjectsStore.setDeviceSessions('another-computer', 'Peer', [{
+    id: 'remote-task',
+    title: 'Remote',
+    status: 'active',
+    workingDir: '/repo',
+    workspaceKind: 'project',
+  } as Session]);
+  const portalHost = document.createElement('div');
+  portalHost.dataset.composerStatusRow = '';
+  document.body.appendChild(portalHost);
+  const scene = (extra: Partial<ComponentProps<typeof ChatInput>>) => <PluginUiProvider>
+    <ChatInput {...props} sessionId="known-local-task" deviceLinkDeviceId={null} onSend={vi.fn()} {...extra} />
+  </PluginUiProvider>;
+  const view = render(scene({ sessionId: 'remote-task', deviceLinkDeviceId: 'another-computer', composerHeaderTarget: portalHost }));
+  try {
+    await screen.findByRole('button', { name: 'Watch 2' });
+    expect(within(portalHost).getByRole('button', { name: 'Watch 2' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Local Tool' })).toBeNull();
+
+    await act(async () => {
+      view.rerender(scene({ sessionId: 'ssh-task', remoteHostId: 'ssh-host', deviceLinkDeviceId: null, composerHeaderTarget: portalHost }));
+    });
+    expect(within(portalHost).getByRole('button', { name: 'Watch Points' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Local Tool' })).toBeNull();
+
+    await act(async () => {
+      view.rerender(scene({ sessionId: 'shared-task', deviceLinkDeviceId: sharedTaskHostPeer('shared', 'host'), composerHeaderTarget: portalHost }));
+    });
+    expect(screen.queryByRole('button', { name: 'Watch Points' })).toBeNull();
+    expect(portalHost.querySelector('[data-plugin-composer-header]')).toBeNull();
+
+    await act(async () => {
+      view.rerender(scene({ sessionId: 'known-local-task', remoteHostId: null, deviceLinkDeviceId: null, composerHeaderTarget: portalHost }));
+    });
+    expect(within(portalHost).getByRole('button', { name: 'Watch Points' })).toBeTruthy();
+    expect(within(portalHost).getByRole('button', { name: 'Local Tool' })).toBeTruthy();
+  } finally {
+    view.unmount();
+    portalHost.remove();
+    remoteProjectsStore.clear();
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+    __resetStickySessionOriginForTest();
+  }
 });
 
 it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inserts %s provider text only after choosing it, preserving suffix "%s"', async (trigger, suffix) => {

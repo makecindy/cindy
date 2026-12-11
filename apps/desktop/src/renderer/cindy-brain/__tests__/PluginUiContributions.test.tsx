@@ -2,6 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+import type { Session } from '@/lib/ccAgent.types';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -33,7 +37,7 @@ vi.mock('../PluginUiView', async () => {
   } };
 });
 import { memo } from 'react';
-import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '../PluginUiContributions';
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiHasGlobalView, usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '../PluginUiContributions';
 
 let receive: ((update: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
 let receiveAction: (input: unknown) => void;
@@ -710,7 +714,16 @@ it('mounts the window host only for enabled and approved host declarations', () 
   view.rerender(<PluginUiProvider host={<span>Window host</span>}>Chat</PluginUiProvider>);
   expect(screen.queryByText('Window host')).toBeNull();
 });
-afterEach(async () => { cleanup(); await Promise.resolve(); await Promise.resolve(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  cleanup();
+  remoteProjectsStore.clear();
+  remoteProjectsStore.__resetPinnedOriginsForTest();
+  __resetStickySessionOriginForTest();
+  await Promise.resolve();
+  await Promise.resolve();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it.each([100, 1000])('keeps %i ordinary history rows free of additional payload construction and IPC', (count) => {
   const context = vi.fn(() => ({ message: 'Should not be built' }));
@@ -830,4 +843,139 @@ it.each([100, 1000])('subscribes only visible native controls among %i mounted h
   view.unmount();
   expect(elements.size).toBe(0);
   expect(disconnect).toHaveBeenCalledTimes(1);
+});
+
+it('shows only global-view composer.header entries on same-account remote and SSH sessions while blocking shared guests', async () => {
+  const remoteSession = (id: string) => ({
+    id,
+    title: id,
+    status: 'active',
+    workingDir: '/repo',
+    workspaceKind: 'project',
+  }) as Session;
+  const ghost: InstalledGhost = {
+    enabled: true,
+    dir: '/fixture',
+    approval: { state: 'approved', revision: 'one' },
+    manifest: {
+      schemaVersion: 3,
+      id: 'memo',
+      name: 'Memo',
+      kind: 'chip',
+      entry: 'main.js',
+      version: '1',
+      tools: [{ name: 'refresh', description: 'Refresh' }],
+      mcpApps: {
+        ui: {
+          resources: [
+            { uri: 'ui://memo', file: 'memo.html' },
+            { uri: 'ui://task', file: 'task.html' },
+          ],
+          tools: { refresh: { visibility: ['app'] } },
+        },
+        host: {
+          views: [
+            { id: 'memo-global', title: 'Memo', resourceUri: 'ui://memo', scope: 'global' },
+            { id: 'task-view', title: 'Task', resourceUri: 'ui://task', scope: 'task' },
+          ],
+          contributions: [
+            { id: 'composer-memo', title: 'Watch', position: 'composer.header', view: 'memo-global', presentation: 'popover', visible: true },
+            { id: 'task-popup', title: 'Task Popup', position: 'composer.header', view: 'task-view', presentation: 'popover', visible: true },
+            { id: 'refresh', title: 'Refresh', position: 'composer.header', tool: 'refresh' },
+            { id: 'progress', title: 'Ready', position: 'composer.header', kind: 'status' },
+            { id: 'toolbar-memo', title: 'Toolbar Memo', position: 'composer.toolbar', view: 'memo-global', presentation: 'popover' },
+          ],
+        },
+      },
+    },
+  };
+  let hasGlobalHeader = false;
+  let hasGlobalToolbar = false;
+  const Probe = () => {
+    hasGlobalHeader = usePluginUiHasGlobalView('composer.header');
+    hasGlobalToolbar = usePluginUiHasGlobalView('composer.toolbar');
+    return null;
+  };
+  installed.ghosts = [{
+    ...ghost,
+    manifest: {
+      ...ghost.manifest,
+      mcpApps: {
+        ...ghost.manifest.mcpApps!,
+        host: {
+          views: [{ id: 'task-view', title: 'Task', resourceUri: 'ui://task', scope: 'task' }],
+          contributions: [{ id: 'task-popup', title: 'Task Popup', position: 'composer.header', view: 'task-view', presentation: 'popover' }],
+        },
+      },
+    },
+  }];
+  const probe = render(<PluginUiProvider><Probe /></PluginUiProvider>);
+  expect(hasGlobalHeader).toBe(false);
+  expect(hasGlobalToolbar).toBe(false);
+  installed.ghosts = [ghost];
+  probe.rerender(<PluginUiProvider><Probe /></PluginUiProvider>);
+  expect(hasGlobalHeader).toBe(true);
+  expect(hasGlobalToolbar).toBe(true);
+  probe.unmount();
+
+  remoteProjectsStore.setDeviceSessions('peer-device', 'Peer', [remoteSession('remote-task')]);
+  const observed: Element[] = [];
+  let report!: IntersectionObserverCallback;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { report = callback; }
+    observe(element: Element) { observed.push(element); }
+    unobserve() {}
+    disconnect() {}
+  });
+  const view = render(
+    <PluginUiProvider>
+      <div data-composer-status-row="">
+        <div className="hidden">
+          <PluginUiSlot position="composer.header" sessionId="remote-task" />
+        </div>
+      </div>
+      <PluginUiSlot position="composer.toolbar" sessionId="remote-task" />
+    </PluginUiProvider>,
+  );
+  expect(observed).toHaveLength(1);
+  expect(observed[0]!.hasAttribute('data-composer-status-row')).toBe(true);
+  await act(async () => {
+    report([{ target: observed[0]!, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+  });
+  await waitFor(() => expect(host.consumers('memo')).toEqual([
+    { instanceId: 'memo', id: 'composer-memo', sessionId: 'remote-task' },
+  ]));
+  expect(screen.getByRole('button', { name: 'Watch' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Task Popup' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+  expect(screen.queryByText('Ready')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Toolbar Memo' })).toBeNull();
+
+  await act(async () => {
+    host.publish('memo', 'composer-memo', { sessionId: 'remote-task' }, () => ({ title: 'Watch 3' }));
+  });
+  const trigger = screen.getByRole('button', { name: 'Watch 3' });
+  fireEvent.click(trigger);
+  expect(await screen.findByText('Local page')).toBeTruthy();
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.queryByText('Local page')).toBeNull());
+
+  view.rerender(
+    <PluginUiProvider>
+      <PluginUiSlot position="composer.header" sessionId="ssh-task" globalOnly />
+    </PluginUiProvider>,
+  );
+  expect(screen.getByRole('button', { name: 'Watch' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Task Popup' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+  expect(screen.queryByText('Ready')).toBeNull();
+
+  remoteProjectsStore.setDeviceSessions(sharedTaskHostPeer('shared-task', 'host'), 'Host', [remoteSession('shared-task')]);
+  view.rerender(
+    <PluginUiProvider>
+      <PluginUiSlot position="composer.header" sessionId="shared-task" globalOnly />
+    </PluginUiProvider>,
+  );
+  expect(view.container.querySelector('[data-plugin-composer-header]')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Watch' })).toBeNull();
 });
