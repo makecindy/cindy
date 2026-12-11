@@ -276,7 +276,7 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
   const unknown = { ...pluginOnlyModel, id: 'byok-a/unknown', outputCostPerToken: undefined };
   const directory = {
     id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
-    pluginEngine: { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid' },
+    pluginEngine: { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
     models: [chatModel, pluginOnlyModel, free, unknown],
   };
   const projected = buildByokProvider({ provider: directory, credential });
