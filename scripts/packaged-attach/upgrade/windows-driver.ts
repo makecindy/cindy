@@ -184,8 +184,9 @@ export async function publish(dir: string, rows: Row[]) {
   return code;
 }
 export async function entry(dir: string, pins: (string | undefined)[]) {
-  const pinned = pins.length === 4 && pins.every((s, i) => (i % 2 ? /^[a-f0-9]{64}$/ : /^[a-f0-9]{40}$/).test(s ?? '')) &&
-    pins[0] !== pins[2] && pins[1] !== pins[3];
+  const values = pins.map(s => s?.toLowerCase());
+  const pinned = values.length === 4 && values.every((s, i) => (i % 2 ? /^[a-f0-9]{64}$/ : /^[a-f0-9]{40}$/).test(s ?? '')) &&
+    values[0] !== values[2] && values[1] !== values[3];
   const reason: Reason = !pinned ? 'windows-candidate-pins-missing' : process.platform !== 'win32' ? 'windows-interactive-desktop-missing' : 'windows-preflight-missing';
   return publish(dir, rounds.map(round => receipt(round, [], 0, reason)));
 }

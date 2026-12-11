@@ -6,6 +6,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readRange } from './mac-update-log.ts';
 
+const updaterLogCap = 5*1024*1024;
+const restartedByUpdater = (sample: Buffer, previous: number) => previous > updaterLogCap &&
+  new RegExp(String.raw`^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\] \[INFO\] \[logger\] log truncated \(was ${previous} bytes, cap ${updaterLogCap} bytes\)\n`).test(sample.toString('latin1'));
 export async function windowsUpdateLog(file: string) {
   let identity: string | undefined, offset = 0, digest = '', partial = '';
   const lines: string[] = [];
@@ -15,9 +18,13 @@ export async function windowsUpdateLog(file: string) {
       const stat = await handle.stat({ bigint:true }), id = stat.dev + ':' + stat.ino;
       assert.ok(stat.isFile() && stat.ino && (!identity || identity === id), 'log identity changed');
       const end = Number(stat.size);
-      assert.ok(end >= offset && end <= 8*1024*1024, 'log truncated or oversized');
+      assert.ok(end <= 8*1024*1024, 'log oversized');
       const sample = await readRange(handle,0,end);
-      if (identity) assert.equal(createHash('sha256').update(sample.subarray(0,offset)).digest('hex'),digest,'log prefix changed');
+      if (identity && end < offset && restartedByUpdater(sample,offset)) { offset = 0; partial = ''; }
+      else {
+        assert.ok(end >= offset, 'log truncated');
+        if (identity) assert.equal(createHash('sha256').update(sample.subarray(0,offset)).digest('hex'),digest,'log prefix changed');
+      }
       if (!initial && end > offset) {
         const bytes = sample.subarray(offset);
         const parts = (partial + bytes.toString('latin1')).split('\n'); partial = parts.pop()!;

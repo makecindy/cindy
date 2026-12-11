@@ -1,5 +1,6 @@
 param([ValidateSet('Process','WaitOld','Desktop','Hold')][string]$Action, [int]$ProcessId, [string]$File, [string]$Hash)
 . "$PSScriptRoot/windows-native.ps1"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if ($Action -eq 'Hold') {
     $stream = [IO.File]::Open($File,'Open','Read','Read')
     try {

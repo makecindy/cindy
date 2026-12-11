@@ -192,6 +192,14 @@ test('protected observers and missing prerequisites leave structured blocked evi
   const rows = JSON.parse(await readFile(path.join(dir, 'receipt.json'), 'utf8')).rounds;
   assert.deepEqual(rows.map((row: typeof result) => row.round), rounds);
   assert.ok(rows.every((row: typeof result) => row.status === 'blocked' && row.reasons.includes('windows-candidate-pins-missing')));
+  const unpinned = async (pins: string[]) => {
+    await entry(dir, pins);
+    return JSON.parse(await readFile(path.join(dir, 'receipt.json'), 'utf8')).rounds
+      .every((row: typeof result) => row.reasons.includes('windows-candidate-pins-missing'));
+  };
+  assert.equal(await unpinned(['A'.repeat(40), 'B'.repeat(64), 'C'.repeat(40), 'D'.repeat(64)]), false);
+  assert.equal(await unpinned(['a'.repeat(40), 'B'.repeat(64), 'A'.repeat(40), 'd'.repeat(64)]), true);
+  assert.equal(await unpinned(['a'.repeat(40), 'B'.repeat(64), 'c'.repeat(40), 'b'.repeat(64)]), true);
 });
 
 test('the workflow command exits with the status in its four-round receipt', async t => {

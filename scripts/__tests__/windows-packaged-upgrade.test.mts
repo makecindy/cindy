@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFile, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { serveMeasurements, type MeasureChannel } from '../packaged-attach/upgrade/guest-measure-core.ts';
 import { pipeArguments, relayHttp, windowsPipeChannel } from '../packaged-attach/upgrade/windows-pipe-channel.ts';
-import { bindWindowsLaunch, recoveryLaunch, windowsLaunchSource, windowsPreflight, type Proc } from '../packaged-attach/upgrade/windows-sources.ts';
+import { bindWindowsLaunch, observeProcess, recoveryLaunch, windowsLaunchSource, windowsPreflight, type Proc } from '../packaged-attach/upgrade/windows-sources.ts';
 import { lockedTarget, overwriteTarget, releaseOnFailure, rollbackReceipt, snapshotInstallation, windowsUpdateLog } from '../packaged-attach/upgrade/windows-update-log.ts';
 
 test('all pipe instances carry the private ACL and remote rejection in the native creation arguments', async () => {
@@ -89,6 +90,34 @@ test('only appended complete updater lines count and replacing or rewriting the 
   await appendFile(file,'\n'); assert.deepEqual(await read(),['[installer] 状态']);
   await writeFile(file,'fake\n'+record+'状态\n'); await assert.rejects(read(),/prefix/);
   await rename(file,file+'.old'); await writeFile(file,'past\n'+record+'状态\n'); await assert.rejects(read(),/identity/);
+});
+test('the updater restarting its oversized log is followed while any other shrink fails', async t => {
+  const dir = await tmp(t), stamp = '[2026-12-11 11:22:33.444] [INFO] ', cap = 5*1024*1024, past = 'x'.repeat(cap) + '\n';
+  const restart = (was: number) => `${stamp}[logger] log truncated (was ${was} bytes, cap ${cap} bytes)\n`;
+  const file = path.join(dir,'log'); await writeFile(file,past);
+  const read = await windowsUpdateLog(file);
+  await writeFile(file,restart(cap+1)+stamp+'[installer] 状态\n');
+  assert.deepEqual(await read(),[restart(cap+1).slice(stamp.length,-1),'[installer] 状态']);
+  await appendFile(file,stamp+'[installer] next\n');
+  assert.equal((await read()).at(-1),'[installer] next');
+  await writeFile(file,'');
+  await assert.rejects(read(),/truncated/);
+  const other = path.join(dir,'other'); await writeFile(other,past);
+  const stale = await windowsUpdateLog(other);
+  await writeFile(other,restart(cap));
+  await assert.rejects(stale(),/truncated/);
+});
+test('process identity keeps a non-ASCII install path intact', { skip: process.platform !== 'win32' ? 'blocked: Windows required' : false }, async t => {
+  const dir = path.join(await tmp(t),'升级 測試'), image = path.join(dir,'node.exe');
+  await mkdir(dir); await copyFile(process.execPath,image);
+  const child = spawn(image,['-e','setInterval(() => {}, 1000)'],{ stdio:'ignore', windowsHide:true });
+  const exited = once(child,'exit');
+  try {
+    await once(child,'spawn');
+    const row = await observeProcess(child.pid!);
+    assert.equal(row.image,await realpath(image));
+    assert.ok(row.command.includes(dir));
+  } finally { child.kill(); await exited; }
 });
 const previous = {'Cindy.exe':hash,'a.dll':hash}, next = {'Cindy.exe':changed,'a.dll':changed,'new':hash};
 const locked = 'C:\\app\\a.dll', failed = '[installer] install failed: Copy failed (os error 32)';
