@@ -394,6 +394,27 @@ describe('ssh_exec', () => {
   });
 
   it.each([
+    ['SSH_CONNECT_TIMEOUT', 'SSH connection to 203.0.113.10:2222 timed out before the TCP connection was established', 'fail2ban'],
+    ['SSH_HANDSHAKE_TIMEOUT', 'SSH handshake with 203.0.113.10:2222 timed out after the TCP connection opened', 'sshd'],
+  ])('ensureReady %s keeps the dial stage and target in the hint', async (code, detail, marker) => {
+    const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool, {
+      ensureReady: async () => {
+        throw new Error(`[${code}] ${detail}`);
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command: 'true',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe(code);
+    const hint = String((payload.data as Record<string, unknown>).hint);
+    expect(hint).toContain('203.0.113.10:2222');
+    expect(hint).toContain(marker);
+  });
+
+  it.each([
     ['SSH_CONFIG_AUTH_UNSUPPORTED', 'IdentityAgent none'],
     ['SSH_AGENT_UNAVAILABLE', '$SSH_AUTH_SOCK is not set'],
   ])('ensureReady %s remains a deterministic actionable error', async (code, detail) => {

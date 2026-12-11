@@ -9,6 +9,7 @@ import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from '
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
 import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
+import { dialTimeoutError } from './dialTimeout.js';
 
 export interface RemoteHostDeps {
   logger: {
@@ -1323,6 +1324,7 @@ export class RemoteHost {
     this.client = client;
     const handshake = new AbortController();
     let accepted = false;
+    let tcpConnected = false;
     const canVerify = () => {
       if (!isCurrentAttempt() || this.client !== client) return false;
       if (accepted) return true;
@@ -1390,6 +1392,12 @@ export class RemoteHost {
       };
 
       const onError = (err: Error, refusedBeforeDial = false) => {
+        const dialTimeout = dialTimeoutError({
+          cause: err,
+          tcpConnected,
+          host: attemptConfig.hostname,
+          port: attemptConfig.port,
+        });
         handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
@@ -1421,15 +1429,22 @@ export class RemoteHost {
             ? agentError.message
             : this.lastAuthFailure
               ? formatAuthFailureHint(this.lastAuthFailure)
-              : err.message;
+              : dialTimeout
+                ? dialTimeout.message
+                : err.message;
         this.client = null;
         this.setStatus('failed');
-        this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
+        this.log.warn('ssh connect failed', {
+          id: this.id,
+          error: err.message,
+          ...(dialTimeout ? { dialStage: dialTimeout.code } : {}),
+          ...connectFailureHint(err),
+        });
         if (refusedBeforeDial) {
           reject(err);
           return;
         }
-        const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
+        const rejectErr = agentError ?? this.hostKeyRejection() ?? dialTimeout ?? new Error(this.lastError);
         (rejectErr as Error & { cause?: unknown }).cause = err;
         reject(rejectErr);
       };
@@ -1456,6 +1471,9 @@ export class RemoteHost {
         this.handlePostReadyClose();
       };
 
+      client.on('connect', () => {
+        tcpConnected = true;
+      });
       client.on('handshake', () => {
         if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
       });
