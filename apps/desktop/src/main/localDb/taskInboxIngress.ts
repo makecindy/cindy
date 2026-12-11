@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readInputDeliveryReceipts } from './agentInputQueueSnapshots.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
 
@@ -17,6 +18,48 @@ export interface InboxIngressRecord {
   acceptedAt: number;
 }
 
+export interface InboxWaitScope {
+  sessionId: string;
+  waitId: string;
+  clearedAt: number | null;
+}
+
+export interface InboxWaitCondition extends InboxWaitScope {
+  executorId: string;
+  eventType: string;
+}
+
+export interface InboxWaitRecord extends InboxWaitCondition {
+  state: 'waiting' | 'matched' | 'cancelled';
+  matchedEventId: string | null;
+}
+
+export interface InboxWaitObservation extends InboxWaitCondition {
+  eventId: string;
+  result: string;
+}
+
+export interface InboxWaitWake {
+  row: InboxIngressRecord;
+  target: InboxTarget;
+  observation: Omit<InboxWaitObservation, 'result'>;
+}
+
+export const WAIT_WAKE_SOURCE = 'task-inbox:wait';
+const WAIT_SCOPE = 'w.session_id = ? AND w.wait_id = ? AND w.cleared_at IS ?';
+const WAIT_OBSERVATION_COLUMNS = `w.session_id AS sessionId, w.wait_id AS waitId,
+  w.cleared_at AS clearedAt, w.executor_id AS executorId, w.event_type AS eventType`;
+const CURRENT_WAIT_SESSION = `JOIN sessions s ON s.id = w.session_id
+  AND s.cleared_at IS w.cleared_at AND s.status <> 'deleted'`;
+const waitScopeArgs = (scope: InboxWaitScope) => [scope.sessionId, scope.waitId, scope.clearedAt];
+const waitConditionArgs = (condition: InboxWaitCondition) => [...waitScopeArgs(condition), condition.executorId, condition.eventType];
+function validateWaitCondition(condition: InboxWaitCondition): void {
+  if (!condition.sessionId || !condition.waitId || !condition.executorId || !condition.eventType
+    || (condition.clearedAt !== null && !Number.isSafeInteger(condition.clearedAt))) {
+    throw new Error('Invalid task inbox wait condition');
+  }
+}
+
 const BODY = "COALESCE(json_extract(payload, '$[0].value'), '')";
 const SELECT = `SELECT source, message_id AS messageId, authority, ${BODY} AS payload, phase, updated_at AS acceptedAt FROM agent_input_queue_snapshots`;
 const encode = (payload: string) => payload ? JSON.stringify([{ type: 'task-inbox-ingress', value: payload }]) : '[]';
@@ -28,6 +71,106 @@ export class TaskInboxIngress {
   private assertCurrent = (): void => {
     if (getCurrentDbClientSnapshot()?.clientEpoch !== this.owner.clientEpoch) throw new Error('Task inbox owner changed');
   };
+
+  // The host allocates a fresh wait ID before observation registration; it must never
+  // reuse it within the task. Declaration and observation
+  // insertion both reconcile in SQLite, with the wake admitted in the same transaction.
+  async declareWait(condition: InboxWaitCondition): Promise<InboxWaitRecord | undefined> {
+    validateWaitCondition(condition);
+    this.assertCurrent();
+    await this.owner.client.exec(`INSERT INTO task_inbox_waits
+      (session_id, wait_id, cleared_at, executor_id, event_type, state, created_at)
+      SELECT ?, ?, ?, ?, ?, 'waiting', ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status = 'active'
+      ON CONFLICT(session_id, wait_id) DO NOTHING`,
+    [...waitConditionArgs(condition), Date.now(), condition.sessionId, condition.clearedAt], this.assertCurrent);
+    const row = await this.readWait(condition);
+    if (row && (row.executorId !== condition.executorId || row.eventType !== condition.eventType)) {
+      throw new Error('Task inbox wait ID already bound to another condition');
+    }
+    return row;
+  }
+
+  async readWait(scope: InboxWaitScope): Promise<InboxWaitRecord | undefined> {
+    this.assertCurrent();
+    const row = await this.owner.client.queryOne<InboxWaitRecord>(`SELECT ${WAIT_OBSERVATION_COLUMNS},
+      w.state, w.matched_event_id AS matchedEventId FROM task_inbox_waits w ${CURRENT_WAIT_SESSION}
+      WHERE ${WAIT_SCOPE}`, waitScopeArgs(scope));
+    this.assertCurrent();
+    return row;
+  }
+
+  // Observations are immutable facts, not independent wake messages. Keep late results
+  // even after the wait's single wake has been admitted or its delivery settled.
+  async recordWaitObservation(event: InboxWaitObservation): Promise<InboxWaitObservation | undefined> {
+    validateWaitCondition(event);
+    if (!event.eventId || typeof event.result !== 'string' || Buffer.byteLength(event.result) > MAX_PENDING_BYTES) {
+      throw new Error('Invalid task inbox wait observation');
+    }
+    this.assertCurrent();
+    await this.owner.client.exec(`INSERT INTO task_inbox_observations
+      (session_id, wait_id, cleared_at, executor_id, event_type, event_id, result, received_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status <> 'deleted'
+      ON CONFLICT(session_id, wait_id, event_id) DO NOTHING`,
+    [...waitConditionArgs(event), event.eventId, event.result, Date.now(), event.sessionId, event.clearedAt], this.assertCurrent);
+    const row = await this.readWaitObservation(event, event.eventId);
+    if (row && (row.executorId !== event.executorId || row.eventType !== event.eventType || row.result !== event.result)) {
+      throw new Error('Task inbox observation ID already bound to another event');
+    }
+    return row;
+  }
+
+  async readWaitObservation(scope: InboxWaitScope, eventId: string): Promise<InboxWaitObservation | undefined> {
+    this.assertCurrent();
+    const row = await this.owner.client.queryOne<InboxWaitObservation>(`SELECT ${WAIT_OBSERVATION_COLUMNS},
+      w.event_id AS eventId, w.result FROM task_inbox_observations w ${CURRENT_WAIT_SESSION}
+      WHERE ${WAIT_SCOPE} AND w.event_id = ?`, [...waitScopeArgs(scope), eventId]);
+    this.assertCurrent();
+    return row;
+  }
+
+  async readWaitObservations(scope: InboxWaitScope): Promise<InboxWaitObservation[]> {
+    this.assertCurrent();
+    const rows = await this.owner.client.query<InboxWaitObservation>(`SELECT ${WAIT_OBSERVATION_COLUMNS},
+      w.event_id AS eventId, w.result FROM task_inbox_observations w ${CURRENT_WAIT_SESSION}
+      WHERE ${WAIT_SCOPE} ORDER BY w.rowid`, waitScopeArgs(scope));
+    this.assertCurrent();
+    return rows;
+  }
+
+  async cancelWait(scope: InboxWaitScope): Promise<boolean> {
+    this.assertCurrent();
+    const result = await this.owner.client.exec(`UPDATE task_inbox_waits SET state = 'cancelled'
+      WHERE session_id = ? AND wait_id = ? AND cleared_at IS ? AND state <> 'cancelled'`,
+    waitScopeArgs(scope), this.assertCurrent);
+    this.assertCurrent();
+    return result.changes === 1;
+  }
+
+  // Dispatchers recover pending AND claimed rows, using the same stable clientId for
+  // the existing claim / queue admission / delivery receipt protocol on every retry.
+  // Re-read the wake and fence queue admission against cancellation/clear in the task's
+  // dispatch lane. The caller applies the existing idle/archived-task wake policy;
+  // a wait never gates ordinary task input.
+  async pendingWaitWakes(messageId?: string): Promise<InboxWaitWake[]> {
+    this.assertCurrent();
+    const rows = await this.owner.client.query<InboxIngressRecord & InboxWaitWake['observation']>(`SELECT
+      i.source, i.message_id AS messageId, i.authority, COALESCE(json_extract(i.payload, '$[0].value'), '') AS payload,
+      i.phase, i.updated_at AS acceptedAt, ${WAIT_OBSERVATION_COLUMNS}, w.event_id AS eventId
+      FROM agent_input_queue_snapshots i JOIN task_inbox_waits t
+        ON i.authority = t.session_id AND i.message_id = json_array(t.session_id, t.wait_id)
+      JOIN task_inbox_observations w ON w.session_id = t.session_id AND w.wait_id = t.wait_id
+        AND w.event_id = t.matched_event_id AND w.cleared_at IS t.cleared_at
+      ${CURRENT_WAIT_SESSION}
+      WHERE i.source = ? AND i.phase IN ('pending', 'claimed') AND t.state = 'matched'
+        AND (? IS NULL OR i.message_id = ?) ORDER BY i.updated_at, i.rowid`,
+    [WAIT_WAKE_SOURCE, messageId ?? null, messageId ?? null]);
+    this.assertCurrent();
+    return rows.map(({ sessionId, waitId, clearedAt, executorId, eventType, eventId, ...row }) => ({
+      row,
+      target: { sessionId, clientId: `${WAIT_WAKE_SOURCE}:${createHash('sha256').update(row.messageId).digest('hex')}` },
+      observation: { sessionId, waitId, clearedAt, executorId, eventType, eventId },
+    }));
+  }
 
   async read(source: string, messageId: string): Promise<InboxIngressRecord | undefined> {
     this.assertCurrent();

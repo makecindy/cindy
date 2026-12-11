@@ -13,7 +13,7 @@ import { prepareImInputReceipt } from '../../im/shared/inputReceipt.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
-import { getTaskInboxIngress } from '../taskInboxIngress.js';
+import { getTaskInboxIngress, WAIT_WAKE_SOURCE, type InboxWaitCondition } from '../taskInboxIngress.js';
 
 const migration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8');
 function connect(file: string, initialize = false) {
@@ -62,7 +62,7 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
   const db = new Database(':memory:');
   try {
     db.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, title TEXT, summary TEXT,
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER, title TEXT, summary TEXT,
         list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER, codex_plan_json TEXT, sdk_session_id TEXT);
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE messages (id TEXT, session_id TEXT);
@@ -78,6 +78,10 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
       INSERT INTO agent_input_queue_snapshots(session_id, payload, updated_at) VALUES ('task', '[]', 1);
     `);
     db.exec(migration);
+    db.exec(`INSERT INTO task_inbox_waits(session_id,wait_id,executor_id,event_type,state,created_at)
+      VALUES ('task','wait','executor','done','waiting',1);
+      INSERT INTO task_inbox_observations(session_id,wait_id,event_id,executor_id,event_type,result,received_at)
+      VALUES ('task','wait','event','executor','done','private result',2);`);
     expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").pluck().get()).toBe('[]');
     db.exec(`
       INSERT INTO agent_input_queue_snapshots(source, message_id, authority, phase, payload, updated_at, target_session_id, target_client_id)
@@ -87,7 +91,155 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
     expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").get()).toBeUndefined();
     expect(() => db.prepare("INSERT INTO agent_input_queue_snapshots(session_id, payload, updated_at) VALUES ('task', 'secret', 3)").run()).toThrow('Cannot write history to a deleted task');
     expect(db.prepare("SELECT phase, payload FROM agent_input_queue_snapshots WHERE source = 'im:telegram'").get()).toEqual({ phase: 'settled', payload: '[]' });
+    expect(db.prepare("SELECT * FROM agent_input_queue_snapshots WHERE source = 'task-inbox:wait'").all()).toEqual([]);
+    expect(db.prepare('SELECT * FROM task_inbox_waits').all()).toEqual([]);
+    expect(db.prepare('SELECT * FROM task_inbox_observations').all()).toEqual([]);
   } finally { db.close(); }
+});
+
+describe('conditional task inbox wakes', () => {
+  const condition: InboxWaitCondition = {
+    sessionId: 'task', waitId: 'wait', clearedAt: null, executorId: 'executor', eventType: 'completed',
+  };
+  const observation = { ...condition, eventId: 'event', result: 'result' };
+
+  it('matches all correlation fields without blocking ordinary input or waking on unrelated observations', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active'),('other','active')");
+      const inbox = getTaskInboxIngress();
+      expect(await inbox.declareWait(condition)).toMatchObject({ state: 'waiting', matchedEventId: null });
+      const ordinary = await inbox.retain('im:telegram', 'user', 'binding', 'user input');
+      const independent = await inbox.retain('independent-event', 'subscription', 'task', 'update');
+      for (const patch of [{ executorId: 'other' }, { eventType: 'progress' }, { waitId: 'other' }, { sessionId: 'other' }]) {
+        await inbox.recordWaitObservation({ ...observation, ...patch, eventId: JSON.stringify(patch) });
+      }
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.pending(ordinary.source)).toEqual([ordinary]);
+      expect(await inbox.pending(independent.source)).toEqual([independent]);
+      await inbox.recordWaitObservation(observation);
+      const [wake] = await inbox.pendingWaitWakes();
+      expect(wake.observation).toEqual({ ...condition, eventId: observation.eventId });
+      expect(await inbox.readWaitObservation(wake.observation, wake.observation.eventId)).toEqual(observation);
+      expect(JSON.parse(wake.row.payload)).toEqual({ ...condition, eventId: observation.eventId });
+      expect(await inbox.readWait(condition)).toMatchObject({ state: 'matched', matchedEventId: 'event' });
+      await inbox.recordWaitObservation(observation);
+      await inbox.recordWaitObservation({ ...observation, eventId: 'late', result: 'late result' });
+      expect(await inbox.pendingWaitWakes()).toEqual([wake]);
+      expect((await inbox.readWaitObservations(condition)).map(event => event.eventId)).toEqual([
+        JSON.stringify({ executorId: 'other' }), JSON.stringify({ eventType: 'progress' }), 'event', 'late',
+      ]);
+      await expect(inbox.declareWait({ ...condition, executorId: 'different' })).rejects.toThrow('already bound');
+      await expect(inbox.recordWaitObservation({ ...observation, result: 'different' })).rejects.toThrow('already bound');
+    } finally { db.close(); }
+  });
+
+  it('recovers an early event, pending wake and claimed wake across restarts; normal queue admission settles it once', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-wait-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await getTaskInboxIngress().recordWaitObservation(observation);
+      expect(await getTaskInboxIngress().pendingWaitWakes()).toEqual([]);
+      db.close(); db = connect(file);
+      let inbox = getTaskInboxIngress();
+      expect(await inbox.declareWait(condition)).toMatchObject({ state: 'matched', matchedEventId: 'event' });
+      const [wake] = await inbox.pendingWaitWakes();
+      db.close(); db = connect(file);
+      inbox = getTaskInboxIngress();
+      expect(await inbox.pendingWaitWakes()).toEqual([wake]);
+      expect(await Promise.all([inbox.claim(wake.row, () => {}, wake.row.payload, wake.target),
+        inbox.claim(wake.row, () => {}, wake.row.payload, wake.target)])).toEqual([true, false]);
+      db.close(); db = connect(file);
+      inbox = getTaskInboxIngress();
+      const [claimed] = await inbox.pendingWaitWakes(wake.row.messageId);
+      expect(claimed.target).toEqual(wake.target);
+      expect(claimed.row.phase).toBe('claimed');
+      expect(await inbox.settleIfDelivered(claimed.row, claimed.target, () => {})).toBe(false);
+      const queued = { clientId: wake.target.clientId, text: 'resume', persistedContent: 'resume', chatMessage: {}, createOpts: { agentKind: 'pi' } };
+      db.sqlite.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?, ?, 1)').run('task', JSON.stringify([queued]));
+      expect(await inbox.read(WAIT_WAKE_SOURCE, wake.row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      db.close(); db = connect(file);
+      inbox = getTaskInboxIngress();
+      await inbox.declareWait(condition);
+      await inbox.recordWaitObservation(observation);
+      await inbox.recordWaitObservation({ ...observation, eventId: 'late', result: 'later' });
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.readWaitObservations(condition)).toEqual([observation, { ...observation, eventId: 'late', result: 'later' }]);
+      expect(await inbox.read(WAIT_WAKE_SOURCE, wake.row.messageId)).toMatchObject({ phase: 'settled' });
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it.each([false, true])('rolls back both event matching and wake admission on write failure (early=%s)', async early => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      if (early) await inbox.recordWaitObservation(observation);
+      else await inbox.declareWait(condition);
+      db.sqlite.exec("CREATE TRIGGER fail_wait_wake BEFORE INSERT ON agent_input_queue_snapshots WHEN NEW.source = 'task-inbox:wait' BEGIN SELECT RAISE(ABORT,'wake failure'); END");
+      await expect(early ? inbox.declareWait(condition) : inbox.recordWaitObservation(observation)).rejects.toThrow('wake failure');
+      expect(await inbox.readWait(condition)).toEqual(early ? undefined : expect.objectContaining({ state: 'waiting' }));
+      expect(await inbox.readWaitObservations(condition)).toEqual(early ? [observation] : []);
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      db.sqlite.exec('DROP TRIGGER fail_wait_wake');
+      if (early) await inbox.declareWait(condition);
+      else await inbox.recordWaitObservation(observation);
+      expect(await inbox.pendingWaitWakes()).toHaveLength(1);
+    } finally { db.close(); }
+  });
+
+  it('offers a matched wait for the existing archived-task wake policy and uses a bounded delivery ID', async () => {
+    const db = connect(':memory:', true);
+    try {
+      // An archived task can already have a wait declared during its last active turn.
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','archived')");
+      const waitId = 'long-wait-'.repeat(100);
+      db.sqlite.prepare(`INSERT INTO task_inbox_waits(session_id,wait_id,executor_id,event_type,state,created_at)
+        VALUES ('task',?,'executor','completed','waiting',1)`).run(waitId);
+      const inbox = getTaskInboxIngress();
+      await inbox.recordWaitObservation({ ...observation, waitId });
+      const [wake] = await inbox.pendingWaitWakes();
+      expect(wake.observation.waitId).toBe(waitId);
+      expect(wake.target.clientId.length).toBeLessThanOrEqual(256);
+      expect(await inbox.pendingWaitWakes(wake.row.messageId)).toEqual([wake]);
+    } finally { db.close(); }
+  });
+
+  it('invalidates cancelled and cleared waits without reviving them or losing late results before clear', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      await inbox.declareWait(condition);
+      await inbox.recordWaitObservation(observation);
+      const [wake] = await inbox.pendingWaitWakes();
+      await inbox.claim(wake.row, () => {}, wake.row.payload, wake.target);
+      expect(await inbox.cancelWait(condition)).toBe(true);
+      await inbox.recordWaitObservation({ ...observation, eventId: 'late' });
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.readWaitObservations(condition)).toHaveLength(2);
+      expect(await inbox.declareWait(condition)).toMatchObject({ state: 'cancelled' });
+      const next = { ...condition, waitId: 'next' };
+      await inbox.declareWait(next);
+      await inbox.recordWaitObservation({ ...observation, waitId: 'next' });
+      expect(await inbox.pendingWaitWakes()).toHaveLength(1);
+      db.sqlite.exec("UPDATE sessions SET cleared_at = 10 WHERE id = 'task'");
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.readWaitObservations(condition)).toEqual([]);
+      expect(await inbox.recordWaitObservation({ ...observation, eventId: 'stale' })).toBeUndefined();
+      expect(await inbox.declareWait({ ...condition, waitId: 'stale' })).toBeUndefined();
+      const fresh = { ...condition, clearedAt: 10, waitId: 'fresh' };
+      await inbox.declareWait(fresh);
+      await inbox.recordWaitObservation({ ...fresh, eventId: 'event', result: 'fresh' });
+      expect(await inbox.pendingWaitWakes()).toHaveLength(1);
+      db.sqlite.exec("DELETE FROM sessions WHERE id = 'task'");
+      expect(await inbox.pending(WAIT_WAKE_SOURCE, true)).toEqual([]);
+      expect(db.sqlite.prepare('SELECT * FROM task_inbox_waits').all()).toEqual([]);
+      expect(db.sqlite.prepare('SELECT * FROM task_inbox_observations').all()).toEqual([]);
+    } finally { db.close(); }
+  });
 });
 
 describe('persistent task inbox ingress', () => {

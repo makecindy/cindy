@@ -1651,6 +1651,32 @@ export const agentInputQueueSnapshots = sqliteTable('agent_input_queue_snapshots
   )`),
 }));
 
+export const taskInboxWaits = sqliteTable('task_inbox_waits', {
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  waitId: text('wait_id').notNull(),
+  clearedAt: integer('cleared_at'),
+  executorId: text('executor_id').notNull(),
+  eventType: text('event_type').notNull(),
+  state: text('state', { enum: ['waiting', 'matched', 'cancelled'] }).notNull(),
+  matchedEventId: text('matched_event_id'),
+  createdAt: integer('created_at').notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.sessionId, t.waitId] }),
+  stateCheck: check('task_inbox_wait_state_check', sql`(${t.state} = 'waiting' AND ${t.matchedEventId} IS NULL) OR (${t.state} = 'matched' AND ${t.matchedEventId} IS NOT NULL) OR ${t.state} = 'cancelled'`),
+}));
+
+export const taskInboxObservations = sqliteTable('task_inbox_observations', {
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  waitId: text('wait_id').notNull(),
+  eventId: text('event_id').notNull(),
+  clearedAt: integer('cleared_at'),
+  executorId: text('executor_id').notNull(),
+  eventType: text('event_type').notNull(),
+  result: text('result').notNull(),
+  receivedAt: integer('received_at').notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.sessionId, t.waitId, t.eventId] }),
+}));
 export const deviceLinkOwnership = sqliteTable('device_link_ownership', {
   id: integer('id').primaryKey(),
   ownerId: text('owner_id').notNull(),
