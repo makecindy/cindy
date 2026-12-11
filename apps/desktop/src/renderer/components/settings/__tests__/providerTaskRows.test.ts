@@ -118,6 +118,39 @@ describe('provider tasks in use', () => {
       .toMatchObject({ kind: 'pendingSwitch' });
   });
 
+  it('uses the active hours target only when its eligible sources identify one model', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const current = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
+    const child = {
+      id: 'src:openai-child', name: 'GPT-5.5', parent, strategy: 'rotate' as const,
+      candidates: [{ ...current, off: true }, { ...current, providerId: 'xd' }],
+      exceptions: [{
+        when: { type: 'hours' as const, from: 21, to: 8, days: [1] },
+        use: { type: 'route' as const, routeId: 'overnight' },
+      }],
+    };
+    const overnight = {
+      id: 'overnight', name: 'Overnight', strategy: 'rotate' as const,
+      candidates: [{ ...current, providerId: 'xd', model: 'gpt-5.4' }],
+    };
+    const bound = task('bound', { modelGroupBinding: {
+      selection: { type: 'route', id: child.id }, parentId: parent.id, routeName: child.name, autoSwitch: false,
+    } });
+    const mondayEvening = new Date(2026, 11, 7, 21).getTime();
+    const tuesdayMorning = new Date(2026, 11, 8, 7).getTime();
+    const tuesdayDaytime = new Date(2026, 11, 8, 8).getTime();
+    const resolved = (route = overnight, now = mondayEvening) => resolveProviderTaskNextTurn(
+      bound, index, { routes: [child, route] }, null, now,
+    );
+    expect(resolved()).toEqual({ kind: 'sourceDisabled', modelName: 'gpt-5.4', routeId: overnight.id });
+    expect(resolved(overnight, tuesdayMorning)?.modelName).toBe('gpt-5.4');
+    expect(resolved(overnight, tuesdayDaytime)?.modelName).toBe('GPT-5.5');
+    expect(resolved({ ...overnight, candidates: [...overnight.candidates, { ...current, providerId: 'other' }] })).toBeUndefined();
+    expect(resolved({ ...overnight, candidates: [current] })).toBeUndefined();
+    expect(resolved({ ...overnight, candidates: [] })).toBeUndefined();
+  });
+
   it('only shows the route preview for the disabled account of a multi-account provider', () => {
     const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
     const candidate = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };

@@ -17350,10 +17350,10 @@ function noteAgentSwitchIntent(
   }));
 }
 
-function clearAgentSwitchIntent(sessionId: string): void {
+function clearAgentSwitchIntent(sessionId: string, invalidatePendingRead = false): void {
   if (!sessionId) return;
   setState(sessionId, (s) =>
-    s.agentSwitchIntent === null
+    s.agentSwitchIntent === null && !invalidatePendingRead
       ? s
       : { ...s, agentSwitchIntent: null, agentSwitchIntentRev: s.agentSwitchIntentRev + 1 },
   );
@@ -17416,14 +17416,14 @@ function agentSwitchIntentEquals(
   );
 }
 
-function mirrorAgentSwitchIntent(sessionId: string, value: unknown): void {
+function mirrorAgentSwitchIntent(sessionId: string, value: unknown, options?: { invalidatePendingRead: true }): void {
   if (!sessionId) return;
   const next = normalizeAgentSwitchIntent(value);
-  if (agentSwitchIntentEquals(sessions.get(sessionId)?.agentSwitchIntent ?? null, next)) return;
   if (!next) {
-    clearAgentSwitchIntent(sessionId);
+    clearAgentSwitchIntent(sessionId, options?.invalidatePendingRead === true && value === null);
     return;
   }
+  if (agentSwitchIntentEquals(sessions.get(sessionId)?.agentSwitchIntent ?? null, next)) return;
   setState(sessionId, (s) => ({
     ...s,
     agentSwitchIntent: next,

@@ -44,7 +44,7 @@ import {
   type ModelGroupCandidateFactsOptions,
   type ModelGroupInnerQuota,
 } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turnRouting.js';
 
 export interface ModelGroupLocalAccountFact {

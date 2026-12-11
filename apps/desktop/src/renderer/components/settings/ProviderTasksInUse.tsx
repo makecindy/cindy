@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, ListTodo, MoreHorizontal, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,12 @@ import { displayNameOfStoredModelId } from '@cindy/model-providers';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { makerApiFor } from '@/lib/makerTransport';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { getAgentSwitchWriteSeq, hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isAgentSwitchResponseFresh } from '@/components/new-chat/agentSwitchConfirmation';
 import { providerTaskSummary, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
 import './provider-tasks-in-use.css';
 
@@ -106,12 +112,34 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
 
 const BATCH_SIZE = 20;
 
+function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: string; readIntent: boolean; children: ReactNode }) {
+  useEffect(() => {
+    if (!readIntent || hasPendingAgentSwitchOperation(sessionId) || !window.electronAPI?.maker?.getSessionAgentSwitchIntent) return;
+    let cancelled = false;
+    const owner = getDataOwnerGeneration();
+    const writeSeqAtStart = getAgentSwitchWriteSeq(sessionId);
+    const intentRevAtStart = makerChatStore.getAgentSwitchIntentRev(sessionId);
+    void makerApiFor(sessionId).getSessionAgentSwitchIntent(sessionId).then(intent => {
+      if (isAgentSwitchResponseFresh({
+        cancelled: cancelled || !isDataOwnerGenerationCurrent(owner),
+        writeSeqAtStart,
+        writeSeqNow: getAgentSwitchWriteSeq(sessionId),
+        intentRevAtStart,
+        intentRevNow: makerChatStore.getAgentSwitchIntentRev(sessionId),
+      })) makerChatStore.mirrorAgentSwitchIntent(sessionId, intent);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [sessionId, readIntent]);
+  return <div className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">{children}</div>;
+}
+
 export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false }: {
   providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
   routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const shown = useWindowShown();
   const [searchParams, setSearchParams] = useSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
@@ -131,6 +159,19 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
   }, [limit, rows.length, scrollNode, sentinelNode]);
   const activeCount = summary.total - summary.counts.idle;
   const visible = rows.slice(0, limit);
+  const applyIntentPush = useEffectEvent((sessionId: string, patch: object) => {
+    const cancelled = 'agentSwitchIntentCanceled' in patch && patch.agentSwitchIntentCanceled === true;
+    if (!cancelled && !('agentSwitchIntent' in patch)) return;
+    if (!visible.some(row => row.session.id === sessionId && !row.session.remoteHostId)) return;
+    const intent = !cancelled && 'agentSwitchIntent' in patch ? patch.agentSwitchIntent : null;
+    makerChatStore.mirrorAgentSwitchIntent(sessionId, intent, { invalidatePendingRead: true });
+  });
+  useEffect(() => {
+    if (!shown) return;
+    return window.electronAPI?.localDb?.sessionsPush?.onPatched(({ sessionId, patch }, ownerStamp) => {
+      if (isDataOwnerPushCurrent(ownerStamp)) applyIntentPush(sessionId, patch);
+    });
+  }, [shown]);
 
   function openBoundRoute(routeId: string) {
     const next = new URLSearchParams(searchParams);
@@ -163,7 +204,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
       target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
     }) : undefined;
-    return <div key={session.id} className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
+    return <ProviderTaskRowFrame key={session.id} sessionId={session.id} readIntent={shown && !session.remoteHostId}>
       <div className="flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
           <span className="flex size-4 shrink-0 items-center justify-center">
@@ -192,7 +233,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
         <span className="min-w-0 break-words">{nextTurnText}</span>
         {nextTurn && nextTurn.kind !== 'pendingSwitch' && renderRoutingLabel(nextTurn.routeId)}
       </div>}
-    </div>;
+    </ProviderTaskRowFrame>;
   }
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {
     if (!items.length) return null;

@@ -7,7 +7,8 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
-import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind, type ModelGroupCandidate } from '../../../shared/modelGroups';
+import { modelGroupRouteFor } from '../../../shared/modelGroupRouteFor';
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
@@ -180,6 +181,7 @@ export function resolveProviderTaskNextTurn(
   index: ProviderTaskRouteIndex,
   config: ModelGroupsConfig,
   intent: AgentSwitchIntentRecord | null,
+  now = Date.now(),
 ): ProviderTaskNextTurn | undefined {
   const current = session.runtimeEffective ?? session;
   const currentDeviceId = providerTaskDeviceId(session.agentDeviceId, index);
@@ -224,16 +226,32 @@ export function resolveProviderTaskNextTurn(
     return { kind: 'pendingSwitch', modelName, ...(source ? { source } : {}) };
   }
 
-  const route = findModelGroupRoute(config, providerTaskAutoRouteSelection(session, index.selfDeviceId));
-  if (!route?.parent || !isAutoModelGroupId(route.parent.id)) return undefined;
+  const selection = providerTaskAutoRouteSelection(session, index.selfDeviceId);
+  const route = findModelGroupRoute(config, selection);
+  if (!selection || !route?.parent || !isAutoModelGroupId(route.parent.id)) return undefined;
+  const target = modelGroupRouteFor(config, selection, now);
+  if (target.outcome !== 'found') return undefined;
   const currentAccountId = binding?.currentAccountId;
-  const currentCandidates = route.candidates.filter(candidate => candidate.providerId === current.providerId
+  const matchesCurrent = (candidate: ModelGroupCandidate) => candidate.providerId === current.providerId
     && (!currentAccountId || candidate.accountId === currentAccountId)
     && candidate.model === current.model && candidate.agentKind === normalizeDbEngineKind(current.agentKind)
-    && providerTaskDeviceId(candidate.agentDeviceId, index) === currentDeviceId);
-  if (currentCandidates.length > 0 && currentCandidates.every(candidate => candidate.off)
-    && route.candidates.some(candidate => !candidate.off)) return { kind: 'sourceDisabled', modelName: route.name, routeId: route.id };
-  return undefined;
+    && providerTaskDeviceId(candidate.agentDeviceId, index) === currentDeviceId;
+  const effectiveMatches = target.route.candidates.filter(matchesCurrent);
+  const currentCandidates = effectiveMatches.length ? effectiveMatches : route.candidates.filter(matchesCurrent);
+  if (effectiveMatches.length && !isAutoModelGroupId(target.route.parent?.id ?? '')) return undefined;
+  if (!currentCandidates.length || currentCandidates.some(candidate => !candidate.off)) return undefined;
+  const alternatives = target.route.candidates.filter(candidate => !candidate.off && !matchesCurrent(candidate));
+  const next = alternatives[0];
+  if (!next) return undefined;
+  const routeId = target.route.id;
+  if (target.via.length === 0) return { kind: 'sourceDisabled', modelName: route.name, routeId };
+  const modelId = unifiedModelKeyId(next.model);
+  if (alternatives.some(candidate => unifiedModelKeyId(candidate.model) !== modelId)) return undefined;
+  const deviceId = providerTaskDeviceId(next.agentDeviceId, index);
+  const catalog = deviceId ? index.remote.get(deviceId)?.providers ?? [] : index.local;
+  const modelName = findCatalogModel(catalog.find(provider => provider.id === next.providerId), next.model,
+    dbToMakerAgentKind(next.agentKind))?.name ?? displayNameOfStoredModelId(next.model);
+  return { kind: 'sourceDisabled', modelName, routeId };
 }
 
 export function rankProviderTasks(

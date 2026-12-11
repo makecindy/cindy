@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -70,6 +71,7 @@ function useProviderTaskUsages(
   const watchRoutes = shown && candidates.some(session => providerTaskAutoRouteSelection(session, selfDeviceId)
     || providerTaskPendingLocalRouteSelection(session, selfDeviceId));
   const { config } = useModelGroups(watchRoutes, { includeHidden: true });
+  const routeTime = useMinuteClock(watchRoutes && config.routes.some(route => route.exceptions?.some(exception => exception.when.type === 'hours')));
   const getLocalDetails = useMemo(() => {
     let previous = new Map<string, ProviderTaskLocalDetails>();
     return () => {
@@ -100,14 +102,14 @@ function useProviderTaskUsages(
       if (!attribution) continue;
       const entry = {
         ...row, modelName: attribution.modelName, pluginEngine: attribution.pluginEngine,
-        nextTurn: resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null),
+        nextTurn: resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined),
       };
       const providerRows = rowsByProvider.get(attribution.key);
       if (providerRows) providerRows.push(entry);
       else rowsByProvider.set(attribution.key, [entry]);
     }
     return rowsByProvider;
-  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, attributions, currentIndex, config]);
+  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, attributions, currentIndex, config, routeTime]);
   const truncated = sessionsStore.isAtLimit('active');
   const usages = useMemo(() => new Map<string, ProviderTaskUsage>(
     Array.from(rowsByProvider, ([key, rows]) => [key, { rows, summary: providerTaskSummary(rows, truncated) }]),

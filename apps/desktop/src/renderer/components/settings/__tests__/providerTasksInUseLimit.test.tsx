@@ -9,6 +9,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import en from '@/i18n/locales/en/common.json';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import { addSessionAttention, applyMainSessionAttentionCleared } from '@/lib/sessionAttentionStore';
 import { useProviderTasksInUse } from '../useProviderTasksInUse';
@@ -19,13 +20,13 @@ const providers = [{
   auth: { method: 'oauth' }, routing: {}, models: { 'claude-code': [{ id: 'claude-sonnet-4-6', name: 'Sonnet 4.6 (catalog)' }] }, connected: true,
 }] as unknown as ProviderView[];
 
-function Harness() {
+function Harness({ routeScoped }: { routeScoped?: boolean }) {
   const { rows, summary } = useProviderTasksInUse('anthropic', providers);
   const [open, setOpen] = useState(false);
   const returnFocus = useRef<HTMLElement | null>(null);
   return <>
     <ProviderTaskPill summary={summary} onClick={() => setOpen(true)} />
-    {open && <ProviderTasksDialog providerName={providers[0].name} rows={rows} summary={summary} onClose={() => setOpen(false)} returnFocus={returnFocus} />}
+    {open && <ProviderTasksDialog routeScoped={routeScoped} providerName={providers[0].name} rows={rows} summary={summary} onClose={() => setOpen(false)} returnFocus={returnFocus} />}
   </>;
 }
 
@@ -171,6 +172,64 @@ it.each(['idle', 'running'] as const)('separates effective and pending route lab
   } finally {
     cleanup();
     clearSessionStarting(session.id);
+    sessionsStore.reset();
+  }
+});
+
+it.each(['provider', 'route'] as const)('reads a cold switch intent when opening the %s dialog and ignores a response after cancellation', async (entry) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const session = {
+    id: `cold-provider-intent-${entry}`, title: 'Cold switch', agentKind: 'cc', model: 'claude-sonnet-4-6',
+    providerId: 'anthropic', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z',
+  } as Session;
+  const authoritative = { targetAgentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic' };
+  let lateResponse: (value: typeof authoritative) => void = () => {};
+  const getSessionAgentSwitchIntent = vi.fn()
+    .mockResolvedValueOnce(authoritative)
+    .mockImplementationOnce(() => new Promise(resolve => { lateResponse = resolve; }));
+  let publishPatch: (event: { sessionId: string; patch: object }) => void = () => {};
+  const unsubscribe = vi.fn();
+  const onPatched = vi.fn((listener: typeof publishPatch) => {
+    publishPatch = listener;
+    return unsubscribe;
+  });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessions: { list: vi.fn().mockResolvedValue([session]) }, sessionsPush: { onPatched } },
+    maker: { getSessionAgentSwitchIntent },
+  } });
+  sessionsStore.reset();
+  try {
+    render(<MemoryRouter><I18nextProvider i18n={i18n}><Harness routeScoped={entry === 'route'} /></I18nextProvider></MemoryRouter>);
+    const pill = await screen.findByRole('button', { name: '1 session uses this provider. Click to view' });
+    expect(getSessionAgentSwitchIntent).not.toHaveBeenCalled();
+    expect(makerChatStore.getAgentSwitchIntent(session.id)).toBeNull();
+    fireEvent.click(pill);
+    const dialog = await screen.findByRole('dialog');
+    const row = within(dialog).getByText('Cold switch').closest<HTMLElement>('.provider-task-row')!;
+    await within(row).findByText(/^Next turn → .*opus/i);
+    expect(row.querySelector('[data-provider-task-next-turn]')?.getAttribute('data-provider-task-next-turn')).toBe('pendingSwitch');
+    expect(getSessionAgentSwitchIntent).toHaveBeenCalledExactlyOnceWith(session.id);
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    act(() => makerChatStore.mirrorAgentSwitchIntent(session.id, null));
+    fireEvent.click(pill);
+    await screen.findByRole('dialog');
+    expect(getSessionAgentSwitchIntent).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      publishPatch({ sessionId: session.id, patch: { agentSwitchIntent: null, agentSwitchIntentCanceled: true } });
+      lateResponse(authoritative);
+    });
+    expect(makerChatStore.getAgentSwitchIntent(session.id)).toBeNull();
+    expect(screen.queryByText(/^Next turn →/)).toBeNull();
+
+    act(() => publishPatch({ sessionId: session.id, patch: { agentSwitchIntent: { ...authoritative, model: 'claude-haiku-4-5' } } }));
+    expect(screen.getByText(/^Next turn → .*haiku/i)).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+    makerChatStore.mirrorAgentSwitchIntent(session.id, null);
     sessionsStore.reset();
   }
 });

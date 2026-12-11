@@ -23,7 +23,7 @@ import {
   type ModelGroupCandidateFactsOptions,
   type ModelGroupPick,
 } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
