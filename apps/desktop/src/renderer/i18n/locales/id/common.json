@@ -21522,6 +21522,8 @@
       "tipProjectTotal": "Worktree digunakan: {{size}} ({{count}})",
       "tipReclaimable": "Dapat dibersihkan: {{size}} ({{count}})",
       "tipDiskLow": "Sisa disk: {{free}} ({{percent}}%)",
+      "footerReclaimable": "Dapat dibersihkan: {{size}}",
+      "footerDiskLow": "Sisa disk: {{free}}",
       "riskLinkedTask": "Terkait tugas {{title}}",
       "lockClickForceHint": "Klik untuk hapus paksa",
       "forceConfirmTitle": "Hapus paksa · {{name}}",

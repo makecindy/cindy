@@ -21423,6 +21423,8 @@
       "tipProjectTotal": "사용 중 worktree {{size}} ({{count}}개)",
       "tipReclaimable": "정리 가능: {{size}}({{count}}개)",
       "tipDiskLow": "디스크 여유 {{free}}({{percent}}%)",
+      "footerReclaimable": "정리 가능: {{size}}",
+      "footerDiskLow": "디스크 여유 {{free}}",
       "riskLinkedTask": "작업 {{title}}에 연결됨",
       "lockClickForceHint": "클릭하여 강제 삭제",
       "forceConfirmTitle": "강제 삭제 · {{name}}",

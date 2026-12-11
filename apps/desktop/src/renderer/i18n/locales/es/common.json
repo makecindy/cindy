@@ -21816,6 +21816,8 @@
       "tipProjectTotal": "Worktrees en uso: {{size}} ({{count}})",
       "tipReclaimable": "Limpiable: {{size}} ({{count}})",
       "tipDiskLow": "Disco libre: {{free}} ({{percent}} %)",
+      "footerReclaimable": "Limpiable: {{size}}",
+      "footerDiskLow": "Disco libre: {{free}}",
       "riskLinkedTask": "Vinculado a la tarea {{title}}",
       "lockClickForceHint": "Haz clic para forzar la eliminación",
       "forceConfirmTitle": "Forzar eliminación · {{name}}",

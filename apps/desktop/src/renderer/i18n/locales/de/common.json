@@ -21559,6 +21559,8 @@
       "tipProjectTotal": "In Verwendung: {{size}} ({{count}})",
       "tipReclaimable": "Bereinigbar: {{size}} ({{count}})",
       "tipDiskLow": "Freier Speicher: {{free}} ({{percent}} %)",
+      "footerReclaimable": "Bereinigbar: {{size}}",
+      "footerDiskLow": "Freier Speicher: {{free}}",
       "riskLinkedTask": "Mit Aufgabe {{title}} verknüpft",
       "lockClickForceHint": "Zum erzwungenen Löschen klicken",
       "forceConfirmTitle": "Zwangsweise löschen · {{name}}",
