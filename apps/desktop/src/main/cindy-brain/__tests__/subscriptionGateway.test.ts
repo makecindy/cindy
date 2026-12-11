@@ -694,7 +694,6 @@ describe('did-session-switched primary session resolution', () => {
     await vi.waitFor(() => expect(remoteOldLookupCount).toBe(1));
     remoteOldReady = true;
     const lookupRetry = tracker.note('remote-old');
-    expect(remoteOldLookupCount).toBe(1);
     finishFirstLookup(null);
     await Promise.all([firstLookup, lookupRetry]);
 
@@ -702,7 +701,6 @@ describe('did-session-switched primary session resolution', () => {
     await vi.waitFor(() => expect(remoteRetryEligibilityCalls).toBe(1));
     remoteRetryEligible = true;
     const eligibilityRetry = tracker.note('remote-retry');
-    expect(remoteRetryEligibilityCalls).toBe(1);
     finishFirstEligibility({ outcome: 'retry' });
     await Promise.all([firstEligibility, eligibilityRetry]);
 
@@ -826,9 +824,10 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     tracker.note('worker-b');
     await vi.waitFor(() => expect(workerBAttempts).toBe(1));
     tracker.note('worker-b');
-    await vi.waitFor(() => expect(workerBAttempts).toBe(3));
+    await vi.waitFor(() => expect(workerBAttempts).toBe(2));
 
     expect(published).toEqual(['lead-a']);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it('allows the same focus to retry when the publication recheck fails', async () => {
@@ -874,7 +873,7 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     expect(published).toEqual(['lead', 'lead', 'lead']);
   });
 
-  it('queues a same-id retry behind an in-flight lookup that resolves to null', async () => {
+  it('supersedes an in-flight lookup on same-id retry and deduplicates by resolved primary', async () => {
     let finishFirst!: (sessionId: string | null) => void;
     let ready = false;
     const resolve = vi.fn(async (sessionId: string) => {
@@ -895,25 +894,29 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     expect(resolve).toHaveBeenCalledTimes(1);
     ready = true;
     const second = tracker.note('remote-old');
-    expect(resolve).toHaveBeenCalledTimes(1);
-
     finishFirst(null);
     await Promise.all([first, second]);
 
     expect(published).toEqual(['remote-old']);
-    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    await tracker.note('remote-old');
+    expect(published).toEqual(['remote-old']);
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it('does not replay a queued same-id retry when the in-flight lookup commits', async () => {
-    let finishFirst!: (sessionId: string | null) => void;
-    const resolve = vi.fn(async (sessionId: string) => {
-      if (resolve.mock.calls.length === 1) {
+  it('re-resolves same-id focus when verified remote metadata changes a worker primary to itself', async () => {
+    let resolvedPrimary = 'former-lead';
+    let finishInFlight!: (sessionId: string | null) => void;
+    let holdInFlight = false;
+    const resolve = vi.fn(async () => {
+      if (holdInFlight) {
+        holdInFlight = false;
         return new Promise<string | null>((done) => {
-          finishFirst = done;
+          finishInFlight = done;
         });
       }
-      return sessionId;
+      return resolvedPrimary;
     });
     const published: string[] = [];
     const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
@@ -921,17 +924,33 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     });
     const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
 
-    const first = tracker.note('remote-ok');
-    const second = tracker.note('remote-ok');
-    finishFirst('remote-ok');
-    await Promise.all([first, second]);
-
-    expect(published).toEqual(['remote-ok']);
-    expect(resolve).toHaveBeenCalledTimes(2);
+    await tracker.note('archived-worker');
+    expect(published).toEqual(['former-lead']);
     expect(notify).toHaveBeenCalledTimes(1);
+
+    await tracker.note('archived-worker');
+    expect(published).toEqual(['former-lead']);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    resolvedPrimary = 'archived-worker';
+    await tracker.note('archived-worker');
+    expect(published).toEqual(['former-lead', 'archived-worker']);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    await tracker.note(null);
+    resolvedPrimary = 'former-lead';
+    holdInFlight = true;
+    const stale = tracker.note('archived-worker');
+    resolvedPrimary = 'archived-worker';
+    const fresh = tracker.note('archived-worker');
+    finishInFlight('former-lead');
+    await Promise.all([stale, fresh]);
+
+    expect(published).toEqual(['former-lead', 'archived-worker', 'archived-worker']);
+    expect(notify).toHaveBeenCalledTimes(3);
   });
 
-  it('replays a queued retry after async releaseRaw and drops it if superseded by another session', async () => {
+  it('supersedes an in-flight async releaseRaw and ignores a stale session after focus moves', async () => {
     let releaseFirstNotify!: () => void;
     let notifyAttempt = 0;
     let finishStaleLookup!: (sessionId: string | null) => void;
@@ -973,15 +992,13 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     expect(published).toEqual(['remote-retry']);
 
     const stale = tracker.note('remote-stale');
-    const staleRetry = tracker.note('remote-stale');
     const other = tracker.note('other-session');
-    finishStaleLookup(null);
-    await Promise.all([stale, staleRetry, other]);
+    finishStaleLookup('remote-stale');
+    await Promise.all([stale, other]);
     expect(published).toEqual(['remote-retry', 'other-session']);
-    expect(resolve.mock.calls.filter(([id]) => id === 'remote-stale')).toHaveLength(1);
   });
 
-  it('replays a queued same-id retry when the in-flight signal aborts', async () => {
+  it('supersedes an aborted in-flight signal with a fresh same-id focus report', async () => {
     let finishFirst!: (sessionId: string | null) => void;
     const resolve = vi.fn(async (sessionId: string) => {
       if (resolve.mock.calls.length === 1) {

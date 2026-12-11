@@ -1010,54 +1010,23 @@ export function createGhostPrimarySessionFocusTracker(
   ) => void | Promise<void>,
 ): { note(sessionId: string | null, signal?: AbortSignal,
   deferDelivery?: (commit: (signal: AbortSignal) => Promise<boolean>) => void): Promise<void> } {
-  let lastRawSessionId: string | null | undefined = null;
   let lastPrimarySessionId: string | null = null;
   let generation = 0;
-  let lastSignal: AbortSignal | undefined;
-  let inFlight: {
-    generation: number;
-    sessionId: string;
-    promise: Promise<void>;
-    queuedRetry: { signal?: AbortSignal } | null;
-  } | null = null;
 
-  const run = async (
-    sessionId: string | null,
-    signal?: AbortSignal,
-    deferDelivery?: (commit: (signal: AbortSignal) => Promise<boolean>) => void,
-  ): Promise<void> => {
-    if (signal?.aborted) return;
-    if (!deferDelivery && sessionId === lastRawSessionId && !lastSignal?.aborted) {
-      if (sessionId !== null && inFlight && inFlight.generation === generation && inFlight.sessionId === sessionId) {
-        if (!inFlight.queuedRetry || inFlight.queuedRetry.signal) {
-          inFlight.queuedRetry = { signal };
-        }
-        return inFlight.promise;
+  return {
+    async note(sessionId, signal, deferDelivery) {
+      if (signal?.aborted) return;
+      const currentGeneration = ++generation;
+
+      if (sessionId === null) {
+        lastPrimarySessionId = null;
+        return;
       }
-      return;
-    }
 
-    lastRawSessionId = sessionId;
-    lastSignal = signal;
-    const currentGeneration = ++generation;
-
-    if (sessionId === null) {
-      inFlight = null;
-      lastPrimarySessionId = null;
-      return;
-    }
-
-    if (deferDelivery) {
-      inFlight = null;
-    }
-
-    const isCurrent = () => currentGeneration === generation && !signal?.aborted;
-    const execute = async (): Promise<void> => {
+      const isCurrent = () => currentGeneration === generation && !signal?.aborted;
       try {
         const primarySessionId = await resolve(sessionId, isCurrent);
-        if (!isCurrent()) return;
-        if (primarySessionId === null) {
-          lastRawSessionId = undefined;
+        if (!isCurrent() || primarySessionId === null || primarySessionId === lastPrimarySessionId) {
           return;
         }
         await notify(primarySessionId, async (deliver) => {
@@ -1068,70 +1037,26 @@ export function createGhostPrimarySessionFocusTracker(
             try {
               recheckedPrimarySessionId = await resolve(sessionId, mayCommit);
             } catch {
-              if (currentGeneration === generation) lastRawSessionId = undefined;
               return false;
             }
-            if (recheckedPrimarySessionId !== primarySessionId) {
-              if (currentGeneration === generation) lastRawSessionId = undefined;
-              return false;
-            }
+            if (recheckedPrimarySessionId !== primarySessionId) return false;
             if (!mayCommit()) return false;
             if (primarySessionId === lastPrimarySessionId) return false;
             if (deliver && !deliver()) return false;
-            lastRawSessionId = sessionId;
             lastPrimarySessionId = primarySessionId;
             return true;
           };
           if (!deferDelivery || !deliver || primarySessionId === lastPrimarySessionId) return commit();
           if (!isCurrent()) return false;
-          lastRawSessionId = undefined;
           deferDelivery(commit);
           return false;
         }, (resetPrimary = false) => {
           if (!isCurrent()) return;
-          lastRawSessionId = undefined;
           if (resetPrimary) lastPrimarySessionId = null;
         }, isCurrent);
       } catch {
-        if (currentGeneration === generation) {
-          lastRawSessionId = undefined;
-        }
       }
-    };
-
-    if (deferDelivery) {
-      await execute();
-      return;
-    }
-
-    let settleFlight!: () => void;
-    const promise = new Promise<void>((resolvePromise) => {
-      settleFlight = resolvePromise;
-    });
-    const flight: NonNullable<typeof inFlight> = {
-      generation: currentGeneration,
-      sessionId,
-      promise,
-      queuedRetry: null,
-    };
-    inFlight = flight;
-    void execute().then(async () => {
-      const retry = inFlight === flight ? flight.queuedRetry : null;
-      if (inFlight === flight) inFlight = null;
-      if (
-        retry &&
-        currentGeneration === generation &&
-        !retry.signal?.aborted &&
-        (lastRawSessionId === undefined || Boolean(signal?.aborted))
-      ) {
-        await run(sessionId, retry.signal);
-      }
-    }).finally(settleFlight);
-    return promise;
-  };
-
-  return {
-    note: run,
+    },
   };
 }
 
