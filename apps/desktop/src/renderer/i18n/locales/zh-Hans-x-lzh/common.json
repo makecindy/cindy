@@ -3652,7 +3652,10 @@
           "pendingInputMonitoring": "快捷键已存，授监听权柄后生效"
         },
         "waylandPortalUnavailable": "当前 Wayland 桌面未具系统全域快捷键接口（GlobalShortcuts），未能注全域语音快捷键。可于登录时易为 X11（Xorg），或改用应用内之语音输入钮。",
-        "waylandPortalAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Wayland 下，所识之文将录于剪贴板，请按 Ctrl+V 粘贴。"
+        "waylandPortalAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Wayland 下，所识之文将录于剪贴板，请按 Ctrl+V 粘贴。",
+        "waylandPortalAppIdRequired": "系统未能识 Cindy，未能借 GlobalShortcuts 注全域语音快捷键。请自桌面应用选单启安装版 Cindy，或改用应用内之语音输入钮。",
+        "waylandPortalBound": "已系",
+        "waylandPortalHyprlandHint": "已于 Hyprland 登全域快捷键，请于 Hyprland 配置中系键于 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授",

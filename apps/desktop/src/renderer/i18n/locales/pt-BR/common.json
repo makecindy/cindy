@@ -3738,7 +3738,10 @@
           "pendingInputMonitoring": "Atalho salvo — entrará em vigor após você conceder a permissão de escuta de atalhos"
         },
         "waylandPortalUnavailable": "Este ambiente Wayland não oferece o portal GlobalShortcuts, portanto os atalhos globais de voz não estão disponíveis. Escolha o ambiente X11 (Xorg) ao entrar ou use o botão de entrada de voz no aplicativo.",
-        "waylandPortalAvailable": "Segure para falar usando o portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — pressione Ctrl+V para colar."
+        "waylandPortalAvailable": "Segure para falar usando o portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — pressione Ctrl+V para colar.",
+        "waylandPortalAppIdRequired": "O sistema não conseguiu identificar o Cindy, portanto não foi possível registrar atalhos globais de voz pelo GlobalShortcuts. Abra o Cindy instalado pelo menu de aplicativos ou use o botão de entrada de voz no aplicativo.",
+        "waylandPortalBound": "Vinculado",
+        "waylandPortalHyprlandHint": "Registrado no Hyprland. Vincule uma tecla a {{shortcutId}} na configuração do Hyprland, por exemplo {{legacyBind}} ou em Lua do Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Concedida",

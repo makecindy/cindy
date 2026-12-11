@@ -47,7 +47,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, string>) => {
+      if (!params) return key;
+      const { defaultValue: _defaultValue, ...rest } = params;
+      return Object.keys(rest).length > 0 ? `${key}:${JSON.stringify(rest)}` : key;
+    },
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('@/i18n', () => ({ SUPPORTED_LOCALES: ['en'] }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'remote' }) }));
@@ -232,6 +239,74 @@ describe('Linux three-state global shortcuts settings UI', () => {
     expect(screen.queryByText('settings.voiceInput.shortcut.linuxUnsupported')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.voiceInput.shortcut.ariaLabel' })).toBeNull();
+  });
+
+  it('shows app-id-required guidance instead of portal-unavailable when desktop cannot identify Cindy', async () => {
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'app-id-required',
+      isHyprland: false,
+      appId: 'cindy',
+    };
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalAppIdRequired')).toBeTruthy();
+    expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalUnavailable')).toBeNull();
+    expect(screen.queryByText('settings.voiceInput.shortcut.linuxUnsupported')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' })).toBeNull();
+  });
+
+  it('distinguishes bound-without-trigger on Hyprland from unbound and shows config guidance with actual appId', async () => {
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: true,
+      triggers: {},
+      boundShortcuts: { 'voice-input': true },
+      isHyprland: true,
+      appId: 'com.xd.cindy.user.h0123456789abcdef',
+    };
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalBound')).toBeTruthy();
+    expect(screen.queryByText('settings.voiceInput.shortcut.none')).toBeNull();
+    const expectedShortcutId = 'com.xd.cindy.user.h0123456789abcdef:voice-input';
+    expect(
+      screen.getByText(
+        `settings.voiceInput.shortcut.waylandPortalHyprlandHint:${JSON.stringify({
+          shortcutId: expectedShortcutId,
+          legacyBind: `bind = CTRL ALT, SPACE, global, ${expectedShortcutId}`,
+          luaBind: `hl.bind("CTRL + ALT + SPACE", hl.dsp.global("${expectedShortcutId}"))`,
+        })}`,
+      ),
+    ).toBeTruthy();
+  });
+
+  it('shows Not set and omits Hyprland bind hint when shortcut is genuinely unbound', async () => {
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: true,
+      triggers: {},
+      boundShortcuts: {},
+      isHyprland: true,
+      appId: 'cindy',
+    };
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    expect(screen.getByText('settings.voiceInput.shortcut.none')).toBeTruthy();
+    expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalBound')).toBeNull();
+    expect(screen.queryByText(/waylandPortalHyprlandHint/)).toBeNull();
   });
 
   it('keeps #14032 interactive shortcut recorder on Linux X11', async () => {

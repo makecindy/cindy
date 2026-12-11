@@ -446,6 +446,9 @@ function SettingsViewContent() {
     waylandGlobalShortcuts: {
       isWayland: waylandGlobalShortcuts.isWayland,
       portalAvailable: waylandGlobalShortcuts.portalAvailable,
+      ...(waylandGlobalShortcuts.unavailableReason
+        ? { unavailableReason: waylandGlobalShortcuts.unavailableReason }
+        : {}),
     },
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
@@ -463,7 +466,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));

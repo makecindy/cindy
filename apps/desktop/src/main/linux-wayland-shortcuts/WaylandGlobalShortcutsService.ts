@@ -1,22 +1,38 @@
 import { app } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
+import {
+  brandExecutableName,
+  type CindyRegion,
+} from '@cindy/maker-shared/brand-identity';
 
-import { createLogger } from '../logger.js';
-import type {
-  WaylandGlobalShortcutsConfigureResult,
-  WaylandGlobalShortcutsStatus,
-  WaylandPortalShortcutId,
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import {
+  DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER,
+  type WaylandGlobalShortcutsConfigureResult,
+  type WaylandGlobalShortcutsStatus,
+  type WaylandPortalShortcutId,
+  type WaylandPortalUnavailableReason,
 } from '../../shared/waylandGlobalShortcuts.js';
+import { recognizeLinuxDebDesktopName } from '../linuxDesktopName.js';
+import {
+  linuxUserDesktopName,
+  recognizeLinuxUserInstallation,
+} from '../linuxInstallation.js';
+import { createLogger } from '../logger.js';
 
 const log = createLogger('linux-wayland-shortcuts');
 const PYTHON_EXECUTABLE = '/usr/bin/python3';
+const DEFAULT_STARTUP_DESCRIPTION = 'Voice Input';
 const MAX_STDOUT_LINE_BYTES = 65_536;
 const BIND_TIMEOUT_MS = 125_000;
-const READY_TIMEOUT_MS = 10_000;
+const READY_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 500;
 const FORCE_KILL_AFTER_SIGTERM_MS = 2_000;
+const RECONNECT_DELAY_MS = 1_500;
 const MAX_RECONNECT_ATTEMPTS = 3;
+const PORTAL_APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const WAYLAND_HELPER_ENV_ALLOWLIST = [
   'DBUS_SESSION_BUS_ADDRESS',
@@ -26,6 +42,7 @@ const WAYLAND_HELPER_ENV_ALLOWLIST = [
   'XDG_SESSION_TYPE',
   'WAYLAND_DISPLAY',
   'WAYLAND_SOCKET',
+  'HYPRLAND_INSTANCE_SIGNATURE',
   'DISPLAY',
   'HOME',
   'LANG',
@@ -55,10 +72,20 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export interface ResolveLinuxPortalAppIdOptions {
+  isPackaged?: boolean;
+  exePath?: string;
+  home?: string;
+  uid?: number;
+  region?: CindyRegion;
+  resolveRealpath?: (target: string) => string;
+}
+
 export interface WaylandGlobalShortcutsServiceDeps {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   resolveHelperScriptPath?: () => string;
+  resolveAppId?: () => string;
   spawnProcess?: (
     command: string,
     args: string[],
@@ -80,6 +107,73 @@ export function isWaylandGlobalShortcutsEnvironment(
   if (waylandSocket) return true;
   const xwaylandDisplay = typeof env.XWAYLAND_DISPLAY === 'string' ? env.XWAYLAND_DISPLAY.trim() : '';
   return Boolean(xwaylandDisplay);
+}
+
+export function isHyprlandWaylandSession(
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!isWaylandGlobalShortcutsEnvironment(platform, env)) return false;
+  const currentDesktop = typeof env.XDG_CURRENT_DESKTOP === 'string'
+    ? env.XDG_CURRENT_DESKTOP.trim()
+    : '';
+  if (currentDesktop.length > 0) {
+    return currentDesktop
+      .split(':')
+      .some((token) => token.trim().toLowerCase() === 'hyprland');
+  }
+  const sessionDesktop = typeof env.XDG_SESSION_DESKTOP === 'string'
+    ? env.XDG_SESSION_DESKTOP.trim()
+    : '';
+  if (sessionDesktop.length > 0) {
+    return sessionDesktop
+      .split(':')
+      .some((token) => token.trim().toLowerCase() === 'hyprland');
+  }
+  return (
+    typeof env.HYPRLAND_INSTANCE_SIGNATURE === 'string' &&
+    env.HYPRLAND_INSTANCE_SIGNATURE.trim().length > 0
+  );
+}
+
+function isValidPortalAppId(value: string): boolean {
+  return (
+    PORTAL_APP_ID_RE.test(value) &&
+    !value.includes('..') &&
+    !value.endsWith('.desktop')
+  );
+}
+
+export function resolveLinuxPortalAppId(
+  options: ResolveLinuxPortalAppIdOptions = {},
+): string {
+  const isPackaged = options.isPackaged ?? app.isPackaged;
+  if (isPackaged) {
+    let exePath = options.exePath;
+    if (!exePath) {
+      try {
+        exePath = app.getPath('exe');
+      } catch {
+        exePath = '';
+      }
+    }
+    if (exePath) {
+      const home = options.home ?? os.homedir();
+      const uid = options.uid ?? (process.getuid?.() ?? -1);
+      const userInstall = recognizeLinuxUserInstallation(exePath, home, uid);
+      if (userInstall) {
+        const userAppId = linuxUserDesktopName(userInstall.prefix).replace(/\.desktop$/, '');
+        if (isValidPortalAppId(userAppId)) return userAppId;
+      }
+      const debDesktopName = recognizeLinuxDebDesktopName(exePath, options.resolveRealpath);
+      if (debDesktopName) {
+        const debAppId = debDesktopName.replace(/\.desktop$/, '');
+        if (isValidPortalAppId(debAppId)) return debAppId;
+      }
+    }
+  }
+  const region = options.region ?? CURRENT_CINDY_REGION;
+  return brandExecutableName(region).toLowerCase();
 }
 
 export function buildWaylandHelperEnv(
@@ -116,31 +210,57 @@ function isPortalShortcutId(value: unknown): value is WaylandPortalShortcutId {
   return value === 'voice-input';
 }
 
-function parseTriggersFromShortcuts(
+function parseShortcutState(
   rawShortcuts: unknown,
-): Partial<Record<WaylandPortalShortcutId, string>> {
-  const next: Partial<Record<WaylandPortalShortcutId, string>> = {};
-  if (!Array.isArray(rawShortcuts)) return next;
+): {
+  triggers: Partial<Record<WaylandPortalShortcutId, string>>;
+  boundShortcuts: Partial<Record<WaylandPortalShortcutId, boolean>>;
+} {
+  const triggers: Partial<Record<WaylandPortalShortcutId, string>> = {};
+  const boundShortcuts: Partial<Record<WaylandPortalShortcutId, boolean>> = {};
+  if (!Array.isArray(rawShortcuts)) return { triggers, boundShortcuts };
   for (const item of rawShortcuts) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     if (!isPortalShortcutId(rec.id)) continue;
+    boundShortcuts[rec.id] = true;
     if (typeof rec.triggerDescription === 'string' && rec.triggerDescription.trim().length > 0) {
-      next[rec.id] = rec.triggerDescription.trim();
+      triggers[rec.id] = rec.triggerDescription.trim();
     }
   }
-  return next;
+  return { triggers, boundShortcuts };
+}
+
+function toUnavailableReason(raw: unknown): WaylandPortalUnavailableReason {
+  return raw === 'app-id-required' ? 'app-id-required' : 'portal-unavailable';
+}
+
+function recordEqual<T>(
+  a: Partial<Record<WaylandPortalShortcutId, T>> | undefined,
+  b: Partial<Record<WaylandPortalShortcutId, T>> | undefined,
+): boolean {
+  const aRec = a ?? {};
+  const bRec = b ?? {};
+  const aKeys = Object.keys(aRec) as WaylandPortalShortcutId[];
+  const bKeys = Object.keys(bRec) as WaylandPortalShortcutId[];
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => aRec[key] === bRec[key]);
 }
 
 function statusesEqual(
   a: WaylandGlobalShortcutsStatus,
   b: WaylandGlobalShortcutsStatus,
 ): boolean {
-  if (a.isWayland !== b.isWayland || a.portalAvailable !== b.portalAvailable) return false;
-  const aKeys = Object.keys(a.triggers) as WaylandPortalShortcutId[];
-  const bKeys = Object.keys(b.triggers) as WaylandPortalShortcutId[];
-  if (aKeys.length !== bKeys.length) return false;
-  return aKeys.every((key) => a.triggers[key] === b.triggers[key]);
+  if (
+    a.isWayland !== b.isWayland ||
+    a.portalAvailable !== b.portalAvailable ||
+    a.unavailableReason !== b.unavailableReason ||
+    a.isHyprland !== b.isHyprland ||
+    a.appId !== b.appId
+  ) {
+    return false;
+  }
+  return recordEqual(a.triggers, b.triggers) && recordEqual(a.boundShortcuts, b.boundShortcuts);
 }
 
 function scheduleChildReap(
@@ -206,17 +326,23 @@ function scheduleChildReap(
 export class WaylandGlobalShortcutsService {
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly isHyprland: boolean;
   private readonly resolveHelperScriptPath: () => string;
+  private readonly resolveAppId: () => string;
   private readonly spawnProcess: (
     command: string,
     args: string[],
   ) => ChildProcessWithoutNullStreams;
 
+  private appId: string | null = null;
+  private startupShortcutSpec: WaylandPortalShortcutSpec | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
   private started = false;
   private stopped = false;
   private wasPortalAvailable = false;
   private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastUnavailableReason: WaylandPortalUnavailableReason | null = null;
   private readyPromise: Promise<boolean> | null = null;
   private resolveReady: ((available: boolean) => void) | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -234,7 +360,10 @@ export class WaylandGlobalShortcutsService {
   constructor(deps: WaylandGlobalShortcutsServiceDeps = {}) {
     this.platform = deps.platform ?? process.platform;
     this.env = deps.env ?? process.env;
+    const isWayland = isWaylandGlobalShortcutsEnvironment(this.platform, this.env);
+    this.isHyprland = isWayland && isHyprlandWaylandSession(this.platform, this.env);
     this.resolveHelperScriptPath = deps.resolveHelperScriptPath ?? defaultHelperScriptPath;
+    this.resolveAppId = deps.resolveAppId ?? (() => resolveLinuxPortalAppId());
     this.spawnProcess =
       deps.spawnProcess ??
       ((command, args) =>
@@ -242,10 +371,49 @@ export class WaylandGlobalShortcutsService {
           stdio: ['pipe', 'pipe', 'pipe'],
           env: buildWaylandHelperEnv(this.env),
         }));
-    this.status = {
-      isWayland: isWaylandGlobalShortcutsEnvironment(this.platform, this.env),
-      portalAvailable: false,
-      triggers: {},
+    this.status = isWayland
+      ? {
+          isWayland: true,
+          portalAvailable: false,
+          triggers: {},
+          boundShortcuts: {},
+          isHyprland: this.isHyprland,
+        }
+      : {
+          isWayland: false,
+          portalAvailable: false,
+          triggers: {},
+          boundShortcuts: {},
+        };
+  }
+
+  private getEffectiveAppId(): string {
+    if (this.appId === null) {
+      const candidate = this.resolveAppId();
+      this.appId = isValidPortalAppId(candidate)
+        ? candidate
+        : brandExecutableName(CURRENT_CINDY_REGION).toLowerCase();
+    }
+    return this.appId;
+  }
+
+  private buildStatus(
+    portalAvailable: boolean,
+    shortcuts: {
+      triggers: Partial<Record<WaylandPortalShortcutId, string>>;
+      boundShortcuts: Partial<Record<WaylandPortalShortcutId, boolean>>;
+    },
+    unavailableReason?: WaylandPortalUnavailableReason,
+  ): WaylandGlobalShortcutsStatus {
+    const appId = this.getEffectiveAppId();
+    return {
+      isWayland: true,
+      portalAvailable,
+      triggers: shortcuts.triggers,
+      boundShortcuts: shortcuts.boundShortcuts,
+      ...(portalAvailable || !unavailableReason ? {} : { unavailableReason }),
+      isHyprland: this.isHyprland,
+      appId,
     };
   }
 
@@ -254,6 +422,10 @@ export class WaylandGlobalShortcutsService {
       isWayland: this.status.isWayland,
       portalAvailable: this.status.portalAvailable,
       triggers: { ...this.status.triggers },
+      boundShortcuts: { ...(this.status.boundShortcuts ?? {}) },
+      ...(this.status.unavailableReason ? { unavailableReason: this.status.unavailableReason } : {}),
+      ...(this.status.isHyprland !== undefined ? { isHyprland: this.status.isHyprland } : {}),
+      ...(this.status.appId !== undefined ? { appId: this.status.appId } : {}),
     };
   }
 
@@ -279,24 +451,62 @@ export class WaylandGlobalShortcutsService {
     };
   }
 
-  start(): Promise<boolean> {
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  start(startupSpec?: WaylandPortalShortcutSpec): Promise<boolean> {
     if (!this.status.isWayland) return Promise.resolve(false);
+    if (startupSpec) {
+      this.startupShortcutSpec = startupSpec;
+    }
+    this.clearReconnectTimer();
     if (this.readyPromise) return this.readyPromise;
     if (this.started) return Promise.resolve(this.status.portalAvailable);
 
     this.stopped = false;
     this.started = true;
+    this.lastUnavailableReason = null;
     this.readyPromise = new Promise<boolean>((resolve) => {
       this.resolveReady = resolve;
     });
 
+    const appId = this.getEffectiveAppId();
+    const spec = this.startupShortcutSpec ?? {
+      id: 'voice-input' as const,
+      description: DEFAULT_STARTUP_DESCRIPTION,
+      preferredTrigger: DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER,
+    };
+    const description = spec.description.trim() || DEFAULT_STARTUP_DESCRIPTION;
+    const preferredTrigger = spec.preferredTrigger?.trim() || DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER;
+
     let child: ChildProcessWithoutNullStreams;
     try {
       const scriptPath = this.resolveHelperScriptPath();
-      child = this.spawnProcess(PYTHON_EXECUTABLE, ['-I', '-B', scriptPath]);
+      const args = [
+        '-I',
+        '-B',
+        scriptPath,
+        '--app-id',
+        appId,
+        '--startup-description',
+        description,
+        '--startup-preferred-trigger',
+        preferredTrigger,
+      ];
+      if (this.isHyprland) {
+        args.push('--auto-bind-empty');
+      }
+      child = this.spawnProcess(PYTHON_EXECUTABLE, args);
     } catch (error) {
       log.warn('failed to spawn Wayland GlobalShortcuts helper', { error });
-      this.updateStatus({ isWayland: true, portalAvailable: false, triggers: {} });
+      this.lastUnavailableReason = 'portal-unavailable';
+      this.updateStatus(
+        this.buildStatus(false, { triggers: {}, boundShortcuts: {} }, 'portal-unavailable'),
+      );
       this.finishReady(false);
       return this.readyPromise;
     }
@@ -309,16 +519,28 @@ export class WaylandGlobalShortcutsService {
       log.debug('Wayland GlobalShortcuts helper ended', { reason, error });
       this.interruptActiveShortcuts(reason);
       this.cleanupChild(child, forceTerminate ? 0 : null);
-      this.updateStatus({ isWayland: true, portalAvailable: false, triggers: {} });
+      const unavailableReason = this.lastUnavailableReason ?? 'portal-unavailable';
+      this.updateStatus(
+        this.buildStatus(false, { triggers: {}, boundShortcuts: {} }, unavailableReason),
+      );
       this.finishReady(false);
       if (
         this.wasPortalAvailable &&
         !this.stopped &&
+        unavailableReason !== 'app-id-required' &&
         this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
       ) {
         this.reconnectAttempts += 1;
         this.started = false;
         this.readyPromise = null;
+        this.clearReconnectTimer();
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (!this.stopped) {
+            void this.start();
+          }
+        }, RECONNECT_DELAY_MS);
+        this.reconnectTimer.unref?.();
       }
     };
 
@@ -350,7 +572,7 @@ export class WaylandGlobalShortcutsService {
     if (!this.status.isWayland || specs.length === 0) {
       return { ok: false, status: this.getStatus() };
     }
-    const available = await this.start();
+    const available = await this.start(specs[0]);
     if (!available || !this.child) {
       return { ok: false, status: this.getStatus() };
     }
@@ -369,11 +591,7 @@ export class WaylandGlobalShortcutsService {
       return { ok: false, status: this.getStatus() };
     }
     if (reply.ok === true) {
-      this.updateStatus({
-        isWayland: true,
-        portalAvailable: true,
-        triggers: parseTriggersFromShortcuts(reply.shortcuts),
-      });
+      this.updateStatus(this.buildStatus(true, parseShortcutState(reply.shortcuts)));
       return { ok: true, status: this.getStatus() };
     }
     return {
@@ -389,6 +607,8 @@ export class WaylandGlobalShortcutsService {
     this.started = false;
     this.wasPortalAvailable = false;
     this.reconnectAttempts = 0;
+    this.lastUnavailableReason = null;
+    this.clearReconnectTimer();
     this.readyPromise = null;
     this.interruptActiveShortcuts('stopped');
     this.finishReady(false);
@@ -530,12 +750,20 @@ export class WaylandGlobalShortcutsService {
       if (available) {
         this.wasPortalAvailable = true;
         this.reconnectAttempts = 0;
+        this.lastUnavailableReason = null;
+      } else {
+        this.lastUnavailableReason = toUnavailableReason(message.reason);
       }
-      this.updateStatus({
-        isWayland: true,
-        portalAvailable: available,
-        triggers: available ? parseTriggersFromShortcuts(message.shortcuts) : {},
-      });
+      const parsed = available
+        ? parseShortcutState(message.shortcuts)
+        : { triggers: {}, boundShortcuts: {} };
+      this.updateStatus(
+        this.buildStatus(
+          available,
+          parsed,
+          available ? undefined : this.lastUnavailableReason ?? 'portal-unavailable',
+        ),
+      );
       this.finishReady(available);
       return;
     }
@@ -544,23 +772,27 @@ export class WaylandGlobalShortcutsService {
       const available = message.available === true;
       if (!available) {
         const reason = typeof message.reason === 'string' ? message.reason : 'portal-unavailable';
+        this.lastUnavailableReason = toUnavailableReason(reason);
         this.interruptActiveShortcuts(reason);
+      } else {
+        this.lastUnavailableReason = null;
       }
-      this.updateStatus({
-        isWayland: true,
-        portalAvailable: available,
-        triggers: available ? parseTriggersFromShortcuts(message.shortcuts) : {},
-      });
+      const parsed = available
+        ? parseShortcutState(message.shortcuts)
+        : { triggers: {}, boundShortcuts: {} };
+      this.updateStatus(
+        this.buildStatus(
+          available,
+          parsed,
+          available ? undefined : this.lastUnavailableReason ?? 'portal-unavailable',
+        ),
+      );
       this.finishReady(available);
       return;
     }
 
     if (type === 'shortcuts-changed') {
-      this.updateStatus({
-        isWayland: true,
-        portalAvailable: true,
-        triggers: parseTriggersFromShortcuts(message.shortcuts),
-      });
+      this.updateStatus(this.buildStatus(true, parseShortcutState(message.shortcuts)));
       return;
     }
 

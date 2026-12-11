@@ -3690,7 +3690,10 @@
           "pendingInputMonitoring": "Tastenkürzel gespeichert – es wird wirksam, sobald du die Berechtigung zur Tastenkürzelerfassung erteilst"
         },
         "waylandPortalUnavailable": "Dieser Wayland-Desktop stellt das GlobalShortcuts-Portal nicht bereit; globale Sprachtastenkürzel sind daher nicht verfügbar. Wähle beim Anmelden einen X11-Desktop (Xorg) oder nutze die Spracheingabe-Schaltfläche in der App.",
-        "waylandPortalAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Wayland wird erkannter Text in die Zwischenablage kopiert — zum Einfügen Strg+V drücken."
+        "waylandPortalAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Wayland wird erkannter Text in die Zwischenablage kopiert — zum Einfügen Strg+V drücken.",
+        "waylandPortalAppIdRequired": "Das System konnte Cindy nicht als App erkennen; globale Sprachtastenkürzel lassen sich daher nicht über GlobalShortcuts registrieren. Starte die installierte Version von Cindy über das Anwendungsmenü oder nutze die Spracheingabe-Schaltfläche in der App.",
+        "waylandPortalBound": "Gebunden",
+        "waylandPortalHyprlandHint": "Bei Hyprland registriert. Binde in deiner Hyprland-Konfiguration eine Taste an {{shortcutId}}, z. B. {{legacyBind}} oder in Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "Erteilt",

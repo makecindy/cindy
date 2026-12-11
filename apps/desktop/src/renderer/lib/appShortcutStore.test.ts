@@ -66,6 +66,7 @@ describe('renderer app shortcut capability', () => {
       isWayland: true,
       portalAvailable: false,
       triggers: {},
+      boundShortcuts: {},
     });
     const listener = vi.fn();
     store.subscribeAppShortcuts(listener);
@@ -75,14 +76,64 @@ describe('renderer app shortcut capability', () => {
       waylandGlobalShortcuts: {
         isWayland: true,
         portalAvailable: true,
-        triggers: { 'region-screenshot': 'Alt+Shift+A', 'voice-input': 'Alt+Space' },
+        triggers: { 'region-screenshot': 'Alt+Shift+A', 'voice-input': 'Ctrl+Alt+Space' },
+        boundShortcuts: { 'region-screenshot': true, 'voice-input': true },
+        isHyprland: false,
+        appId: 'cindy',
       },
     });
     expect(listener).toHaveBeenCalledOnce();
     expect(store.getWaylandGlobalShortcutsStatus()).toEqual({
       isWayland: true,
       portalAvailable: true,
-      triggers: { 'voice-input': 'Alt+Space' },
+      triggers: { 'voice-input': 'Ctrl+Alt+Space' },
+      boundShortcuts: { 'voice-input': true },
+      isHyprland: false,
+      appId: 'cindy',
+    });
+
+    holder.onChanged?.({
+      overrides: {},
+      globalFailures: [],
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: true,
+        triggers: {},
+        boundShortcuts: { 'voice-input': true },
+        isHyprland: true,
+        appId: 'com.xd.cindy.user.h0123456789abcdef',
+      },
+    });
+    expect(store.getWaylandGlobalShortcutsStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: true,
+      triggers: {},
+      boundShortcuts: { 'voice-input': true },
+      isHyprland: true,
+      appId: 'com.xd.cindy.user.h0123456789abcdef',
+    });
+
+    holder.onChanged?.({
+      overrides: {},
+      globalFailures: [],
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        triggers: {},
+        boundShortcuts: {},
+        unavailableReason: 'app-id-required',
+        isHyprland: false,
+        appId: 'cindy',
+      },
+    });
+    expect(store.getWaylandGlobalShortcutsStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'app-id-required',
+      isHyprland: false,
+      appId: 'cindy',
     });
   });
 });

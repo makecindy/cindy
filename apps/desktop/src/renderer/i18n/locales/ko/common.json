@@ -3652,7 +3652,10 @@
           "pendingInputMonitoring": "단축키를 저장했습니다. 단축키 감지 권한을 허용하면 적용됩니다"
         },
         "waylandPortalUnavailable": "이 Wayland 데스크톱은 GlobalShortcuts 포털을 제공하지 않아 전역 음성 단축키를 사용할 수 없습니다. 로그인 시 X11 (Xorg) 데스크톱을 선택하거나 앱 내 음성 입력 버튼을 사용하세요.",
-        "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요."
+        "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요.",
+        "waylandPortalAppIdRequired": "시스템이 Cindy를 식별하지 못해 GlobalShortcuts로 전역 음성 단축키를 등록할 수 없습니다. 앱 메뉴에서 설치된 Cindy를 실행하거나 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalBound": "바인딩됨",
+        "waylandPortalHyprlandHint": "Hyprland에 등록되었습니다. Hyprland 설정에서 키를 {{shortcutId}}에 바인딩하세요. 예: {{legacyBind}} 또는 Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "허용됨",

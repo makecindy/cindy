@@ -2522,6 +2522,13 @@ describe('voice input global shortcut registration', () => {
         );
 
         expect(mocks.waylandPortalStart).toHaveBeenCalledOnce();
+        expect(mocks.waylandPortalStart).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'voice-input',
+            description: expect.any(String),
+            preferredTrigger: 'CTRL+ALT+space',
+          }),
+        );
         expect(mocks.waylandPortalRegister).toHaveBeenCalledWith(
           'voice-input',
           expect.objectContaining({

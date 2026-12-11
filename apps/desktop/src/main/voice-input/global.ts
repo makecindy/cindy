@@ -96,6 +96,8 @@ import {
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
 import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
+import { t } from '../i18n.desktop.js';
+import { resolveWaylandVoicePreferredTrigger } from '../../shared/waylandGlobalShortcuts.js';
 import {
   isWaylandGlobalShortcutsEnvironment,
   waylandGlobalShortcutsService,
@@ -845,7 +847,13 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         waylandPortalHoldController.releaseIfPressed();
       },
     });
-    void waylandGlobalShortcutsService.start();
+    void waylandGlobalShortcutsService.start({
+      id: 'voice-input',
+      description: t('settings.voiceInput.title'),
+      preferredTrigger: resolveWaylandVoicePreferredTrigger(
+        voiceInputDataStore.getSettings().shortcut,
+      ),
+    });
   }
 
   onVoiceInputReady(prewarmGlobalVoiceInputOverlayAfterReady);

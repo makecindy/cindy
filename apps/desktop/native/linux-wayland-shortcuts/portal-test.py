@@ -18,6 +18,7 @@ from gi.repository import Gio, GLib
 PORTAL_BUS_NAME = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 PORTAL_IFACE = "org.freedesktop.portal.GlobalShortcuts"
+REGISTRY_IFACE = "org.freedesktop.host.portal.Registry"
 REQUEST_IFACE = "org.freedesktop.portal.Request"
 SESSION_IFACE = "org.freedesktop.portal.Session"
 
@@ -114,6 +115,17 @@ MOCK_XML_NO_GS = """
 </node>
 """
 
+REGISTRY_XML = """
+<node>
+  <interface name="org.freedesktop.host.portal.Registry">
+    <method name="Register">
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+    </method>
+  </interface>
+</node>
+"""
+
 SESSION_XML = """
 <node>
   <interface name="org.freedesktop.portal.Session">
@@ -146,11 +158,25 @@ class MockPortalServer:
         initial_shortcuts=None,
         reject_second_bind_per_session=False,
         hold_bind=False,
+        expose_registry=True,
+        require_app_id=False,
+        known_desktop_ids=("cindy",),
+        already_associated_app_id=None,
+        fail_bind_code=None,
+        empty_list_shortcuts=False,
+        empty_trigger_description=False,
     ):
         self.expose_global_shortcuts = expose_global_shortcuts
         self.version = version
         self.reject_second_bind_per_session = reject_second_bind_per_session
         self.hold_bind = hold_bind
+        self.expose_registry = expose_registry
+        self.require_app_id = require_app_id
+        self.known_desktop_ids = set(known_desktop_ids)
+        self.already_associated_app_id = already_associated_app_id
+        self.fail_bind_code = fail_bind_code
+        self.empty_list_shortcuts = empty_list_shortcuts
+        self.empty_trigger_description = empty_trigger_description
         self.loop = GLib.MainLoop()
         self.bus = None
         self.owner_id = None
@@ -164,6 +190,10 @@ class MockPortalServer:
         self.request_closed = threading.Event()
         self.bind_calls = 0
         self.configure_calls = 0
+        self.register_calls = []
+        self.portal_calls = []
+        self.sender_app_ids = {}
+        self.senders_seen = set()
         self.bound_shortcuts = list(initial_shortcuts or [])
 
     def start(self):
@@ -220,6 +250,17 @@ class MockPortalServer:
         )
         self.reg_ids.append(rid)
 
+        if self.expose_registry:
+            reg_info = Gio.DBusNodeInfo.new_for_xml(REGISTRY_XML)
+            reg_rid = self.bus.register_object(
+                PORTAL_PATH,
+                reg_info.interfaces[0],
+                self._on_registry_call,
+                None,
+                None,
+            )
+            self.reg_ids.append(reg_rid)
+
         def on_acquired(_conn, _name):
             self.ready_event.set()
 
@@ -232,7 +273,31 @@ class MockPortalServer:
         )
         self.loop.run()
 
-    def _on_get_property(self, _conn, _sender, _path, iface, prop):
+    def _on_registry_call(self, _conn, sender, _path, iface, method, params, invocation):
+        self.portal_calls.append((iface, method))
+        if method != "Register":
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+            return
+        app_id, _opts = params.unpack()
+        self.register_calls.append(app_id)
+        if self.already_associated_app_id is not None or sender in self.senders_seen or sender in self.sender_app_ids:
+            invocation.return_dbus_error(
+                "org.freedesktop.portal.Error.InvalidArgument",
+                "App ID already set",
+            )
+            return
+        if app_id not in self.known_desktop_ids:
+            invocation.return_dbus_error(
+                "org.freedesktop.portal.Error.Failed",
+                "App info not found",
+            )
+            return
+        self.sender_app_ids[sender] = app_id
+        invocation.return_value(None)
+
+    def _on_get_property(self, _conn, sender, _path, iface, prop):
+        self.senders_seen.add(sender)
+        self.portal_calls.append((iface, f"Get:{prop}"))
         if iface == PORTAL_IFACE and prop == "version":
             return GLib.Variant("u", self.version)
         if iface == "org.freedesktop.portal.Settings" and prop == "version":
@@ -267,9 +332,9 @@ class MockPortalServer:
             return
         invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
-    def _serialize_shortcut_items(self):
+    def _serialize_shortcut_items(self, entries=None):
         items = []
-        for sid, desc, trigger in self.bound_shortcuts:
+        for sid, desc, trigger in self.bound_shortcuts if entries is None else entries:
             items.append(
                 (
                     sid,
@@ -281,12 +346,24 @@ class MockPortalServer:
             )
         return items
 
-    def _serialize_shortcuts(self):
-        return GLib.Variant("a(sa{sv})", self._serialize_shortcut_items())
+    def _serialize_shortcuts(self, entries=None):
+        return GLib.Variant("a(sa{sv})", self._serialize_shortcut_items(entries))
 
-    def _on_method_call(self, _conn, sender, _path, _iface, method, params, invocation):
+    def _on_method_call(self, _conn, sender, _path, iface, method, params, invocation):
+        self.senders_seen.add(sender)
+        self.portal_calls.append((iface, method))
         unpacked = params.unpack()
         if method == "CreateSession":
+            if (
+                self.require_app_id
+                and sender not in self.sender_app_ids
+                and self.already_associated_app_id is None
+            ):
+                invocation.return_dbus_error(
+                    "org.freedesktop.portal.Error.NotAllowed",
+                    "An app id is required",
+                )
+                return
             opts = unpacked[0]
             req_token = opts["handle_token"]
             sess_token = opts["session_handle_token"]
@@ -316,7 +393,8 @@ class MockPortalServer:
             if sess_handle != self.session_handle:
                 self._emit_response(req_path, 2, {})
                 return
-            self._emit_response(req_path, 0, {"shortcuts": self._serialize_shortcuts()})
+            listed = [] if self.empty_list_shortcuts else self.bound_shortcuts
+            self._emit_response(req_path, 0, {"shortcuts": self._serialize_shortcuts(listed)})
             return
 
         if method == "BindShortcuts":
@@ -337,17 +415,32 @@ class MockPortalServer:
             if sess_handle != self.session_handle:
                 self._emit_response(req_path, 2, {})
                 return
+            if self.fail_bind_code is not None:
+                self._emit_response(req_path, self.fail_bind_code, {})
+                return
             if self.reject_second_bind_per_session and sess_handle in self.bound_sessions:
                 self._emit_response(req_path, 2, {})
                 return
             if self.hold_bind:
                 return
             self.bound_sessions.add(sess_handle)
+            existing_by_id = {sid: (desc, trigger) for sid, desc, trigger in self.bound_shortcuts}
             bound = []
             for sid, props in shortcuts:
                 desc = props.get("description", "")
-                pref = props.get("preferred_trigger", "")
-                trigger = pref.replace("ALT", "Alt").replace("SHIFT", "Shift").replace("space", "Space")
+                if self.empty_trigger_description:
+                    trigger = ""
+                elif sid in existing_by_id and not self.reject_second_bind_per_session:
+                    trigger = existing_by_id[sid][1]
+                else:
+                    pref = props.get("preferred_trigger", "")
+                    trigger = (
+                        pref.replace("CTRL", "Ctrl")
+                        .replace("ALT", "Alt")
+                        .replace("SHIFT", "Shift")
+                        .replace("LOGO", "Meta")
+                        .replace("space", "Space")
+                    )
                 bound.append((sid, desc, trigger))
             self.bound_shortcuts = bound
             self._emit_response(req_path, 0, {"shortcuts": self._serialize_shortcuts()})
@@ -365,6 +458,10 @@ class MockPortalServer:
         invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
     def emit_activation(self, signal_name, shortcut_id, timestamp, session_override=None):
+        target_session = session_override or self.session_handle
+        if session_override is None and target_session not in self.bound_sessions:
+            return
+
         def _send():
             self.bus.emit_signal(
                 None,
@@ -373,7 +470,7 @@ class MockPortalServer:
                 signal_name,
                 GLib.Variant(
                     "(osta{sv})",
-                    (session_override or self.session_handle, shortcut_id, timestamp, {}),
+                    (target_session, shortcut_id, timestamp, {}),
                 ),
             )
             return False
@@ -434,7 +531,7 @@ def test_portal_unavailable(helper_path):
     server.start()
     try:
         res = subprocess.run(
-            ["/usr/bin/python3", "-I", "-B", helper_path],
+            ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10,
@@ -446,6 +543,17 @@ def test_portal_unavailable(helper_path):
         server.stop()
 
 
+def test_invalid_app_id_cli_rejected(helper_path):
+    for bad in ("", "cindy.desktop", "../cindy", "-cindy", "a/b", "bad id", "a..b"):
+        res = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", bad],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        assert res.returncode == 2, f"expected exit 2 for invalid --app-id={bad!r}, got {res.returncode}"
+
+
 def test_portal_v1_full_flow_and_rebind(helper_path):
     server = MockPortalServer(
         expose_global_shortcuts=True,
@@ -454,7 +562,7 @@ def test_portal_v1_full_flow_and_rebind(helper_path):
     )
     server.start()
     proc = subprocess.Popen(
-        ["/usr/bin/python3", "-I", "-B", helper_path],
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -475,7 +583,7 @@ def test_portal_v1_full_flow_and_rebind(helper_path):
                 {
                     "id": "voice-input",
                     "description": "Voice Input",
-                    "preferredTrigger": "ALT+space",
+                    "preferredTrigger": "CTRL+ALT+space",
                 },
             ],
         }
@@ -489,7 +597,7 @@ def test_portal_v1_full_flow_and_rebind(helper_path):
                 {
                     "id": "voice-input",
                     "description": "Voice Input",
-                    "triggerDescription": "Alt+Space",
+                    "triggerDescription": "Ctrl+Alt+Space",
                 },
             ],
         }, bind_reply
@@ -551,15 +659,26 @@ def test_portal_v1_full_flow_and_rebind(helper_path):
         server.stop()
 
 
-def test_portal_v2_configure_shortcuts(helper_path):
+def test_portal_v2_startup_autobind_and_configure(helper_path):
     server = MockPortalServer(
         expose_global_shortcuts=True,
         version=2,
-        initial_shortcuts=[("voice-input", "Voice Input", "Alt+Space")],
+        initial_shortcuts=[("voice-input", "Voice Input", "Ctrl+Alt+Space")],
     )
     server.start()
     proc = subprocess.Popen(
-        ["/usr/bin/python3", "-I", "-B", helper_path],
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            helper_path,
+            "--app-id",
+            "cindy",
+            "--startup-description",
+            "Voice Input",
+            "--startup-preferred-trigger",
+            "CTRL+ALT+space",
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -574,10 +693,17 @@ def test_portal_v2_configure_shortcuts(helper_path):
                 {
                     "id": "voice-input",
                     "description": "Voice Input",
-                    "triggerDescription": "Alt+Space",
+                    "triggerDescription": "Ctrl+Alt+Space",
                 },
             ],
         }, ready
+        assert server.bind_calls == 1, f"expected startup BindShortcuts on restart, got {server.bind_calls}"
+        assert server.configure_calls == 0, f"startup auto-bind must not call ConfigureShortcuts, got {server.configure_calls}"
+
+        server.emit_activation("Activated", "voice-input", 300)
+        server.emit_activation("Deactivated", "voice-input", 900)
+        assert read_json_line(proc) == {"type": "activated", "id": "voice-input", "timestamp": 300}
+        assert read_json_line(proc) == {"type": "deactivated", "id": "voice-input", "timestamp": 900}
 
         proc.stdin.write(
             (
@@ -589,7 +715,7 @@ def test_portal_v2_configure_shortcuts(helper_path):
                             {
                                 "id": "voice-input",
                                 "description": "Voice Input",
-                                "preferredTrigger": "ALT+space",
+                                "preferredTrigger": "CTRL+ALT+space",
                             },
                         ],
                     }
@@ -600,8 +726,8 @@ def test_portal_v2_configure_shortcuts(helper_path):
         proc.stdin.flush()
         reply = read_json_line(proc)
         assert reply["id"] == 1 and reply["ok"] is True, reply
-        assert server.configure_calls == 1, f"expected ConfigureShortcuts on v2, got {server.configure_calls}"
-        assert server.bind_calls == 0, f"expected 0 BindShortcuts when already bound on v2, got {server.bind_calls}"
+        assert server.configure_calls == 1, f"expected ConfigureShortcuts on user click in v2, got {server.configure_calls}"
+        assert server.bind_calls == 1, f"expected no second BindShortcuts on user click in v2, got {server.bind_calls}"
 
         server.emit_shortcuts_changed([("voice-input", "Voice Input", "Meta+V")])
         changed = read_json_line(proc)
@@ -622,11 +748,55 @@ def test_portal_v2_configure_shortcuts(helper_path):
         server.stop()
 
 
+def test_startup_autobind_failure_hides_stale_shortcut(helper_path):
+    server = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        initial_shortcuts=[("voice-input", "Voice Input", "Ctrl+Alt+Space")],
+        fail_bind_code=2,
+    )
+    server.start()
+    proc = subprocess.Popen(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            helper_path,
+            "--app-id",
+            "cindy",
+            "--startup-description",
+            "Voice Input",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc)
+        assert ready == {
+            "type": "ready",
+            "available": True,
+            "version": 2,
+            "shortcuts": [],
+        }, ready
+        assert server.bind_calls == 1
+        assert server.configure_calls == 0
+        proc.stdin.write(b'{"id":1,"op":"close"}\n')
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+        assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        server.stop()
+
+
 def test_portal_v2_initial_bind_then_configure(helper_path):
     server = MockPortalServer(expose_global_shortcuts=True, version=2, initial_shortcuts=[])
     server.start()
     proc = subprocess.Popen(
-        ["/usr/bin/python3", "-I", "-B", helper_path],
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -634,11 +804,12 @@ def test_portal_v2_initial_bind_then_configure(helper_path):
     try:
         ready = read_json_line(proc)
         assert ready["version"] == 2 and ready["shortcuts"] == [], ready
+        assert server.bind_calls == 0, f"non-Hyprland empty list must not auto-bind on startup, got {server.bind_calls}"
 
         req = {
             "id": 1,
             "op": "bind",
-            "shortcuts": [{"id": "voice-input", "description": "Voice Input", "preferredTrigger": "ALT+space"}],
+            "shortcuts": [{"id": "voice-input", "description": "Voice Input", "preferredTrigger": "CTRL+ALT+space"}],
         }
         proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
         proc.stdin.flush()
@@ -662,11 +833,206 @@ def test_portal_v2_initial_bind_then_configure(helper_path):
         server.stop()
 
 
+def test_hyprland_autobind_empty_list_and_empty_trigger(helper_path):
+    server = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=1,
+        initial_shortcuts=[],
+        empty_list_shortcuts=True,
+        empty_trigger_description=True,
+        reject_second_bind_per_session=True,
+        require_app_id=True,
+        known_desktop_ids=("cindy",),
+    )
+    server.start()
+    proc = subprocess.Popen(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            helper_path,
+            "--app-id",
+            "cindy",
+            "--auto-bind-empty",
+            "--startup-description",
+            "Voice Input",
+            "--startup-preferred-trigger",
+            "CTRL+ALT+space",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc)
+        assert ready == {
+            "type": "ready",
+            "available": True,
+            "version": 1,
+            "shortcuts": [
+                {
+                    "id": "voice-input",
+                    "description": "Voice Input",
+                    "triggerDescription": "",
+                },
+            ],
+        }, ready
+        assert server.register_calls == ["cindy"], server.register_calls
+        assert server.portal_calls[0] == (REGISTRY_IFACE, "Register"), server.portal_calls
+        assert server.bind_calls == 1, server.bind_calls
+
+        server.emit_activation("Activated", "voice-input", 500)
+        server.emit_activation("Deactivated", "voice-input", 950)
+        assert read_json_line(proc) == {"type": "activated", "id": "voice-input", "timestamp": 500}
+        assert read_json_line(proc) == {"type": "deactivated", "id": "voice-input", "timestamp": 950}
+
+        proc.stdin.write(b'{"id":1,"op":"close"}\n')
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+        assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        server.stop()
+
+
+def test_registry_register_order_and_fallbacks(helper_path):
+    server_ok = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        require_app_id=True,
+        known_desktop_ids=("com.xd.cindy.user.h0123456789abcdef",),
+    )
+    server_ok.start()
+    proc_ok = subprocess.Popen(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            helper_path,
+            "--app-id",
+            "com.xd.cindy.user.h0123456789abcdef",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc_ok)
+        assert ready["available"] is True, ready
+        assert server_ok.portal_calls[0] == (REGISTRY_IFACE, "Register"), server_ok.portal_calls
+        assert server_ok.register_calls == ["com.xd.cindy.user.h0123456789abcdef"]
+        proc_ok.stdin.write(b'{"id":1,"op":"close"}\n')
+        proc_ok.stdin.flush()
+        proc_ok.wait(timeout=5)
+    finally:
+        if proc_ok.poll() is None:
+            proc_ok.kill()
+            proc_ok.wait(timeout=5)
+        server_ok.stop()
+
+    server_rejected = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        require_app_id=True,
+        known_desktop_ids=(),
+    )
+    server_rejected.start()
+    try:
+        res = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, f"expected exit 0, got {res.returncode}: {res.stderr}"
+        msg = json.loads(res.stdout.decode("utf-8").strip())
+        assert msg == {"type": "status", "available": False, "reason": "app-id-required"}, msg
+    finally:
+        server_rejected.stop()
+
+    server_no_registry = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=1,
+        expose_registry=False,
+        require_app_id=False,
+    )
+    server_no_registry.start()
+    proc_no_reg = subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc_no_reg)
+        assert ready["available"] is True, ready
+        proc_no_reg.stdin.write(b'{"id":1,"op":"close"}\n')
+        proc_no_reg.stdin.flush()
+        proc_no_reg.wait(timeout=5)
+    finally:
+        if proc_no_reg.poll() is None:
+            proc_no_reg.kill()
+            proc_no_reg.wait(timeout=5)
+        server_no_registry.stop()
+
+    server_already = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        require_app_id=True,
+        already_associated_app_id="cindy",
+    )
+    server_already.start()
+    proc_already = subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc_already)
+        assert ready["available"] is True, ready
+        proc_already.stdin.write(b'{"id":1,"op":"close"}\n')
+        proc_already.stdin.flush()
+        proc_already.wait(timeout=5)
+    finally:
+        if proc_already.poll() is None:
+            proc_already.kill()
+            proc_already.wait(timeout=5)
+        server_already.stop()
+
+    server_missing_desktop_non_strict = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=1,
+        require_app_id=False,
+        known_desktop_ids=(),
+    )
+    server_missing_desktop_non_strict.start()
+    proc_missing = subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc_missing)
+        assert ready["available"] is True, ready
+        proc_missing.stdin.write(b'{"id":1,"op":"close"}\n')
+        proc_missing.stdin.flush()
+        proc_missing.wait(timeout=5)
+    finally:
+        if proc_missing.poll() is None:
+            proc_missing.kill()
+            proc_missing.wait(timeout=5)
+        server_missing_desktop_non_strict.stop()
+
+
 def test_close_while_bind_inflight(helper_path):
     server = MockPortalServer(expose_global_shortcuts=True, version=1, hold_bind=True)
     server.start()
     proc = subprocess.Popen(
-        ["/usr/bin/python3", "-I", "-B", helper_path],
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -680,7 +1046,7 @@ def test_close_while_bind_inflight(helper_path):
                     {
                         "id": 1,
                         "op": "bind",
-                        "shortcuts": [{"id": "voice-input", "description": "Voice Input", "preferredTrigger": "ALT+space"}],
+                        "shortcuts": [{"id": "voice-input", "description": "Voice Input", "preferredTrigger": "CTRL+ALT+space"}],
                     }
                 )
                 + "\n"
@@ -709,7 +1075,7 @@ def test_session_closed_and_portal_owner_lost(helper_path):
     server = MockPortalServer(expose_global_shortcuts=True, version=2)
     server.start()
     proc = subprocess.Popen(
-        ["/usr/bin/python3", "-I", "-B", helper_path],
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -731,7 +1097,7 @@ def test_session_closed_and_portal_owner_lost(helper_path):
     server2 = MockPortalServer(expose_global_shortcuts=True, version=1)
     server2.start()
     proc2 = subprocess.Popen(
-        ["/usr/bin/python3", "-I", "-B", helper_path],
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -756,15 +1122,21 @@ def main():
         sys.stderr.write("usage: portal-test.py <path-to-global-shortcuts-portal.py>\n")
         return 2
     helper_path = os.path.abspath(sys.argv[1])
+    test_invalid_app_id_cli_rejected(helper_path)
     test_portal_unavailable(helper_path)
     test_portal_v1_full_flow_and_rebind(helper_path)
-    test_portal_v2_configure_shortcuts(helper_path)
+    test_portal_v2_startup_autobind_and_configure(helper_path)
+    test_startup_autobind_failure_hides_stale_shortcut(helper_path)
     test_portal_v2_initial_bind_then_configure(helper_path)
+    test_hyprland_autobind_empty_list_and_empty_trigger(helper_path)
+    test_registry_register_order_and_fallbacks(helper_path)
     test_close_while_bind_inflight(helper_path)
     test_session_closed_and_portal_owner_lost(helper_path)
     print(
-        "portal-test: ok (unavailable, v1 bind/rebind/signals, v2 ConfigureShortcuts, "
-        "in-flight close + Request.Close/Session.Close, Session.Closed, portal owner drop)"
+        "portal-test: ok (cli validation, unavailable, v1 bind/rebind/signals, "
+        "v2 startup auto-bind + ConfigureShortcuts, startup auto-bind failure, "
+        "Hyprland auto-bind empty list/trigger, Registry.Register order & fallbacks, "
+        "app-id-required, in-flight close, Session.Closed, portal owner drop)"
     )
     return 0
 

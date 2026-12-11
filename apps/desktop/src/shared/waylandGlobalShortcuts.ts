@@ -2,6 +2,10 @@ import type { VoiceInputShortcut } from './voiceInputData.js';
 
 export type WaylandPortalShortcutId = 'voice-input';
 
+export type WaylandPortalUnavailableReason =
+  | 'app-id-required'
+  | 'portal-unavailable';
+
 export interface WaylandPortalShortcutBinding {
   id: WaylandPortalShortcutId;
   description: string;
@@ -12,6 +16,10 @@ export interface WaylandGlobalShortcutsStatus {
   isWayland: boolean;
   portalAvailable: boolean;
   triggers: Partial<Record<WaylandPortalShortcutId, string>>;
+  boundShortcuts?: Partial<Record<WaylandPortalShortcutId, boolean>>;
+  unavailableReason?: WaylandPortalUnavailableReason;
+  isHyprland?: boolean;
+  appId?: string;
 }
 
 export interface WaylandGlobalShortcutsConfigureResult {
@@ -24,7 +32,10 @@ export const EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS: WaylandGlobalShortcutsStatus
   isWayland: false,
   portalAvailable: false,
   triggers: {},
+  boundShortcuts: {},
 };
+
+export const DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER = 'CTRL+ALT+space';
 
 const CODE_TO_XKB_KEYSYM: Readonly<Record<string, string>> = {
   Space: 'space',
@@ -74,4 +85,14 @@ export function voiceShortcutToXdgPreferredTrigger(
   if (shortcut.modifiers.meta) parts.push('LOGO');
   parts.push(key);
   return parts.join('+');
+}
+
+export function resolveWaylandVoicePreferredTrigger(
+  shortcut: VoiceInputShortcut | null | undefined,
+): string {
+  const trigger = voiceShortcutToXdgPreferredTrigger(shortcut);
+  if (!trigger || trigger === 'ALT+space') {
+    return DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER;
+  }
+  return trigger;
 }

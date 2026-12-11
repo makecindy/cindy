@@ -13,6 +13,7 @@ import {
   EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
   type WaylandGlobalShortcutsStatus,
   type WaylandPortalShortcutId,
+  type WaylandPortalUnavailableReason,
 } from '../../shared/waylandGlobalShortcuts';
 import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcutConflict';
 
@@ -25,6 +26,7 @@ let globalFailures: AppShortcutId[] = [];
 let waylandGlobalShortcuts: WaylandGlobalShortcutsStatus = {
   ...EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
   triggers: {},
+  boundShortcuts: {},
 };
 const listeners = new Set<() => void>();
 let initialized = false;
@@ -35,7 +37,7 @@ function readGlobalFailures(raw: unknown): AppShortcutId[] {
 
 function readWaylandGlobalShortcuts(raw: unknown): WaylandGlobalShortcutsStatus {
   if (!raw || typeof raw !== 'object') {
-    return { ...EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS, triggers: {} };
+    return { ...EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS, triggers: {}, boundShortcuts: {} };
   }
   const rec = raw as Record<string, unknown>;
   const triggers: Partial<Record<WaylandPortalShortcutId, string>> = {};
@@ -45,10 +47,30 @@ function readWaylandGlobalShortcuts(raw: unknown): WaylandGlobalShortcutsStatus 
       triggers['voice-input'] = rawTriggers['voice-input'].trim();
     }
   }
+  const boundShortcuts: Partial<Record<WaylandPortalShortcutId, boolean>> = {};
+  if (rec.boundShortcuts && typeof rec.boundShortcuts === 'object') {
+    const rawBound = rec.boundShortcuts as Record<string, unknown>;
+    if (rawBound['voice-input'] === true) {
+      boundShortcuts['voice-input'] = true;
+    }
+  }
+  if (triggers['voice-input']) {
+    boundShortcuts['voice-input'] = true;
+  }
+  const unavailableReason: WaylandPortalUnavailableReason | undefined =
+    rec.unavailableReason === 'app-id-required' || rec.unavailableReason === 'portal-unavailable'
+      ? rec.unavailableReason
+      : undefined;
+  const isHyprland = typeof rec.isHyprland === 'boolean' ? rec.isHyprland : undefined;
+  const appId = typeof rec.appId === 'string' && rec.appId.trim() ? rec.appId.trim() : undefined;
   return {
     isWayland: rec.isWayland === true,
     portalAvailable: rec.portalAvailable === true,
     triggers,
+    boundShortcuts,
+    ...(unavailableReason ? { unavailableReason } : {}),
+    ...(isHyprland !== undefined ? { isHyprland } : {}),
+    ...(appId ? { appId } : {}),
   };
 }
 
@@ -141,6 +163,14 @@ export function getWaylandGlobalShortcutsStatus(): WaylandGlobalShortcutsStatus 
     isWayland: waylandGlobalShortcuts.isWayland,
     portalAvailable: waylandGlobalShortcuts.portalAvailable,
     triggers: { ...waylandGlobalShortcuts.triggers },
+    boundShortcuts: { ...(waylandGlobalShortcuts.boundShortcuts ?? {}) },
+    ...(waylandGlobalShortcuts.unavailableReason
+      ? { unavailableReason: waylandGlobalShortcuts.unavailableReason }
+      : {}),
+    ...(waylandGlobalShortcuts.isHyprland !== undefined
+      ? { isHyprland: waylandGlobalShortcuts.isHyprland }
+      : {}),
+    ...(waylandGlobalShortcuts.appId ? { appId: waylandGlobalShortcuts.appId } : {}),
   };
 }
 

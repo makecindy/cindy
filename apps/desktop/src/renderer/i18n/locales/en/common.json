@@ -3690,7 +3690,10 @@
           "pendingInputMonitoring": "Shortcut saved — it takes effect after you grant the shortcut listener permission"
         },
         "waylandPortalUnavailable": "This Wayland desktop doesn’t provide the GlobalShortcuts portal, so global voice shortcuts aren’t available. Choose an X11 (Xorg) desktop at login, or use the in-app voice input button instead.",
-        "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste."
+        "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste.",
+        "waylandPortalAppIdRequired": "The desktop couldn’t identify Cindy, so global voice shortcuts can’t be registered via GlobalShortcuts. Launch the installed Cindy app from your application menu, or use the in-app voice input button instead.",
+        "waylandPortalBound": "Bound",
+        "waylandPortalHyprlandHint": "Registered with Hyprland. Bind a key to {{shortcutId}} in your Hyprland config, e.g. {{legacyBind}} or in Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "Granted",
