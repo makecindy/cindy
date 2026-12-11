@@ -74,6 +74,7 @@ import {
   noteSafetyRefusalModelSwitchedInEpisode,
   safetyRefusalRefusedCanonicalModel,
   syncSafetyRefusalEpisode,
+  type SafetyRefusalActiveIdentity,
   type SafetyRefusalEpisodeState,
 } from '@cindy/maker-shared/safety-refusal-ui-state';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
@@ -8983,7 +8984,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [maker, sessionId, tailBannerState]);
 
   const isLiveSafetyRefusal = Boolean(
-    inputProjection.error && isProviderSafetyRefusalError(inputProjection.error, inputProjection.errorReason),
+    !isSessionStreaming
+    && !tailContinuationInFlight
+    && inputProjection.error
+    && isProviderSafetyRefusalError(inputProjection.error, inputProjection.errorReason),
   );
   const isTailSafetyRefusal = Boolean(
     !inputProjection.error
@@ -8992,8 +8996,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && isProviderSafetyRefusalError(tailBannerState.rawError ?? '', tailBannerState.reason ?? undefined),
   );
   const isSafetyRefusalShowing = isLiveSafetyRefusal || isTailSafetyRefusal;
-  const safetyRefusalPersistedMessageId =
-    isTailSafetyRefusal && tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : null;
+  const safetyRefusalSurface = isLiveSafetyRefusal
+    ? 'live'
+    : isTailSafetyRefusal
+      ? 'tail'
+      : null;
+  const safetyRefusalLiveInstanceId = isLiveSafetyRefusal ? (inputProjection.errorInstanceId ?? null) : null;
+  const safetyRefusalPersistedMessageId = isLiveSafetyRefusal
+    ? (inputProjection.errorPersistId ?? null)
+    : isTailSafetyRefusal && tailBannerState?.kind === 'error-tail'
+      ? tailBannerState.clientId
+      : null;
+  const activeSafetyRefusal = useMemo<SafetyRefusalActiveIdentity | null>(
+    () =>
+      safetyRefusalSurface
+        ? {
+            surface: safetyRefusalSurface,
+            liveInstanceId: safetyRefusalLiveInstanceId,
+            persistedMessageId: safetyRefusalPersistedMessageId,
+          }
+        : null,
+    [safetyRefusalSurface, safetyRefusalLiveInstanceId, safetyRefusalPersistedMessageId],
+  );
   const [safetyRefusalEpisode, setSafetyRefusalEpisode] = useState<SafetyRefusalEpisodeState | null>(null);
   const safetyRefusalEpisodeRef = useRef<SafetyRefusalEpisodeState | null>(null);
   const updateSafetyRefusalEpisode = useCallback(
@@ -9012,33 +9036,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const effectiveSafetyModelId = effectiveSafetyRefusalModelId(
     safetyRefusalEpisode,
     sessionId,
-    isSafetyRefusalShowing,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     fallbackEffectiveSafetyModelId,
   );
   const currentSafetyCanonicalModel = canonicalSafetyModelId(effectiveSafetyModelId);
   const refusedCanonicalModel = safetyRefusalRefusedCanonicalModel(
     safetyRefusalEpisode,
     sessionId,
-    isSafetyRefusalShowing,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     sessionPersistedSafetyCanonicalModel,
   );
   const modelSwitchedSinceRefusal = hasSwitchedSafetyRefusalModel(
     safetyRefusalEpisode,
     sessionId,
-    isSafetyRefusalShowing,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     currentSafetyCanonicalModel,
   );
-  const isSafetyRefusalShowingRef = useRef(isSafetyRefusalShowing);
-  isSafetyRefusalShowingRef.current = isSafetyRefusalShowing;
-  const isLiveSafetyRefusalRef = useRef(isLiveSafetyRefusal);
-  isLiveSafetyRefusalRef.current = isLiveSafetyRefusal;
-  const isTailSafetyRefusalRef = useRef(isTailSafetyRefusal);
-  isTailSafetyRefusalRef.current = isTailSafetyRefusal;
-  const safetyRefusalPersistedMessageIdRef = useRef<string | null>(safetyRefusalPersistedMessageId);
-  safetyRefusalPersistedMessageIdRef.current = safetyRefusalPersistedMessageId;
+  const activeSafetyRefusalRef = useRef<SafetyRefusalActiveIdentity | null>(activeSafetyRefusal);
+  activeSafetyRefusalRef.current = activeSafetyRefusal;
   const sessionPersistedSafetyCanonicalModelRef = useRef<string | null>(sessionPersistedSafetyCanonicalModel);
   sessionPersistedSafetyCanonicalModelRef.current = sessionPersistedSafetyCanonicalModel;
   const fallbackEffectiveSafetyModelIdRef = useRef<string | null>(fallbackEffectiveSafetyModelId);
@@ -9048,8 +9063,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       updateSafetyRefusalEpisode((prev) =>
         noteSafetyRefusalModelSwitchedInEpisode(prev, {
           sessionId,
-          isActive: isSafetyRefusalShowingRef.current,
-          persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+          active: activeSafetyRefusalRef.current,
           fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
           modelId,
           ...(options?.source ? { source: options.source } : {}),
@@ -10486,7 +10500,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...(!offer.agentDeviceId && offer.accountId ? { accountId: offer.accountId } : {}),
       },
     }).catch(() => undefined);
-    if (source === 'tail' || (isTailSafetyRefusalRef.current && !isLiveSafetyRefusalRef.current)) {
+    if (source === 'tail' || activeSafetyRefusalRef.current?.surface === 'tail') {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
       retryQueueErrorWithRecovery(
@@ -10506,27 +10520,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!episode || !sessionId || episode.sessionId !== sessionId || !episode.pendingAutoRetry) {
       return false;
     }
-    if (!isSafetyRefusalShowingRef.current) {
+    const active = activeSafetyRefusalRef.current;
+    if (!active) {
       updateSafetyRefusalEpisode(() => null);
       return false;
     }
     if (controlBusy || safetySwitchInFlightCountRef.current > 0) return false;
-    const activePersistedId = safetyRefusalPersistedMessageIdRef.current;
     const latestModelId = effectiveSafetyRefusalModelId(
       episode,
       sessionId,
-      true,
-      activePersistedId,
+      active,
       fallbackEffectiveSafetyModelIdRef.current,
     );
     const latestCanonical = canonicalSafetyModelId(latestModelId);
-    if (!hasSwitchedSafetyRefusalModel(episode, sessionId, true, activePersistedId, latestCanonical)) {
+    if (!hasSwitchedSafetyRefusalModel(episode, sessionId, active, latestCanonical)) {
       return false;
     }
     const pending = episode.pendingAutoRetry;
     updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
     setModelSheetOpen(false);
-    if (isLiveSafetyRefusalRef.current) {
+    if (active.surface === 'live') {
       if (inputProjection.errorRetryText) {
         retryQueueErrorWithRecovery(
           pending.capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
@@ -10535,7 +10548,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       } else if (canContinueError) {
         continueQueueError();
       }
-    } else if (isTailSafetyRefusalRef.current) {
+    } else {
       void continueTailBanner();
     }
     return true;
@@ -10555,8 +10568,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     updateSafetyRefusalEpisode((prev) =>
       syncSafetyRefusalEpisode(prev, {
         sessionId,
-        isActive: isSafetyRefusalShowing,
-        persistedMessageId: safetyRefusalPersistedMessageId,
+        active: activeSafetyRefusal,
         persistedCanonicalModel: sessionPersistedSafetyCanonicalModel,
         stagedSelectionKey: stagedSafetySelectionKey,
         isBusyOrRunning:
@@ -10568,8 +10580,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
   }, [
     sessionId,
-    isSafetyRefusalShowing,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     sessionPersistedSafetyCanonicalModel,
     stagedSafetySelectionKey,
     controlBusy,
@@ -10579,13 +10590,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     updateSafetyRefusalEpisode,
   ]);
   useEffect(() => {
-    if (!isSafetyRefusalShowing) return;
+    if (!activeSafetyRefusal) return;
     if (triggerPendingSafetySwitchRetry()) return;
     if (!modelSheetOpen && !controlBusy && safetySwitchInFlightCountRef.current === 0) {
       updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
     }
   }, [
-    isSafetyRefusalShowing,
+    activeSafetyRefusal,
     safetyRefusalEpisode,
     currentSafetyCanonicalModel,
     refusedCanonicalModel,
@@ -10596,12 +10607,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     updateSafetyRefusalEpisode,
   ]);
   const openSafetySwitchModelPicker = useCallback((source: 'queue' | 'tail') => {
-    if (!sessionId || !isSafetyRefusalShowing || !canConfigureSessionModel) return;
+    const active = activeSafetyRefusalRef.current;
+    if (!sessionId || !active || !canConfigureSessionModel) return;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
-        isActive: true,
-        persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+        active,
         fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
         capturedRecoveryClientId: source === 'queue' ? readCurrentRecoveryClientId() : null,
         capturedTailRecoveryId: source === 'queue' ? inputProjection.tailRecovery?.id : undefined,
@@ -10611,7 +10622,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setModelSheetOpen(true);
   }, [
     sessionId,
-    isSafetyRefusalShowing,
     canConfigureSessionModel,
     updateSafetyRefusalEpisode,
     readCurrentRecoveryClientId,

@@ -111,6 +111,7 @@ import {
   noteSafetyRefusalModelSwitchedInEpisode,
   safetyRefusalRefusedCanonicalModel,
   syncSafetyRefusalEpisode,
+  type SafetyRefusalActiveIdentity,
   type SafetyRefusalEpisodeState,
 } from '@cindy/maker-shared/safety-refusal-ui-state';
 import {
@@ -1888,6 +1889,7 @@ function CCAgentSessionContent({
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
+    errorInstanceId,
     errorPersistId,
     disposedErrorPersistId,
     credentialSwitchWait,
@@ -2788,6 +2790,8 @@ function CCAgentSessionContent({
     !!error &&
     (errorReason === PROVIDER_SAFETY_REFUSAL_REASON ||
       isProviderSafetyRefusalError(error, errorReason));
+  const isLiveSafetyRefusalActive =
+    isLiveSafetyRefusalError && !isStreaming && !agentStatus.isRunning;
   const isTailSafetyRefusalCandidate =
     !error &&
     errorTailKind === 'error' &&
@@ -2802,12 +2806,29 @@ function CCAgentSessionContent({
     !credentialSwitchWait &&
     !isStreaming &&
     !agentStatus.isRunning;
-  const isSafetyRefusalOffer = isLiveSafetyRefusalError || isTailSafetyRefusalActive;
-  const safetyRefusalPersistedMessageId = isLiveSafetyRefusalError
+  const isSafetyRefusalOffer = isLiveSafetyRefusalActive || isTailSafetyRefusalActive;
+  const safetyRefusalSurface = isLiveSafetyRefusalActive
+    ? 'live'
+    : isTailSafetyRefusalActive
+      ? 'tail'
+      : null;
+  const safetyRefusalLiveInstanceId = isLiveSafetyRefusalActive ? (errorInstanceId ?? null) : null;
+  const safetyRefusalPersistedMessageId = isLiveSafetyRefusalActive
     ? (errorPersistId ?? null)
     : isTailSafetyRefusalActive && errorTailMsg
       ? errorTailMsg.clientId
       : null;
+  const activeSafetyRefusal = useMemo<SafetyRefusalActiveIdentity | null>(
+    () =>
+      safetyRefusalSurface
+        ? {
+            surface: safetyRefusalSurface,
+            liveInstanceId: safetyRefusalLiveInstanceId,
+            persistedMessageId: safetyRefusalPersistedMessageId,
+          }
+        : null,
+    [safetyRefusalSurface, safetyRefusalLiveInstanceId, safetyRefusalPersistedMessageId],
+  );
   const [safetyRefusalEpisode, setSafetyRefusalEpisode] = useState<SafetyRefusalEpisodeState | null>(null);
   const safetyRefusalEpisodeRef = useRef<SafetyRefusalEpisodeState | null>(null);
   const updateSafetyRefusalEpisode = useCallback(
@@ -2829,8 +2850,7 @@ function CCAgentSessionContent({
   const effectiveSafetyModelId = effectiveSafetyRefusalModelId(
     safetyRefusalEpisode,
     sessionId,
-    isSafetyRefusalOffer,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     fallbackEffectiveSafetyModelId,
   );
   const currentSafetyCanonicalModel = effectiveSafetyModelId?.trim()
@@ -2839,25 +2859,17 @@ function CCAgentSessionContent({
   const refusedCanonicalModel = safetyRefusalRefusedCanonicalModel(
     safetyRefusalEpisode,
     sessionId,
-    isSafetyRefusalOffer,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     sessionPersistedSafetyCanonicalModel,
   );
   const modelSwitchedSinceRefusal = hasSwitchedSafetyRefusalModel(
     safetyRefusalEpisode,
     sessionId,
-    isSafetyRefusalOffer,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     currentSafetyCanonicalModel,
   );
-  const isSafetyRefusalOfferRef = useRef(isSafetyRefusalOffer);
-  isSafetyRefusalOfferRef.current = isSafetyRefusalOffer;
-  const isLiveSafetyRefusalErrorRef = useRef(isLiveSafetyRefusalError);
-  isLiveSafetyRefusalErrorRef.current = isLiveSafetyRefusalError;
-  const isTailSafetyRefusalActiveRef = useRef(isTailSafetyRefusalActive);
-  isTailSafetyRefusalActiveRef.current = isTailSafetyRefusalActive;
-  const safetyRefusalPersistedMessageIdRef = useRef<string | null>(safetyRefusalPersistedMessageId);
-  safetyRefusalPersistedMessageIdRef.current = safetyRefusalPersistedMessageId;
+  const activeSafetyRefusalRef = useRef<SafetyRefusalActiveIdentity | null>(activeSafetyRefusal);
+  activeSafetyRefusalRef.current = activeSafetyRefusal;
   const sessionPersistedSafetyCanonicalModelRef = useRef<string | null>(sessionPersistedSafetyCanonicalModel);
   sessionPersistedSafetyCanonicalModelRef.current = sessionPersistedSafetyCanonicalModel;
   const fallbackEffectiveSafetyModelIdRef = useRef<string | null>(fallbackEffectiveSafetyModelId);
@@ -2867,8 +2879,7 @@ function CCAgentSessionContent({
       updateSafetyRefusalEpisode((prev) =>
         noteSafetyRefusalModelSwitchedInEpisode(prev, {
           sessionId,
-          isActive: isSafetyRefusalOfferRef.current,
-          persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+          active: activeSafetyRefusalRef.current,
           fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
           modelId,
           ...(options?.source ? { source: options.source } : {}),
@@ -2888,13 +2899,13 @@ function CCAgentSessionContent({
     !hideRuntimeControls && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
       && (isTailSafetyRefusalActive
         || (!!error && (
-          isLiveSafetyRefusalError
+          isLiveSafetyRefusalActive
           || !!usageLimitWait
           || usageLimitRecovery?.isAccountUsageLimit === true
           || isQuotaExhaustedErrorMessage(error)
           || isOverloadErrorMessage(error, undefined, errorReason)
         ))),
-    isTailSafetyRefusalActive ? (errorTailMsg?.clientId ?? null) : (errorPersistId ?? error),
+    isTailSafetyRefusalActive ? (errorTailMsg?.clientId ?? null) : (errorPersistId ?? errorInstanceId ?? error),
     `${session?.agentKind ?? ''}\u0000${session?.providerId ?? ''}\u0000${session?.model ?? ''}\u0000${session?.agentDeviceId ?? ''}`,
     modelGroupsTaskDeviceId,
     providerGroupExhausted,
@@ -6176,34 +6187,33 @@ function CCAgentSessionContent({
     if (!episode || !sessionId || episode.sessionId !== sessionId || !episode.pendingAutoRetry) {
       return false;
     }
-    if (!isSafetyRefusalOfferRef.current) {
+    const active = activeSafetyRefusalRef.current;
+    if (!active) {
       updateSafetyRefusalEpisode(() => null);
       return false;
     }
     if (hasPendingAgentSwitchOperation(sessionId)) return false;
-    const activePersistedId = safetyRefusalPersistedMessageIdRef.current;
     const latestModelId = effectiveSafetyRefusalModelId(
       episode,
       sessionId,
-      true,
-      activePersistedId,
+      active,
       fallbackEffectiveSafetyModelIdRef.current,
     );
     const latestCanonical = latestModelId?.trim()
       ? (usageModelSelection(latestModelId).servingUsageId || latestModelId.trim().toLowerCase())
       : null;
-    if (!hasSwitchedSafetyRefusalModel(episode, sessionId, true, activePersistedId, latestCanonical)) {
+    if (!hasSwitchedSafetyRefusalModel(episode, sessionId, active, latestCanonical)) {
       return false;
     }
     const pending = episode.pendingAutoRetry;
     updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-    if (isLiveSafetyRefusalErrorRef.current) {
+    if (active.surface === 'live') {
       if (errorRetryText) {
         handleRetry(errorRetryText, pending.capturedRecoveryClientId ?? getCurrentRecoveryClientId());
       } else if (canContinueError) {
         void handleContinueAfterError();
       }
-    } else if (isTailSafetyRefusalActiveRef.current) {
+    } else {
       void handleErrorTailContinue();
     }
     return true;
@@ -6221,8 +6231,7 @@ function CCAgentSessionContent({
     updateSafetyRefusalEpisode((prev) =>
       syncSafetyRefusalEpisode(prev, {
         sessionId,
-        isActive: isSafetyRefusalOffer,
-        persistedMessageId: safetyRefusalPersistedMessageId,
+        active: activeSafetyRefusal,
         persistedCanonicalModel: sessionPersistedSafetyCanonicalModel,
         stagedSelectionKey: stagedSafetySelectionKey,
         isBusyOrRunning:
@@ -6234,8 +6243,7 @@ function CCAgentSessionContent({
     );
   }, [
     sessionId,
-    isSafetyRefusalOffer,
-    safetyRefusalPersistedMessageId,
+    activeSafetyRefusal,
     sessionPersistedSafetyCanonicalModel,
     stagedSafetySelectionKey,
     taskModelGroupSwitchBusy,
@@ -6244,10 +6252,10 @@ function CCAgentSessionContent({
     updateSafetyRefusalEpisode,
   ]);
   useEffect(() => {
-    if (!isSafetyRefusalOffer || taskModelGroupSwitchBusy) return;
+    if (!activeSafetyRefusal || taskModelGroupSwitchBusy) return;
     triggerPendingSafetySwitchRetry();
   }, [
-    isSafetyRefusalOffer,
+    activeSafetyRefusal,
     safetyRefusalEpisode,
     currentSafetyCanonicalModel,
     refusedCanonicalModel,
@@ -6262,31 +6270,31 @@ function CCAgentSessionContent({
   const canSwitchModelForSafetyRefusal =
     !hideRuntimeControls && !readOnly && !remoteWritesBlocked && session?.source !== 'review';
   const handleLiveSwitchModelAndRetry = useCallback(() => {
-    if (!sessionId || !isSafetyRefusalOffer || !canSwitchModelForSafetyRefusal) return;
+    const active = activeSafetyRefusalRef.current;
+    if (!sessionId || !active || !canSwitchModelForSafetyRefusal) return;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
-        isActive: true,
-        persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+        active,
         fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
         capturedRecoveryClientId: getCurrentRecoveryClientId(),
       }),
     );
     sharedTaskRecovery.openModelPicker();
-  }, [sessionId, isSafetyRefusalOffer, canSwitchModelForSafetyRefusal, updateSafetyRefusalEpisode, getCurrentRecoveryClientId, sharedTaskRecovery]);
+  }, [sessionId, canSwitchModelForSafetyRefusal, updateSafetyRefusalEpisode, getCurrentRecoveryClientId, sharedTaskRecovery]);
   const handleTailSwitchModelAndRetry = useCallback(() => {
-    if (!sessionId || !isSafetyRefusalOffer || !canSwitchModelForSafetyRefusal) return;
+    const active = activeSafetyRefusalRef.current;
+    if (!sessionId || !active || !canSwitchModelForSafetyRefusal) return;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
-        isActive: true,
-        persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+        active,
         fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
         capturedRecoveryClientId: null,
       }),
     );
     sharedTaskRecovery.openModelPicker();
-  }, [sessionId, isSafetyRefusalOffer, canSwitchModelForSafetyRefusal, updateSafetyRefusalEpisode, sharedTaskRecovery]);
+  }, [sessionId, canSwitchModelForSafetyRefusal, updateSafetyRefusalEpisode, sharedTaskRecovery]);
 
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) {
     return <Navigate to="/cc-agent" replace />;

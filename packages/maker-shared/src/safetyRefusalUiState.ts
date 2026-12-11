@@ -1,3 +1,11 @@
+export type SafetyRefusalSurface = 'live' | 'tail';
+
+export interface SafetyRefusalActiveIdentity {
+  surface: SafetyRefusalSurface;
+  liveInstanceId: string | null;
+  persistedMessageId: string | null;
+}
+
 export interface SafetyRefusalSwitchedModel {
   model: string;
   source?: 'staged-model-group';
@@ -12,6 +20,8 @@ export interface SafetyRefusalPendingAutoRetry {
 
 export interface SafetyRefusalEpisodeState {
   sessionId: string;
+  surface: SafetyRefusalSurface;
+  liveInstanceId: string | null;
   persistedMessageId: string | null;
   refusedCanonicalModel: string | null;
   switchedModel: SafetyRefusalSwitchedModel | null;
@@ -20,8 +30,7 @@ export interface SafetyRefusalEpisodeState {
 
 export interface SyncSafetyRefusalEpisodeInput {
   sessionId: string | null | undefined;
-  isActive: boolean;
-  persistedMessageId: string | null;
+  active: SafetyRefusalActiveIdentity | null;
   persistedCanonicalModel: string | null;
   stagedSelectionKey: string | null;
   isBusyOrRunning: boolean;
@@ -29,8 +38,7 @@ export interface SyncSafetyRefusalEpisodeInput {
 
 export interface NoteSafetyRefusalModelSwitchInput {
   sessionId: string | null | undefined;
-  isActive: boolean;
-  persistedMessageId: string | null;
+  active: SafetyRefusalActiveIdentity | null;
   fallbackRefusedCanonicalModel: string | null;
   modelId: string;
   source?: 'staged-model-group';
@@ -39,14 +47,13 @@ export interface NoteSafetyRefusalModelSwitchInput {
 
 export interface ArmSafetyRefusalAutoRetryInput {
   sessionId: string | null | undefined;
-  isActive: boolean;
-  persistedMessageId: string | null;
+  active: SafetyRefusalActiveIdentity | null;
   fallbackRefusedCanonicalModel: string | null;
   capturedRecoveryClientId: string | null;
   capturedTailRecoveryId?: string;
 }
 
-function normalizePersistedId(value: string | null | undefined): string | null {
+function normalizeId(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
 }
@@ -54,24 +61,59 @@ function normalizePersistedId(value: string | null | undefined): string | null {
 function matchesActiveEpisode(
   prev: SafetyRefusalEpisodeState | null,
   sessionId: string,
+  incomingSurface: SafetyRefusalSurface,
+  incomingLiveId: string | null,
   incomingPersistedId: string | null,
 ): prev is SafetyRefusalEpisodeState {
   if (!prev || prev.sessionId !== sessionId) return false;
-  if (prev.persistedMessageId !== null && incomingPersistedId !== null) {
-    return prev.persistedMessageId === incomingPersistedId;
+
+  if (
+    prev.persistedMessageId !== null &&
+    incomingPersistedId !== null &&
+    prev.persistedMessageId !== incomingPersistedId
+  ) {
+    return false;
   }
-  return true;
+
+  if (
+    prev.liveInstanceId !== null &&
+    incomingLiveId !== null &&
+    prev.liveInstanceId !== incomingLiveId
+  ) {
+    return false;
+  }
+
+  if (prev.persistedMessageId !== null && incomingPersistedId === prev.persistedMessageId) {
+    return true;
+  }
+
+  if (prev.liveInstanceId !== null && incomingLiveId === prev.liveInstanceId) {
+    return true;
+  }
+
+  if (prev.surface === 'live' && incomingSurface === 'tail') {
+    return prev.persistedMessageId === null && incomingPersistedId !== null;
+  }
+
+  if (prev.surface === 'live' && incomingSurface === 'live') {
+    return prev.persistedMessageId === null && prev.liveInstanceId === null;
+  }
+
+  return false;
 }
 
 export function syncSafetyRefusalEpisode(
   prev: SafetyRefusalEpisodeState | null,
   input: SyncSafetyRefusalEpisodeInput,
 ): SafetyRefusalEpisodeState | null {
-  if (!input.sessionId || !input.isActive) return null;
-  const incomingPersistedId = normalizePersistedId(input.persistedMessageId);
-  if (!matchesActiveEpisode(prev, input.sessionId, incomingPersistedId)) {
+  if (!input.sessionId || !input.active) return null;
+  const incomingLiveId = input.active.surface === 'live' ? normalizeId(input.active.liveInstanceId) : null;
+  const incomingPersistedId = normalizeId(input.active.persistedMessageId);
+  if (!matchesActiveEpisode(prev, input.sessionId, input.active.surface, incomingLiveId, incomingPersistedId)) {
     return {
       sessionId: input.sessionId,
+      surface: input.active.surface,
+      liveInstanceId: incomingLiveId,
       persistedMessageId: incomingPersistedId,
       refusedCanonicalModel: input.persistedCanonicalModel,
       switchedModel: null,
@@ -79,6 +121,8 @@ export function syncSafetyRefusalEpisode(
     };
   }
 
+  const nextSurface = input.active.surface;
+  const nextLiveInstanceId = prev.liveInstanceId ?? incomingLiveId;
   const nextPersistedMessageId = prev.persistedMessageId ?? incomingPersistedId;
   const nextRefusedCanonicalModel =
     prev.refusedCanonicalModel === null &&
@@ -107,6 +151,8 @@ export function syncSafetyRefusalEpisode(
   }
 
   if (
+    nextSurface === prev.surface &&
+    nextLiveInstanceId === prev.liveInstanceId &&
     nextPersistedMessageId === prev.persistedMessageId &&
     nextRefusedCanonicalModel === prev.refusedCanonicalModel &&
     nextSwitchedModel === prev.switchedModel
@@ -116,6 +162,8 @@ export function syncSafetyRefusalEpisode(
 
   return {
     ...prev,
+    surface: nextSurface,
+    liveInstanceId: nextLiveInstanceId,
     persistedMessageId: nextPersistedMessageId,
     refusedCanonicalModel: nextRefusedCanonicalModel,
     switchedModel: nextSwitchedModel,
@@ -127,12 +175,21 @@ export function noteSafetyRefusalModelSwitchedInEpisode(
   input: NoteSafetyRefusalModelSwitchInput,
 ): SafetyRefusalEpisodeState | null {
   const trimmedModel = input.modelId.trim();
-  if (!input.sessionId || !input.isActive || !trimmedModel) return prev;
-  const incomingPersistedId = normalizePersistedId(input.persistedMessageId);
-  const base: SafetyRefusalEpisodeState = matchesActiveEpisode(prev, input.sessionId, incomingPersistedId)
+  if (!input.sessionId || !input.active || !trimmedModel) return prev;
+  const incomingLiveId = input.active.surface === 'live' ? normalizeId(input.active.liveInstanceId) : null;
+  const incomingPersistedId = normalizeId(input.active.persistedMessageId);
+  const base: SafetyRefusalEpisodeState = matchesActiveEpisode(
+    prev,
+    input.sessionId,
+    input.active.surface,
+    incomingLiveId,
+    incomingPersistedId,
+  )
     ? prev
     : {
         sessionId: input.sessionId,
+        surface: input.active.surface,
+        liveInstanceId: incomingLiveId,
         persistedMessageId: incomingPersistedId,
         refusedCanonicalModel: input.fallbackRefusedCanonicalModel,
         switchedModel: null,
@@ -145,6 +202,8 @@ export function noteSafetyRefusalModelSwitchedInEpisode(
   };
   return {
     ...base,
+    surface: input.active.surface,
+    liveInstanceId: base.liveInstanceId ?? incomingLiveId,
     persistedMessageId: base.persistedMessageId ?? incomingPersistedId,
     switchedModel: nextSwitchedModel,
   };
@@ -166,12 +225,21 @@ export function armSafetyRefusalAutoRetry(
   prev: SafetyRefusalEpisodeState | null,
   input: ArmSafetyRefusalAutoRetryInput,
 ): SafetyRefusalEpisodeState | null {
-  if (!input.sessionId || !input.isActive) return prev;
-  const incomingPersistedId = normalizePersistedId(input.persistedMessageId);
-  const base: SafetyRefusalEpisodeState = matchesActiveEpisode(prev, input.sessionId, incomingPersistedId)
+  if (!input.sessionId || !input.active) return prev;
+  const incomingLiveId = input.active.surface === 'live' ? normalizeId(input.active.liveInstanceId) : null;
+  const incomingPersistedId = normalizeId(input.active.persistedMessageId);
+  const base: SafetyRefusalEpisodeState = matchesActiveEpisode(
+    prev,
+    input.sessionId,
+    input.active.surface,
+    incomingLiveId,
+    incomingPersistedId,
+  )
     ? prev
     : {
         sessionId: input.sessionId,
+        surface: input.active.surface,
+        liveInstanceId: incomingLiveId,
         persistedMessageId: incomingPersistedId,
         refusedCanonicalModel: input.fallbackRefusedCanonicalModel,
         switchedModel: null,
@@ -185,6 +253,8 @@ export function armSafetyRefusalAutoRetry(
   };
   return {
     ...base,
+    surface: input.active.surface,
+    liveInstanceId: base.liveInstanceId ?? incomingLiveId,
     persistedMessageId: base.persistedMessageId ?? incomingPersistedId,
     pendingAutoRetry,
   };
@@ -203,14 +273,19 @@ export function disarmSafetyRefusalAutoRetry(
 export function safetyRefusalRefusedCanonicalModel(
   episode: SafetyRefusalEpisodeState | null,
   sessionId: string | null | undefined,
-  isActive: boolean,
-  persistedMessageId: string | null,
+  active: SafetyRefusalActiveIdentity | null,
   fallbackPersistedCanonicalModel: string | null,
 ): string | null {
   if (
     sessionId &&
-    isActive &&
-    matchesActiveEpisode(episode, sessionId, normalizePersistedId(persistedMessageId))
+    active &&
+    matchesActiveEpisode(
+      episode,
+      sessionId,
+      active.surface,
+      active.surface === 'live' ? normalizeId(active.liveInstanceId) : null,
+      normalizeId(active.persistedMessageId),
+    )
   ) {
     return episode.refusedCanonicalModel;
   }
@@ -220,14 +295,19 @@ export function safetyRefusalRefusedCanonicalModel(
 export function effectiveSafetyRefusalModelId(
   episode: SafetyRefusalEpisodeState | null,
   sessionId: string | null | undefined,
-  isActive: boolean,
-  persistedMessageId: string | null,
+  active: SafetyRefusalActiveIdentity | null,
   fallbackModelId: string | null,
 ): string | null {
   if (
     sessionId &&
-    isActive &&
-    matchesActiveEpisode(episode, sessionId, normalizePersistedId(persistedMessageId)) &&
+    active &&
+    matchesActiveEpisode(
+      episode,
+      sessionId,
+      active.surface,
+      active.surface === 'live' ? normalizeId(active.liveInstanceId) : null,
+      normalizeId(active.persistedMessageId),
+    ) &&
     episode.switchedModel
   ) {
     return episode.switchedModel.model;
@@ -238,14 +318,19 @@ export function effectiveSafetyRefusalModelId(
 export function hasSwitchedSafetyRefusalModel(
   episode: SafetyRefusalEpisodeState | null,
   sessionId: string | null | undefined,
-  isActive: boolean,
-  persistedMessageId: string | null,
+  active: SafetyRefusalActiveIdentity | null,
   currentCanonicalModel: string | null,
 ): boolean {
   if (
     !sessionId ||
-    !isActive ||
-    !matchesActiveEpisode(episode, sessionId, normalizePersistedId(persistedMessageId))
+    !active ||
+    !matchesActiveEpisode(
+      episode,
+      sessionId,
+      active.surface,
+      active.surface === 'live' ? normalizeId(active.liveInstanceId) : null,
+      normalizeId(active.persistedMessageId),
+    )
   ) {
     return false;
   }

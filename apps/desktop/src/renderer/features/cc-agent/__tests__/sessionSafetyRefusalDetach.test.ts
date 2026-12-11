@@ -7,6 +7,7 @@ import {
   hasSwitchedSafetyRefusalModel,
   noteSafetyRefusalModelSwitchedInEpisode,
   syncSafetyRefusalEpisode,
+  type SafetyRefusalActiveIdentity,
   type SafetyRefusalEpisodeState,
 } from '@cindy/maker-shared/safety-refusal-ui-state';
 import { callbacksFromSessionModule } from './loadSidebarCallback';
@@ -15,9 +16,14 @@ const sessionCallback = callbacksFromSessionModule('CCAgentSessionView.tsx');
 
 describe('CCAgentSessionView safety refusal episode callbacks', () => {
   it('clears staged safety-refusal model state when detaching a deferred Smart Routing route, without clearing manual switches', async () => {
+    const activeSafetyRefusalRef: { current: SafetyRefusalActiveIdentity | null } = {
+      current: { surface: 'live', liveInstanceId: 'inst-1', persistedMessageId: null },
+    };
     const safetyRefusalEpisodeRef: { current: SafetyRefusalEpisodeState | null } = {
       current: {
         sessionId: 's1',
+        surface: 'live',
+        liveInstanceId: 'inst-1',
         persistedMessageId: null,
         refusedCanonicalModel: 'gpt-5.4',
         switchedModel: null,
@@ -35,8 +41,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
       sessionId: 's1',
       updateSafetyRefusalEpisode,
       noteSafetyRefusalModelSwitchedInEpisode,
-      isSafetyRefusalOfferRef: { current: true },
-      safetyRefusalPersistedMessageIdRef: { current: null },
+      activeSafetyRefusalRef,
       sessionPersistedSafetyCanonicalModelRef: { current: 'gpt-5.4' },
     });
     const clearStagedSafetyRefusalModelSwitch = sessionCallback('clearStagedSafetyRefusalModelSwitch', {
@@ -125,11 +130,13 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
   });
 
   it('auto-retries on tail card when a live safety refusal settles to tail after model switch', () => {
+    const activeSafetyRefusalRef: { current: SafetyRefusalActiveIdentity | null } = {
+      current: { surface: 'live', liveInstanceId: 'inst-1', persistedMessageId: null },
+    };
     const safetyRefusalEpisodeRef: { current: SafetyRefusalEpisodeState | null } = {
       current: syncSafetyRefusalEpisode(null, {
         sessionId: 's1',
-        isActive: true,
-        persistedMessageId: null,
+        active: activeSafetyRefusalRef.current,
         persistedCanonicalModel: 'gpt-5.4',
         stagedSelectionKey: null,
         isBusyOrRunning: false,
@@ -142,21 +149,16 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
       safetyRefusalEpisodeRef.current = next;
       return next;
     };
-    const isSafetyRefusalOfferRef = { current: true };
-    const isLiveSafetyRefusalErrorRef = { current: true };
-    const isTailSafetyRefusalActiveRef = { current: false };
-    const safetyRefusalPersistedMessageIdRef: { current: string | null } = { current: null };
     const sessionPersistedSafetyCanonicalModelRef: { current: string | null } = { current: 'gpt-5.4' };
     const fallbackEffectiveSafetyModelIdRef: { current: string | null } = { current: 'gpt-5.4' };
 
     const openModelPicker = vi.fn();
     const handleLiveSwitchModelAndRetry = sessionCallback('handleLiveSwitchModelAndRetry', {
       sessionId: 's1',
-      isSafetyRefusalOffer: true,
+      activeSafetyRefusalRef,
       canSwitchModelForSafetyRefusal: true,
       updateSafetyRefusalEpisode,
       armSafetyRefusalAutoRetry,
-      safetyRefusalPersistedMessageIdRef,
       sessionPersistedSafetyCanonicalModelRef,
       getCurrentRecoveryClientId: () => 'user-1',
       sharedTaskRecovery: { openModelPicker },
@@ -165,8 +167,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
       sessionId: 's1',
       updateSafetyRefusalEpisode,
       noteSafetyRefusalModelSwitchedInEpisode,
-      isSafetyRefusalOfferRef,
-      safetyRefusalPersistedMessageIdRef,
+      activeSafetyRefusalRef,
       sessionPersistedSafetyCanonicalModelRef,
     });
     const handleRetry = vi.fn();
@@ -175,22 +176,19 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     const triggerPendingSafetySwitchRetry = sessionCallback('triggerPendingSafetySwitchRetry', {
       sessionId: 's1',
       safetyRefusalEpisodeRef,
-      isSafetyRefusalOfferRef,
+      activeSafetyRefusalRef,
       updateSafetyRefusalEpisode,
       hasPendingAgentSwitchOperation: () => false,
-      safetyRefusalPersistedMessageIdRef,
       effectiveSafetyRefusalModelId,
       fallbackEffectiveSafetyModelIdRef,
       usageModelSelection: (model: string) => ({ servingUsageId: model.toLowerCase() }),
       hasSwitchedSafetyRefusalModel,
       disarmSafetyRefusalAutoRetry,
-      isLiveSafetyRefusalErrorRef,
       errorRetryText: null,
       handleRetry,
       getCurrentRecoveryClientId: () => null,
       canContinueError: false,
       handleContinueAfterError,
-      isTailSafetyRefusalActiveRef,
       handleErrorTailContinue,
     });
 
@@ -200,14 +198,11 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     noteSafetyRefusalModelSwitched('claude-sonnet-4-6');
     sessionPersistedSafetyCanonicalModelRef.current = 'claude-sonnet-4-6';
     fallbackEffectiveSafetyModelIdRef.current = 'claude-sonnet-4-6';
-    safetyRefusalPersistedMessageIdRef.current = 'err-42';
-    isLiveSafetyRefusalErrorRef.current = false;
-    isTailSafetyRefusalActiveRef.current = true;
+    activeSafetyRefusalRef.current = { surface: 'tail', liveInstanceId: null, persistedMessageId: 'err-42' };
     updateSafetyRefusalEpisode((prev) =>
       syncSafetyRefusalEpisode(prev, {
         sessionId: 's1',
-        isActive: true,
-        persistedMessageId: 'err-42',
+        active: activeSafetyRefusalRef.current,
         persistedCanonicalModel: 'claude-sonnet-4-6',
         stagedSelectionKey: null,
         isBusyOrRunning: false,
