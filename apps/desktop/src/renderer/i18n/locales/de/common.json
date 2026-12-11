@@ -27465,6 +27465,8 @@
       "coveredByMerged": "Bereits Teil des smarten Anbieters {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
+      "allowCredits": "Nach Verbrauch des Kontingents mit Credits fortfahren",
+      "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
@@ -27543,6 +27545,8 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
         "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",

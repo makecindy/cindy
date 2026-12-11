@@ -119,7 +119,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
       if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
         edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
-          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier'].includes(edit.field)))
+          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier', 'allowCredits'].includes(edit.field)))
         && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
           && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
         throwIpcError('INVALID_PARAMS', 'invalid source route edits');

@@ -27308,6 +27308,8 @@
       "coveredByMerged": "已在智能供方 {{name}} 中，仅计一次",
       "notConnected": "未连线",
       "remove": "逐出此路",
+      "allowCredits": "额尽则以 credits 续之",
+      "poolCreditsNote": "账号组循组规使用 credits，此处不可另设",
       "useSource": "令此路用 {{name}}",
       "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
@@ -27386,6 +27388,8 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsDisabledHint": "智能择路不耗此 credits，可于路由中勾选启用",
         "creditsUnlimited": "{{left}}% · credits 无限"
       },
       "recentTitle": "近日所择",

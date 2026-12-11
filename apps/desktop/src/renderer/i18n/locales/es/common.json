@@ -27788,6 +27788,8 @@
       "coveredByMerged": "Ya forma parte del proveedor inteligente {{name}}; cuenta una sola vez",
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
+      "allowCredits": "Continuar con créditos al agotar la cuota",
+      "poolCreditsNote": "Los grupos de cuentas usan credits según sus propias reglas. No puedes configurarlo por separado aquí.",
       "useSource": "Permitir que esta ruta use {{name}}",
       "sourceOffHint": "Al desactivarla, las tareas nuevas dejan de usarla. Las tareas que ya la usan no se interrumpen y cambian automáticamente a otra fuente a partir de su siguiente mensaje.",
       "sourceOffHintNoAlternative": "Ahora no hay otra fuente que pueda sustituirla. Al desactivarla, las tareas que la usan la seguirán usando por ahora y cambiarán automáticamente cuando haya otra fuente disponible; las tareas nuevas usarán el modelo que elegiste originalmente.",
@@ -27866,6 +27868,8 @@
         "off": "Sin usar",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsDisabled": "{{left}} % · {{credits}} credits sin activar",
+        "creditsDisabledHint": "El enrutamiento inteligente no usará estos credits. Puedes activarlos en la configuración de la ruta.",
         "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Elecciones recientes",
