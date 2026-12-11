@@ -159,6 +159,9 @@ import {
   isSessionInTurn,
   wireSessionToIpc,
   releaseSessionBindingsForOwnerBoundary,
+  recordRemoteReadInterrupted,
+  recordRemoteRunEnded,
+  clearRemoteReadInterruption,
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
@@ -2231,6 +2234,9 @@ export function getMaker(): Maker {
       listFallbackPluginEngineSkills: desktopPluginEngineSkillLister,
       startDeviceAgentSession: createDeviceAgentStarter({
         readImageDeliveryEpoch: readGeneratedImageEpoch,
+        onRemoteReadInterrupted: recordRemoteReadInterrupted,
+        onRemoteRunEnded: recordRemoteRunEnded,
+        onRemoteReadRestored: clearRemoteReadInterruption,
         attachmentPreservation: sessionId => attachmentPreservation(sessionId),
         attachmentStorageRoots: sessionId => attachmentStorageRoots(sessionId),
         ensureWorktreeReady: (sessionId, signal) =>
