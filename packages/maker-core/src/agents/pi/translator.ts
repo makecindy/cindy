@@ -346,7 +346,17 @@ function stopPiGenerationHeartbeat(ctx: PiTranslateContext): void {
   ctx.generationOpenAt = 0;
 }
 
+export function pushPiTerminal(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateContext, event: AgentEvent): void {
+  if (event.type === 'done' && (event.data as { status?: string })?.status === 'cancelled') {
+    const clear = ctx.plan.clear();
+    if (clear) queue.push(clear);
+  }
+  ctx.plan = new PiPlan();
+  queue.push(event);
+}
+
 function settlePiRun(ctx: PiTranslateContext): void {
+  ctx.pendingPlans.clear();
   ctx.turnSettled = true;
   ctx.isStreaming = false;
   ctx.pendingPriceVariants = [];
@@ -1005,7 +1015,7 @@ function translatePiEventInternal(
       const toolName = String(event.toolName ?? 'tool');
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
-      if (toolName === 'update_plan' && !event.parentToolCallId && toolUseId) {
+      if (toolName === 'update_plan' && event.cindyPlanCall === true && !event.parentToolCallId && toolUseId) {
         ctx.pendingPlans.set(toolUseId, toolArgs);
         return;
       }
@@ -1222,11 +1232,6 @@ function translatePiEventInternal(
         : hostAbortRequested || ctx.finalAssistantStopReason === 'aborted'
           ? 'cancelled'
           : 'completed';
-      ctx.pendingPlans.clear();
-      if (outcome === 'cancelled') {
-        const clear = ctx.plan.clear();
-        if (clear) queue.push(clear);
-      }
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
@@ -1257,7 +1262,7 @@ function translatePiEventInternal(
           outputTokens: ctx.turnOutput,
         });
       }
-      queue.push({
+      pushPiTerminal(queue, ctx, {
         type: 'done',
         data: {
           type: 'pi/agent_settled',
@@ -1319,7 +1324,7 @@ function translatePiEventInternal(
         ctx.pendingAssistantError = null;
         clearPiHostAbortRequests(ctx);
         pushStatus(queue, ctx, 'Done', false);
-        queue.push({
+        pushPiTerminal(queue, ctx, {
           type: 'done',
           data: { type: 'pi/auto_retry_end', status: 'cancelled', usage: piTurnUsageOf(ctx) },
           source: 'pi',
@@ -1358,7 +1363,7 @@ function translatePiEventInternal(
         source: 'pi',
       });
       pushStatus(queue, ctx, 'Done', false);
-      queue.push({
+      pushPiTerminal(queue, ctx, {
         type: 'done',
         data: {
           type: 'pi/auto_retry_end', status: 'failed', result: '',

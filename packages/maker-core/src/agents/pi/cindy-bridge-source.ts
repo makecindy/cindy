@@ -44,6 +44,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 )];
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
+export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
 export const CINDY_PI_MODEL_REQUEST_INPUT_PREFIX = '[CINDY_MODEL_REQUEST]:';
 export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
@@ -4698,6 +4699,11 @@ function ownsPlanTool(pi: any): boolean {
 }
 
 function registerCindyPlanTool(pi: any): void {
+  pi.on('tool_execution_start', (event: any, ctx: any) => {
+    if (event.toolName === 'update_plan' && !event.parentToolCallId && ownsPlanTool(pi)) {
+      ctx.ui.setStatus(${JSON.stringify(CINDY_PI_PLAN_CALL_STATUS)}, event.toolCallId);
+    }
+  });
   pi.on('session_start', () => {
     if (typeof pi.getAllTools !== 'function') return;
     const tools = pi.getAllTools();

@@ -1085,6 +1085,40 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     } finally { await session.close(); }
   });
 
+  it('waits for the existing update_plan extension before stopping and clears progress before exit', async () => {
+    const deps = buildDeps();
+    const agent = new PiAgent(deps);
+    const handle = await agent.startSession({ sessionId: 'plan-stop', workingDir: cwd, model: 'm' });
+    const session = new Session({ id: 'plan-stop', agentKind: 'pi', workDir: cwd,
+      handle, capabilities: agent.capabilities, logger: deps.logger, turnStallMs: 0 });
+    const seen: import('../../../types/events.js').AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      await session.send('perform work');
+      captured.onEvent?.({ type: 'agent_start' });
+      const plan = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      captured.onEvent?.({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText: 'owned' });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'owned', args: { plan } });
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'owned',
+        result: { details: { cindyPlan: plan } } });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'extension' });
+      await vi.waitFor(() => expect(session.getTurnControlSnapshot().activeToolCount).toBe(1));
+      expect(await session.requestGracefulStop()).toMatchObject({ status: 'waiting-for-safe-point' });
+      expect(captured.requests.some(request => request.type === 'abort')).toBe(false);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'extension', result: {} });
+      await vi.waitFor(() => expect(captured.requests.filter(request => request.type === 'abort')).toHaveLength(1));
+      captured.onExit?.({ code: 0, signal: null });
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+      expect(seen.filter(event => event.type === 'tool_use' || event.type === 'done').map(event => event.data))
+        .toMatchObject([
+          { toolName: 'update_plan', input: { plan } },
+          { toolName: 'pi:update_plan', toolUseId: 'extension' },
+          { toolName: 'update_plan', input: { plan: [] } },
+          { status: 'cancelled' },
+        ]);
+    } finally { await handle.close(); }
+  });
+
   it.each([{ code: 0, stopped: false }, { code: 1, stopped: false }, { code: 0, stopped: true }, { code: 1, stopped: true }])('settles Pi exit $code after Stop=$stopped without replay', async ({ code, stopped }) => {
     const deps = buildDeps();
     const agent = new PiAgent(deps);

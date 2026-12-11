@@ -69,15 +69,37 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
-  it('clears interrupted progress without completing it or changing its history on resume', () => {
+  it('tracks an unowned update_plan as an active tool immediately and never converts its result to a plan', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolName: 'update_plan', toolCallId: 'extension' };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args: { path: 'fixture' } }), queue, ctx);
+    const uses = () => events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(uses()).toEqual([{ toolName: 'pi:update_plan', toolUseId: 'extension', input: { path: 'fixture' } }]);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result: {
+      details: { cindyPlan: [{ step: 'Unrelated', status: 'pending' }] },
+    } }), queue, ctx);
+    expect(uses()).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'tool_result_full', data: expect.objectContaining({ toolUseId: 'extension' }),
+    }));
+    disposePiTranslateContext(ctx);
+  });
+
+  it.each(['agent_settled', 'auto_retry_end'])('clears cancelled progress on %s without changing history on resume', terminal => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
     const widget = { method: 'setWidget', widgetKey: 'plan-todos', widgetLines: ['☑ First', '☐ Second'] };
     send('agent_start');
     send('extension_ui_request', widget);
+    if (terminal === 'auto_retry_end') send('auto_retry_start', { attempt: 1, maxAttempts: 2 });
     markPiHostAbortRequested(ctx);
+    send(terminal, { success: false });
     send('agent_settled');
+    expect(events.filter(event => event.type === 'tool_use' || event.type === 'done').map(event => event.type))
+      .toEqual(['tool_use', 'tool_use', 'done']);
     send('agent_start');
     send('extension_ui_request', widget);
     const rows = events.filter(e => e.type === 'tool_use').map(e => e.data as { toolUseId: string });
