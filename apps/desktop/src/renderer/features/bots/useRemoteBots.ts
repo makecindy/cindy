@@ -246,10 +246,9 @@ export function useRemoteBotSync(): void {
       generations.set(deviceId, epoch);
       return schedule(async () => {
         if (!relayAvailable || !current() || rosterRefreshes.get(deviceId) !== schedule) return;
-        updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
         const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
-          updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, generation: undefined } : bot));
+          updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: false, connectionKnown: false, generation: undefined } : bot));
         };
         try {
           const request: RemoteCollectionListRequest = {

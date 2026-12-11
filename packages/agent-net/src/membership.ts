@@ -4,6 +4,7 @@ export interface AgentNetMembershipPorts {
   readDeviceLinkDeviceIds(): Promise<readonly string[] | null>;
   apply(rule: PeerRule): void;
   active(): boolean;
+  registrationPending?(): boolean;
   now?(): number;
   random?(): number;
   log?: { info(message: string): void };
@@ -16,7 +17,7 @@ export const MEMBERSHIP_RETRY_FIRST_MS = 10_000;
 
 export class AgentNetMembership {
   private directory = new Map<string, boolean>();
-  private listed: { ids: ReadonlySet<string>; at: number } | null = null;
+  private listed: { ids: ReadonlySet<string>; at: number; registrationPending: boolean } | null = null;
   private removedHere = new Map<string, number>();
   private excludedIds: ReadonlySet<string> = new Set();
   private current: PeerRule = { allowed: null, refused: [] };
@@ -39,6 +40,8 @@ export class AgentNetMembership {
   rule(): PeerRule { return this.current; }
 
   hasDeviceList(): boolean { return this.listed !== null; }
+
+  listPredatesRegistration(): boolean { return this.listed?.registrationPending === true; }
 
   lists(deviceId: string): boolean | null { return this.listed ? this.listed.ids.has(deviceId) : null; }
 
@@ -64,10 +67,10 @@ export class AgentNetMembership {
     return this.reading ?? Promise.resolve();
   }
 
-  noteDeviceList(ids: Iterable<string>, startedAt = this.now()): void {
+  noteDeviceList(ids: Iterable<string>, startedAt = this.now(), registrationPending = false): void {
     if (startedAt < this.resetAt) return;
     if (this.listed && this.listed.at > startedAt) return;
-    this.listed = { ids: new Set(ids), at: startedAt };
+    this.listed = { ids: new Set(ids), at: startedAt, registrationPending };
     this.lastReadAt = Math.max(this.lastReadAt, startedAt);
     this.lastReadFailed = false;
     for (const [id, removedAt] of this.removedHere) if (removedAt < startedAt) this.removedHere.delete(id);
@@ -83,6 +86,7 @@ export class AgentNetMembership {
     if (this.reading) return this.reading;
     if (this.deferred) { clearTimeout(this.deferred); this.deferred = null; }
     const startedAt = this.now();
+    const registrationPending = this.ports.registrationPending?.() === true;
     this.lastReadAt = startedAt;
     const epoch = this.epoch;
     const reading = (async () => {
@@ -90,7 +94,7 @@ export class AgentNetMembership {
       try { ids = await this.ports.readDeviceLinkDeviceIds(); } catch { ids = null; }
       if (epoch !== this.epoch) return;
       this.lastReadFailed = !ids;
-      if (ids) this.noteDeviceList(ids, startedAt);
+      if (ids) this.noteDeviceList(ids, startedAt, registrationPending);
     })().finally(() => {
       if (this.reading === reading) this.reading = null;
       if (epoch === this.epoch) this.scheduleBackground();
