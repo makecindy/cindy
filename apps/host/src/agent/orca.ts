@@ -78,7 +78,7 @@ import type { MakerSessionCreateOpts } from '../../../desktop/src/main/maker-ipc
 import { MAKER_INVOKE, MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { cancelPrecreatedWorktree } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { createOrcaWorkerSettings, type WorkerRolesStorage } from '../../../desktop/src/main/maker-ipc/workerRolesCore.js';
+import { createOrcaWorkerSettings, workerPermissionAfter, type WorkerRolesStorage } from '../../../desktop/src/main/maker-ipc/workerRolesCore.js';
 import { storedSessionOptions, type createInputQueue } from './input-queue.mjs';
 import { assertHostOrcaRouteSupported, assertHostTaskExecutionSupported } from './send-preflight.js';
 import { getNewMakerWorktreeBranchPreference } from './worktree-branch-preferences.js';
@@ -1045,7 +1045,17 @@ export function createHostOrca(ports: HostOrcaPorts) {
     workerRolesOwnerId: owner?.userId ?? null,
     workerRoles: {
       read: check => permissions.workerRoles.read(captureAuthority(check)),
-      apply: (operation, check) => permissions.workerRoles.apply(operation, captureAuthority(check)),
+      async apply(operation, check) {
+        const assertCurrent = captureAuthority(check);
+        const result = await permissions.workerRoles.apply(operation, assertCurrent);
+        const mode = workerPermissionAfter(null, operation);
+        if (mode) {
+          assertCurrent();
+          permissionMode = mode;
+          permissionGeneration = ports.input.profileHoldGeneration();
+        }
+        return result;
+      },
     } satisfies WorkerRolesStorage,
     selfDeviceId: ports.selfDeviceId,
     startRemoteWorkers: () => remoteWorkers.start(),

@@ -2,7 +2,7 @@ import nativeFs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode.js';
+import { isOrcaWorkerPermissionMode, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode.js';
 import {
   ORCA_WORKER_ROLE_TASK_MAX_LENGTH, parseOrcaWorkerRoles, parseOrcaWorkerRolesMutation,
   type OrcaWorkerDefaults, type OrcaWorkerRoles, type OrcaWorkerRolesMutation, type OrcaWorkerRolePermission,
@@ -172,6 +172,19 @@ export function workerRolesCommands<T>(ports: {
 type WorkerSettingsMode = OrcaWorkerPermissionMode | null;
 const workerSettingsWrites = new Map<string, Promise<void>>();
 
+function withWorkerPermission(roles: OrcaWorkerRoles, mode: WorkerSettingsMode): OrcaWorkerRoles {
+  return roles.defaults ? { ...roles, defaults: { ...roles.defaults, permission: resolveOrcaWorkerPermissionMode(mode) } } : roles;
+}
+
+export function workerPermissionAfter(mode: WorkerSettingsMode, operation: OrcaWorkerRolesMutation): WorkerSettingsMode {
+  return operation.kind === 'remember' && operation.choice && operation.permission ? operation.permission : mode;
+}
+
+function storedWorkerMode(raw: unknown): WorkerSettingsMode {
+  const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).permissionMode : raw;
+  return isOrcaWorkerPermissionMode(value) ? value : null;
+}
+
 export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
   const relative = path.relative(profileDir, ownerDir);
   if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) throw new Error('Invalid Worker owner directory');
@@ -209,22 +222,21 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
     if (info && (!info.isFile() || info.nlink !== 1n)) unsafe();
     return info;
   }
-  function load() {
+  async function readOpened(before: nativeFs.BigIntStats): Promise<unknown> {
+    const handle = await nativeFs.promises.open(file, nativeFs.constants.O_RDONLY | (nativeFs.constants.O_NOFOLLOW ?? 0) | (nativeFs.constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile() || opened.nlink !== 1n || opened.size > 2_000_000n || identity(opened) !== identity(before)) unsafe();
+      const text = await handle.readFile('utf8');
+      try { return JSON.parse(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; return null; }
+    } finally { await handle.close(); }
+  }
+  async function load() {
     verifyDirectory();
     const before = target();
-    let raw: unknown = null;
-    if (before) {
-      const fd = nativeFs.openSync(file, nativeFs.constants.O_RDONLY | (nativeFs.constants.O_NOFOLLOW ?? 0) | (nativeFs.constants.O_NONBLOCK ?? 0));
-      try {
-        const opened = nativeFs.fstatSync(fd, { bigint: true });
-        if (!opened.isFile() || opened.nlink !== 1n || opened.size > 2_000_000n || identity(opened) !== identity(before)) unsafe();
-        const text = nativeFs.readFileSync(fd, 'utf8');
-        try { raw = JSON.parse(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-      } finally { nativeFs.closeSync(fd); }
-    }
+    const raw = before ? await readOpened(before) : null;
     const object = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
-    const value = object ? object.permissionMode : raw;
-    const mode = isOrcaWorkerPermissionMode(value) ? value : null;
+    const mode = storedWorkerMode(raw);
     const roles = object && Object.hasOwn(object, 'roles') ? checkedWorkerRoles({
       roles: object.roles as OrcaWorkerRoles['roles'], defaults: object.defaults as OrcaWorkerRoles['defaults'],
     }) : undefined;
@@ -242,7 +254,7 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
     void tail.then(() => { if (workerSettingsWrites.get(file) === tail) workerSettingsWrites.delete(file); });
     return result;
   }
-  async function save(state: ReturnType<typeof load>, mode: WorkerSettingsMode, roles: OrcaWorkerRoles | undefined,
+  async function save(state: Awaited<ReturnType<typeof load>>, mode: WorkerSettingsMode, roles: OrcaWorkerRoles | undefined,
     check: () => void, exclusive = false) {
     check();
     verifyDirectory(check);
@@ -255,7 +267,7 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
       return !!info && info.isFile() && identity(info) === original;
     };
     try {
-      const data = roles ? { permissionMode: mode, ...roles } : mode;
+      const data = roles ? { permissionMode: mode, ...withWorkerPermission(roles, mode) } : mode;
       const bytes = Buffer.from(JSON.stringify(data, null, 2) + '\n');
       await new Promise<void>((resolve, reject) => nativeFs.writeFile(fd, bytes, error => error ? reject(error) : resolve()));
       for (let attempt = 0; ; attempt++) {
@@ -279,12 +291,16 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
     }
   }
   const workerRoles: WorkerRolesStorage = {
-    read: check => ordered(() => { check(); const state = load(); return state.roles ?? initialWorkerRoles(state.mode); }),
+    read: check => ordered(async () => {
+      check();
+      const state = await load();
+      return withWorkerPermission(state.roles ?? initialWorkerRoles(state.mode), state.mode);
+    }),
     apply: (operation, check) => ordered(async () => {
       check();
-      const state = load();
-      const result = changeWorkerRoles(state.roles ?? initialWorkerRoles(state.mode), operation);
-      await save(state, state.mode, result, check);
+      const state = await load();
+      const result = changeWorkerRoles(withWorkerPermission(state.roles ?? initialWorkerRoles(state.mode), state.mode), operation);
+      await save(state, workerPermissionAfter(state.mode, operation), result, check);
       return result;
     }),
   };
@@ -294,35 +310,27 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
       verifyDirectory();
       const before = target();
       if (!before) return null;
-      if (before.size > 2_000_000n) unsafe();
-      const text = await nativeFs.promises.readFile(file, { encoding: 'utf8', flag: nativeFs.constants.O_RDONLY | (nativeFs.constants.O_NOFOLLOW ?? 0) });
+      const raw = await readOpened(before);
       verifyDirectory();
       const after = target();
       if (!after || identity(after) !== identity(before)) unsafe();
-      try {
-        const raw = JSON.parse(text);
-        const value = raw?.permissionMode ?? raw;
-        return isOrcaWorkerPermissionMode(value) ? value : null;
-      } catch (error) {
-        if (error instanceof SyntaxError) return null;
-        throw error;
-      }
+      return storedWorkerMode(raw);
     }),
     update: (change: (mode: WorkerSettingsMode) => WorkerSettingsMode, check: () => void) => ordered(async () => {
       check();
-      const state = load();
+      const state = await load();
       await save(state, change(state.mode), state.roles, check);
     }),
     reset: (check: () => void, validate?: (mode: WorkerSettingsMode) => void) => ordered(async () => {
       check();
-      const state = load();
+      const state = await load();
       validate?.(state.mode);
       if (state.roles) await save(state, null, state.roles, check);
       else if (state.before) { state.assertTarget(); check(); nativeFs.unlinkSync(file); }
     }),
     createIfMissing: (mode: OrcaWorkerPermissionMode, check: () => void) => ordered(async () => {
       check();
-      const state = load();
+      const state = await load();
       if (state.before && (!state.roles || state.mode !== null)) return false;
       try { await save(state, mode, state.roles, check, !state.before); }
       catch (error) {

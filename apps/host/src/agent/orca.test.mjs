@@ -1501,14 +1501,14 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     for (const latch of publishLatches) latch.mock.restore();
     assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
 
-    const readFile = fs.readFile;
+    const open = fs.open;
     let reload = null;
-    const readLatch = t.mock.method(fs, 'readFile', async (file, ...rest) => {
+    const readLatch = t.mock.method(fs, 'open', async (file, ...rest) => {
       if (file === preferencePath && reload) {
         reload.reached.resolve();
         await reload.gate.promise;
       }
-      return readFile(file, ...rest);
+      return open(file, ...rest);
     });
     const attempt = async round => {
       reload = { reached: Promise.withResolvers(), gate: Promise.withResolvers() };

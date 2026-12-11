@@ -187,3 +187,48 @@ test('an authenticated A caller cannot read or change preferences on an Orca ins
   assert.equal(await fs.readFile(f.file, 'utf8'), '"auto"\n');
   assert.equal(f.published.length, 0);
 });
+
+test('Worker default permission keeps one source across role choices, permission edits, reset and seed', async t => {
+  const f = await fixture(t);
+  const permissions = createOrcaWorkerSettings(f.root, f.ownerDir);
+  const stored = async () => JSON.parse(await fs.readFile(f.file, 'utf8'));
+  const agree = async (mode: string | null, permission: string) => {
+    assert.equal(await permissions.read(), mode);
+    assert.equal((await f.get('phone')).defaults?.permission, permission);
+    const saved = await stored();
+    assert.equal(saved.permissionMode, mode);
+    assert.equal(saved.defaults.permission, permission);
+  };
+  await f.remember('first');
+  await agree('auto', 'auto');
+  await permissions.update(() => 'bypassPermissions', () => {});
+  await agree('bypassPermissions', 'bypassPermissions');
+  await f.apply('phone', { kind: 'remember', role: 'reviewer', permission: 'auto', choice: { agent: 'pi' } });
+  await agree('auto', 'auto');
+  await f.apply('phone', { kind: 'remember', role: 'tester', permission: 'bypassPermissions' });
+  await agree('auto', 'auto');
+  assert.equal((await f.get('phone')).roles[0]?.permission, 'bypassPermissions');
+  await permissions.reset(() => {});
+  await agree(null, 'bypassPermissions');
+  assert.equal(await permissions.createIfMissing('auto', () => {}), true);
+  await agree('auto', 'auto');
+});
+
+test('a permission file swapped in only while it is opened is never trusted', async t => {
+  const f = await fixture(t);
+  const permissions = createOrcaWorkerSettings(f.root, f.ownerDir);
+  const side = path.join(f.root, 'original.json'), forged = path.join(f.root, 'forged.json');
+  await fs.writeFile(forged, '"bypassPermissions"\n');
+  const original = nativeFs.promises.open;
+  const hook = t.mock.method(nativeFs.promises, 'open', async (...args: Parameters<typeof original>) => {
+    if (args[0] !== f.file) return original(...args);
+    nativeFs.renameSync(f.file, side);
+    nativeFs.renameSync(forged, f.file);
+    try { return await original(...args); } finally {
+      nativeFs.renameSync(f.file, forged);
+      nativeFs.renameSync(side, f.file);
+    }
+  });
+  try { await assert.rejects(permissions.read(), /Unsafe Worker preference path/); } finally { hook.mock.restore(); }
+  assert.equal(await permissions.read(), 'auto');
+});
