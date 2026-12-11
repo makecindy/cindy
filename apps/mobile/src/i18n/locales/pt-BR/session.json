@@ -811,6 +811,7 @@
     "upstreamStatusErrorWithProvider": "O serviço de {{provider}} retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
     "modelAccessDenied": "Sua conta atual do provedor de modelos não tem acesso a este modelo. Troque de modelo ou confirme as permissões.",
     "modelAccessDeniedWithProvider": "Sua conta {{provider}} não tem acesso a este modelo. Troque de modelo ou confirme as permissões de acesso.",
+    "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível. Encurte a solicitação ou escolha um modelo com mais orçamento e tente novamente.",
     "providerQuotaExhausted": "Cota ou saldo insuficiente na conta do provedor de modelos. Verifique a conta do provedor.",
     "providerQuotaExhaustedWithProvider": "Sua conta {{provider}} está sem cota ou saldo suficiente. Verifique o status da conta.",
     "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso"
