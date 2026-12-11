@@ -235,8 +235,7 @@ export function isAcpTransientModelCatalogError(signals: InterruptedTurnErrorSig
 
 function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boolean {
   return isAcpTransientEntityNotFoundError(signals)
-    || isAcpTransientInvalidArgumentError(signals)
-    || isAcpTransientModelCatalogError(signals);
+    || isAcpTransientInvalidArgumentError(signals);
 }
 
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
@@ -307,6 +306,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   const status = signals.errorStatus;
   if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
   if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
+  if (isAcpTransientModelCatalogError(signals)) return signals.hasRecoverableSessionContext === true;
   if (isAcpTransientRuntimeError(signals)) {
     return signals.hasRecoverableSessionContext !== false;
   }

@@ -105,6 +105,7 @@ const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not fou
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i;
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
@@ -209,6 +210,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
@@ -245,7 +247,6 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
   }
-  if (isAcpTransientModelCatalogError(signals)) return 'transient';
   if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||

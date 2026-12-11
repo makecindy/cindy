@@ -7242,7 +7242,7 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   }
 });
 
-test('auto-resume Antigravity stale model catalog: Host fails fast on fresh first beat, rebuilds once with a continuation after progress or native resume', async t => {
+test('auto-resume Antigravity stale model catalog with model-group routing: Host requires context and rebuilds once with a continuation', async t => {
   const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const AGY_STALE_CATALOG = {
     reason: 'acp-request-failed',
@@ -7250,6 +7250,7 @@ test('auto-resume Antigravity stale model catalog: Host fails fast on fresh firs
     isTerminal: true,
   };
   const agyOverrides = {
+    readModelGroupAutoSwitchMode: async () => 'enabled',
     readSession: async sessionId => ({
       id: sessionId,
       status: 'active',

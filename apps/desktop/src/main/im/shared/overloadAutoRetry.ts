@@ -6,10 +6,12 @@ import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/us
 import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
+  isAcpTransientModelCatalogError,
   isInterruptedTurnError,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
@@ -348,6 +350,7 @@ export function isChannelFallbackCandidateError(
   if (isNonFallbackControlError(errorData)) return false;
   const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (isAcpTransientModelCatalogError(signals)) return acpTransientRebuildMaxAttempts(signals) !== undefined;
   if (isChannelOverloadError(errorData, errorReason)) return true;
   return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
 }
@@ -504,10 +507,11 @@ export function decideChannelFallbackRecovery(input: {
   const signals = signalsWithProviderFallback(input.errorData, input.errorReason, input.providerId);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
   const resumeReason = autoResumeReasonForSignals(signals);
+  const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =
     input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
 
-  if (!input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
+  if (!catalogRecovery && !input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);
     if (overloadDecision.action === 'switch-model-group') {
       return {
@@ -546,7 +550,7 @@ export function decideChannelFallbackRecovery(input: {
   const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
   if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
 
-  if (input.modelGroupAutoSwitch === true) {
+  if (!catalogRecovery && input.modelGroupAutoSwitch === true) {
     const scope = modelGroupFailureScope(signals);
     if (scope === null) return { action: 'stop' };
     const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
@@ -606,9 +610,10 @@ export function decideChannelFallbackRecovery(input: {
     !input.fromStartupFailure &&
     acpRebuildMaxAttempts !== undefined &&
     hasRecoverableContext &&
-    isOverloadAutoRetryEnabled()
+    (isOverloadAutoRetryEnabled() || (catalogRecovery && input.modelGroupAutoSwitch === true))
   ) {
-    const maxSameSource = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
+    const requestedMaxAttempts = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
+    const maxSameSource = catalogRecovery ? Math.min(requestedMaxAttempts, acpRebuildMaxAttempts) : requestedMaxAttempts;
     if (input.sameSourceAttempt < maxSameSource) {
       const attempt = input.sameSourceAttempt + 1;
       return {
