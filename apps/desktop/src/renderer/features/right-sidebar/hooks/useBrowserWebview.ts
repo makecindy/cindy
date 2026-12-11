@@ -150,16 +150,26 @@ export function useBrowserWebview(
     return true;
   }, []);
 
-  const syncGuestUrl = useCallback((wv: WebviewTag, fallbackUrl?: string) => {
+  const syncGuestUrl = useCallback((wv: WebviewTag | null, fallbackUrl?: string) => {
     suppressStaleUrlRef.current = null;
     let currentUrl: string | undefined;
     try {
-      currentUrl = wv.getURL?.();
+      currentUrl = wv?.getURL?.();
     } catch {
     }
     const observedUrl = currentUrl || fallbackUrl;
     if (observedUrl) setObservedUrl(observedUrl);
   }, [setObservedUrl]);
+
+  const interruptNavigation = useCallback(() => {
+    const navSeq = ++navigationSeqRef.current;
+    pendingLoadSeqRef.current = null;
+    const current = webviewRef.current;
+    const webview = current && isWebviewLive(current) ? current : null;
+    const suppress = suppressStaleUrlRef.current;
+    if (suppress) syncGuestUrl(webview, suppress.staleUrl);
+    return { navSeq, webview };
+  }, [isWebviewLive, syncGuestUrl]);
 
   useEffect(() => {
     if (!enabled) {
@@ -338,10 +348,9 @@ export function useBrowserWebview(
     if (attempts.length >= BROWSER_NAVIGATION_FUSE_LIMIT) {
       navigationAttemptsRef.current = [];
       navigationFuseTrippedRef.current = true;
-      navigationSeqRef.current += 1;
-      suppressStaleUrlRef.current = null;
-      if (wv && isWebviewLive(wv)) {
-        callWebviewSafely(() => wv.stop());
+      const { webview } = interruptNavigation();
+      if (webview) {
+        callWebviewSafely(() => webview.stop());
       }
       setIsLoading(false);
       setCrash({ reason: 'navigation-loop' });
@@ -397,15 +406,14 @@ export function useBrowserWebview(
     } catch (reason) {
       onLoadRejected(reason, true);
     }
-  }, [isWebviewLive, syncGuestUrl]);
+  }, [interruptNavigation, isWebviewLive, syncGuestUrl]);
   const reload = useCallback(() => {
     navigationAttemptsRef.current = [];
     navigationFuseTrippedRef.current = false;
     setCrash(null);
     setResourceAlert(null);
-    const navSeq = ++navigationSeqRef.current;
-    const wv = webviewRef.current;
-    if (!wv || !isWebviewLive(wv)) {
+    const { navSeq, webview: wv } = interruptNavigation();
+    if (!wv) {
       setIsLoading(false);
       return;
     }
@@ -418,7 +426,7 @@ export function useBrowserWebview(
         }
       },
     );
-  }, [isWebviewLive]);
+  }, [interruptNavigation]);
   const goBack = useCallback(() => {
     const wv = webviewRef.current;
     if (!wv || !isWebviewLive(wv)) return;
@@ -430,13 +438,12 @@ export function useBrowserWebview(
     callWebviewSafely(() => wv.goForward());
   }, [isWebviewLive]);
   const stop = useCallback(() => {
-    navigationSeqRef.current += 1;
-    const wv = webviewRef.current;
-    if (wv && isWebviewLive(wv)) {
+    const { webview: wv } = interruptNavigation();
+    if (wv) {
       callWebviewSafely(() => wv.stop());
     }
     setIsLoading(false);
-  }, [isWebviewLive]);
+  }, [interruptNavigation]);
   const dismissResourceAlert = useCallback(() => setResourceAlert(null), []);
   const currentEntry = enabled ? browserWebviewPool.peek(tabId) : undefined;
   const currentWebview = currentEntry?.wrapper === wrapper ? currentEntry.webview : null;

@@ -401,6 +401,7 @@ describe('useBrowserWebview', () => {
     expect(mockWebview.stop).toHaveBeenCalledOnce();
     expect(current().crash).toEqual({ reason: 'navigation-loop' });
     expect(current().isLoading).toBe(false);
+    expect(current().url).toBe('https://www.taptap.cn/');
 
     act(() => current().reload());
     expect(mockWebview.reload).toHaveBeenCalledOnce();
@@ -437,6 +438,34 @@ describe('useBrowserWebview', () => {
 
     act(() => result!.reload());
     expect(result!.isLoading).toBe(false);
+  });
+
+  it.each([
+    ['stop', true], ['stop', false], ['reload', true], ['reload', false],
+  ] as const)('%s reconciles an optimistic address (guest URL available: %s)', async (command, canReadGuestUrl) => {
+    const pending = Promise.withResolvers<void>();
+    mockWebview.loadURL.mockReturnValueOnce(pending.promise);
+    let result: UseBrowserWebviewResult | null = null;
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+    act(() => result!.navigate('https://example.com/pending'));
+    expect(result!.url).toBe('https://example.com/pending');
+    const committedUrl = 'https://example.com/committed';
+    mockWebview.getURL.mockImplementationOnce(() => {
+      if (!canReadGuestUrl) throw new Error('detached');
+      return committedUrl;
+    });
+
+    act(() => result![command]());
+    const restoredUrl = canReadGuestUrl ? committedUrl : 'https://www.taptap.cn/';
+    expect(mockWebview[command]).toHaveBeenCalledOnce();
+    expect(result!.url).toBe(restoredUrl);
+    expect(result!.isLoading).toBe(command === 'reload');
+
+    await act(async () => pending.reject(new Error('ERR_ABORTED (-3) loading superseded URL')));
+    expect(result!.url).toBe(restoredUrl);
+    expect(result!.isLoading).toBe(command === 'reload');
+    expect(mockWebview.setAttribute).not.toHaveBeenCalled();
   });
 
   it('leaves loading immediately when the user stops the page', () => {
