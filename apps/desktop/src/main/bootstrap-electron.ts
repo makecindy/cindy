@@ -852,6 +852,7 @@ import {
   revokeFromRemoteDesktop,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
 import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
@@ -1841,6 +1842,21 @@ function installHostClientMode(): boolean {
       if (isCloudDirectoryRead(entry.channel)) {
         return deliverCloudDirectoryRead(document.signal, readMemberOwner, () => authManager.getActiveAuthRealm(),
           () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:orca:execution-devices') {
+        return deliverOrcaMemberRead(readMemberOwner, document.signal, async () => {
+          const revision = getPeerAccessRevision();
+          const self = getSelfDeviceId();
+          const result = await ipcProxy.invoke(entry, args, document) as { devices: import('@cindy/device-link').OrcaExecutionDeviceView[] };
+          if (revision !== getPeerAccessRevision() || self !== getSelfDeviceId())
+            throwIpcError('PRECONDITION_FAILED', 'Device directory changed');
+          const disabled = readDeviceLinkSettings().disabledControlDeviceIds;
+          return { devices: result.devices.filter(({ deviceId }) => {
+            const state = getPeerControlState(deviceId);
+            return deviceId !== self && !disabled.includes(deviceId) && !isAccessRevokedByPeer(deviceId)
+              && !state.disabled && (state.online !== false || hasOfflineDirectPath(deviceId)) && state.available !== false;
+          }) };
+        });
       }
       if (entry.channel === 'maker:review:start') {
         const peer = platformClient?.id;

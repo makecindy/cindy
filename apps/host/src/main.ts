@@ -224,6 +224,7 @@ import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, re
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
+import { admitHostProfile } from './agent/handover-admission.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
@@ -687,13 +688,14 @@ configureWindowsAtomicRename({
 mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
+const profileOccupancy = await admitHostProfile(profileDir, process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, undefined, () => isHostProfileHeldSync());
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
 const instanceId = randomUUID();
 let removeEndpoint: (() => void) | undefined;
 const releaseService = () => {
   try { removeEndpoint?.(); }
-  finally { serviceLease.release(); }
+  finally { try { profileOccupancy.release(); } finally { serviceLease.release(); } }
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
@@ -1273,6 +1275,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   configureHostOwner({ userDataDir: dataDir, ownerId });
   observeSkillProjectionBoundary(ownerId);
   const openDb = () => openOwnerDatabase({
+    admission: profileOccupancy.admission ?? undefined,
     userDataDir: dataDir,
     ownerId,
     isPackaged: false,
@@ -3282,6 +3285,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   readAccountSnapshot: () => ({ authenticated: account.authenticated, realm: account.realm,
     accountOwner: accountUser?.id ?? null, runtimeOwner: runtime.owner, token: currentSessionToken, device: currentDeviceId }),
   memberOrca: () => orca,
+  memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
