@@ -447,12 +447,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             audio: command.settings?.audio === true && !command.nativeAudio,
             video: {
               frameRate: { ideal: captureFps, max: captureFps },
-              ...(profile.captureMaxEdge > 0
-                ? {
-                    width: { max: profile.captureMaxEdge },
-                    height: { max: profile.captureMaxEdge },
-                  }
-                : {}),
             },
           });
         let currentSourceId = command.sourceId;

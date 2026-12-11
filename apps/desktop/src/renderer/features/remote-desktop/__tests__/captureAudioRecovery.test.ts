@@ -329,11 +329,7 @@ it('captures display video at 60Hz even when sender maxFramerate is 30fps', asyn
   await flush();
   expect(h.capture).toHaveBeenCalledWith({
     audio: false,
-    video: {
-      frameRate: { ideal: 60, max: 60 },
-      width: { max: 2560 },
-      height: { max: 2560 },
-    },
+    video: { frameRate: { ideal: 60, max: 60 } },
   });
   const lastCall = h.peers[0].video.setParameters.mock.calls.at(-1)?.[0] as {
     encodings: Array<{ maxFramerate?: number }>;
