@@ -95,6 +95,7 @@ async function probeCachedBinary(): Promise<DevCacheProbeResult> {
               path.join(root, 'windows-snapshot', f),
             );
     const digest = createHash('sha256').update(process.arch).update('v1');
+    if (process.platform === 'win32') digest.update(windowsSnapshotCargoTarget());
     for (const file of files) digest.update(await fs.readFile(file));
     const directory = path.join(
       app.getPath('userData'),

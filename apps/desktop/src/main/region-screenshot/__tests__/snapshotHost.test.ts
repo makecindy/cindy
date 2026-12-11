@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -441,4 +443,57 @@ describe('snapshot helper failure isolation', () => {
       }
     },
   );
+
+  it('ignores a legacy untargeted Windows dev cache and rebuilds with the explicit cargo target', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    vi.stubGlobal(
+      'process',
+      Object.defineProperties(Object.create(process), {
+        platform: { value: 'win32' },
+        arch: { value: 'arm64' },
+      }),
+    );
+    const legacyHash = createHash('sha256')
+      .update('arm64')
+      .update('v1')
+      .update('source')
+      .update('source')
+      .update('source')
+      .digest('hex');
+    const legacyBinary = path.join(
+      '/user-data',
+      'region-screenshot',
+      'native',
+      legacyHash,
+      'cindy-windows-screenshot-snapshot.exe',
+    );
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockImplementation(async (candidate: string) => {
+      if (candidate === legacyBinary) return undefined;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    mocks.fs.mkdir.mockResolvedValue(undefined);
+    mocks.fs.copyFile.mockReset().mockResolvedValue(undefined);
+    mocks.fs.rename.mockResolvedValue(undefined);
+    mocks.execFileAsync.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+    try {
+      const built = await resolveSnapshotBinary(true);
+      expect(built).toContain('cindy-windows-screenshot-snapshot.exe');
+      expect(built).not.toBe(legacyBinary);
+      expect(built).not.toContain(legacyHash);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+      const [, args] = mocks.execFileAsync.mock.calls[0] as [string, string[]];
+      expect(args.slice(0, 5)).toEqual([
+        'build',
+        '--release',
+        '--locked',
+        '--target',
+        'aarch64-pc-windows-msvc',
+      ]);
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
+  });
 });
