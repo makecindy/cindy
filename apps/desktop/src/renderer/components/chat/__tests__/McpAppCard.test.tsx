@@ -1130,6 +1130,41 @@ it('keeps a local iframe through a short offscreen interval and resumes it witho
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+it('ignores an eviction from the previous offscreen interval and closes the current one normally', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const evictions: Array<(release: boolean) => void> = [];
+  const mcpApps = vi.fn(() => new Promise<boolean>(resolve => evictions.push(resolve)));
+  vi.stubGlobal('electronAPI', { maker: { mcpApps } });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="task" clientId="card" title="Form" plugin={{ name: 'Form' }} />));
+    const intersect = [...state.intersections.values()][0];
+    for (const isIntersecting of [true, false, true, false]) await act(async () => intersect([{ isIntersecting }]));
+    expect(mcpApps).toHaveBeenCalledTimes(2);
+    const controller = state.controllers[0];
+    await act(async () => evictions[0](true));
+    expect(controller.close).not.toHaveBeenCalled();
+    await act(async () => evictions[1](true));
+    expect(controller.close).toHaveBeenCalledOnce();
+    expect(container.querySelector('iframe')).toBeNull();
+    await act(async () => intersect([{ isIntersecting: true }]));
+    expect(state.controllers).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it('closes a local iframe after five seconds offscreen and rebuilds after return', async () => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');

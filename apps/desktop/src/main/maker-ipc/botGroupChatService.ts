@@ -182,6 +182,7 @@ export interface BotGroupChatServiceDeps {
   onChatMessageNotification?: (payload: import('./chatMessageNotifications.js').ChatMessageNotification, current: () => boolean) => void;
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
   onAccountPreferenceChanged?: (key: string) => void;
+  onAccountChangesResumed?: (missed: boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -189,6 +190,7 @@ export interface BotGroupChatServiceDeps {
   memberTurnTimeoutMs?: number;
   stepTurnTimeoutMs?: number;
   log?: { warn: (message: string, meta?: Record<string, unknown>) => void; info?: (message: string, meta?: Record<string, unknown>) => void };
+  watchConnectivity?: (onChange: () => void) => () => void;
 }
 
 export interface BotGroupPreparedAttachments {
@@ -204,6 +206,7 @@ export interface BotGroupStepSettledEvent {
   memberBotIds: string[];
   planId: string;
   position: number;
+  botId?: string;
   botName: string;
   task: string;
   outcome: 'done' | 'failed';
@@ -1419,6 +1422,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
           memberBotIds: members.map((member) => member.botId),
           planId,
           position,
+          botId: step.botId,
           botName: authorName,
           task: step.task,
           outcome: outcome.kind,
@@ -2139,6 +2143,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 }
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
+  captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

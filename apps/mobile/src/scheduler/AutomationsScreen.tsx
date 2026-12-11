@@ -63,7 +63,9 @@ import { useAutomationsData } from './useAutomationsData';
 
 const NOW_TICK_INTERVAL_MS = 30_000;
 const RUNS_EVENT_DEBOUNCE_MS = 800;
+export const SYNCING_NOTICE_DELAY_MS = 1_500;
 const EMPTY_RUNS: readonly RemoteScheduleRun[] = [];
+const EMPTY_LOADING_DEVICES: ReadonlyArray<{ deviceId: string; deviceName: string }> = [];
 
 function subscribeScheduleStore(listener: () => void): () => void {
   return remoteScheduleEventStore.subscribe(listener);
@@ -512,6 +514,20 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   }, []);
 
   const backgroundSyncing = !scopeInitialLoading && scopedLoadingDevices.length > 0;
+  const [showDelayedSyncingNotice, setShowDelayedSyncingNotice] = useState(false);
+
+  useEffect(() => {
+    if (!backgroundSyncing) {
+      setShowDelayedSyncingNotice(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowDelayedSyncingNotice(true), SYNCING_NOTICE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [backgroundSyncing]);
+
+  const visibleSyncingDevices = showDelayedSyncingNotice
+    ? scopedLoadingDevices
+    : EMPTY_LOADING_DEVICES;
 
   return (
     <SafeAreaView
@@ -527,8 +543,8 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         query={query}
         searchResetToken={searchResetToken}
         canCreate={canCreate}
-        syncing={backgroundSyncing ? true : undefined}
-        showSearch={data.targets.length > 0}
+        syncing={backgroundSyncing}
+        showSearch={data.targets.length > 0 || scopeInitialLoading}
         onBack={() => goBackGuarded(router)}
         onCreate={handleOpenCreate}
         onQueryChange={setQuery}
@@ -552,7 +568,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
           scopeInitialLoading={scopeInitialLoading}
           refreshing={data.refreshing}
           devicesError={data.devicesError}
-          scopedLoadingDevices={scopedLoadingDevices}
+          scopedLoadingDevices={visibleSyncingDevices}
           scopedDeviceErrors={scopedDeviceErrors}
           busyKeys={data.busyKeys}
           runningKeys={data.runningKeys}

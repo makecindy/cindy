@@ -10,9 +10,10 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  errorInstanceId?: string;
   message?: string;
   sdkError?: string;
   reason?: string;
@@ -24,6 +25,7 @@ export interface InterruptedTurnErrorSignals {
   usageLimit?: boolean;
   usageResetAt?: number;
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
+  providerGroupMemberBlocked?: 'paused' | 'removed';
   codexErrorInfo?: string;
   providerId?: string | null;
   hasRecoverableSessionContext?: boolean;
@@ -78,11 +80,13 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 }
 
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
+export const ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON = 'acp-transient-invalid-argument';
 
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
     || reason === 'session_event_loop_crashed'
-    || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+    || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
 }
 
 export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
@@ -175,6 +179,13 @@ const ACP_TRANSIENT_ENTITY_NOT_FOUND_RE =
 
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+const ACP_TRANSIENT_INVALID_ARGUMENT_RE =
+  /\bINVALID_ARGUMENT\s*\(code\s+400\):\s*Request contains an invalid argument\.?\s*$/i;
+
+export const ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
+export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
   const status = signals.errorStatus;
   if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
@@ -189,8 +200,23 @@ export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorS
   );
 }
 
+export function isAcpTransientInvalidArgumentError(signals: InterruptedTurnErrorSignals): boolean {
+  const status = signals.errorStatus;
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    (status == null || status === 400) &&
+    typeof signals.message === 'string' &&
+    ACP_TRANSIENT_INVALID_ARGUMENT_RE.test(signals.message) &&
+    !/\binvalid_request(?:_error)?\b/i.test(signals.message)
+  );
+}
+
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+  if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
 }
 
@@ -221,6 +247,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return false;
   }
+  if (signals.toolLoop || signals.outputLimit) return false;
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
@@ -230,7 +257,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return true;
   }
-  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
+  if (reason.length > 0 && reason !== 'acp-request-failed' && reason !== UPSTREAM_SERVER_ERROR_REASON) return false;
   if (
     signals.usageLimit === true ||
     signals.codexErrorInfo === 'usageLimitExceeded' ||
@@ -241,10 +268,11 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   const status = signals.errorStatus;
   if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
   if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
-  if (isAcpTransientEntityNotFoundError(signals)) {
+  if (isAcpTransientEntityNotFoundError(signals) || isAcpTransientInvalidArgumentError(signals)) {
     return signals.hasRecoverableSessionContext !== false;
   }
   if (status !== undefined && status >= 400 && status < 500) return false;
+  if (reason === UPSTREAM_SERVER_ERROR_REASON) return true;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;

@@ -29,16 +29,27 @@ interface DeviceChip {
 }
 
 const CHIP_CLASS = cn(
-  'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full px-2.5 text-xs',
+  'inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-full px-1.5 text-xs',
+  'hover:bg-sidebar-item-hover',
   'transition-colors duration-[var(--motion-fast)] motion-reduce:transition-none',
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
 );
-const CHIP_SELECTED_CLASS =
-  'bg-sidebar-item-active font-medium text-[var(--sidebar-item-active-foreground)] shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)]';
-const CHIP_IDLE_CLASS =
-  'text-[var(--text-secondary)] hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]';
-const CHIP_MUTED_CLASS =
-  'text-[var(--text-tertiary)] hover:bg-sidebar-item-hover hover:text-[var(--text-secondary)]';
+const CHIP_SELECTED_CLASS = 'font-medium text-[var(--sidebar-item-active-foreground)]';
+const CHIP_IDLE_CLASS = 'text-[var(--sidebar-list-muted)] hover:text-[var(--sidebar-nav-text)]';
+const CHIP_MUTED_CLASS = 'text-[var(--text-placeholder)] hover:text-[var(--text-tertiary)]';
+
+const CHIP_NAME_CLASS = cn(
+  'grid min-w-0',
+  "after:invisible after:col-start-1 after:row-start-1 after:block after:truncate after:font-medium after:content-[attr(data-name)]",
+);
+
+function ChipName({ name }: { name: string }): ReactNode {
+  return (
+    <span className={CHIP_NAME_CLASS} data-name={name}>
+      <span className="col-start-1 row-start-1 truncate">{name}</span>
+    </span>
+  );
+}
 
 function DeviceLamp({ lamp }: { lamp: SessionLampAggregate | undefined }): ReactNode {
   if (!lamp) return null;
@@ -131,7 +142,7 @@ export function DeviceChipStrip(): ReactNode {
     <div
       role="group"
       aria-label={t('ccAgent.sidebar.deviceView.devices')}
-      className="flex flex-wrap gap-1 pt-1.5 pr-0 pl-3"
+      className="flex flex-wrap gap-0.5 pt-1 pr-0 pb-1.5 pl-[18px]"
     >
       {inline.map((chip) => {
         const selected = isMachineSelected(selectedDeviceId, chip.id);
@@ -152,7 +163,7 @@ export function DeviceChipStrip(): ReactNode {
               )}
             >
               {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
-              <span className="truncate">{chip.name}</span>
+              <ChipName name={chip.name} />
               {!muted && <DeviceLamp lamp={lamps?.get(chip.id)} />}
             </button>
           </Tip>
@@ -166,8 +177,9 @@ export function DeviceChipStrip(): ReactNode {
               aria-label={t('ccAgent.sidebar.deviceView.moreDevices', { count: overflow.length })}
               className={cn(
                 CHIP_CLASS,
-                'gap-0.5 bg-[var(--surface-chip)] px-2 tabular-nums text-[var(--text-secondary)]',
-                'hover:text-[var(--sidebar-nav-text)] data-[state=open]:text-[var(--sidebar-nav-text)]',
+                CHIP_IDLE_CLASS,
+                'gap-0.5 tabular-nums',
+                'data-[state=open]:bg-sidebar-item-hover data-[state=open]:text-[var(--sidebar-nav-text)]',
               )}
             >
               <span>+{overflow.length}</span>

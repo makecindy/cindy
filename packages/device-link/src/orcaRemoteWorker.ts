@@ -63,6 +63,7 @@ export type OrcaRemoteWorkerPermissionMode =
 export interface OrcaRemoteWorkerCaps {
   version: number;
   workerBridge?: true;
+  archiveReasons?: true;
   agentDevice?: boolean;
   modelGroup?: true;
   pluginEngines?: true;

@@ -368,7 +368,8 @@ function createDb(): void {
       rewind_at INTEGER
     );
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
-    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT,
+      execution_device_id TEXT, remote_stop_confirmed_at INTEGER);
     CREATE TABLE recent_workdirs (
       path TEXT PRIMARY KEY NOT NULL,
       last_used_at INTEGER NOT NULL
@@ -2990,19 +2991,21 @@ describe('terminal intent during session creation', () => {
       onApplied: wake,
       persistRoute,
     });
+    const onAdmission = vi.fn((id: string) => { expect(credential.has(id)).toBe(true); });
     setSessionRuntimeCleanup(createSessionRuntimeCleanup({
       cancelPendingRemoteStart: () => {},
       discardWorkingDirectoryRecovery: () => {},
       clearDeferredCredentialSelection: id => credential.clearDeferredSelection(id),
       broadcastSessionRuntimeProjection: async () => {},
       log: { debug() {} },
-    }));
+    }), onAdmission);
     credential.register(sessionId, {
       model: 'next', providerId: 'next-source', agentKind: 'codex',
       deferredSelection: { agentKind: 'codex', effort: 'high', fastMode: true, clearScheduledBaseline: false },
     });
     try {
       expect((await patchSessionMetaInDb(sessionId, { status })).status).toBe(status);
+      expect(onAdmission).toHaveBeenCalledExactlyOnceWith(sessionId);
       expect(credential.has(sessionId)).toBe(false);
       await credential.onTurnSettled(sessionId);
       expect(persistRoute).not.toHaveBeenCalled();
@@ -3013,6 +3016,8 @@ describe('terminal intent during session creation', () => {
   });
 
   it('patch-meta checks authorization before cancelling a held creation', async () => {
+    const onAdmission = vi.fn();
+    setSessionRuntimeCleanup(h.runtimeCleanup, onAdmission);
     const f = creationFixture(); let failure: unknown, denied: unknown;
     const opening = f.start().catch(error => { failure = error; });
     await vi.waitFor(() => expect(f.entered).toHaveLength(1), { interval: 1 });
@@ -3021,6 +3026,7 @@ describe('terminal intent during session creation', () => {
     }).catch(error => { denied = error; });
     try {
       await vi.waitFor(() => expect(String(denied)).toContain('not authorized'), { interval: 1, timeout: 100 });
+      expect(onAdmission).not.toHaveBeenCalled();
       expect(failure).toBeUndefined();
       expect(h.runtimeCleanup).not.toHaveBeenCalled();
     } finally { f.holds.get('codex-local')!.resolve(); await Promise.all([opening, terminal]); }

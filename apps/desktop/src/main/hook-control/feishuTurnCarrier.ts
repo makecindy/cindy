@@ -225,13 +225,14 @@ export function createOfficialFeishuTurnCarrier(
   };
 
   return {
-    update(markdown) {
+    update(markdown, options) {
       if (!isProgressLive()) return;
-      carrier.replace(markdown);
+      carrier.replace(markdown, options);
     },
     finish: close,
     async publishFinal(input: ClientFinalInput) {
-      if (closed || turnStopped || !isClientFinalEligible(input)) {
+      const hasProcessPlan = Boolean(input.process?.plan && input.process.plan.items.length > 0);
+      if (closed || turnStopped || (!isClientFinalEligible(input) && !hasProcessPlan)) {
         close();
         return false;
       }

@@ -116,16 +116,36 @@
     "file": "File",
     "fileCount": "{{count}} files",
     "hint": "Choose a destination, then add instructions and send.",
-    "search": "Search tasks and companions",
-    "newTask": "New task",
-    "companions": "Companions",
-    "tasks": "Tasks",
+    "search": "Search sessions and buddies",
+    "newTask": "New session",
+    "companions": "Buddies",
+    "tasks": "Sessions",
     "unavailable": "Cannot receive shares yet",
-    "noCompanions": "No companions yet",
-    "noTasks": "No tasks yet",
+    "noCompanions": "No buddies yet",
+    "noTasks": "No sessions yet",
     "retry": "Could not load everything. Tap to retry.",
     "noMatches": "No matching destinations",
     "clearSearch": "Clear search",
     "loadingDevices": "Loading computers…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Release to send",
+    "releaseToCancel": "Release to cancel",
+    "releaseToEdit": "Release to edit",
+    "secondsLeft": "{{seconds}}s left",
+    "tapToSend": "Tap Send when you’re done",
+    "tapLimitReached": "{{seconds}}s limit reached. Tap Send",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "send": "Send",
+    "listening": "Listening",
+    "preparing": "Preparing speech recognition…",
+    "accessibilityAction": "Hold to talk",
+    "notice": {
+      "notHeard": "Didn’t catch that. Try again",
+      "micDenied": "Allow microphone access first",
+      "unsupported": "On-device speech recognition isn’t available on this device",
+      "failed": "Couldn’t start listening. Hold to try again"
+    }
   }
 }

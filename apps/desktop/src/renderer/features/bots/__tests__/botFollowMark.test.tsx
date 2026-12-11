@@ -4,14 +4,17 @@ import { act, cleanup, render, renderHook, screen } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
+import { buildAgentIslandSidebarVisibilityInput } from '@/features/device-link/agentIslandRemoteSessions';
 
 const h = vi.hoisted(() => ({
   profiles: [] as Array<Record<string, unknown>>,
   remote: [] as Array<Record<string, unknown>>,
   cindyIds: new Set<string>(),
+  groups: [] as Array<{ id: string; assistantSessionIds: string[] }>,
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, options?: { names?: string }) => `${key}:${options?.names ?? ''}`,
     i18n: { language: 'en' },
@@ -25,9 +28,24 @@ vi.mock('../botStore', () => ({
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => h.remote, useRemoteCindyIds: () => h.cindyIds }));
 
+vi.mock('../botGroupStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../botGroupStore')>(),
+  useBotGroupList: () => ({ groups: h.groups, loaded: true }),
+}));
+
 import { BotFollowMark, useSessionFollowers } from '../BotFollowMark';
-import { __testing, useSessionDelegatingBot, useTaskCreatorIndex, useTaskCreatorOptions, matchesTaskCreators, taskBotKey } from '../botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '../useBotWorkspaceData';
+import {
+  __testing,
+  isSessionOwnedByExplicitPartner,
+  matchesTaskCreators,
+  taskBotKey,
+  useSessionDelegatingBot,
+  useTaskCreatorIndex,
+  useTaskCreatorOptions,
+} from '../botFollowScopes';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
+import { taskCreatorFilterKey } from '../cindyDeviceRoster';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 function Row({ session: value }: { session: Session }) {
@@ -49,6 +67,7 @@ beforeEach(() => {
   __testing.reset();
   resetCompanionCloudStoreForTests();
   h.remote = [];
+  h.groups = [];
   h.cindyIds = new Set();
   h.profiles = [bot('bot-1', 'Dash'), bot('bot-2', 'Lizi')];
   followScopes.mockClear();
@@ -266,6 +285,26 @@ it('offers one Cindy across computers without merging a custom namesake or unrel
   expect(matchesTaskCreators(session({ id: 'new-child', deviceLinkDeviceId: 'new-host' }), selected, result.current.index)).toBe(true);
 });
 
+it('keeps detached histories visible through restore while hiding tasks still owned by a teammate', async () => {
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const retained = session({
+    id: 'retained-after-deletion',
+    status: 'archived',
+    projectDir: '/Users/me/Cindy/owners/ab12/bots/deleted-bot/workspace',
+  });
+  const owned = session({
+    id: 'archived-partner-task',
+    status: 'archived',
+    projectDir: '/Users/me/Cindy/owners/ab12/bots/bot-1/workspace',
+  });
+  expect(matchesTaskCreators(retained, 'none', result.current)).toBe(true);
+  expect(matchesTaskCreators({ ...retained, status: 'active' }, 'none', result.current)).toBe(true);
+  expect(matchesTaskCreators(owned, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators({ ...owned, status: 'active' }, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators({ ...owned, status: 'active', deviceLinkDeviceId: 'other-device' }, 'none', result.current)).toBe(true);
+});
+
 it('hides retired copies and filters one cloud companion across its old and current computers', async () => {
   h.profiles = [bot('cindy-default', 'Cindy'), bot('cloud-bot', 'Cindy')];
   h.remote = [{ ...bot('cloud-bot', 'Cindy'), deviceId: 'laptop', delegatedSessionIds: ['remote-child'] }];
@@ -322,4 +361,141 @@ it('keeps a cloud-only Cindy selection valid when identity and its home roster a
   const selected = normalizeTaskCreators(old, result.current.options);
   expect(matchesTaskCreators(session({ id: 'child', deviceLinkDeviceId: 'laptop' }), selected, result.current.index)).toBe(true);
   expect(normalizeTaskCreators([...old, cindyKey], result.current.options)).toEqual([cindyKey]);
+});
+
+it('matches modern V2 remote send_to_session tasks via followingSessionIds and archived createdBySession.botId', async () => {
+  h.remote = [
+    {
+      ...bot('bot-remote', 'Remote Helper'),
+      deviceId: 'win-host',
+      followingSessionIds: ['v2-active-child'],
+      delegatedSessionIds: [],
+    },
+  ];
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const remoteKey = taskBotKey({ id: 'bot-remote', deviceId: 'win-host' });
+  const activeProjectTask = session({
+    id: 'v2-active-child',
+    deviceLinkDeviceId: 'win-host',
+    projectDir: 'C:\\Users\\me\\projects\\app',
+  });
+  const archivedProjectTask = session({
+    id: 'v2-archived-child',
+    status: 'archived',
+    deviceLinkDeviceId: 'win-host',
+    projectDir: 'C:\\Users\\me\\projects\\app',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'main-remote',
+      deviceId: 'win-host',
+      botId: 'bot-remote',
+    },
+  });
+  expect(matchesTaskCreators(activeProjectTask, [remoteKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(archivedProjectTask, [remoteKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(activeProjectTask, 'none', result.current)).toBe(false);
+});
+
+it('hides group assistant tasks and group-spawned children under creators=none without marking them as explicit partner tasks', async () => {
+  h.profiles = [bot('bot-a', 'Alpha')];
+  const groupMain = session({ id: 'group-cindy-main' });
+  const groupArchived = session({ id: 'group-cindy-archived', status: 'archived' });
+  const groupChild = session({
+    id: 'group-cindy-child',
+    status: 'archived',
+    createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'g-1', groupName: 'Team' },
+  });
+  const groupGrandchild = session({
+    id: 'group-cindy-grandchild',
+    createdBySession: { kind: 'session', sessionId: 'group-cindy-child' },
+  });
+  const ownTask = session({ id: 'own-task' });
+  h.groups = [{ id: 'g-1', assistantSessionIds: [groupMain.id, groupArchived.id] }];
+  const groupTasks = [groupMain, groupArchived, groupChild, groupGrandchild];
+  const sessions = [...groupTasks, ownTask];
+  const { result } = renderHook(() => useTaskCreatorIndexWithGroupTasks(sessions));
+  await act(async () => {});
+  const index = result.current;
+  const alphaKey = taskBotKey({ id: 'bot-a' });
+
+  for (const task of groupTasks) {
+    expect(isSessionOwnedByExplicitPartner(task, index)).toBe(false);
+    expect(matchesTaskCreators(task, 'none', index)).toBe(false);
+    expect(matchesTaskCreators(task, [alphaKey], index)).toBe(false);
+    expect(matchesTaskCreators(task, 'all', index)).toBe(true);
+  }
+  expect(matchesTaskCreators(groupChild, 'none', new Map())).toBe(false);
+  expect(matchesTaskCreators(ownTask, 'none', index)).toBe(true);
+
+  const visibility = buildAgentIslandSidebarVisibilityInput(sessions, {
+    rules: {
+      mode: 'tasks',
+      hideAutomations: false,
+      hideTaskCreated: false,
+      creators: 'none',
+      projects: 'all',
+      vendor: 'all',
+      lastActivity: 'all',
+    },
+    hiddenProjectKeys: new Set(),
+    pinnedProjectKeys: new Set(),
+    taskCreatorIndex: index,
+    localPlatform: 'darwin',
+    now: 2_000,
+  }, { dataOwnerId: 'test-owner', ownerGeneration: 1 });
+  expect(visibility.knownSessionIds).toContain(ownTask.id);
+  expect(visibility.hiddenSessionIds).toEqual([groupMain.id, groupGrandchild.id]);
+});
+
+it('resolves originating partner badge from createdBySession.botId and teammate workspace folder even without followScopes', async () => {
+  h.profiles = [
+    { id: 'bot-a', name: 'Alpha', avatar: '', avatarColor: 'blue', enabled: true, status: 'active' },
+    { id: 'bot-b', name: 'Beta', avatar: '', avatarColor: 'green', enabled: true, status: 'active' },
+  ];
+  const createdInProject = session({
+    id: 'proj-task-1',
+    workingDir: '/tmp/user-repo',
+    createdBySession: { kind: 'session', sessionId: 'bot-a-chat', botId: 'bot-a', botName: 'Alpha' },
+  });
+  const folderTask = session({
+    id: 'folder-task-1',
+    workingDir: '/tmp/cindy-home/owners/u1/bots/bot-b/workspace',
+  });
+  const { result: createdResult } = renderHook(() => useSessionFollowers(createdInProject));
+  const { result: folderResult } = renderHook(() => useSessionFollowers(folderTask));
+  await act(async () => {});
+  expect(createdResult.current).toEqual([
+    expect.objectContaining({ id: 'bot-a', name: 'Alpha', taskRelation: 'created' }),
+  ]);
+  expect(folderResult.current).toEqual([
+    expect.objectContaining({ id: 'bot-b', name: 'Beta', taskRelation: 'created' }),
+  ]);
+});
+
+it('uses only the specified origin for a device-qualified partner badge and creator filter', async () => {
+  h.profiles = [bot('cindy-default', 'Local Cindy')];
+  const task = session({
+    deviceLinkDeviceId: 'task-host',
+    createdBySession: { kind: 'session', sessionId: 'remote-chat', botId: 'cindy-default', deviceId: 'creator-host' },
+  });
+  const { result, rerender } = renderHook(() => ({
+    followers: useSessionFollowers(task),
+    index: useTaskCreatorIndex(),
+  }));
+  await act(async () => {});
+  expect(result.current.followers).toEqual([]);
+  const cindyKey = taskCreatorFilterKey({ id: 'cindy-default' });
+  expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(false);
+
+  h.remote = [{ ...bot('cindy-default', 'Task host Cindy'), deviceId: 'task-host' }];
+  rerender();
+  expect(result.current.followers).toEqual([]);
+
+  h.remote = [...h.remote, { ...bot('cindy-default', 'Creator Cindy'), deviceId: 'creator-host' }];
+  rerender();
+  expect(result.current.followers).toEqual([
+    expect.objectContaining({ name: 'Creator Cindy', deviceId: 'creator-host', taskRelation: 'created' }),
+  ]);
+  expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(true);
 });

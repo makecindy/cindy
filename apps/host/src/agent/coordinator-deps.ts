@@ -9,12 +9,19 @@ import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-i
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
-import { notifyRecordedTaskActionDispatchRejected, settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import {
+  notifyRecordedTaskActionDispatchRejected,
+  settleTaskActionInput,
+  TaskActionAuthorizationError,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
+import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { explicitPorts } from './explicit-ports.ts';
 import { isScheduledDeviceAgentTask } from './send-preflight.ts';
+import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -77,17 +84,19 @@ export interface HostCoordinatorExecutor {
       (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
-  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string): string | void;
+  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string):
+    ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
   onPersistedSendRejected(sessionId: string, message: string): void;
 }
 
 export interface HostCoordinatorContext {
-  deps: HostCoordinatorQueueDeps;
+  deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
   scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
   assertCurrent(): void;
+  withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
   mayStartQueuedDispatch(id: string): boolean;
@@ -121,7 +130,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
   return explicitPorts<AgentInputCoordinatorDeps>({
     now: Date.now,
-    mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
+    assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
       if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);
@@ -150,7 +160,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
             ctx.markModelGroupInput?.(createOpts, mode);
           }
         }
-        const send = () => executor.send(id, message, createOpts, sendOpts);
+        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
         if (
           scheduledRemoteDeviceId
@@ -202,6 +213,18 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     loadQueueSnapshot: ctx.loadQueueSnapshot,
     getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
     restoreQueueAttachments: ctx.restoreQueueAttachments,
+    restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
+      createRestoredLocalTaskActionDeliveryGuard(id, auth, {
+        getSenderClearBoundaryMs: (senderSessionId) => ctx.coordinator().getClearBoundaryMs(senderSessionId),
+        expectedDb: snapshotLoadedDbClient(loadedSnapshot),
+        assertHostOwnerCurrent: () => {
+          try {
+            ctx.assertCurrent();
+          } catch {
+            throw new TaskActionAuthorizationError('The active account changed.');
+          }
+        },
+      }),
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
@@ -226,7 +249,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       if (!autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
     },
     resolveSessionReferences: deps.resolveSessionReferences,
+    assertQueuedInputAdmissible: assertSshQueuedInput,
     refreshAgentReferencesBeforeDispatch: async (item: AgentInputQueuedMessage) => {
+      if (item.createOpts.remoteHostId) return;
       const refreshed = await hydrateQueuedAgentReferences(item, {
         isSessionTurnRunning: target => deps.getMaker()?.getSession(target)?.isTurnRunning?.() ?? false,
       });
@@ -354,6 +379,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       });
     },
     onUsageLimitedTurnError: undefined,
+    shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
     onSchedulerQueueHeadRetryClaim: undefined,

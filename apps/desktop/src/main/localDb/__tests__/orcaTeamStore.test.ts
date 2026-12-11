@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '../orcaTeamStore.desktop.js';
+import { noteSessionClearBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -107,6 +108,98 @@ describe('orcaTeamStore', () => {
     await expect(result).rejects.toThrow('Revoked');
     expect(await client.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'active' });
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the original focus when a lead loses the target team', async () => {
+    const { setWorkerFocus } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await setWorkerFocus('team-1', 'worker-1', 'lead-session-1');
+    await expect(setWorkerFocus('team-1', 'worker-2', 'different-lead')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(setWorkerFocus('team-1', 'worker-2', 'lead-session-1')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+  });
+
+  it('requires a live relation for external role marks, including same-value requests', async () => {
+    const client = createTestDbClient();
+    await seedOrcaWorkers(client);
+    const mark = (sessionId: string, role: 'worker' | 'lead') => client.tx('orca.markMemberRole', { sessionId, role });
+    await expect(mark('lead-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('worker-session-1', 'lead')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('missing', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await client.exec("UPDATE sessions SET orca_role = NULL WHERE id = 'worker-session-1'");
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: true, lead: 'lead-session-1' });
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: false, lead: 'lead-session-1' });
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(mark('worker-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('preserves both the archive label and title on a stale edit', async () => {
+    const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await client.exec("UPDATE orca_workers SET label = 'claimed' WHERE id = 'worker-2'");
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-2'");
+    const before = await client.query('SELECT * FROM orca_workers ORDER BY id');
+    for (const [leadSessionId, previousRole] of [['other', 'developer'], ['lead-session-1', 'stale']]) {
+      expect(await updateWorkerIdentity({ workerId: 'worker-1', leadSessionId, role: 'tester', label: 'claimed',
+        previousLabel: null, previousRole })).toEqual({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(await client.query('SELECT * FROM orca_workers ORDER BY id')).toEqual(before);
+    }
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('does not accept an old account’s roster note after a new account is installed', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'old-account');
+    await seedOrcaWorkers(client);
+    const initial = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(initial?.note).toContain('当前名单（尚未完整确认）及已确认成员的变化');
+    setCurrentDbClient(client, 'new-account');
+    initial!.accept();
+    const restored = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(restored?.note).toContain('worker-1');
+    restored!.accept();
+    await expect(orcaTeamRosterNotes.plan('lead-session-1')).resolves.toBeNull();
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-1'");
+    const removed = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(removed?.note).toContain('不在名单里了：未命名成员（worker_id "worker-1"）');
+    expect(removed?.note).toContain('当前团队共 1 位');
+  });
+
+  it('replays the roster after clearing the Lead context and drops older confirmations', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    const leadId = 'lead-session-1';
+    const initial = await orcaTeamRosterNotes.plan(leadId);
+    initial!.accept();
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+
+    const oldReceipt = await orcaTeamRosterNotes.captureReceipt(leadId);
+    const inFlightRead = orcaTeamRosterNotes.captureReceipt(leadId);
+    const clearedAt = Date.now();
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(inFlightRead).resolves.toBeNull();
+    oldReceipt!.confirmRoster([
+      { workerId: 'worker-1', label: null, role: 'developer' },
+      { workerId: 'worker-2', label: null, role: 'developer' },
+    ], 'team-1');
+
+    const restored = await orcaTeamRosterNotes.plan(leadId);
+    expect(restored?.note).toContain('当前名单（尚未完整确认）');
+    expect(restored?.note).toContain('worker-1');
+    expect(restored?.note).toContain('worker-2');
+    restored!.accept();
+
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
   });
 
   it('updates worker identity and rewrites only the generated session title', async () => {

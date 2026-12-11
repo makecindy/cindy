@@ -123,4 +123,148 @@ describe('session patch backpressure', () => {
       { seed: Number(process.env.INVARIANT_SEED ?? 0x4c50), numRuns: Number(process.env.INVARIANT_RUNS ?? 100) },
     );
   });
+
+  it('parks stalled patches when progress notifications exist, wakes on nudge, and keeps bounded polling otherwise', async () => {
+    let parkedWritable = false;
+    const parkedSend = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    const parked = new SessionPatchStage(undefined, () => parkedWritable, parkedSend, vi.fn(), () => true);
+    stages.push(parked);
+
+    let polledWritable = false;
+    const polledSend = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    const polled = new SessionPatchStage(undefined, () => polledWritable, polledSend, vi.fn(), () => false);
+    stages.push(polled);
+
+    parked.enqueue({ sessionId: 'a', patch: { title: 'wait' } });
+    polled.enqueue({ sessionId: 'b', patch: { title: 'poll' } });
+    expect(parked.hasActiveTimer).toBe(true);
+    expect(polled.hasActiveTimer).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(parkedSend).not.toHaveBeenCalled();
+    expect(polledSend).not.toHaveBeenCalled();
+    expect(parked.hasActiveTimer).toBe(false);
+    expect(polled.hasActiveTimer).toBe(true);
+
+    parkedWritable = true;
+    parked.nudge();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(parkedSend).toHaveBeenCalledExactlyOnceWith({ sessionId: 'a', patch: { title: 'wait' } }, expect.any(Function));
+    expect(parked.hasActiveTimer).toBe(false);
+
+    polledWritable = true;
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(polledSend).toHaveBeenCalledExactlyOnceWith({ sessionId: 'b', patch: { title: 'poll' } }, expect.any(Function));
+    expect(polled.hasActiveTimer).toBe(false);
+  });
+
+  it('retains patches on LINK_NOT_OPEN and NOT_CONNECTED and clears timers when take empties the queue', async () => {
+    const { stage, send } = make();
+    send
+      .mockRejectedValueOnce(new DeviceLinkError('LINK_NOT_OPEN', 'control link is closed'))
+      .mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'relay offline'));
+    stage.enqueue({ sessionId: 'a', patch: { title: 'keep' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stage.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stage.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(stage.size).toBe(0);
+    expect(stage.hasActiveTimer).toBe(false);
+
+    const stalled = make(() => false);
+    stalled.stage.enqueue({ sessionId: 'only', patch: { title: 'taken' } });
+    expect(stalled.stage.hasActiveTimer).toBe(true);
+    expect(stalled.stage.take('only')).toEqual({ sessionId: 'only', patch: { title: 'taken' } });
+    expect(stalled.stage.hasActiveTimer).toBe(false);
+  });
+
+  it('resumes bounded polling on nudge when stall-parking eligibility is lost while still unwritable, then drains silently once writable', async () => {
+    let writable = false;
+    let canPark = true;
+    const send = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    const stage = new SessionPatchStage(undefined, () => writable, send, vi.fn(), () => canPark);
+    stages.push(stage);
+
+    stage.enqueue({ sessionId: 'a', patch: { title: 'handoff' } });
+    expect(stage.hasActiveTimer).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(stage.size).toBe(1);
+    expect(stage.hasActiveTimer).toBe(false);
+
+    stage.nudge();
+    expect(stage.hasActiveTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(stage.size).toBe(1);
+    expect(stage.hasActiveTimer).toBe(false);
+
+    canPark = false;
+    stage.nudge();
+    expect(stage.hasActiveTimer).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(send).not.toHaveBeenCalled();
+    expect(stage.size).toBe(1);
+    expect(stage.hasActiveTimer).toBe(true);
+
+    writable = true;
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ sessionId: 'a', patch: { title: 'handoff' } }, expect.any(Function));
+    expect(stage.size).toBe(0);
+    expect(stage.hasActiveTimer).toBe(false);
+  });
+
+  it('does not schedule timers when writable or canParkOnStall disposes a parked stage during nudge', async () => {
+    let disposeInWritable = false;
+    let disposeInCanPark = false;
+    const sendA = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    let stageA!: SessionPatchStage;
+    stageA = new SessionPatchStage(
+      undefined,
+      () => {
+        if (disposeInWritable) stageA.dispose();
+        return false;
+      },
+      sendA,
+      vi.fn(),
+      () => true,
+    );
+    stages.push(stageA);
+    stageA.enqueue({ sessionId: 'a', patch: { title: 'gone-in-writable' } });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stageA.hasActiveTimer).toBe(false);
+    disposeInWritable = true;
+    stageA.nudge();
+    expect(stageA.hasActiveTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sendA).not.toHaveBeenCalled();
+
+    const sendB = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    let stageB!: SessionPatchStage;
+    stageB = new SessionPatchStage(
+      undefined,
+      () => false,
+      sendB,
+      vi.fn(),
+      () => {
+        if (disposeInCanPark) {
+          stageB.dispose();
+          return false;
+        }
+        return true;
+      },
+    );
+    stages.push(stageB);
+    stageB.enqueue({ sessionId: 'b', patch: { title: 'gone-in-can-park' } });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stageB.hasActiveTimer).toBe(false);
+    disposeInCanPark = true;
+    stageB.nudge();
+    expect(stageB.hasActiveTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sendB).not.toHaveBeenCalled();
+  });
 });

@@ -1,12 +1,21 @@
+import { memberWriter, assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
+import { updateOrcaIdentity, markOrcaMemberRole } from '../worker/opHandlers/orcaMemberTx.js';
+import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
+import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
+import { readReviewRunOwner } from '../../../shared/reviewRun.js';
+import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
+import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
+import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
 import { writeModelUsage } from '../worker/opHandlers/modelUsageTx.js';
@@ -29,6 +38,7 @@ import {
   DB_TRANSPORT_NOT_SENT,
   DB_TRANSPORT_OUTCOME_UNKNOWN,
   DB_RPC_CANCELLED,
+  admitWorkerTransaction,
   startDbRequest,
   type DbTransport,
   type DbTransportTerminationInfo,
@@ -42,7 +52,19 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
+const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
+const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
+const commitGoalEdit = ${commitGoalEdit.toString()};
+const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
+const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
+const readReviewRunOwner = ${readReviewRunOwner.toString()};
+const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
+const planMessageDelete = ${planMessageDelete.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
+const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
+const memberFenceVersion = ${memberFenceVersion.toString()};
+const assertMemberFence = ${assertMemberFence.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
@@ -70,6 +92,8 @@ const COMMITTED_SIDE_CHAT_WORKER_SQL = ${JSON.stringify(COMMITTED_SIDE_CHAT_WORK
 const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
 const assertSessionDeleteTarget = ${assertSessionDeleteTarget.toString()};
 const SIDE_CHAT_CLOSE_TARGET_SQL = ${JSON.stringify(SIDE_CHAT_CLOSE_TARGET_SQL)};
+const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PROXY_SQL)};
+const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
@@ -530,6 +554,8 @@ function dispatchTransaction(readyDb, payload) {
       return orcaReleaseWorkerCreationReservation(readyDb, request.args);
     case 'orca.upsertWorker':
       return orcaUpsertWorker(readyDb, request.args);
+    case 'orca.updateWorkerIdentity': return updateOrcaIdentity(readyDb, request.args);
+    case 'orca.markMemberRole': return markOrcaMemberRole(readyDb, request.args);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(readyDb, request.args);
     case 'orca.removeWorker':
@@ -567,16 +593,25 @@ function dispatchTransaction(readyDb, payload) {
       return updatePluginPage(readyDb, request.args);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(readyDb, request.args);
+    case 'goal.edit':
+      return runGoalEditTransaction(readyDb, request.args, commitGoalEdit, messageInsert);
     case 'message.insert':
       return messageInsert(readyDb, request.args);
     case 'message.updateContent':
       return messageUpdateContent(readyDb, request.args);
+    case 'reviewStart.receipt':
+      return runReviewStartTransaction(readyDb, request.args, messageLeaseMutate, REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken, readReviewRunOwner);
     case 'message.leaseMutate':
       return messageLeaseMutate(readyDb, request.args);
     case 'message.rewindUserAfterClear':
       return messageRewindUserAfterClear(readyDb, request.args);
     case 'message.purgeRewoundSchedulerPrompts':
       return messagePurgeRewoundSchedulerPrompts(readyDb, request.args);
+    case 'message.deleteTarget': {
+      const req = asRecord(request.args, 'message.deleteTarget');
+      return planMessageDelete(readyDb, expectString(req.sessionId, 'sessionId'), expectString(req.clientId, 'clientId'),
+        tool => crypto.createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX)?.target ?? null;
+    }
     case 'message.delete':
       return messageDelete(readyDb, request.args);
     case 'im.deleteBindings':
@@ -795,7 +830,7 @@ function sessionAgentSwitchFallback(readyDb, args) {
   const updatedAt = expectNumber(payload.updatedAt, 'updatedAt');
   return readyDb.transaction(() => {
     const sessionResult = readyDb.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ? WHERE id = ?',
+      'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ? WHERE id = ?',
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
@@ -878,6 +913,14 @@ function messageInsert(readyDb, args) {
       readyDb.exec('CREATE TEMP TABLE IF NOT EXISTS cindy_pending_message_publications (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL)');
     }
     if (payload.publication === 'publish') {
+      if (payload.publicationGuard !== undefined) {
+        const guard = asRecord(payload.publicationGuard, 'publicationGuard');
+        const nativeId = guard.sdkSessionId === null ? null : expectString(guard.sdkSessionId, 'publicationGuard.sdkSessionId');
+        const matches = readyDb.prepare(
+          "SELECT 1 FROM sessions WHERE id = ? AND status NOT IN ('deleted', 'archived') AND sdk_session_id IS ? AND cleared_at IS ?",
+        ).get(sessionId, nativeId, nullableNumber(guard.clearedAt));
+        if (!matches) return { changes: 0 };
+      }
       changes = readyDb.prepare(
         'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) SELECT id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM temp.cindy_pending_message_publications WHERE id = ? AND session_id = ? AND client_id = ?',
       ).run(id, sessionId, clientId).changes;
@@ -1083,6 +1126,14 @@ function messageDelete(readyDb, args) {
       })();
 
   return readyDb.transaction(() => {
+    const scoped = payload.requestedClientId !== undefined;
+    const hashTool = tool => crypto.createHash('sha256').update(tool).digest('hex');
+    const proof = scoped ? planMessageDelete(readyDb, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
+      hashTool, UI_ACTION_TRIGGER_PREFIX) : null;
+    if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
+      || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
+      throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
+    }
     const selectTarget = readyDb.prepare(
       "SELECT id, client_id AS clientId, tool_use_id AS toolUseId FROM messages WHERE session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL LIMIT 1",
     );
@@ -1095,6 +1146,7 @@ function messageDelete(readyDb, args) {
       }
       return target;
     });
+    const evidence = proof?.evidence ?? planMessageDelete(readyDb, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
       // 向量只保存语义而非原文，但也属于该消息的本地派生数据；先按 job 记录
@@ -1130,6 +1182,7 @@ function messageDelete(readyDb, args) {
         targets.flatMap((target) => target.toolUseId ? [target.toolUseId] : []),
       );
       for (const toolUseId of parentToolUseIds) {
+        if (proof && !proof.allowedTools.has(toolUseId)) continue;
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
@@ -1166,10 +1219,10 @@ function messageDelete(readyDb, args) {
     // 消息内容已物理清空，普通历史读取因 rewind_at 非空完全不可见。
     const deleteState = readyDb.prepare('DELETE FROM mcp_app_view_states WHERE message_id = ?');
     const scrubTarget = readyDb.prepare(
-      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
+      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(evidence?.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error('Message 删除竞态: ' + target.clientId), {
@@ -1294,6 +1347,9 @@ function sessionsSetStatus(readyDb, args) {
           code: 'PRECONDITION_FAILED',
         });
       }
+      if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) {
+        throw activeRemoteWorkerArchiveError(sessionId);
+      }
       // Restoring history never makes it the live receiver again. Detach in
       // the same transaction, before a later trigger can create its successor.
       if (existing.source === 'bot' && (status === 'archived' || existing.status === 'archived')) {
@@ -1368,6 +1424,7 @@ function sessionsSetTerminalStatus(readyDb, args) {
     }
     // Routine/channel lanes are listed with ordinary tasks and follow their lifecycle.
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
+    if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
@@ -1592,10 +1649,10 @@ function orcaSetWorkerFocus(readyDb, args) {
   const workerId = expectString(payload.workerId, 'workerId');
   const now = expectNumber(payload.now, 'now');
   const clearOthers = readyDb.prepare('UPDATE orca_workers SET focused = 0, updated_at = ? WHERE team_id = ? AND focused = 1');
-  const setOne = readyDb.prepare('UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ?');
+  const setOne = readyDb.prepare("UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ? AND team_id = ? AND EXISTS (SELECT 1 FROM orca_teams WHERE id = ? AND status = 'active' AND (? IS NULL OR lead_session_id = ?))");
   readyDb.transaction(() => {
     clearOthers.run(now, teamId);
-    setOne.run(now, workerId);
+    if (setOne.run(now, workerId, teamId, teamId, payload.leadSessionId ?? null, payload.leadSessionId ?? null).changes !== 1) throw new Error('WORKER_STATE_CHANGED');
   })();
 }
 
@@ -2257,7 +2314,7 @@ function forkSession(readyDb, args) {
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
-      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap), message.agent_kind, message.created_at - historyTimeOffset);
+      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message), message.agent_kind, message.created_at - historyTimeOffset);
     }
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
@@ -2438,10 +2495,27 @@ function remapNativeForkAnchorSession(raw, map) {
   return JSON.stringify({ ...parsed, nativeForkAnchor: { ...nativeForkAnchor, sdkSessionId: mapped } });
 }
 
-function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(), toolParentUuids = new Set(), nativeForkAnchorSessionMap = new Map()) {
-  if (!raw || raw === 'null') return raw;
+function forkedOrcaReportId(message, parsedMeta) {
+  if (!message || message.role !== 'user') return null;
+  let body;
+  try { body = JSON.parse(message.content); } catch (_) { return null; }
+  if (!isRecord(body) || body.orcaSource !== 'worker' || typeof body.content !== 'string') return null;
+  const origin = parsedMeta && parsedMeta.origin;
+  if (isRecord(origin) && origin.kind !== 'orca') return null;
+  const existing = parsedMeta && typeof parsedMeta.orcaReportId === 'string' ? parsedMeta.orcaReportId.trim() : '';
+  if (existing) return existing;
+  const clientId = typeof message.client_id === 'string' ? message.client_id.trim() : '';
+  return clientId || null;
+}
+
+function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(), toolParentUuids = new Set(), nativeForkAnchorSessionMap = new Map(), message = undefined) {
+  if (!raw || raw === 'null') {
+    const reportId = message ? forkedOrcaReportId(message, null) : null;
+    return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
   let parsed;
   try { parsed = JSON.parse(raw); } catch (_) { return raw; }
+  if (!isRecord(parsed)) return raw;
   const next = { ...parsed };
   if (typeof next.uuid === 'string' && legacyTranscriptParentUuids.has(next.uuid) && typeof next.parentUuid === 'string' && !next.transcriptParentUuid) {
     next.transcriptParentUuid = next.parentUuid;
@@ -2475,6 +2549,8 @@ function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(),
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
+  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }
 
@@ -2662,7 +2738,13 @@ parentPort.on('message', async (req) => {
   try {
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
-    const result = await dispatch(req.op, req.args);
+    const result = req.memberAdmission ? requireReadyDb().transaction(() => {
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
+      if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence, memberFenceVersion);
+      const result = dispatchTx(requireReadyDb(), req.args);
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({ memberAdmission: req.id, committing: true }));
+      return result;
+    }).immediate() : await dispatch(req.op, req.args);
     parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;
@@ -2678,6 +2760,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  admitMember?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -2780,7 +2863,7 @@ export class WorkerThreadTransport implements DbTransport {
       return Promise.reject(createCorruptDbUnavailableError(this.corruptionError));
     }
     const id = WorkerThreadTransport.nextId++;
-    const req: RpcRequest = { id, op, args };
+    const req: RpcRequest = { id, op, args, memberFence: op === 'tx' ? memberWriter.getStore() : undefined };
     const replan = currentReplanRpcLimit();
     const background = isBackgroundDbRpc();
     return new Promise<R>((resolve, reject) => {
@@ -3001,7 +3084,21 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
+    const transaction = (item.req.args as { name?: string } | undefined)?.name;
+    const member = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
+      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole');
+    const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+    if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
+      admitMember: state && (() => {
+        let admitted = -1;
+        try {
+          item.preSend!();
+          admitted = 1;
+        } catch {}
+        Atomics.store(state, 0, admitted);
+        Atomics.notify(state, 0);
+      }),
       op,
       enqueuedAt: item.enqueuedAt,
       dispatchedAt: performance.timeOrigin + performance.now(),
@@ -3110,6 +3207,7 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private handleMessage(msg: WorkerMessage): void {
+    if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
       if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {

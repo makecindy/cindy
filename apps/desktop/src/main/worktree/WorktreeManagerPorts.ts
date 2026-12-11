@@ -1,9 +1,9 @@
 import type { WorktreeMeta } from './types';
 
 export interface WorktreeManagerPorts {
-  withPrecreatedSessionOperationLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
+  withPrecreatedSessionOperationLock<T>(sessionId: string, task: () => Promise<T>, assertWriteAllowed?: () => void): Promise<T>;
   assertPrecreatedSessionNotCancelled(sessionId: string): void;
-  sealPrecreatedSessionCancellation(sessionId: string): void;
+  sealPrecreatedSessionCancellation(sessionId: string, ownerId?: string): void;
   recycleManagedWorktree(
     meta: WorktreeMeta,
     options: {

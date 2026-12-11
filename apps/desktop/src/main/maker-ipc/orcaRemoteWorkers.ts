@@ -68,7 +68,7 @@ export interface OrcaRemoteWorkersDeps {
   getOwnerToken?(): unknown;
   runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean; accountDirectory?: boolean }>;
   getTeamService(): OrcaTeamService | null;
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
@@ -294,12 +294,19 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     });
   }
 
-  async function retryPendingReleases(): Promise<void> {
+  async function retryPendingReleases(
+    directoryRead?: Promise<Awaited<ReturnType<OrcaRemoteWorkersDeps['listDevices']>> | null>,
+  ): Promise<void> {
     const owner = ownerToken();
     const rows = await listUnreleasedEndedRemoteWorkers().catch(() => []);
-    if (owner !== ownerToken()) return;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const directory = rows.length > 0
+      ? await (directoryRead ?? deps.listDevices().catch(() => null)) : null;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const listedDeviceIds = directory?.accountDirectory === true && !directory.stale && !directory.partial
+      ? new Set(directory.devices.map(device => device.deviceId)) : null;
     await Promise.all(
-      rows.map((row) =>
+      rows.filter(row => !listedDeviceIds || listedDeviceIds.has(row.deviceId)).map((row) =>
         releaseAndMark(row).catch((err) =>
           deps.log.warn('orca remote worker: release retry failed', {
             workerId: row.workerId,
@@ -351,8 +358,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         deps.getTeamService()?.restoreWorkerPendingReport(row.proxySessionId, row);
       runtime.track(row);
     }
-    void refreshDeviceNames().catch(() => undefined);
-    void retryPendingReleases();
+    const directoryRead = refreshDirectory().catch(() => null);
+    void retryPendingReleases(directoryRead);
     releaseRetryTimer = setInterval(() => void retryPendingReleases(), RELEASE_RETRY_MS);
     releaseRetryTimer.unref?.();
   }
@@ -747,6 +754,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         deps.log.warn('Orca Worker archive request failed', { deviceId: row.deviceId, channel: ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, code: codeOf(err) });
         if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
           throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
+        }
+        if (codeOf(err) === 'UNSUPPORTED_CAPABILITY' && err instanceof Error) {
+          const caps = await probeSupported(row.deviceId);
+          if (caps && caps.archiveReasons !== true) {
+            throw new Error(`${err.message} 若 Worker 所在电脑上的 Cindy 不是最新版本，请先更新它后重试归档。`);
+          }
         }
         throw err;
       }

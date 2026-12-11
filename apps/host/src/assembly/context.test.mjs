@@ -4,7 +4,15 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createHostAssemblyContext } from './context.ts';
+import * as domains from './domains/index.ts';
+import { HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+
+test('the manifest preserves every domain assembly in global family order', () => {
+  const byFamily = new Map(Object.values(domains).flat().map(entry => [entry.family, entry]));
+  assert.deepEqual(HOST_FAMILY_ASSEMBLY.map(entry => entry.family), [...byFamily.keys()].sort());
+  for (const entry of HOST_FAMILY_ASSEMBLY) assert.equal(entry, byFamily.get(entry.family));
+});
 
 test('building the assembly context reads no source; each port forwards when called', () => {
   const reads = [];
@@ -26,10 +34,12 @@ test('building the assembly context reads no source; each port forwards when cal
     get providerCustom() { reads.push('providerCustom'); return providerCustom; },
     get auxiliaryModels() { reads.push('auxiliaryModels'); return auxiliaryModels; },
     get claudeOAuth() { reads.push('claudeOAuth'); return claudeOAuth; },
+    get worktreeWrites() { reads.push('worktreeWrites'); return worktreeWrites; },
   };
   const providerCustom = { getConfig: () => null };
   const auxiliaryModels = { readSettings() {} };
   const claudeOAuth = { isProfileHeld: () => false };
+  const worktreeWrites = { getLifecycle() {} };
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads, [], 'construction touched no source');
   assert.equal(ctx.profileDir, '/profile');
@@ -51,6 +61,7 @@ test('building the assembly context reads no source; each port forwards when cal
   assert.equal(ctx.providerCustom, providerCustom, 'family ports read when a family binds');
   assert.equal(ctx.auxiliaryModels, auxiliaryModels, 'family ports read when a family binds');
   assert.equal(ctx.claudeOAuth, claudeOAuth);
+  assert.equal(ctx.worktreeWrites, worktreeWrites);
 });
 
 test('the test assembly context refuses writes through ports a test did not pass', () => {

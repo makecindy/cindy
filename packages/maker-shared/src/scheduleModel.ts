@@ -956,6 +956,31 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
   return run.errorMsg?.startsWith('pre-run hook') ? 'precheck' : 'execution';
 }
 
+export const PR_MERGED_FOLLOW_END_PREFIX = 'PR merged; follow-up ended: ';
+export const ALL_PRS_MERGED_FOLLOW_END_PREFIX = 'All followed PRs merged; follow-up ended: ';
+
+export function isMergedPrFollowEndedRun(
+  run: Pick<RemoteScheduleRun, 'status' | 'preRunHookResult' | 'resultText'>,
+): boolean {
+  if (run.status !== 'skipped') return false;
+  const hook = run.preRunHookResult;
+  const noHookOrVerifiedHostOnly =
+    hook == null || (hook.automationHost?.hostOnly === true && hook.decision === 'run');
+  if (!noHookOrVerifiedHostOnly) return false;
+  const text = run.resultText;
+  return typeof text === 'string' && (
+    text.startsWith(PR_MERGED_FOLLOW_END_PREFIX)
+    || text.startsWith(ALL_PRS_MERGED_FOLLOW_END_PREFIX)
+  );
+}
+
+function isHealthyCheckRecoveryRun(run: RemoteScheduleRun): boolean {
+  return (
+    (['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true)
+    || isMergedPrFollowEndedRun(run)
+  );
+}
+
 function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
   if (classifyScheduleFailure(run) !== 'execution') return true;
   return run.status === 'interrupted' && run.errorMsg === 'app restarted'
@@ -970,7 +995,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
     const candidate = { runId: run.id, firedAt: toMillis(run.firedAt) };
     const targets = [
       ...(run.status === 'success' ? [successes] : []),
-      ...(['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true ? [checks] : []),
+      ...(isHealthyCheckRecoveryRun(run) ? [checks] : []),
     ];
     for (const target of targets) {
       const previous = target.get(run.scheduleId);

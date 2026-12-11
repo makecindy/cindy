@@ -1330,12 +1330,14 @@ export function darwinEnvPrefix(env = process.env) {
 }
 
 function devEnvEntries(env) {
+  const orcaTeamMode = env.VITE_CINDY_ORCA_TEAM_MODE;
   return [
     ['NODE_OPTIONS', env.NODE_OPTIONS],
     ['CINDY_AUTH_REGION', env.CINDY_AUTH_REGION],
     ['XDT_VOICE_INPUT_RECORD', env.XDT_VOICE_INPUT_RECORD],
     ['XDT_LOGIN_SCENARIO', env.XDT_LOGIN_SCENARIO],
     ['VITE_SPLASH_PHASE_FIXTURE', env.VITE_SPLASH_PHASE_FIXTURE],
+    ['VITE_CINDY_ORCA_TEAM_MODE', orcaTeamMode === undefined ? undefined : orcaTeamMode === '1' ? '1' : '0'],
     ['XDT_USER_DATA_DIR', env.XDT_USER_DATA_DIR],
     ['XDT_USER_DATA_DIR_EPOCH', env.XDT_USER_DATA_DIR_EPOCH],
     ['XDT_DEVICE_ID_OVERRIDE', env.XDT_DEVICE_ID_OVERRIDE],
@@ -1356,6 +1358,7 @@ function devEnvEntries(env) {
       'folder-picker',
     ].includes(env.CINDY_CUA_SMOKE) ? env.CINDY_CUA_SMOKE : '0'],
     ['CINDY_VOICE_BENCHMARK_IPC', env.CINDY_VOICE_BENCHMARK_IPC === '1' ? '1' : undefined],
+    ['CINDY_PROVIDER_SYNC', env.CINDY_PROVIDER_SYNC === '1' ? '1' : undefined],
     ['XDT_WIRE_DIAGNOSTICS', env.XDT_WIRE_DIAGNOSTICS],
     ['XDT_WIRE_DIAGNOSTICS_STRICT', env.XDT_WIRE_DIAGNOSTICS_STRICT],
     ['CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY', env.CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY],

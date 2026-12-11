@@ -717,6 +717,21 @@ describe('wrapTeamDeps', () => {
     return { ...ctx, service, deps, getWorker: () => worker };
   }
 
+  it.each([
+    ['sendToWorker', 'w-1'], ['sendToWorker', 'proxy-1'],
+    ['interruptWorker', 'w-1'], ['interruptWorker', 'proxy-1'],
+  ] as const)('reports the resolved proxy identity for %s by %s', async (operation, targetSessionId) => {
+    const h = await trackedTeam();
+    try {
+      await expect(h.service[operation]({ callerLeadSessionId: 'lead-1', targetSessionId, message: 'work' }))
+        .resolves.toMatchObject({ ok: true, workerId: 'w-1', workerSessionId: 'proxy-1' });
+      const enqueues = h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue');
+      expect(enqueues).toEqual([['mac-mini', 'maker:input:enqueue', ['remote-1', expect.anything()]]]);
+    } finally {
+      h.workers.stop();
+    }
+  });
+
   it('returns an accepted first task without inferring its Agent from the session', async () => {
     const h = await trackedTeam({ handle: (_device, channel, args) => {
       if (channel === 'maker:input:enqueue') return fail('INVOKE_TIMEOUT', 'lost ACK');
@@ -771,12 +786,33 @@ describe('wrapTeamDeps', () => {
     },
   );
 
+  it.each([false, true])('keeps the Worker and adds an update hint only for an older executor (reasons=%s)', async reasons => {
+    const generic = '供应电脑尚未确认此 Worker 已停止，Worker 已保留。';
+    const h = await trackedTeam({ handle: (_device, channel) => {
+      if (channel === 'maker:orca:remote-worker:archive') return fail('IPC_ERROR', `[UNSUPPORTED_CAPABILITY] ${generic}`);
+      if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, workerBridge: true, ...(reasons ? { archiveReasons: true } : {}) });
+      return undefined;
+    } });
+    try {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+      const result = await h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+      expect(result).toEqual({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+        message: reasons ? generic : `${generic} 若 Worker 所在电脑上的 Cindy 不是最新版本，请先更新它后重试归档。`,
+      });
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      h.workers.stop();
+    }
+  });
+
   it.each(['done', 'error'] as const)('archives a %s Worker only after the execution host confirms its stop', async status => {
     let confirmed = false;
     const h = await trackedTeam({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:archive'
         ? confirmed ? ok({ runtimeClosed: true }) : fail('IPC_ERROR', '[UNSUPPORTED_CAPABILITY] No stop receipt')
-        : undefined });
+        : channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, workerBridge: true, archiveReasons: true }) : undefined });
     try {
       await h.deps.updateWorkerStatus('w-1', status);
       store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
@@ -838,7 +874,9 @@ describe('wrapTeamDeps', () => {
       await expect(action === 'idle'
         ? h.service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' })
         : h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1', onlyIfIdle: true }))
-        .resolves.toMatchObject({ ok: true });
+        .resolves.toEqual(action === 'idle'
+          ? { ok: true, workerId: 'w-1', remoteRuntimeRetained: true }
+          : expect.objectContaining({ ok: true }));
       expect(h.getWorker().status).toBe(action === 'idle' ? 'idle' : 'done');
       expect(h.remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:abort-session')).toBe(action === 'idle');
       if (action === 'release') {

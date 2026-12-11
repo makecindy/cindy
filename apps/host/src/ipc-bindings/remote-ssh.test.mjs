@@ -16,6 +16,29 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { MANAGED_CONFIG_MARKER, PINNED_CODEX_RELEASE_VERSION, REMOTE_SERVER_SCHEMA_VERSION } from '@cindy/maker-remote-ssh';
 import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
+import { createHostClient, registerHostDelegatedIpc } from '../../../desktop/src/main/host-delegation.ts';
+import { createHostService } from '../service.mjs';
+import { createHostSshTaskPort } from '../ssh/task-create-send.ts';
+import { checkSshDispatch } from '../ssh/task-dispatch.ts';
+import { createUserInputEnqueue } from '../agent/user-input.ts';
+import { createHostSessionReader } from '../agent/companion-assembly.ts';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { readHostSession } from '../session-reads.ts';
+import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.ts';
+import { createDrizzleProxy } from '../../../desktop/src/main/localDb/client/drizzleProxy.ts';
+import { sessionCreateToRow } from '../../../desktop/src/main/localDb/mapper.ts';
+import { projectIdentityKey } from '../../../desktop/src/shared/projectKeys.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { projectAliases, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
+import { saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { assertHostSshTaskUnsupported } from '../agent/create-runtime-session.ts';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { createHostMessageStore } from '../message-store.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { DAEMON_PREPARE_DISPATCHED, startSshCodexDaemonIfStopped } from '../../../desktop/src/main/maker-host/codex-remote-transport.ts';
 import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
@@ -29,6 +52,7 @@ import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcLogger } from './remote-ssh.ts';
+import { registerSshQueueAdmissionCases } from './ssh-queue-admission-cases.ts';
 
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
@@ -50,15 +74,19 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
   const database = new Database(':memory:');
   let owner = OWNER;
   const db = { userId: OWNER.dataOwnerId, database };
-  const hub = { publish() {} };
-  const queue = createInputQueue({ hub, getOwner: () => db, getMaker: () => null, sent() {} });
+  const hub = { publish: event => taskFixture?.publish?.(event) };
+  const taskOptions = await taskFixture?.open(profileDir);
+  const queue = createInputQueue({
+    hub, getOwner: taskOptions ? getCurrentDbClientSnapshot : () => db,
+    getMaker: () => null, sent() {}, ...taskOptions?.queue,
+  });
   const assertWritable = () => {
     const hold = queue.profileHoldReason();
     if (hold) throw holdError(hold);
@@ -97,7 +125,8 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
         ctx.reject();
         return;
       }
-      ctx.accept();
+      if (!beforeAuthenticate) return ctx.accept();
+      void beforeAuthenticate().then(() => ctx.accept(), () => ctx.reject());
     });
     client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
       if (info.command !== 'fixture-action' && onRemoteExec) {
@@ -179,9 +208,19 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
       return accepted;
     },
   };
+  const taskDeps = taskOptions?.assemble(sshRuntime, queue, hub);
+  const serviceDeps = taskDeps && {
+    ...taskDeps, profileHold: queue.profileHoldReason, readSessionOwnerStamp: () => owner,
+  };
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true,
+    ...serviceDeps,
+    ...(serviceDeps && taskFixture.afterReply && { service: async (...args) => {
+      const response = await createHostService(serviceDeps)(...args);
+      await taskFixture.afterReply(args[0], response);
+      return response;
+    } }),
     ipcRoute: afterRoute ? { ...ipcRoute, async handle(request) {
       const reply = await ipcRoute.handle(request);
       await afterRoute(request.channel, reply);
@@ -196,6 +235,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
     bridge.close();
     await sshRuntime.close();
     await queue.dispose();
+    await taskOptions?.close();
     database.close();
     for (const client of clients) client.end();
     await Promise.all([
@@ -219,7 +259,9 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
     }),
   });
   return {
-    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
+    clients, connects, pool, logs, port, taskOptions, queue,
+    legacyProxy: createHostClient({ baseUrl: 'http://' + url, token: TOKEN, instanceId: INSTANCE }),
+    fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
     hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
     releaseHold: queue.releaseDesktopHold,
     switchOwner(id = 'other') { owner = { ...OWNER, dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 }; },
@@ -342,6 +384,50 @@ test('encrypted keys require the window passphrase and the secret stays out of p
   assert.deepEqual((await profileFingerprint(f.profileDir)).map(([name]) => name), ['remote-ssh', path.join('remote-ssh', 'known-hosts.json')]);
   assert.equal((await fs.readFile(f.knownHosts, 'utf8')).includes(FIXTURE_PASSPHRASE), false);
   assert.equal((await f.disconnect()).host.status, 'disconnected');
+});
+
+test('cancelled passphrase prompt preserves SSH_PASSPHRASE_REQUIRED over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await f.attachWindow(request => (request.method === 'ssh.passphrase' ? null : true));
+  await assert.rejects(f.connect(), { code: 'SSH_PASSPHRASE_REQUIRED' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('unavailable ssh-agent preserves SSH_AGENT_UNAVAILABLE over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentityAgent $CINDY_UNSET_SSH_AGENT_FIXTURE',
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  await assert.rejects(f.installCodex(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('unsupported SSH config auth preserves SSH_CONFIG_AUTH_UNSUPPORTED and redacts identity paths over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const identityPosix = f.keyPath.split(path.sep).join('/');
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentitiesOnly yes',
+    `  IdentityFile "${identityPosix}"`,
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), error => {
+    assert.equal(error.code, 'SSH_CONFIG_AUTH_UNSUPPORTED');
+    assert.equal(error.message.includes('<identity-file>'), true);
+    assert.equal(error.message.includes(f.keyPath), false);
+    assert.equal(error.message.includes(identityPosix), false);
+    return true;
+  });
+  assert.equal(f.connects.length, 0);
 });
 
 for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
@@ -629,7 +715,7 @@ test('SSH task creation is explicitly rejected before opening a runtime', async 
 });
 
 
-async function codexFixture(t, { bootstrapState = 'ready' } = {}) {
+async function codexFixture(t, { bootstrapState = 'ready', onRpc } = {}) {
   let state = 'ready';
   let beforeModelPage;
   let beforeStatus;
@@ -661,7 +747,7 @@ async function codexFixture(t, { bootstrapState = 'ready' } = {}) {
             additionalSpeedTiers: ['fast', 'ultrafast'] }], nextCursor: null }
           : { data: [{ model: 'fixture-other', displayName: 'Other', defaultReasoningEffort: 'minimal' }], nextCursor: 'page-2' };
         break;
-      default: assert.fail('unexpected Codex RPC ' + method);
+      default: assert.ok(onRpc, 'unexpected Codex RPC ' + method); result = await onRpc(method, params);
     }
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, result }));
   }));
@@ -747,6 +833,32 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
   assert.equal(f.connects.length, 1);
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('pending non-interactive SSH reads share one dial without sharing caller cancellation', { timeout: 20_000 }, async t => {
+  const authenticating = Promise.withResolvers();
+  const releaseAuth = Promise.withResolvers();
+  const f = await fixture(t, { async beforeAuthenticate() { authenticating.resolve(); await releaseAuth.promise; } });
+  await f.pinHost();
+  const cancelled = new AbortController();
+  const first = assert.rejects(f.pool.connectForCatalog('fixture', cancelled.signal), { name: 'AbortError' });
+  try {
+    await authenticating.promise;
+    const remaining = Promise.all([f.pool.connectForCatalog('fixture'), f.pool.connectForCatalog('fixture')]);
+    void remaining.catch(() => {});
+    await assert.rejects(f.pool.connect('fixture'), { code: 'PRECONDITION_FAILED' });
+    cancelled.abort();
+    await first;
+    releaseAuth.resolve();
+    const [second, third] = await remaining;
+    assert.equal(second, third);
+    assert.equal(second, f.pool.get('fixture'));
+    assert.equal(second.getStatus(), 'ready');
+    assert.equal(f.connects.length, 1);
+  } finally {
+    cancelled.abort();
+    releaseAuth.resolve();
+  }
 });
 
 test('SSH catalog reports a client start failure as an execution error', { timeout: 20_000 }, async t => {
@@ -1959,4 +2071,364 @@ esac
   await assert.rejects(fs.access(started), { code: 'ENOENT' });
   assert.equal((await run(PINNED_CODEX_RELEASE_VERSION, 'no')).exitCode, 0);
   await fs.access(started);
+});
+
+const SSH_PROJECT = '/tmp';
+const SAVED_TASK_ID = 'fixture-saved-project';
+const TASK_DRAFT = {
+  remoteHostId: 'fixture', agentKind: 'codex', workingDir: SSH_PROJECT,
+  model: 'fixture-default', providerId: 'openai',
+};
+
+async function sshTaskFixture(t, {
+  closedGate = false, beforeDirectory, physicalDirectory = SSH_PROJECT, afterReply, beforeDispatch, localEnqueue,
+  observeQueue, observeEvent,
+} = {}) {
+  const events = [];
+  const created = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  const remote = await codexFixture(t, {
+    onRpc(method, params) {
+      assert.equal(method, 'turn/start');
+      sent.resolve(params);
+      return { turn: { id: 'fixture-turn' } };
+    },
+  });
+  const maker = createFakeMaker();
+  const f = await fixture(t, {
+    async onRemoteExec(channel, command) {
+      if (command.startsWith("bash -c 'cd -P")) {
+        events.push({ type: 'fixture_directory_check' });
+        await beforeDirectory?.();
+        channel.exit(0);
+        channel.end(physicalDirectory + '\n');
+      } else {
+        await remote.exec(channel, command);
+      }
+    },
+    taskFixture: {
+      publish(event) { events.push(event); observeEvent?.(event); },
+      afterReply,
+      async open(profileDir) {
+        configureHostOwner({ userDataDir: profileDir, ownerId: OWNER.dataOwnerId });
+        configureAppDataDir(path.join(profileDir, 'application'));
+        const layout = hostRuntimeLayout();
+        const db = await openOwnerDatabase({ userDataDir: profileDir, ownerId: OWNER.dataOwnerId,
+          isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+        const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
+        setCurrentDbClient(database, OWNER.dataOwnerId);
+        setSessionOpeningModelAdmission(() => assert.fail('SSH creation must not admit a local model'));
+        const readSession = createHostSessionReader(() => false);
+        const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+        return {
+          db: db.db,
+          queue: (observeQueue ?? (ports => ports))({
+            getMaker: () => maker, readSession, persistQueueSnapshot: saveAgentInputQueueSnapshot,
+            persistMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => events.push(event) }),
+            admitLocalRoute: () => assert.fail('SSH input must not use a local model'),
+            statDirectory: () => assert.fail('SSH input must not stat the local directory'),
+          }, profileDir),
+          assemble(runtime, queue, hub) {
+            const create = maker.createSession;
+            maker.createSession = async opts => {
+              assert.equal(opts.remoteHostId, 'fixture', 'no local or alternate runtime');
+              checkSshDispatch(opts.id, opts)?.assertCurrent();
+              await runtime.codex.prepareRemote(opts.remoteHostId);
+              const session = await create(opts);
+              const nativeSend = session.send.bind(session);
+              session.send = async (message, options) => {
+                const client = new CodexAppServerClient({
+                  createTransport: () => runtime.codex.getRemoteCodexTransport(opts.remoteHostId),
+                  logger,
+                });
+                try {
+                  client.start();
+                  await client.request('initialize', { clientInfo: { name: 'fixture', version: '1.0.0' } });
+                  const accepted = await nativeSend(message, {
+                    ...options,
+                    async onAccepted(signal) {
+                      await options.onAccepted?.(signal);
+                      await beforeDispatch?.();
+                    },
+                  });
+                  await client.request('turn/start', { cwd: session.workDir, model: session.model,
+                    text: typeof message === 'string' ? message : message.content });
+                  session.emit({ type: 'done' });
+                  return accepted;
+                } finally {
+                  await client.close();
+                }
+              };
+              return session;
+            };
+            const enqueue = createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
+              enqueue: (id, item, options) => queue.enqueue(id, item, undefined, options) });
+            return {
+              ...(closedGate ? {} : { sshTaskPort: createHostSshTaskPort({ runtime: () => localEnqueue ? null : runtime,
+                profileDir, enqueue: localEnqueue ?? enqueue, isProvisional: () => false, publishCreated: created.resolve }) }),
+              createSession(input) { assertHostSshTaskUnsupported(input); assert.fail('unexpected local create'); },
+              input: { enqueue, updateText: queue.updateText, updateContent: queue.updateContent, retryLastError: queue.retryLastError },
+              getSession: (id, ordinaryOnly) => readHostSession(database.drizzle, id, ordinaryOnly),
+              events: hub,
+            };
+          },
+          addProject(id) {
+            database.drizzle.insert(sessions).values(sessionCreateToRow(SAVED_TASK_ID, {
+              ...TASK_DRAFT, remoteHostId: id, workspaceKind: 'project',
+            }, Date.now())).run();
+            database.drizzle.insert(projectAliases).values({
+              projectKey: projectIdentityKey('remote', SSH_PROJECT, id), alias: 'Saved project', updatedAt: 1,
+            }).run();
+          },
+          close() { clearCurrentDbClient(); db.db.close(); },
+        };
+      },
+    },
+  });
+  const handlers = new Map();
+  registerHostDelegatedIpc({ client: f.legacyProxy, assertTrusted() {}, readOwnerStamp: () => OWNER, ipcMain: {
+    handle(channel, handler) { handlers.set(channel, handler); },
+    removeHandler(channel) { handlers.delete(channel); },
+  } });
+  const create = (body = {}) => handlers.get('local-db:sessions:create')({}, { ...TASK_DRAFT, ...body });
+  const send = (id, item = {}) => handlers.get('maker:input:enqueue')({}, id, {
+    clientId: 'fixture-input', text: 'hello from SSH', ...item,
+  });
+  const get = id => handlers.get('local-db:sessions:get')({}, id, OWNER);
+  const rows = () => f.taskOptions.db.prepare(
+    'select id, remote_host_id, working_dir from sessions where id != ?',
+  ).all(SAVED_TASK_ID);
+  const connectSaved = async () => { f.taskOptions.addProject('fixture'); await f.pinHost(); await f.connect(); };
+  return { ...f, create, send, get, rows, connectSaved, created: created.promise, sent: sent.promise, remote, maker, events };
+}
+
+test('Host SSH create/send: uses the saved alias, remote cwd and persisted model', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  await f.connectSaved();
+  const row = await f.create();
+  assert.equal((await f.created).id, row.id);
+  assert.deepEqual(f.rows(), [{ id: row.id, remote_host_id: 'fixture', working_dir: SSH_PROJECT }]);
+  await f.send(row.id, { model: 'untrusted-model', workingDir: '/untrusted', remoteHostId: 'other' });
+  const request = await f.sent;
+  assert.equal(request.cwd, SSH_PROJECT);
+  assert.equal(request.model, 'fixture-default');
+  assert.match(JSON.stringify(request.text), /hello from SSH/);
+  assert.equal(f.remote.starts, 0);
+  assert.equal(f.connects.length, 1);
+});
+
+test('Host SSH create/send: production gate still refuses creation', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t, { closedGate: true });
+  await assert.rejects(f.create(), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(f.rows(), []);
+  assert.equal(f.connects.length, 0);
+});
+
+test('Host SSH create/send: wrong harness, provisional and other aliases are refused before dialing', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  f.taskOptions.addProject('fixture');
+  await assert.rejects(f.create({ agentKind: 'pi' }), { code: 'UNSUPPORTED_CAPABILITY' });
+  await assert.rejects(f.create({ provisional: true }), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.create({ remoteHostId: 'other' }), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.create({ writableDirs: ['/private'] }), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.rows(), []);
+  assert.equal(f.connects.length, 0);
+});
+
+test('Host SSH create/send: a remote symlink target cannot borrow the saved directory grant', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t, { physicalDirectory: '/private/other' });
+  await f.connectSaved();
+  await assert.rejects(f.create(), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.rows(), []);
+});
+
+test('Host SSH create/send: hold refuses before dialing and leaves the profile unchanged', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  f.taskOptions.addProject('fixture');
+  f.hold();
+  const before = await profileFingerprint(f.profileDir);
+  await assert.rejects(f.create(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.connects.length, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+  assert.deepEqual(f.rows(), []);
+});
+
+for (const boundary of ['hold', 'owner']) {
+  test('Host SSH create/send: ' + boundary + ' while resolving the directory forbids commit', { timeout: 25_000 }, async t => {
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    t.after(() => resume.resolve());
+    const f = await sshTaskFixture(t, { beforeDirectory: () => { entered.resolve(); return resume.promise; } });
+    await f.connectSaved();
+    const rejected = assert.rejects(f.create(), { code: boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED' });
+    await entered.promise;
+    if (boundary === 'hold') { f.hold(); f.releaseHold(); }
+    else { f.switchOwner(); f.switchOwner(OWNER.dataOwnerId); }
+    resume.resolve();
+    await rejected;
+    assert.deepEqual(f.rows(), []);
+  });
+}
+
+test('Host SSH create/send: late creation reply after a switch gives 409', { timeout: 25_000 }, async t => {
+  let f;
+  f = await sshTaskFixture(t, {
+    afterReply(channel, response) {
+      if (channel === '/api/sessions/create' && response.status === 201) f.switchOwner();
+    },
+  });
+  await f.connectSaved();
+  await assert.rejects(f.create(), { code: 'OWNER_CHANGED' });
+  assert.equal(f.rows().length, 1, 'already committed to the original owner');
+});
+
+test('Host SSH create/send: refuses attachments before queue acceptance', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  await f.connectSaved();
+  const row = await f.create();
+  await assert.rejects(f.send(row.id, { files: [{ path: '/untrusted/local.png' }] }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(f.maker.sessions.size, 0);
+  assert.equal(f.remote.calls.filter(call => call.method === 'turn/start').length, 0);
+});
+
+registerSshQueueAdmissionCases(sshTaskFixture);
+
+for (const boundary of ['stored alias', 'hold', 'owner']) {
+  test('Host SSH create/send: ' + boundary + ' invalidates a queued turn before remote dispatch', { timeout: 25_000 }, async t => {
+    const waiting = Promise.withResolvers();
+    const proceed = Promise.withResolvers();
+    const failed = Promise.withResolvers();
+    t.after(() => proceed.resolve());
+    const f = await sshTaskFixture(t, { beforeDispatch() { waiting.resolve(); return proceed.promise; } });
+    const row = await (async () => { await f.connectSaved(); return f.create(); })();
+    const session = f.maker;
+    const original = session.createSession;
+    t.mock.method(session, 'createSession', async opts => {
+      const live = await original(opts);
+      const send = live.send;
+      live.send = async (...args) => {
+        try { return await send(...args); }
+        catch (error) { failed.resolve(error); throw error; }
+      };
+      return live;
+    });
+    await f.send(row.id);
+    await waiting.promise;
+    if (boundary === 'stored alias') {
+      f.taskOptions.db.prepare('update sessions set remote_host_id = ? where id = ?').run('other', row.id);
+    } else if (boundary === 'hold') {
+      f.hold();
+      f.releaseHold();
+    } else {
+      f.switchOwner();
+      f.switchOwner(OWNER.dataOwnerId);
+    }
+    proceed.resolve();
+    const error = await Promise.race([
+      failed.promise, f.sent.then(() => assert.fail('stale turn was dispatched')),
+    ]);
+    assert.equal(error.code, boundary === 'owner' ? 'OWNER_CHANGED' : 'PRECONDITION_FAILED');
+    assert.equal(f.remote.calls.filter(call => call.method === 'turn/start').length, 0);
+    assert.equal(f.connects.length, 1);
+  });
+}
+
+
+function workerSessionCreator(f, runInsert) {
+  const { db } = f.taskOptions;
+  const proxy = createDrizzleProxy({
+    async send(op, { sql, params }) {
+      const statement = db.prepare(sql);
+      if (op === 'run') return runInsert(() => statement.run(...params));
+      if (op === 'rawAll') return statement.raw().all(...params);
+      throw new Error('Unexpected worker operation: ' + op);
+    },
+  });
+  const { client, userId } = getCurrentDbClientSnapshot();
+  setCurrentDbClient({ ...client, drizzle: proxy }, userId);
+  setSessionOpeningModelAdmission(async body => body);
+  return ({ title = 'original', id = 'worker-proxy-fixture' } = {}) => createUserSession({
+    id, title, agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', workingDir: f.profileDir,
+  }, { userDataDir: f.profileDir, senderId: 0, notifyPluginSessionCreated() {} });
+}
+
+test('Host SSH create/send: Desktop worker creation waits for the insert receipt', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  const started = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  const create = workerSessionCreator(f, async run => {
+    const result = run();
+    started.resolve();
+    await released.promise;
+    return result;
+  });
+  const created = create();
+  try {
+    await started.promise;
+    const result = await Promise.race([
+      created.then(() => 'completed'),
+      new Promise(resolve => setImmediate(() => resolve('pending'))),
+    ]);
+    assert.equal(result, 'pending');
+  } finally {
+    released.resolve();
+    await created;
+  }
+});
+
+test('Host SSH create/send: Desktop worker rejects a duplicate ID and keeps the original row', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  const failure = Promise.withResolvers();
+  const create = workerSessionCreator(f, run => {
+    try { return run(); }
+    catch (error) { failure.resolve(error); throw error; }
+  });
+  const first = await create();
+  await assert.rejects(create({ id: first.id, title: 'duplicate' }), { code: 'SQLITE_CONSTRAINT_PRIMARYKEY' });
+  assert.equal((await failure.promise).code, 'SQLITE_CONSTRAINT_PRIMARYKEY');
+  assert.equal(f.taskOptions.db.prepare('select title from sessions where id = ?').get(first.id).title, 'original');
+});
+
+test('Host SSH create/send: Desktop worker surfaces a failed insert', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  const rejected = new Error('fixture worker insert failed');
+  const create = workerSessionCreator(f, () => { throw rejected; });
+  await assert.rejects(create(), error => error === rejected);
+  assert.deepEqual(f.rows(), []);
+});
+
+test('Host SSH create/send: hold after INSERT preserves the creation receipt and the scoped read', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  await f.connectSaved();
+  const { db } = f.taskOptions;
+  db.function('enter_hold_after_insert', () => { queueMicrotask(() => f.hold()); return 0; });
+  db.exec('CREATE TEMP TRIGGER observe_insert AFTER INSERT ON sessions BEGIN SELECT enter_hold_after_insert(); END');
+  const row = await f.create();
+  assert.deepEqual(f.rows(), [{ id: row.id, remote_host_id: 'fixture', working_dir: SSH_PROJECT }]);
+  assert.equal((await f.get(row.id)).id, row.id);
+  assert.equal((await f.created).id, row.id);
+});
+
+test('Host SSH create/send: another worktree cannot use a saved project grouping key', { timeout: 25_000 }, async t => {
+  const otherWorktree = SSH_PROJECT + '/.worktrees/topic';
+  const f = await sshTaskFixture(t, { physicalDirectory: otherWorktree });
+  await f.connectSaved();
+  assert.equal(projectIdentityKey('remote', otherWorktree, 'fixture'), projectIdentityKey('remote', SSH_PROJECT, 'fixture'));
+  await assert.rejects(f.create({ workingDir: otherWorktree }), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.rows(), []);
+  assert.equal(f.events.filter(event => event.type === 'fixture_directory_check').length, 0);
+});
+
+test('Host SSH create/send: local send still forwards while SSH runtime is unavailable', { timeout: 25_000 }, async t => {
+  const calls = [];
+  const f = await sshTaskFixture(t, {
+    localEnqueue: async (id, item) => { calls.push({ id, item }); return { accepted: true }; },
+  });
+  setSessionOpeningModelAdmission(async body => body);
+  const local = await createUserSession({
+    agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', workingDir: f.profileDir,
+  }, { userDataDir: f.profileDir, senderId: 0, notifyPluginSessionCreated() {} });
+  assert.deepEqual(await f.send(local.id, { text: 'local fixture' }), { accepted: true });
+  assert.deepEqual(calls, [{ id: local.id, item: { text: 'local fixture', clientId: 'fixture-input' } }]);
+  assert.equal(f.connects.length, 0);
 });

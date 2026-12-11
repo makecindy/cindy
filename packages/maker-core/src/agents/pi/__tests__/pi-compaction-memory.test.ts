@@ -55,11 +55,12 @@ const noopLogger: Logger = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-describe('PiAgent compaction → memory digest', () => {
+describe('PiAgent compaction digests', () => {
   let agentHome = '';
   let cwd = '';
   let writeMock: ReturnType<typeof vi.fn>;
   let resetDigestsMock: ReturnType<typeof vi.fn>;
+  let promptIndexMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     captured.onEvent = null;
@@ -67,6 +68,7 @@ describe('PiAgent compaction → memory digest', () => {
     cwd = mkdtempSync(path.join(tmpdir(), 'pi-cm-cwd-'));
     writeMock = vi.fn(async () => ({ ok: true, filename: 'digest_x.md' }));
     resetDigestsMock = vi.fn(async () => ({ removedCount: 2 }));
+    promptIndexMock = vi.fn(async () => '# Memory Index\n');
   });
   afterEach(() => {
     rmSync(agentHome, { recursive: true, force: true });
@@ -89,7 +91,7 @@ describe('PiAgent compaction → memory digest', () => {
       },
       resolvePiGatewayModelApi: () => 'openai-responses',
       resolvePiAgentHome: () => agentHome,
-      ...(withManager ? { makerMemory: { write: writeMock, resetDigests: resetDigestsMock } as never } : {}),
+      ...(withManager ? { makerMemory: { write: writeMock, resetDigests: resetDigestsMock, getPromptIndex: promptIndexMock } as never } : {}),
     };
   }
 
@@ -105,47 +107,10 @@ describe('PiAgent compaction → memory digest', () => {
     captured.onEvent!({ type: 'compaction_end', reason, result: { summary, estimatedTokensAfter: 32000 } });
   }
 
-  it('writes a digest entry with correct fields when memory is enabled', async () => {
+  it('does not store the compaction summary in memory, even with Cindy memory on', async () => {
     const handle = await start(true);
-    fireCompaction('The conversation covered the API redesign and the test plan.');
-    await flush();
-    expect(writeMock).toHaveBeenCalledTimes(1);
-    const [scopeKey, opts] = writeMock.mock.calls[0];
-    expect(typeof scopeKey).toBe('string');
-    expect(opts.type).toBe('digest');
-    expect(opts.mode).toBe('create');
-    expect(opts.title).toContain('threshold');
-    expect(opts.description).toContain('API redesign');
-    expect(opts.body).toContain('test plan');
-    expect(opts.name).toMatch(/^[a-z0-9_-]{1,64}$/);
-    await handle.close();
-  });
-
-  it('truncates a long CJK summary by UTF-8 bytes (≤ shard headroom), not chars', async () => {
-    const handle = await start(true);
-    const bigCjk = '摘'.repeat(5000);
-    fireCompaction(bigCjk);
-    await flush();
-    expect(writeMock).toHaveBeenCalledTimes(1);
-    const [, opts] = writeMock.mock.calls[0];
-    expect(Buffer.byteLength(opts.body, 'utf8')).toBeLessThanOrEqual(7000);
-    expect(opts.body.endsWith('…')).toBe(true);
-    await handle.close();
-  });
-
-  it('keeps title within limit even if pi reports a long reason', async () => {
-    const handle = await start(true);
-    fireCompaction('summary', 'x'.repeat(300));
-    await flush();
-    const [, opts] = writeMock.mock.calls[0];
-    expect(opts.title.length).toBeLessThanOrEqual(100);
-    await handle.close();
-  });
-
-  it('does not write when memory is disabled', async () => {
-    const handle = await start(false);
-    fireCompaction('some summary');
-    await flush();
+    fireCompaction('用户在本轮讨论了发布流程与回滚方案。');
+    await Promise.resolve();
     expect(writeMock).not.toHaveBeenCalled();
     await handle.close();
   });
@@ -154,44 +119,14 @@ describe('PiAgent compaction → memory digest', () => {
     const agent = new PiAgent(buildDeps(true));
     await agent.setMemory(false);
     const ordinary = await agent.startSession({ sessionId: 'plain', workingDir: cwd, model: 'm' });
-    fireCompaction('ordinary task summary');
-    await flush();
-    expect(writeMock).not.toHaveBeenCalled();
+    expect(promptIndexMock).not.toHaveBeenCalled();
     await ordinary.close();
 
     const teammate = await agent.startSession({
       sessionId: 'mate', workingDir: cwd, model: 'm', makerMemorySwitchOwned: true,
     });
-    fireCompaction('teammate summary');
-    await flush();
-    expect(writeMock).toHaveBeenCalledTimes(1);
+    expect(promptIndexMock).toHaveBeenCalledTimes(1);
     await teammate.close();
-  });
-
-  it('does not write when there is no summary text', async () => {
-    const handle = await start(true);
-    fireCompaction(undefined);
-    fireCompaction('   ');
-    fireCompaction(42);
-    await flush();
-    expect(writeMock).not.toHaveBeenCalled();
-    await handle.close();
-  });
-
-  it('does not write when no manager is injected even if flag is on', async () => {
-    const handle = await start(true, false);
-    fireCompaction('summary');
-    await flush();
-    expect(writeMock).not.toHaveBeenCalled();
-    await handle.close();
-  });
-
-  it('a failing digest write does not throw into the event loop', async () => {
-    writeMock.mockRejectedValueOnce(new Error('disk full'));
-    const handle = await start(true);
-    expect(() => fireCompaction('summary that fails to persist')).not.toThrow();
-    await flush();
-    await handle.close();
   });
 
   it('resetMemory removes only Pi digests through the narrow manager API', async () => {

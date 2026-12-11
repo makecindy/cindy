@@ -3,6 +3,8 @@ import type { AgentKind } from '@cindy/maker-core';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { sessions } from '../localDb/schema.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
+import { pluginGroupSessionMemberKey, type PluginGroupSessionRow } from './pluginGroupSessionEligibility.js';
 import { isPluginEngineKind } from '../../shared/pluginEngines.js';
 import {
   providerGroupLocalAccountKey,
@@ -19,6 +21,8 @@ export interface ProviderGroupSessionRow {
   remoteHostId: string | null;
   sdkSessionId: string | null;
 }
+
+export type ProviderGroupSessionRouteRow = ProviderGroupSessionRow | PluginGroupSessionRow;
 
 export const PROVIDER_GROUP_ADOPT_TIMEOUT_MS = 3_000;
 
@@ -83,7 +87,7 @@ export async function remoteGroupMemberKey(
 
 export interface ProviderGroupSessionGroupPorts {
   readBinding(sessionId: string): { providerId: string; memberKey: string; groupDeviceId?: string | null } | null;
-  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
+  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRouteRow | null>;
   sourceFor(groupDeviceId: string | null | undefined):
     { memberKeyOf(groupProviderId: string, row: ProviderGroupSessionRow): Promise<string | null> } | null;
 }
@@ -97,16 +101,21 @@ export async function readProviderGroupSessionGroup(
   const source = ports.sourceFor(binding.groupDeviceId);
   const row = source ? await ports.readSessionRow(sessionId) : null;
   if (!source || !row) return null;
-  const located = row.remoteHostId ? null : await source.memberKeyOf(binding.providerId, row);
+  const located = row.agentKind === 'acp'
+    ? binding.groupDeviceId ? null : pluginGroupSessionMemberKey(binding.providerId, row)
+    : row.remoteHostId || isPluginGroupProviderId(binding.providerId) ? null : await source.memberKeyOf(binding.providerId, row);
   return located === binding.memberKey
     ? { groupDeviceId: binding.groupDeviceId ?? null, providerId: binding.providerId }
     : null;
 }
 
+export function readProviderGroupSessionRow(db: DbClient['drizzle'], sessionId: string): Promise<ProviderGroupSessionRow | null>;
+export function readProviderGroupSessionRow(db: DbClient['drizzle'], sessionId: string, includePlugin: true): Promise<ProviderGroupSessionRouteRow | null>;
 export async function readProviderGroupSessionRow(
   db: DbClient['drizzle'],
   sessionId: string,
-): Promise<ProviderGroupSessionRow | null> {
+  includePlugin = false,
+): Promise<ProviderGroupSessionRouteRow | null> {
   const [row] = await db
     .select({
       agentKind: sessions.agentKind,
@@ -120,7 +129,13 @@ export async function readProviderGroupSessionRow(
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (!row || row.source === 'review' || isPluginEngineKind(row.agentKind)) return null;
+  if (!row || row.source === 'review') return null;
+  if (isPluginEngineKind(row.agentKind)) {
+    return includePlugin && isPluginGroupProviderId(row.providerId) ? {
+      agentKind: 'acp', providerId: row.providerId, model: row.model ?? null,
+      agentDeviceId: row.agentDeviceId ?? null, remoteHostId: row.remoteHostId ?? null, sdkSessionId: row.sdkSessionId ?? null,
+    } : null;
+  }
   return {
     agentKind: dbToMakerAgentKind(row.agentKind),
     model: row.model ?? null,

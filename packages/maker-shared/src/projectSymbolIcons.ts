@@ -30,3 +30,11 @@ export function projectSymbolDrawing(name: ProjectSymbolName, color: ProjectIcon
     filled: FILLED.has(name),
   };
 }
+
+export function projectSymbolPaintNode(node: ProjectSymbolNode, paint: string): ProjectSymbolNode {
+  return node.map(([tag, attrs]) => [tag, {
+    ...attrs,
+    ...(attrs.fill === 'currentColor' ? { fill: paint } : {}),
+    ...(attrs.stroke === 'currentColor' ? { stroke: paint } : {}),
+  }]);
+}

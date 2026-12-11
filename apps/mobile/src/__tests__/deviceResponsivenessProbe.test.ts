@@ -7,11 +7,17 @@ import {
   type DeviceLinkErrorCode,
 } from '@cindy/device-link';
 import {
+  acquireDeviceSendSlot,
   BREAKER_NEUTRAL_INVOKE_CHANNELS,
   buildDeviceResponsivenessProbeArgs,
   classifyDeviceSendSuccess,
   classifyLinkOpenFailure,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
+  expediteDeviceResponsivenessProbe,
+  isDeviceProbeDue,
+  resetDeviceResponsivenessTracking,
+  settleDeviceSend,
+  unresponsiveDevicesStore,
 } from '@/device-link/unresponsiveDevicesStore';
 
 describe('DEVICE_RESPONSIVENESS_PROBE_CHANNEL 契约', () => {
@@ -74,5 +80,28 @@ describe('classifyLinkOpenFailure(openLink 失败 → 熔断信号分类)', () =
     expect(classifyLinkOpenFailure(err('LINK_NOT_OPEN'))).toBe('inconclusive');
     expect(classifyLinkOpenFailure(err('INVOKE_TIMEOUT'))).toBe('timeout');
     expect(classifyLinkOpenFailure(new Error('boom'))).toBe('inconclusive');
+  });
+});
+
+describe('expediteDeviceResponsivenessProbe(新传输就绪时立即允许探测但不跳过真实 RPC 验活)', () => {
+  it('开启探测窗口后保持熔断打开，直到指定探测通道收到真实回包才关断', () => {
+    resetDeviceResponsivenessTracking();
+    const deviceId = 'dev-studio-probe';
+    for (let i = 0; i < 3; i++) {
+      const slot = acquireDeviceSendSlot(deviceId);
+      settleDeviceSend(deviceId, slot, 'timeout');
+    }
+    expect(unresponsiveDevicesStore.has(deviceId)).toBe(true);
+    expect(isDeviceProbeDue(deviceId)).toBe(false);
+
+    expect(expediteDeviceResponsivenessProbe(deviceId)).toBe(true);
+    expect(unresponsiveDevicesStore.has(deviceId)).toBe(true);
+    expect(isDeviceProbeDue(deviceId)).toBe(true);
+
+    const probeSlot = acquireDeviceSendSlot(deviceId, undefined, { allowProbe: true });
+    expect(probeSlot.decision).toBe('probe');
+    settleDeviceSend(deviceId, probeSlot, classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true));
+    expect(unresponsiveDevicesStore.has(deviceId)).toBe(false);
+    resetDeviceResponsivenessTracking();
   });
 });

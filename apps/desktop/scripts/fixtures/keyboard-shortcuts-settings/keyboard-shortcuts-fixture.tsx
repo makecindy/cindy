@@ -14,10 +14,16 @@ import {
 const noop = () => {};
 
 mountPage({
-  host: () => {
+  host: (ctx) => {
     resetFixtureShortcuts();
     return {
       platform: 'darwin',
+      ...(ctx.case === 'privacy-screen' ? {
+        osRelease: '24.0.0',
+        windowBehavior: {
+          getAwayGuardState: async () => ({ available: true, enabled: false, delaySeconds: null, permission: 'granted' }),
+        },
+      } : {}),
       localDb: { projectAliases: { list: async () => [], onChanged: () => noop } },
       appShortcuts: {
         setOverride: setFixtureShortcutOverride,
@@ -56,6 +62,15 @@ mountPage({
               onCustom={noop}
               onDismiss={noop}
             />
+          </div>
+        </MemoryRouter>
+      );
+    }
+    if (ctx.case === 'privacy-screen') {
+      return (
+        <MemoryRouter>
+          <div className="mx-auto max-w-[740px] p-6">
+            <KeyboardShortcutsSection onSelectTab={noop} />
           </div>
         </MemoryRouter>
       );

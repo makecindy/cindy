@@ -32,7 +32,8 @@ import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
 import { getMaker } from '../maker-host/index.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
   onUiContinuation,
@@ -82,7 +83,7 @@ import {
 import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
 import { loadImProjectCatalog, registerImProjectDirectory } from './projectCatalog.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
-import { patchSessionMetaInDb, restoreArchivedSessionForSend } from '../localDb/ipc/sessions.js';
+import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { isTaskBusyForArchive } from '../task-management/service.js';
 import {
   dialogueWorkspaceRootDir,
@@ -102,7 +103,6 @@ import {
   HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES,
   type HookPrefsPatch,
   type HookWorkspacePrefs,
-  type NeutralHookProvider,
   type SharedProjectPrefsView,
   type SlackHookView,
   type TelegramHookBehaviorPatch,
@@ -111,11 +111,25 @@ import {
 import {
   DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
   createSlackHookStore,
-  HookConnectionValidationError,
-  OFFICIAL_COMPANION_PROVIDERS,
   type OfficialCompanionProvider,
   type SlackHookStore,
 } from './store.js';
+import {
+  addOfficialBinding,
+  addOfficialProject,
+  changeCompanionBinding,
+  parseProviderCompanionChange,
+  providerDisplayName,
+  rebindOfficialTeam,
+  requireNeutralProvider,
+  requireTeamId,
+  revokeOfficialProviderBinding,
+  revokeOfficialTeam,
+  setOfficialProviderDefaultWorkspace,
+  setOfficialProviderEnabled,
+  setSlackHookEnabled,
+  type CompanionBindingDeps,
+} from './officialSettingsCore.js';
 import {
   createHookControlManager,
   hookNotConnectedIpcMessage,
@@ -125,13 +139,16 @@ import {
 } from './manager.js';
 import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
+import { registerImOutboundBridge, unregisterImOutboundBridge } from './imOutboundBridge.js';
 import { createHookBindingStore } from './bindings.js';
 import { createHookRequestLedger } from './requestLedger.js';
 import { createHookMediaStore } from '../cindy-media/hookOutbox.js';
 import {
   buildGroupContextPrefix,
+  listTelegramKnownGroups,
   listTelegramKnownGroupsForStableBinding,
   mergeTelegramGroupActivationViews,
+  readOfficialTelegramLocalMessages,
   resetGroupContextCursorsSafely,
 } from './groupWindow.js';
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
@@ -179,28 +196,6 @@ function requireHookControl(): void {
   if (!hookControlAvailable()) {
     throwIpcError('PERMISSION_DENIED', 'Cindy IM bots require a Cindy account.');
   }
-}
-
-const NEUTRAL_PROVIDER_DISPLAY_NAMES: Record<NeutralHookProvider, string> = {
-  telegram: 'Telegram',
-  x: 'X',
-  feishu: 'Feishu',
-  discord: 'Discord',
-};
-
-function requireNeutralProvider(payload: unknown): NeutralHookProvider {
-  const p = requireObject(payload);
-  if (
-    typeof p.provider !== 'string' ||
-    !Object.prototype.hasOwnProperty.call(NEUTRAL_PROVIDER_DISPLAY_NAMES, p.provider)
-  ) {
-    throwIpcError('INVALID_PARAMS', 'provider must be telegram, x, feishu or discord');
-  }
-  return p.provider as NeutralHookProvider;
-}
-
-function providerDisplayName(provider: NeutralHookProvider): string {
-  return NEUTRAL_PROVIDER_DISPLAY_NAMES[provider];
 }
 
 export function readConfiguredOfficialImChannelsForSetup(): string[] {
@@ -615,6 +610,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
   }
   if (!manager) {
     const mediaStore = createHookMediaStore();
+    const hookBindings = createHookBindingStore({
+      filePath: ownerScopedUserDataPath('hook-bindings.json'),
+      log,
+    });
     const dispatcher = createHookDispatcher({
       getConnection: (connectionId) => {
         const config = store!.get();
@@ -666,10 +665,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           createdAt: 0,
         };
       },
-      bindings: createHookBindingStore({
-        filePath: ownerScopedUserDataPath('hook-bindings.json'),
-        log,
-      }),
+      bindings: hookBindings,
       terminalLedger: createHookRequestLedger({
         filePath: ownerScopedUserDataPath('hook-request-ledger.json'),
         releaseMedia: mediaStore.release,
@@ -693,6 +689,13 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       }, ...args),
       prepareWorktree: async (workingDir, options) => {
         try {
+          const prepOptions =
+            options?.signal || options?.onProgress
+              ? {
+                  ...(options.signal ? { signal: options.signal } : {}),
+                  ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+                }
+              : undefined;
           const prep = await prepareHandoffWorktree(
             {
               getForSession: WorktreeManager.getForSession,
@@ -702,12 +705,12 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               listBranches: WorktreeManager.listBranches,
               resolveCommit: WorktreeManager.revParseCommit,
               createWorktree: WorktreeManager.createWorktree,
-              createId: () => randomUUID(),
-              resolveFreshSource: resolveFreshSourceBranch,
+              createId: () => options?.sessionId ?? randomUUID(),
+              ...handoffSourceResolvers,
             },
             undefined,
             workingDir,
-            options?.signal ? { signal: options.signal } : undefined,
+            prepOptions,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {
@@ -742,7 +745,6 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         await session.abort();
       },
       stopSessionExplicitly: (sessionId) => stopSessionTurnExplicitly(sessionId),
-      restoreArchivedSession: restoreArchivedSessionForSend,
       archiveSessionRow: async (sessionId) => {
         await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
           isBusyForArchive: isTaskBusyForArchive,
@@ -894,19 +896,48 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               },
             }),
     });
+    registerImOutboundBridge({
+      availability: () =>
+        hookControlAvailable()
+          ? m.getOfficialImAvailability()
+          : {
+              telegram: { provider: 'telegram', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              feishu: { provider: 'feishu', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              discord: { provider: 'discord', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+            },
+      callTool: (provider, tool, args) =>
+        hookControlAvailable()
+          ? m.callOfficialImTool(provider, tool, args)
+          : Promise.resolve({
+              ok: false as const,
+              error: {
+                code: 'PERMISSION_DENIED',
+                message: 'Official IM bots require a Cindy account.',
+              },
+            }),
+      listOfficialTelegramLocalGroups: async (principalId) => {
+        if (!hookControlAvailable()) return [];
+        try {
+          return await listTelegramKnownGroups(principalId);
+        } catch {
+          return [];
+        }
+      },
+      readOfficialTelegramLocalMessages: async (args) => {
+        if (!hookControlAvailable()) return [];
+        try {
+          return await readOfficialTelegramLocalMessages(args);
+        } catch {
+          return [];
+        }
+      },
+      findSessionExternalKeys: (sessionId) =>
+        hookControlAvailable()
+          ? (hookBindings.findBySession?.(sessionId) ?? []).map((entry) => entry.externalKey)
+          : [],
+    });
   }
   return { store, manager };
-}
-
-function translateValidation<T>(fn: () => T): T {
-  try {
-    return fn();
-  } catch (err) {
-    if (err instanceof HookConnectionValidationError) {
-      throwIpcError('INVALID_PARAMS', err.message);
-    }
-    throw err;
-  }
 }
 
 function assertTrustedHookControlSender(event: IpcMainInvokeEvent): void {
@@ -923,19 +954,16 @@ function registerTrustedHookControlHandler(channel: string, handler: HookControl
   });
 }
 
+const companionBindingDeps: CompanionBindingDeps = {
+  requireAvailable: () => requireHookControl(),
+  captureAccount: () => captureChannelAccount(),
+  instances: () => ensureInstances(),
+  requireCompanion: (botId) => requireXCompanion(botId),
+  broadcast: (view) => broadcastStatus(view),
+};
+
 export async function changeXCompanionBinding(botId: string | null, expectedBotId: string | null) {
-  requireHookControl();
-  const assertAccount = captureChannelAccount();
-  const { store: s, manager: m } = ensureInstances();
-  if (botId !== null) await requireXCompanion(botId);
-  assertAccount();
-  if ((s.get().xCompanionBotId ?? null) !== expectedBotId) {
-    throwIpcError('PRECONDITION_FAILED', 'X companion assignment changed');
-  }
-  translateValidation(() => s.setXCompanionBotId(botId));
-  const hook = m.snapshot();
-  broadcastStatus(hook);
-  return hook;
+  return changeCompanionBinding(companionBindingDeps, { provider: 'x', botId, expectedBotId });
 }
 
 export async function changeProviderCompanionBinding(
@@ -944,19 +972,7 @@ export async function changeProviderCompanionBinding(
   expectedBotId: string | null,
 ) {
   assertDesktopImWritable(provider);
-  if (provider === 'x') return changeXCompanionBinding(botId, expectedBotId);
-  requireHookControl();
-  const assertAccount = captureChannelAccount();
-  const { store: s, manager: m } = ensureInstances();
-  if (botId !== null) await requireXCompanion(botId);
-  assertAccount();
-  if ((s.get().companionBotIds?.[provider] ?? null) !== expectedBotId) {
-    throwIpcError('PRECONDITION_FAILED', 'Companion assignment changed');
-  }
-  translateValidation(() => s.setCompanionBotId(provider, botId));
-  const hook = m.snapshot();
-  broadcastStatus(hook);
-  return hook;
+  return changeCompanionBinding(companionBindingDeps, { provider, botId, expectedBotId });
 }
 
 export function clearOfficialCompanionAssignments(botId: string): void {
@@ -1020,16 +1036,7 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_ENABLED, (_e, payload) => {
     requireHookControl();
-    const { manager: m } = ensureInstances();
-    const p = requireObject(payload);
-    if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
-    if (p.enabled) {
-      m.armAutoBind();
-    } else {
-      m.revokeAndDisconnect();
-    }
-    m.setProviderEnabled('slack', p.enabled);
-    return { hook: m.snapshot() };
+    return setSlackHookEnabled(ensureInstances().manager, payload);
   });
 
   registerTrustedHookControlHandler(
@@ -1047,12 +1054,7 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_PROVIDER_ENABLED, (_e, payload) => {
     requireHookControl();
-    const { manager: m } = ensureInstances();
-    const provider = requireNeutralProvider(payload);
-    const p = requireObject(payload);
-    if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
-    m.setProviderEnabled(provider, p.enabled);
-    return { hook: m.snapshot() };
+    return setOfficialProviderEnabled(ensureInstances().manager, payload);
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_START, (_e, payload) => {
@@ -1103,17 +1105,7 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_REVOKE, (_e, payload) => {
     requireHookControl();
-    const { manager: m } = ensureInstances();
-    const provider = requireNeutralProvider(payload);
-    const request = requireObject(payload);
-    const bindingId = request.bindingId === undefined ? undefined : requireString(request.bindingId, 'bindingId');
-    if (!m.providerBindRevoke(provider, bindingId)) {
-      throwIpcError(
-        'HOOK_NOT_CONNECTED',
-        `${providerDisplayName(provider)} binding is not connected`,
-      );
-    }
-    return { hook: m.snapshot() };
+    return revokeOfficialProviderBinding(ensureInstances().manager, payload);
   });
 
   registerCloudDomainCall(CLOUD_HOOK_PROVIDER_ACTION_URL, (payload) => {
@@ -1159,12 +1151,12 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.ADD_PROJECT, async (_e, payload) => {
     const { manager: m, store: current } = ensureInstances();
-    const directory = requireString(requireObject(payload).directory, 'directory');
-    const registered = await registerImProjectDirectory(directory);
-    if (!registered.ok) throwIpcError('INVALID_PARAMS', registered.message);
-    await projectWorkspaceSync.run();
-    if (store !== current) throwIpcError('PERMISSION_DENIED', 'IM project owner changed');
-    return { hook: hookControlAvailable() ? m.snapshot() : { ...disabledHookView(), workspaces: current.get().workspaces } };
+    return addOfficialProject({
+      register: (directory) => registerImProjectDirectory(directory),
+      syncWorkspaces: () => projectWorkspaceSync.run(),
+      isOwnerCurrent: () => store === current,
+      view: () => hookControlAvailable() ? m.snapshot() : { ...disabledHookView(), workspaces: current.get().workspaces },
+    }, payload);
   });
 
   registerTrustedHookControlHandler(
@@ -1172,27 +1164,13 @@ export function registerHookControlIpc(): void {
     (_e, payload) => {
       requireHookControl();
       const { store: s, manager: m } = ensureInstances();
-      const p = requireObject(payload);
-      const provider = requireNeutralProvider(payload);
-      const alias = requireNullableString(p.alias, 'alias');
-      translateValidation(() => s.setProviderDefaultWorkspace(provider, alias));
-      if (!m.refreshHello()) m.sync();
-      return { hook: m.snapshot() };
+      return setOfficialProviderDefaultWorkspace(s, m, payload);
     },
   );
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_PROVIDER_COMPANION, async (_e, payload) => {
-    const p = requireObject(payload);
-    if (typeof p.provider !== 'string' || !(OFFICIAL_COMPANION_PROVIDERS as readonly string[]).includes(p.provider)) {
-      throwIpcError('INVALID_PARAMS', 'provider is invalid');
-    }
-    return {
-      hook: await changeProviderCompanionBinding(
-        p.provider as OfficialCompanionProvider,
-        requireNullableString(p.botId, 'botId'),
-        requireNullableString(p.expectedBotId, 'expectedBotId'),
-      ),
-    };
+    const change = parseProviderCompanionChange(payload);
+    return { hook: await changeProviderCompanionBinding(change.provider, change.botId, change.expectedBotId) };
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_X_COMPANION, async (_e, payload) => {
@@ -1222,31 +1200,15 @@ export function registerHookControlIpc(): void {
     return { ok: true as const };
   });
 
-  const runMultiTeamAction = (
-    action: (mgr: HookControlManager) => boolean,
-  ): { hook: SlackHookView } => {
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.ADD_BINDING, () => {
     requireHookControl();
-    const mgr = ensureInstances().manager;
-    if (!mgr.snapshot().serverMultiTeam) {
-      throwIpcError(
-        'HOOK_MULTI_TEAM_UNSUPPORTED',
-        'hook server does not support multi-team binding',
-      );
-    }
-    if (!action(mgr)) {
-      throwIpcError('HOOK_NOT_CONNECTED', 'slack hook is not connected');
-    }
-    return { hook: mgr.snapshot() };
-  };
-
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.ADD_BINDING, () =>
-    runMultiTeamAction((mgr) => mgr.addBinding()),
-  );
+    return addOfficialBinding(ensureInstances().manager);
+  });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.REBIND_TEAM, (_e, payload) => {
-    const p = requireObject(payload);
-    const teamId = requireString(p.teamId, 'teamId');
-    return runMultiTeamAction((mgr) => mgr.rebindTeam(teamId));
+    const teamId = requireTeamId(payload);
+    requireHookControl();
+    return rebindOfficialTeam(ensureInstances().manager, teamId);
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_SLACK_COMMUNICATIONS, (_e, payload) => {
@@ -1256,13 +1218,8 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.REVOKE_TEAM, async (_e, payload) => {
     requireHookControl();
-    const p = requireObject(payload);
-    const teamId = requireString(p.teamId, 'teamId');
-    const mgr = ensureInstances().manager;
-    if (!await mgr.revokeTeam(teamId)) {
-      throwIpcError('HOOK_NOT_CONNECTED', 'slack hook is not connected');
-    }
-    return { hook: mgr.snapshot() };
+    const teamId = requireTeamId(payload);
+    return revokeOfficialTeam(ensureInstances().manager, teamId);
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.CANCEL_PENDING_BIND, () => {
@@ -1536,6 +1493,7 @@ export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boole
   cloudAuthorizationWindows = null;
   mirrorWorkspacePrefs.invalidateOwnerBoundary();
   unregisterSlackToolBridge();
+  unregisterImOutboundBridge();
   registerGroupImageReader(null);
   resetGroupContextCursorsSafely(options);
   manager?.dispose();
