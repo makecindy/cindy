@@ -21,6 +21,9 @@ const h = vi.hoisted(() => ({
   openURL: null as null | ((url: string) => Promise<void>),
   alert: null as null | ((message: string) => void),
   online: true,
+  linkGeneration: 1,
+  sessionGeneration: 1,
+  presenceEpoch: 0,
   appState: { currentState: 'active' },
   onAppStateChange: null as null | ((state: string) => void),
   outsideTouch: null as null | { contains: (x: number, y: number) => boolean; onOutsideTouch: () => void },
@@ -262,6 +265,8 @@ vi.mock('@/device-link/DeviceLinkContext', () => {
     get status() { return h.online ? 'online' : 'offline'; },
     connectionEpoch: 1,
     getPresenceAvailability: () => true,
+    getDevicePresenceEpoch: () => h.presenceEpoch,
+    getPeerLinkIdentity: () => ({ linkGeneration: h.linkGeneration, sessionGeneration: h.sessionGeneration }),
     invoke: (deviceId: string, channel: string, args: unknown[]) => h.invoke!(deviceId, channel, args),
   };
   return { useDeviceLink: () => link };
@@ -277,7 +282,7 @@ vi.mock('@/theme', async () => {
 });
 
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
-import { __testing } from '@/session/homeSessionPrStore';
+import { __testing, clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
 import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
@@ -323,6 +328,9 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __testing.reset();
   h.online = true;
+  h.linkGeneration = 1;
+  h.sessionGeneration = 1;
+  h.presenceEpoch = 0;
   h.appState.currentState = 'active';
   h.outsideTouch = null;
   h.backHandler = null;
@@ -902,5 +910,89 @@ describe('SessionPrStrip', () => {
       { ref: ref(2), status: makeOkStatus(2, { conflicts: true }) },
     ];
     expect(detectPrCapsulePeek(prevTwo, nextConflictAndPassed)?.kind).toBe('conflict');
+  });
+});
+
+describe('SessionPrStrip with a computer that does not offer PR reads', () => {
+  const REFS = 'git-context:pr-refs:list';
+  const STATUS = 'git-context:pr-status';
+  const refusal = (channel: string) =>
+    new Error(`[CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`);
+  const asked = () => vi.mocked(h.invoke!).mock.calls.map(([, channel]) => channel);
+  const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+  const resume = () => act(async () => {
+    h.onAppStateChange?.('active');
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  const answerWith = (refuse: string | null) => {
+    const answer = h.invoke!;
+    h.invoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === refuse) throw refusal(channel);
+      return answer(deviceId, channel, args);
+    });
+  };
+
+  it('stops asking for PR references once the computer refuses them', async () => {
+    answerWith(REFS);
+    await renderStrip();
+    expect(asked()).toEqual([REFS]);
+    await poll();
+    await resume();
+    await poll();
+    expect(asked()).toEqual([REFS]);
+    expect(capsule()).toBeNull();
+  });
+
+  it('keeps the references but stops asking for statuses once the status read is refused', async () => {
+    h.refs = [ref(1)];
+    answerWith(STATUS);
+    await renderStrip();
+    expect(asked()).toEqual([REFS, STATUS]);
+    await poll();
+    await poll();
+    expect(asked()).toEqual([REFS, STATUS, REFS, REFS]);
+    expect(beadIds()).toEqual(['pr-1']);
+  });
+
+  it('keeps retrying when the computer only times out', async () => {
+    h.invoke = vi.fn(async () => { throw new Error('[DEVICE_LINK_TIMEOUT] no result within 30000ms'); });
+    await renderStrip();
+    await poll();
+    await poll();
+    expect(asked()).toEqual([REFS, REFS, REFS]);
+  });
+
+  it.each([
+    ['the link is reopened', () => { h.linkGeneration += 1; }],
+    ['the host session link is reopened', () => { h.sessionGeneration += 1; }],
+    ['the computer goes offline or returns', () => { h.presenceEpoch += 1; }],
+    ['the account changes', () => { void clearHomeSessionPrCache(); }],
+  ])('reads again once %s', async (_label, relink) => {
+    h.refs = [ref(1)];
+    answerWith(REFS);
+    await renderStrip();
+    await poll();
+    expect(asked()).toEqual([REFS]);
+    relink();
+    await poll();
+    expect(asked()).toEqual([REFS, REFS]);
+    h.invoke = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === REFS ? h.refs : [{ ...ref(1), ok: true, status: 'open' }]);
+    relink();
+    await poll();
+    expect(asked()).toEqual([REFS, STATUS]);
+    expect(beadIds()).toEqual(['pr-1']);
+  });
+
+  it('ignores a refusal that was asked on a link that has since been replaced', async () => {
+    let refuse!: (error: Error) => void;
+    h.invoke = vi.fn(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    await renderStrip();
+    expect(asked()).toEqual([REFS]);
+    h.linkGeneration += 1;
+    vi.mocked(h.invoke!).mockImplementation(async () => []);
+    await act(async () => { refuse(refusal(REFS)); });
+    await poll();
+    expect(asked()).toEqual([REFS, REFS]);
   });
 });

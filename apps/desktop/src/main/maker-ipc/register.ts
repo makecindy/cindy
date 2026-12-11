@@ -19559,6 +19559,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentKind: dbToMakerEngineKind(leadRow.agentKind),
           workspaceKind: leadRow.workspaceKind,
           workingDir: leadRow.workingDir,
+          projectDir: leadRow.projectDir,
+          hiddenAt: leadRow.hiddenAt,
           model: leadRow.model,
           effort: leadRow.effort,
           permissionMode: leadRow.permissionMode,
@@ -19589,6 +19591,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       );
       return resolved;
     },
+    canonicalizeDirectory: (dir) => realpathWorkingDirectory(dir).catch(() => dir),
     resolveWorkerWorktreeSource: (directory, source, leadDirectory) =>
       resolveWorkerWorktreeSourceSelection(directory, source, undefined, leadDirectory),
     getWorkerWorktree: getWorkerOwnedWorktree,

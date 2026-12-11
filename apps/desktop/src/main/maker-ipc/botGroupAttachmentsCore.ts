@@ -77,6 +77,7 @@ export interface BotGroupAttachmentStore {
   prepare: (input: {
     groupId: string;
     attachments: readonly unknown[];
+    assertCurrent?: () => void;
     controllerDeviceId?: string;
   }) => Promise<BotGroupPreparedAttachments | BotGroupFailure>;
 }
@@ -89,29 +90,36 @@ export function createBotGroupAttachmentStoreCore(deps: {
   remote?: {
     parse(value: string): RemoteAttachment | null;
     materialize(ref: RemoteAttachment, destination: string, integrity?: AttachmentIntegrity): Promise<void>;
-    remove(key: string): Promise<unknown>;
+    remove(key: string, assertCurrent: () => void): Promise<unknown>;
     ingest: ReturnType<typeof createMediaIngest>['ingestMedia'];
   };
   log?: { warn: (message: string, fields: Record<string, unknown>) => void };
 }): BotGroupAttachmentStore {
-  const { blobStore, assertCurrent } = deps;
+  const { blobStore } = deps;
   const prepare: BotGroupAttachmentStore['prepare'] = async (input) => {
+    const assertCurrent = () => { deps.assertCurrent?.(); input.assertCurrent?.(); };
     if (input.attachments.length > BOT_GROUP_ATTACHMENTS_MAX) return invalid();
-    assertCurrent?.();
+    assertCurrent();
     const db = deps.db();
     const ownerRoot = deps.ownerRoot();
     const refIds: string[] = [];
     const folders: string[] = [];
     const uploads: string[] = [];
     const discard = async () => {
-      for (const refId of refIds.splice(0)) await ledger.removeRefById(refId, db).catch(() => undefined);
-      for (const folder of folders.splice(0)) await fs.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      while (refIds.length) {
+        assertCurrent();
+        await ledger.removeRefById(refIds.shift()!, db).catch(() => undefined);
+      }
+      while (folders.length) {
+        assertCurrent();
+        await fs.rm(folders.shift()!, { recursive: true, force: true }).catch(() => undefined);
+      }
     };
 
     const referenceImage = async (hash: string) => {
-      assertCurrent?.();
+      assertCurrent();
       await ledger.pinBlob(hash, db);
-      assertCurrent?.();
+      assertCurrent();
       refIds.push(await ledger.addRef({ hash, refKind: 'bot-group-attachment', refId: input.groupId, originKind: 'user' }, db));
     };
 
@@ -162,6 +170,7 @@ export function createBotGroupAttachmentStoreCore(deps: {
         const category = entry.category === 'image' ? 'file' : entry.category;
         return { id: entry.id, name: entry.name, category, mimeType, size, url: null, path: file };
       } finally {
+        assertCurrent();
         await fs.rm(incoming, { force: true }).catch(() => undefined);
       }
     };
@@ -169,10 +178,10 @@ export function createBotGroupAttachmentStoreCore(deps: {
     const attachments: BotGroupAttachment[] = [];
     try {
       for (const value of input.attachments) {
-        assertCurrent?.();
+        assertCurrent();
         const entry = readEntry(value);
         const attachment = entry ? await (input.controllerDeviceId ? remote(entry) : local(entry)) : null;
-        assertCurrent?.();
+        assertCurrent();
         if (!attachment) {
           await discard();
           return invalid();
@@ -190,7 +199,10 @@ export function createBotGroupAttachmentStoreCore(deps: {
       ok: true,
       attachments,
       commit: () => {
-        for (const key of uploads.splice(0)) void deps.remote?.remove(key).catch(() => undefined);
+        while (uploads.length) {
+          assertCurrent();
+          void deps.remote?.remove(uploads.shift()!, assertCurrent).catch(() => undefined);
+        }
       },
       discard,
     };

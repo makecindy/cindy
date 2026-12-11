@@ -170,6 +170,7 @@ import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
 import {
+  attachArchivedWorkerSearchSessionIds,
   deviceLinkProjectKey,
   buildPersistentLocalProjects,
   filterPersistentLocalProjectsByLastActivity,
@@ -177,6 +178,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
   withProjectSessions,
@@ -714,8 +716,13 @@ export function CCAgentSidebarUpper() {
     ],
   );
   const visibleSearchProjects = useMemo(
-    () => visibleSidebarProjects(searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope),
-    [searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope],
+    () =>
+      attachArchivedWorkerSearchSessionIds(
+        visibleSidebarProjects(searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope),
+        allSessionsForAttention,
+        localPlatform,
+      ),
+    [searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope, allSessionsForAttention, localPlatform],
   );
   const visibleSearchSessionIds = useMemo(
     () =>
@@ -1092,10 +1099,15 @@ function ExpandedView({
   const onScheduleMatch = useMatch('/cc-agent/scheduled');
   const onNewMakerMatch = useMatch('/cc-agent/new');
   const handleOpenConversationSearch = useStableCallback((project: ProjectNode) => {
+    const searchableProject = attachArchivedWorkerSearchSessionIds(
+      [project],
+      allSessionsForAttention,
+      localPlatform,
+    )[0]!;
     requestConversationSearch({
       projectKey: project.projectKey,
       projectName: projectDisplayLabelWithMachine(project),
-      sessionIds: project.sessions.map((session) => session.id),
+      sessionIds: projectSearchSessionIds(searchableProject),
       workingDir: project.workingDir,
       deviceLinkDeviceId: project.deviceLinkDeviceId,
     });
