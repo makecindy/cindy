@@ -7869,7 +7869,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}
         delayLongPress={320}
         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-        pointerEvents={Platform.OS === 'android' ? 'box-only' : undefined}
+        pointerEvents={Platform.OS === 'ios' || Platform.OS === 'android' ? 'box-only' : undefined}
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           voiceLongPressActiveRef.current = true;

@@ -1285,6 +1285,7 @@
     "emptyDescription": "Cindy 可以匯入以下工具裡的任務。用過這些工具後，回來重新掃描即可。",
     "noMatch": "沒有符合條件的任務",
     "dialogue": "對話",
+    "folderUnconfirmed": "資料夾狀態尚未確認",
     "folderMissing": "原資料夾已不存在",
     "groupTasks_one": "{{count}} 個任務",
     "groupTasks_other": "{{count}} 個任務",

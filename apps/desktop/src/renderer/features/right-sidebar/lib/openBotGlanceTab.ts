@@ -79,6 +79,9 @@ export interface OpenBotGlanceTabOptions {
 export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<string> {
   const { sessionId, bot, cloudHome, selectedTaskId, selectedTaskDeviceId, userInitiated = true } =
     opts;
+  setActiveGlobalTabId(null);
+  requestRightSidebarVisibility('open', { sessionId, userInitiated, partnerScope: true });
+
   const bucketBefore = getBucket(sessionId);
   if (!bucketBefore.hydrated) {
     await ensureHydrated(sessionId);
@@ -126,8 +129,6 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     await patchTabState(sessionId, tabId, nextState);
     await setActiveTab(sessionId, tabId);
   }
-  setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated, partnerScope: true });
   return tabId;
 }
 
