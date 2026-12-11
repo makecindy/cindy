@@ -3999,6 +3999,7 @@
         "imported": "已纳之差事",
         "sourceError": "{{name}} 之记录读之未成"
       },
+      "directoryUnconfirmed": "目录存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言谈",
@@ -14883,6 +14884,7 @@
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"
       },
       "intro": "择此同伴可用之技艺、器具与 MCP，自下一讯始行。",
+      "projectIntro": "此同伴之本机法器技艺，承自所属之案。",
       "alwaysOn": "常开",
       "core": {
         "group": "本技",
@@ -18513,6 +18515,7 @@
       "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
+      "requestBudgetExceeded": "此请逾可用之资。",
       "upstreamServerError": "模型供方返异（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未发。",

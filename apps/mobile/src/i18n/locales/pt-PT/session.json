@@ -705,6 +705,8 @@
       "taskCost": "Custo da tarefa",
       "actualCost": "Custo real",
       "estimatedValue": "Valor estimado",
+      "partialEstimate": "Parte da utilização sem estimativa",
+      "estimateUnavailable": "Sem estimativa",
       "tokenUnit": "tokens",
       "totalTokens": "Total de tokens",
       "seeDetails": "Ver discriminação",
@@ -809,6 +811,7 @@
     "upstreamStatusErrorWithProvider": "O serviço de {{provider}} devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
     "modelAccessDenied": "A tua conta atual do fornecedor de modelos não tem acesso a este modelo. Muda de modelo ou confirma as permissões.",
     "modelAccessDeniedWithProvider": "A tua conta {{provider}} não tem acesso a este modelo. Muda de modelo ou confirma as permissões de acesso.",
+    "requestBudgetExceeded": "Este pedido excede o orçamento disponível. Encurte o pedido ou escolha um modelo com um orçamento maior e tente novamente.",
     "providerQuotaExhausted": "Quota ou saldo insuficiente na conta do fornecedor de modelos. Verifica a conta do fornecedor.",
     "providerQuotaExhaustedWithProvider": "A tua conta {{provider}} não tem quota ou saldo suficiente. Verifica o estado da conta.",
     "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização"
