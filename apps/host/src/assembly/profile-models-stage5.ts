@@ -1,8 +1,5 @@
-import { createCompanionCloudCommandCore, mergeCompanionHere } from '../../../desktop/src/main/companion-cloud/commandCore.js';
 import { answerLocalAgentConfirmation, createLocalAgentSettingsCore, type LocalAgentSettingsPorts } from '../../../desktop/src/main/local-agent/settingsCore.js';
 import { createCompanionLiveReadCore } from '../../../desktop/src/main/maker-ipc/companionLiveReadCore.js';
-import { createProviderModelRefreshCore } from '../../../desktop/src/main/maker-ipc/providerModelRefreshCore.js';
-import { createProviderGroupCommandDispatch } from '../../../desktop/src/main/provider-group/commandDispatchCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { WindowConfirmationBridge, type WindowConfirmationTarget } from '../../../desktop/src/main/windowConfirmationBridge.js';
 import type { LocalAgentConfirmation } from '../../../desktop/src/shared/localAgent.js';
@@ -45,25 +42,10 @@ export function createHostLocalAgentSettings(ports: Omit<LocalAgentSettingsPorts
   };
 }
 
-export function createHostProfileModelCommands<View extends object>(sources: {
-  group: Parameters<typeof createProviderGroupCommandDispatch>;
-  models: Parameters<typeof createProviderModelRefreshCore>;
-  cloud: Parameters<typeof createCompanionCloudCommandCore>;
-  mergeHere: Parameters<typeof mergeCompanionHere>[0];
-  live: Parameters<typeof createCompanionLiveReadCore<View>>[0];
-}, lease?: ProfileModelsAdmissionLease) {
-  const group = createProviderGroupCommandDispatch(...sources.group);
-  const models = createProviderModelRefreshCore(...sources.models);
-  const cloud = createCompanionCloudCommandCore(...sources.cloud);
-  const live = createCompanionLiveReadCore(sources.live);
-  return {
-    providerGroup: (input: unknown) => admitted(lease, () => group(input)),
-    refresh: (id: unknown) => admitted(lease, () => models.refresh(id)),
-    rediscover: (id: unknown) => admitted(lease, () => models.rediscover(id)),
-    autoRefresh: (trigger: unknown) => admitted(lease, () => models.autoRefresh(trigger)),
-    mergeHere: (keep: unknown, from: unknown) => admitted(lease, async () => mergeCompanionHere(sources.mergeHere, keep, from)),
-    mergeCindy: (keep: unknown, from: unknown) => admitted(lease, () => cloud.mergeCindy(keep, from)),
-    setSync: (id: unknown, enabled: unknown, options?: unknown) => admitted(lease, () => cloud.setSync(id, enabled, options)),
-    live: (input: unknown) => admitted(lease, check => live(input, check)),
-  };
+export function createHostCompanionLiveReader<View extends object>(
+  ports: Parameters<typeof createCompanionLiveReadCore<View>>[0],
+  lease?: ProfileModelsAdmissionLease,
+) {
+  const read = createCompanionLiveReadCore(ports);
+  return (input: unknown) => admitted(lease, check => read(input, check));
 }

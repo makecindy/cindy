@@ -5,7 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { COMPANION_LIVE_VERSION } from '@cindy/device-link';
 import { createLocalAgentServer } from '../../../desktop/src/main/local-agent/server.ts';
-import { createHostLocalAgentSettings, createHostProfileModelCommands } from './profile-models-stage5.ts';
+import { createCompanionCloudCommandCore, mergeCompanionHere } from '../../../desktop/src/main/companion-cloud/commandCore.ts';
+import { createProviderModelRefreshCore } from '../../../desktop/src/main/maker-ipc/providerModelRefreshCore.ts';
+import { createProviderGroupCommandDispatch } from '../../../desktop/src/main/provider-group/commandDispatchCore.ts';
+import { createHostCompanionLiveReader, createHostLocalAgentSettings } from './profile-models-stage5.ts';
 
 const lease = { run: operation => operation(() => {}) };
 
@@ -52,32 +55,50 @@ test('local grants persist visibility and bind revocation to the requesting wind
   }
 });
 
-test('model and companion commands validate, dispatch and redact inside admission', async () => {
+test('shared provider-group, model and companion commands validate, dispatch and redact', async () => {
   const calls = [];
   const cloud = {
     mergeCindy: async (...ids) => (calls.push(ids), { ok: true }),
     mergeCindyHere: async (...ids) => (calls.push(ids), { ok: true }),
     setCloudSync: async (...args) => (calls.push(args), { ok: true }),
   };
-  const sources = {
-    models: [{ refreshBuiltinModels: async id => calls.push(id), requestModelsAutoRefresh: async t => calls.push(t),
-      rediscoverModels: async () => ({ code: 'UNKNOWN', detail: 'private' }) }, { warn() {} }],
-    cloud: [() => {}, () => cloud], mergeHere: { control: () => cloud },
-    live: { localHistory: async (id, limit, guard) => { guard(); calls.push([id, limit]); return []; }, invalid: assert.fail },
-    group: [{ listGroups: () => ['group'] }, { keyChecks: () => ['check'] }],
+  const models = createProviderModelRefreshCore({
+    refreshBuiltinModels: async id => calls.push(id),
+    requestModelsAutoRefresh: async trigger => calls.push(trigger),
+    rediscoverModels: async () => ({ code: 'UNKNOWN', detail: 'private' }),
+  }, { warn() {} });
+  const companion = createCompanionCloudCommandCore(() => {}, () => cloud);
+  const group = createProviderGroupCommandDispatch({ listGroups: () => ['group'] }, { keyChecks: () => ['check'] });
+  assert.deepEqual(await group({ action: 'list', includeKeyChecks: true }), { groups: ['group'], keyChecks: ['check'] });
+  await assert.rejects(models.refresh('custom'), /providerId must/);
+  await models.refresh('xd');
+  await models.autoRefresh('providers-open');
+  assert.deepEqual(await models.rediscover('custom'), { ok: false, failure: { code: 'UNKNOWN' } });
+  assert.deepEqual(await models.rediscover('anthropic'), { ok: true });
+  await companion.mergeCindy('a', ['a', 'b', 'b']);
+  await mergeCompanionHere({ control: () => cloud }, 'a', ['c', 'a']);
+  await companion.setSync('a', false, { clearCloud: true });
+  assert.deepEqual(calls, ['xd', 'providers-open', 'anthropic', ['a', ['b']], ['a', ['c']], ['a', false, { clearCloud: true }]]);
+});
+
+test('Host companion history requires current admission through delivery', async () => {
+  const calls = [];
+  const ports = {
+    async localHistory(id, limit, check) {
+      await Promise.resolve();
+      check();
+      calls.push([id, limit]);
+      return [];
+    },
+    invalid: assert.fail,
   };
-  const blocked = createHostProfileModelCommands(sources);
-  const commands = createHostProfileModelCommands(sources, lease);
-  assert.throws(() => blocked.refresh('xd'), /lease required/);
-  assert.deepEqual(await commands.providerGroup({ action: 'list', includeKeyChecks: true }), { groups: ['group'], keyChecks: ['check'] });
-  await assert.rejects(commands.refresh('custom'), /providerId must/);
-  await commands.refresh('xd');
-  await commands.autoRefresh('providers-open');
-  assert.deepEqual(await commands.rediscover('custom'), { ok: false, failure: { code: 'UNKNOWN' } });
-  assert.deepEqual(await commands.rediscover('anthropic'), { ok: true });
-  await commands.mergeCindy('a', ['a', 'b', 'b']);
-  await commands.mergeHere('a', ['c', 'a']);
-  await commands.setSync('a', false, { clearCloud: true });
-  await commands.live({ version: COMPANION_LIVE_VERSION, kind: 'history', companionId: 'a', limit: 300 });
-  assert.deepEqual(calls, ['xd', 'providers-open', 'anthropic', ['a', ['b']], ['a', ['c']], ['a', false, { clearCloud: true }], ['a', 50]]);
+  const request = { version: COMPANION_LIVE_VERSION, kind: 'history', companionId: 'a', limit: 300 };
+  assert.throws(() => createHostCompanionLiveReader(ports)(request), /lease required/);
+  let current = true;
+  const read = createHostCompanionLiveReader(ports, { run: operation => operation(() => assert.ok(current, 'lease expired')) });
+  assert.deepEqual(await read(request), { version: COMPANION_LIVE_VERSION, history: [] });
+  const stale = read(request);
+  current = false;
+  await assert.rejects(stale, /lease expired/);
+  assert.deepEqual(calls, [['a', 50]]);
 });
