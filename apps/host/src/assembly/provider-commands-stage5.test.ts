@@ -17,9 +17,12 @@ const doc = { owner: 'A', generation: 1, realm: 'cn', document: 'd1' };
 
 test('queued import binds its original owner and approved source bytes', async t => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'provider-import-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const db = new Database(path.join(root, 'synthetic.sqlite'));
-  t.after(() => db.close());
+  let database: Database.Database | undefined;
+  t.after(async () => {
+    database?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const db = database = new Database(path.join(root, 'synthetic.sqlite'));
   db.exec('CREATE TABLE confirmed (id TEXT UNIQUE)');
   const file = path.join(root, 'source.json');
   await fs.writeFile(file, JSON.stringify({ baseUrl: 'https://a.invalid/v1' }));
