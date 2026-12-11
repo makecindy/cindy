@@ -3283,6 +3283,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 
 const hostAssemblyContext = createHostAssemblyContext({
   memberOrca: () => orca,
+  memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,

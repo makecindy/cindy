@@ -675,7 +675,7 @@ import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { readGeneratedImageFile, MAX_GENERATED_IMAGE_BYTES } from '../cindy-media/generatedMedia.js';
 import { createDesktopGeneratedImageDelivery } from '../cindy-media/generatedImageDelivery.desktop.js';
 import { authorizeSharedTaskHistory, liveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
-import { assertReceivedShareNotRemoved, findReceivedShare, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
+import { assertReceivedShareNotRemoved, findReceivedShare, getReceivedShares, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { setGeneratedImageRecovery } from '../cindy-media/generatedImageRecovery.js';
 import {
@@ -11854,9 +11854,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, createOrcaRemoteWorkerHost({
     readModels: async (request) => {
       const owner = getCurrentDbClientSnapshot();
+      const shareId = parseProviderShareAgentDeviceId(request.agentDeviceId);
+      const epochs = new Map(getReceivedShares().filter(row => row.status === 'active')
+        .map(row => [row.shareId, providerShareAccessEpoch(row.shareId)]));
+      const used = new Set(shareId ? [shareId] : []);
+      const checkShare = () => {
+        if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
+        for (const id of used) {
+          if (epochs.get(id) !== providerShareAccessEpoch(id) || findReceivedShare(id)?.status !== 'active')
+            throwIpcError('PERMISSION_DENIED', 'Worker provider share changed');
+        }
+      };
+      checkShare();
       const result = await orcaCollabServiceHolder?.listAvailableModels({ ...request, agentDeviceId: request.agentDeviceId ?? null });
-      if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
+      checkShare();
       if (!result?.ok) throw new Error(`[${result?.errorCode ?? 'HOST_NOT_READY'}] ${result?.message ?? 'Worker model service is not ready'}`);
+      for (const location of result.locations ?? []) {
+        const id = parseProviderShareAgentDeviceId(location.agentDeviceId);
+        if (id) used.add(id);
+      }
+      checkShare();
+      if (used.size) getDeviceLinkInvokeContext()?.prepareMemberReply?.(async () => checkShare);
       return { ...result, ...(result.agentDeviceId === null ? { modelCatalogInvalidations: true as const } : {}) };
     },
     getCaller: () => {
