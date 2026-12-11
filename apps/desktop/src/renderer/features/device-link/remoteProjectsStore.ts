@@ -1568,7 +1568,9 @@ export function useRemoteRecentWorkdirs(): ReadonlyMap<string, readonly RecentWo
 export function useRemoteProjectSessionById(sessionId: string | undefined): Session | null {
   const getSnapshot = useCallback((): Session | null => {
     if (!sessionId) return null;
-    return actions.getVisibleMergedRemoteSessions().find((s) => s.id === sessionId) ?? null;
+    const deviceId = actions.getSessionDeviceId(sessionId);
+    return actions.getVisibleMergedRemoteSessions().find((s) => s.id === sessionId
+      && (!deviceId || s.deviceLinkDeviceId === deviceId)) ?? null;
   }, [sessionId]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

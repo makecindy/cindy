@@ -49,6 +49,7 @@ vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null })
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
   visibility: null as MessageListVisibility | null,
@@ -2200,5 +2201,125 @@ it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, group
     expect(onOpenSourceGroup).toHaveBeenNthCalledWith(3, { groupId: 'g-2', messageId, threadRootId });
   } finally {
     mounted.unmount();
+  }
+});
+
+it('hides the entire action bar including read-aloud more menu on sealed mid-turn replies while streaming', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const readAloud = { messageId: null, start: vi.fn(), stop: vi.fn() };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderWithStreaming = (isSessionStreaming: boolean) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: readAloud },
+          createElement(MessageRenderer, { items: assistantItems, isSessionStreaming }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderWithStreaming(true);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+
+    renderWithStreaming(false);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('stops active read-aloud for a message when its action bar hides during streaming or share selection', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read-stop', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const stop = vi.fn();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderState = (state: { messageId: string | null; isSessionStreaming: boolean; shareSelectionActive?: boolean }) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: state.isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: { messageId: state.messageId, start: vi.fn(), stop } },
+          createElement(MessageRenderer, {
+            items: assistantItems,
+            isSessionStreaming: state.isSessionStreaming,
+            shareSelectionActive: state.shareSelectionActive,
+          }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: true, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: null, isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: true });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(2);
+
+    renderState({ messageId: 'other-message', isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'other-message', isSessionStreaming: true, shareSelectionActive: true });
+    expect(stop).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

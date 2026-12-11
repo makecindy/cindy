@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 
 import type { DbClient } from '../client/DbClient.js';
+import type { DbTransport } from '../client/DbTransport.js';
+import { createDrizzleProxy } from '../client/drizzleProxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
 import { listErrorTailPendingRows } from '../sessionActiveTurn.js';
@@ -313,6 +315,29 @@ describe('sessionActiveTurn', () => {
     const endedAt = await ackSessionTurnEndedDurable('s-durable-ack');
     const row = await readMarks(client, 's-durable-ack');
     expect(row?.last_turn_ended_at).toBe(endedAt);
+    expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
+  });
+
+  it('markSessionTurnEndedDurable confirms the write through the worker-backed drizzle proxy', async () => {
+    const { markSessionTurnStarted, markSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const transport: Pick<DbTransport, 'send'> = {
+      async send<R>(op: string, args: unknown): Promise<R> {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        const statement = rawDb!.prepare(sql);
+        if (op === 'run') return statement.run(...params) as R;
+        if (op === 'rawAll') return statement.raw().all(...params) as R;
+        if (op === 'rawGet') return statement.raw().get(...params) as R;
+        throw new Error(`unexpected op ${op}`);
+      },
+    };
+    client.drizzle = createDrizzleProxy(transport) as DbClient['drizzle'];
+    await seedSession(client, 's-proxy-durable');
+    markSessionTurnStarted('s-proxy-durable');
+
+    await expect(markSessionTurnEndedDurable('s-proxy-durable', Date.now(), () => undefined)).resolves.toBe(true);
+    const row = await readMarks(client, 's-proxy-durable');
+    expect(row?.last_turn_ended_at).not.toBeNull();
     expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
   });
 

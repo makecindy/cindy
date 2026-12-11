@@ -10,6 +10,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
+  - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
@@ -23,8 +24,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-10
-verifiedRevision: 3fcf21e5b45a6c1c3084304d83992d4832e4ef41
+verified: 2026-12-11
+verifiedRevision: 1a59a8ce8f0d95fa4def5835768ebbe9828db2c6
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -33,6 +34,8 @@ verifiedRevision: 3fcf21e5b45a6c1c3084304d83992d4832e4ef41
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
+
+在已打开的桌面任务里，把鼠标移到输入框下方的存储提示上，可以查看占用和可清理空间。点击灰色占用数字打开 **使用中**，点击可清理提示或磁盘空间告警打开 **可清理**。
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
 

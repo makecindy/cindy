@@ -226,7 +226,6 @@ export const MAKER_INVOKE = {
   LOCAL_MODEL_PULL: 'maker:local-model:pull',
   LOCAL_MODEL_ABORT: 'maker:local-model:abort',
   LOCAL_MODEL_ENSURE: 'maker:local-model:ensure',
-  LOCAL_MODEL_SET_IN_PICKER: 'maker:local-model:set-in-picker',
   LOCAL_MODEL_DELETE: 'maker:local-model:delete',
   LOCAL_MODEL_DISCARD_PAUSED: 'maker:local-model:discard-paused',
   LOCAL_MODEL_INSTALL: 'maker:local-model:install',

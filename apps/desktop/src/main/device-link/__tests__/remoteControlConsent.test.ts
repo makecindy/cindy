@@ -14,6 +14,7 @@ import {
   registerRemoteControlConsentIpc,
 } from '../remoteControlConsentPrompt.js';
 import { clearControllerPlatforms, getControllerApp, setControllerPlatform } from '../controllerPlatform.js';
+import { createRemoteControlConsentSubscriptions } from '../../../preload/remoteControlConsentSubscriptions.js';
 
 const promptMocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
@@ -206,6 +207,39 @@ describe('remote control consent', () => {
     await expect(promptRemoteControlConsent(untrusted.win, 'Computer', 'Download', abort.signal)).rejects.toThrow('unavailable');
     expect(untrusted.send).not.toHaveBeenCalled();
   });
+  it.each(['approve', 'expire', 'abort', 'owner', 'navigation'] as const)(
+    'preserves the original main-owned decision and lifetime across delayed preload subscription: %s',
+    async outcome => {
+      vi.useFakeTimers();
+      const ipc = new EventEmitter();
+      const subscriptions = createRemoteControlConsentSubscriptions(ipc);
+      const { win, contents, send } = makeWindow();
+      send.mockImplementation((channel, payload) => { ipc.emit(channel, {}, payload); });
+      const abort = new AbortController();
+      const pending = promptRemoteControlConsent(win, 'Computer', 'Download', abort.signal);
+      const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+      if (outcome === 'expire') await vi.runAllTimersAsync();
+      if (outcome === 'abort') abort.abort();
+      if (outcome === 'owner') {
+        promptMocks.owner = 'owner-b';
+        for (const listener of [...promptMocks.invalidatedListeners]) listener();
+      }
+      if (outcome === 'navigation') {
+        contents.emit('did-start-navigation', {}, 'http://localhost:5173/', false, true);
+      }
+      const receive = vi.fn();
+      subscriptions.onRequest(receive);
+      if (outcome === 'approve') {
+        expect(receive).toHaveBeenCalledExactlyOnceWith(payload);
+        expect(answerPrompt(contents, payload.requestId, true)).toBe(true);
+        expect(await pending).toBe(true);
+      } else {
+        expect(receive).not.toHaveBeenCalled();
+        expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+        expect(await pending).toBe(false);
+      }
+    },
+  );
   it.each([
     'abort',
     'close',

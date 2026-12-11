@@ -1,4 +1,4 @@
-import { GitExecError } from './gitExec';
+import { GitExecError, type gitExec } from './gitExec';
 
 export const CONSECUTIVE_STATUS_TIMEOUT_LIMIT = 3;
 
@@ -96,6 +96,93 @@ export function createConsecutiveTimeoutBreaker(
         inFlight -= 1;
         wakeWaiters();
       }
+    },
+  };
+}
+
+export class GitProbeSkippedError extends Error {
+  constructor() {
+    super('git probe skipped because the scan circuit tripped after consecutive timeouts');
+    this.name = 'GitProbeSkippedError';
+  }
+}
+
+export interface GitProbeCircuit {
+  readonly tripped: boolean;
+  readonly timeoutCount: number;
+  readonly skippedCount: number;
+  readonly trippedProbes: readonly string[];
+  trySkip(): boolean;
+  run<T>(probe: string, task: () => Promise<T>): Promise<BatchProbeOutcome<T>>;
+  guard(exec: typeof gitExec): typeof gitExec;
+  track(exec: typeof gitExec): typeof gitExec;
+}
+
+export function createGitProbeCircuit(threshold = CONSECUTIVE_STATUS_TIMEOUT_LIMIT): GitProbeCircuit {
+  const breakers = new Map<string, ConsecutiveTimeoutBreaker>();
+  let gateSkipped = 0;
+
+  const breakerFor = (probe: string): ConsecutiveTimeoutBreaker => {
+    let breaker = breakers.get(probe);
+    if (!breaker) {
+      breaker = createConsecutiveTimeoutBreaker(threshold);
+      breakers.set(probe, breaker);
+    }
+    return breaker;
+  };
+  const isTripped = (): boolean => {
+    for (const breaker of breakers.values()) {
+      if (breaker.tripped) return true;
+    }
+    return false;
+  };
+  const trySkip = (): boolean => {
+    if (!isTripped()) return false;
+    gateSkipped += 1;
+    return true;
+  };
+  const run = async <T>(probe: string, task: () => Promise<T>): Promise<BatchProbeOutcome<T>> => {
+    if (trySkip()) return { skipped: true };
+    return breakerFor(probe).run(task);
+  };
+  const guard = (exec: typeof gitExec): typeof gitExec => (args, cwd, opts) => {
+    if (trySkip()) return Promise.reject(new GitProbeSkippedError());
+    return exec(args, cwd, {
+      ...opts,
+      assertBeforeSpawn: () => {
+        opts?.assertBeforeSpawn?.();
+        if (trySkip()) throw new GitProbeSkippedError();
+      },
+    });
+  };
+
+  return {
+    get tripped() {
+      return isTripped();
+    },
+    get timeoutCount() {
+      let total = 0;
+      for (const breaker of breakers.values()) total += breaker.timeoutCount;
+      return total;
+    },
+    get skippedCount() {
+      let total = gateSkipped;
+      for (const breaker of breakers.values()) total += breaker.skippedCount;
+      return total;
+    },
+    get trippedProbes() {
+      return [...breakers].filter(([, breaker]) => breaker.tripped).map(([probe]) => probe);
+    },
+    trySkip,
+    run,
+    guard,
+    track(exec) {
+      const guarded = guard(exec);
+      return async (args, cwd, opts) => {
+        const outcome = await run(args[0] ?? '', () => guarded(args, cwd, opts));
+        if (outcome.skipped) throw new GitProbeSkippedError();
+        return outcome.value;
+      };
     },
   };
 }

@@ -1,3 +1,4 @@
+import { assertNativeLogin } from '../stage5CredentialsCore.js';
 import { cloudCliAuthorization } from '../host-settings/managementCliAuthorization.js';
 import { cloudManagementExecution } from '../host-settings/managementCalls.js';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -117,11 +118,18 @@ async function cliEnv(options: { network: boolean; configDir?: string }): Promis
 
 function runCli(
   args: string[],
-  options: { env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; cloudLogin?: boolean },
+  options: { env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; cloudLogin?: boolean; assertCurrent?: () => void },
 ): Promise<{ code: number | null; stdout: string; stderr: string; reason?: 'timeout' | 'cancelled' }> {
   const binary = cliBinaryPath();
   if (!binary) return Promise.reject(new Error('claude cli unavailable'));
   return new Promise((resolve, reject) => {
+    try {
+      options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+    } catch {
+      resolve({ code: null, stdout: '', stderr: '', reason: 'cancelled' });
+      return;
+    }
     let child: ChildProcess;
     try {
       child = spawn(binary, args, { env: options.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -141,11 +149,14 @@ function runCli(
     const onAbort = () => stop('cancelled');
     if (options.signal?.aborted) onAbort();
     else options.signal?.addEventListener('abort', onAbort, { once: true });
-    const present = options.cloudLogin ? cloudCliAuthorization((line) => child.stdin?.write(line)) : undefined;
+    const present = options.cloudLogin ? cloudCliAuthorization((line) => { options.assertCurrent?.(); child.stdin?.write(line); }) : undefined;
     child.stdin?.on('error', () => stop('cancelled'));
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (present) {
-        void present(chunk.toString('utf8')).catch(() => stop('cancelled'));
+      if (present && !options.signal?.aborted) {
+        try {
+          options.assertCurrent?.();
+          void present(chunk.toString('utf8')).catch(() => stop('cancelled'));
+        } catch { stop('cancelled'); }
       }
       stdout = (stdout + chunk.toString('utf8')).slice(-65_536);
     });
@@ -581,15 +592,21 @@ function cancelClaudeCliLogin(loginKey?: string): void {
 async function runClaudeCliLogin(
   signal: AbortSignal,
   configDir?: string,
-  options: { renew?: boolean; expectedEmail?: string } = {},
+  options: { renew?: boolean; expectedEmail?: string; assertCurrent?: () => void } = {},
 ): Promise<ClaudeCliLoginResult> {
+  const check = () => assertNativeLogin({ signal, assertCurrent: () => options.assertCurrent?.() });
+  const isCurrent = () => {
+    try { check(); return true; } catch { return false; }
+  };
+  const cancelled = { ok: false, reason: 'login_cancelled' } as const;
+  if (!isCurrent()) return cancelled;
   let before: ClaudeCliLoginStatus;
   try {
     before = await refreshClaudeCliLoginStatus({ force: true, configDir, requireFresh: options.renew });
   } catch {
-    return { ok: false, reason: 'local_unavailable' };
+    return isCurrent() ? { ok: false, reason: 'local_unavailable' } : cancelled;
   }
-  if (signal.aborted) return { ok: false, reason: 'login_cancelled' };
+  if (!isCurrent()) return cancelled;
   if (before.loggedIn && !options.renew) return { ok: true, status: before };
   if (before.notSubscription) return { ok: false, reason: 'not_a_subscription' };
   if (!cliBinaryPath()) return { ok: false, reason: 'local_unavailable' };
@@ -599,16 +616,18 @@ async function runClaudeCliLogin(
       env: { ...await cliEnv({ network: true, configDir }),
         ...(cloudManagementExecution() && process.platform === 'linux' ? { BROWSER: '/bin/true' } : {}) },
       cloudLogin: !!cloudManagementExecution(),
+      assertCurrent: check,
       timeoutMs: LOGIN_TIMEOUT_MS,
       signal,
     });
-    if (result.reason === 'cancelled') return { ok: false, reason: 'login_cancelled' };
+    if (result.reason === 'cancelled' || !isCurrent()) return cancelled;
     if (result.reason === 'timeout') return { ok: false, reason: 'timeout' };
     if (result.code !== 0) {
       log.warn('claude auth login exited with an error', { code: result.code });
       if (options.renew) return { ok: false, reason: 'login_failed' };
     }
   } catch (err) {
+    if (!isCurrent()) return cancelled;
     log.warn('claude auth login failed to start', { error: err instanceof Error ? err.message : String(err) });
     return { ok: false, reason: 'local_unavailable' };
   }
@@ -616,9 +635,9 @@ async function runClaudeCliLogin(
   try {
     after = await refreshClaudeCliLoginStatus({ requireFresh: true, configDir });
   } catch {
-    return { ok: false, reason: 'local_unavailable' };
+    return isCurrent() ? { ok: false, reason: 'local_unavailable' } : cancelled;
   }
-  if (signal.aborted) return { ok: false, reason: 'login_cancelled' };
+  if (!isCurrent()) return cancelled;
   if (after.loggedIn && expectedEmail && after.email?.toLowerCase() !== expectedEmail.toLowerCase())
     return { ok: false, reason: 'account_mismatch' };
   if (after.loggedIn) return { ok: true, status: after };
