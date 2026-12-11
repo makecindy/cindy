@@ -561,6 +561,11 @@ export type CodexNativeRequestCatalog =
   | { kind: 'unconfirmed' };
 
 export interface AgentDeps {
+  codexReconnectSleepGate?: (options: StartSessionOptions) => {
+    now(): number;
+    hold(): boolean;
+    subscribeAwake(listener: () => void): () => void;
+  } | undefined;
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   scanLocalCustomizations?: (
@@ -920,6 +925,12 @@ export interface AgentDeps {
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
+
+  registerCodexReviewerRouteContext?: (args: {
+    sessionId: string;
+    threadId: string;
+    model: string;
+  }) => void;
 
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
     model: string;

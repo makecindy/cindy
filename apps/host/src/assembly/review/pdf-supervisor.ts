@@ -134,11 +134,19 @@ async function supervise() {
         sampleWindows(pid);
         return;
       } else if (process.platform === 'darwin') {
-        bytes = Number((await exec('/bin/ps', ['-p', String(pid), '-o', 'rss='], { timeout: 500 })).stdout.trim()) * 1024;
+        const { stdout } = await exec('/bin/ps', ['-p', String(pid), '-o', 'stat=,rss='], { timeout: 500 });
+        const row = /^([DIRSTUZ][+<>AELNSsVWX]*)[ \t]+(\d+)$/.exec(stdout.trim());
+        if (row?.[1]?.startsWith('Z')) return;
+        bytes = Number(row?.[2]) * 1024;
       } else throw new Error('Unsupported platform');
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
       acceptSample(bytes);
       if (!finished) next = setTimeout(sample, Math.max(0, 100 - (performance.now() - started)));
     } catch {
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
+      try { if (worker.pid) process.kill(worker.pid, 0); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+      }
       stop('PDF worker memory is unavailable');
     }
   }

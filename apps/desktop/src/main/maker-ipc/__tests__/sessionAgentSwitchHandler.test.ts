@@ -893,12 +893,29 @@ describe('same-harness native relocation', () => {
     expect(call[1]).not.toContain('Leaked partial refusal.');
     expect(call[3]?.userClientId).toBe('u2');
     expect(call[3]?.text).not.toContain('Refused prompt.');
+    expect(call[4]).toEqual({ cleanSafetyRebuild: true });
 
-    const { deps: alreadyPendingDeps } = makeDeps({
-      peekPendingHandoff: vi.fn(async () => 'already-built'),
+    const { deps: nonCleanPendingDeps } = makeDeps({
+      getLiveSession: vi.fn(() => undefined),
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        sdkSessionId: 'kept-native-thread',
+      })),
+      listMessagesForHandoff: vi.fn(async () => history),
+      peekPendingHandoff: vi.fn(async () => 'normal-relocation-handoff'),
+      hasCleanSafetyRebuild: vi.fn(() => false),
     });
-    expect(await prepareCleanSafetyRebuildForSession(alreadyPendingDeps, 's1', { retryClientId: 'u2' })).toBe(false);
-    expect(alreadyPendingDeps.closeSession).not.toHaveBeenCalled();
+    expect(await prepareCleanSafetyRebuildForSession(nonCleanPendingDeps, 's1', { retryClientId: 'u2' })).toBe(true);
+    expect(nonCleanPendingDeps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+
+    const { deps: alreadyCleanDeps } = makeDeps({
+      peekPendingHandoff: vi.fn(async () => 'already-clean'),
+      hasCleanSafetyRebuild: vi.fn(() => true),
+    });
+    expect(await prepareCleanSafetyRebuildForSession(alreadyCleanDeps, 's1', { retryClientId: 'u2' })).toBe(false);
+    expect(alreadyCleanDeps.closeSession).not.toHaveBeenCalled();
 
     const { deps: nonRefusalDeps } = makeDeps({
       getLiveSession: vi.fn(() => undefined),
@@ -911,6 +928,57 @@ describe('same-harness native relocation', () => {
     });
     expect(await prepareCleanSafetyRebuildForSession(nonRefusalDeps, 's1', { onlyIfTrailingRefusal: true })).toBe(false);
     expect(nonRefusalDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  });
+
+  it('forwards cleanSafetyRebuild through applyPendingAgentSwitchIfIdle so staged cross-computer switches skip native relocation', async () => {
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const pendingHandoff = createAgentHandoffPendingRegistry(async () => null);
+    const relocateNativeHistory = vi.fn(async () => 'relocated-native-with-refusal');
+    let row = makeRow({
+      agentKind: 'codex',
+      model: 'gpt-5.3',
+      providerId: 'openai',
+      workingDir: '/project',
+      sdkSessionId: 'codex-thread-refused',
+      agentDeviceId: null,
+    });
+    const { deps } = makeDeps({
+      pendingSwitches,
+      relocateNativeHistory,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      getLiveSession: vi.fn(() => undefined),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        row = { ...row, ...patch, providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+      }),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Earlier completed turn.', createdAt: 1 },
+        { role: 'assistant', content: 'Earlier completed reply.', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused question.', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked partial reply.', createdAt: 4 },
+      ]),
+      setPendingHandoff: (id, text, gen, replay, opts) => pendingHandoff.set(id, text, gen, replay, opts),
+      readPendingHandoffGeneration: (id) => pendingHandoff.readGeneration(id),
+      peekPendingHandoff: (id) => pendingHandoff.peek(id),
+      hasCleanSafetyRebuild: (id) => pendingHandoff.hasCleanSafetyRebuild(id),
+    });
+
+    await pendingSwitches.set('s1', {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      targetAgentDeviceId: 'studio-mac',
+    });
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1', {
+      cleanSafetyRebuild: { retryClientId: 'u2', refusedTurnClientId: 'u2' },
+    });
+
+    expect(relocateNativeHistory).not.toHaveBeenCalled();
+    expect(row.sdkSessionId).toBeNull();
+    expect(pendingHandoff.hasCleanSafetyRebuild('s1')).toBe(true);
+    expect(await pendingHandoff.peek('s1', 'u2')).toContain('Earlier completed reply.');
+    expect(await pendingHandoff.peek('s1', 'u2')).not.toContain('Blocked partial reply.');
+    expect(await prepareCleanSafetyRebuildForSession(deps, 's1', { retryClientId: 'u2' })).toBe(false);
   });
 
   it('strips refused turn fragments while preserving normal history for later independent work', async () => {

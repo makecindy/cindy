@@ -22,6 +22,8 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  teamId?: string;
+  leadSessionId?: string;
   sessionId: string;
   role: string;
   bot?: WorkerBotIdentity;
@@ -82,6 +84,7 @@ export interface WorkerCreationRefreshResult {
   status: 'applied' | 'failed';
   workers: WorkerInfo[];
   hardLimit: number | null;
+  softLimit?: number;
 }
 
 const DEFAULT_SOFT_LIMIT = 5;
@@ -123,6 +126,7 @@ interface QueuedRefresh {
 interface WorkerSettingsRefreshResult {
   status: 'applied' | 'failed';
   hardLimit: number | null;
+  softLimit?: number;
 }
 
 interface LocalBatchItem {
@@ -212,6 +216,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
+    ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
+    ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
@@ -738,7 +744,7 @@ function requestWorkerSettings(
       };
       entry.settingsUpdatedAt = nowMs();
       emitEntry(entry);
-      return { status: 'applied' as const, hardLimit };
+      return { status: 'applied' as const, hardLimit, ...(softLimit !== null ? { softLimit } : {}) };
     })
     .catch(() => ({ status: 'failed' as const, hardLimit: null }));
   entry.settingsInFlight = request;
@@ -772,6 +778,7 @@ export async function refreshWorkerCreationState(
     status: 'applied',
     workers: workersResult.workers,
     hardLimit: settingsResult.hardLimit,
+    ...(settingsResult.softLimit !== undefined ? { softLimit: settingsResult.softLimit } : {}),
   };
 }
 

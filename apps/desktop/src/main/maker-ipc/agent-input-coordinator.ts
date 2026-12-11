@@ -51,7 +51,8 @@ import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGr
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
@@ -363,6 +364,7 @@ export interface AgentInputCoordinatorDeps {
   now?: () => number;
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
+  assertNewInputAccepted?: () => void;
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
@@ -1415,11 +1417,15 @@ export class AgentInputCoordinator {
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
-  getPhoneDiagnosticInputSource(sessionId: string) {
+  getActiveOwnerInputDevice(sessionId: string) {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    if (item?.sharedTaskAuthor) return { kind: 'guest' as const };
-    if (!this.inputHasOwnerAuthor(item, false) || !item?.sourceDevice || item.sourceDevice.platform !== 'mobile') return null;
-    return { kind: 'mobile' as const, device: item.sourceDevice };
+    return this.inputHasOwnerAuthor(item, false) ? item?.sourceDevice : undefined;
+  }
+
+  getPhoneDiagnosticInputSource(sessionId: string) {
+    if (this.states.get(sessionId)?.activeTurn?.item?.sharedTaskAuthor) return { kind: 'guest' as const };
+    const device = this.getActiveOwnerInputDevice(sessionId);
+    return device?.platform === 'mobile' ? { kind: 'mobile' as const, device } : null;
   }
 
   isActiveInputAccountScoped(sessionId: string): boolean {
@@ -1549,16 +1555,23 @@ export class AgentInputCoordinator {
     this.emitProjection(sessionId);
   }
 
-  private emitProjection(sessionId: string): void {
-    const projection = this.getProjection(sessionId);
+  private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
     this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
+  private hasPotentialTailError(state: SessionInputState): boolean {
+    if (state.error !== null || state.detachedSteerPersistenceError !== null) return true;
+    const head = state.pendingQueue[0];
+    return state.queuePausedByRestore && !state.recovery && Boolean(head && this.queuedRemoteCompatRefusals.has(head));
+  }
+
   private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
     if (this.states.get(sessionId) !== state) return;
-    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
-    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
+    const previous = this.emittedTailRecoveries.get(state) ?? '';
+    if (!previous && !this.hasPotentialTailError(state)) return;
+    const projection = this.getProjection(sessionId);
+    if (tailRecoveryKey(projection.tailRecovery) !== previous) this.emitProjection(sessionId, projection);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {
@@ -1957,6 +1970,11 @@ export class AgentInputCoordinator {
     );
   }
 
+  hasClaimedWorkForMaintenance(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    return !!state && (this.isDispatchBoundaryBusy(sessionId, state) || state.pendingCompacts.length > 0);
+  }
+
   hasPendingQueuedWork(sessionId: string): boolean {
     const state = this.getState(sessionId);
     return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
@@ -2147,7 +2165,7 @@ export class AgentInputCoordinator {
     }
   }
 
-  async enqueueDurably(sessionId: string, item: AgentInputQueuedMessage, ownerIsCurrent: () => boolean = () => true, onQueueOwned?: () => void): Promise<void> {
+  async enqueueDurably(sessionId: string, item: AgentInputQueuedMessage, ownerIsCurrent: () => boolean = () => true, onQueueOwned?: () => void, beforeNewInput?: () => void): Promise<void> {
     const state = this.getState(sessionId);
     const generation = state.generation;
     await this.ensureQueueRestored(sessionId);
@@ -2158,7 +2176,7 @@ export class AgentInputCoordinator {
     let admitted: AgentInputQueuedMessage | undefined;
     try {
       let duplicate = false;
-      this.enqueue(sessionId, item, { onDuplicate: () => { duplicate = true; } });
+      this.enqueue(sessionId, item, { beforeNewInput, onDuplicate: () => { duplicate = true; } });
       const queued = state.pendingQueue.find(entry => entry.clientId === item.clientId);
       if (queued) {
         if (!duplicate) admitted = queued;
@@ -2187,6 +2205,7 @@ export class AgentInputCoordinator {
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
       onDuplicate?: () => void;
+      beforeNewInput?: () => void;
       [startupInterruptedContinuation]?: true;
     },
     sharedReconnectTarget?: Session,
@@ -2203,6 +2222,8 @@ export class AgentInputCoordinator {
       opts?.onDuplicate?.();
       return this.getProjection(sessionId);
     }
+    opts?.beforeNewInput?.();
+    this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
@@ -2325,7 +2346,7 @@ export class AgentInputCoordinator {
   reserveNextInput(
     sessionId: string,
     item: AgentInputQueuedMessage,
-    opts?: { onDuplicate?: () => void; onReserved?: () => void },
+    opts?: { onDuplicate?: () => void; onReserved?: () => void; beforeNewInput?: () => void },
   ): { projection: AgentInputProjection; reserved: boolean } {
     const state = this.getState(sessionId);
     item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
@@ -2338,6 +2359,8 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), reserved: false };
     }
 
+    opts?.beforeNewInput?.();
+    this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     this.priorityInputs.add(item);
     this.rememberEnqueuedClientId(state, item.clientId);
@@ -2371,6 +2394,7 @@ export class AgentInputCoordinator {
     opts?: { userName?: string; beforeMutation?: () => Promise<void>; ownerConfirmed?: boolean },
   ): Promise<AgentInputProjection> {
     const state = this.getState(sessionId);
+    this.deps.assertNewInputAccepted?.();
     this.cancelPreparedAutoResume(sessionId, state);
     this.deps.onUserEnqueue?.(sessionId);
     this.abandonActiveTurnRecoveryForUserAction(
@@ -2871,6 +2895,7 @@ export class AgentInputCoordinator {
       const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'live');
       const sendToSession = deliveryHint instanceof Promise ? await deliveryHint : deliveryHint;
       await assertSteerAuthority();
+      this.deps.assertNewInputAccepted?.();
       const current = this.getState(sessionId);
       const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
         || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
@@ -3765,8 +3790,7 @@ export class AgentInputCoordinator {
     }
     const isSafetyRefusalRetry =
       this.safetyRefusalRecoveries.has(recovery)
-      || isProviderSafetyRefusalError(state.error ?? '', state.errorReason)
-      || isProviderSafetyRefusalError(previousAutoResumeInfo?.error ?? '', previousAutoResumeInfo?.reason);
+      || (!automatic && isProviderSafetyRefusalError(state.error ?? '', state.errorReason));
     let recoveryCheckpoint: RecoveryCheckpoint | undefined;
     if (recovery.kind === 'active-turn') {
       let hasProgress = false;
@@ -3976,6 +4000,7 @@ export class AgentInputCoordinator {
           refusedTurnClientId: head.clientId,
         });
       }
+      if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
     if (waitingQueueHead && automaticResumeInfo) {
       state.pendingQueue[0].autoResumeInfo = automaticResumeInfo;
@@ -4057,6 +4082,7 @@ export class AgentInputCoordinator {
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
+      if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.add(item);
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
@@ -4108,6 +4134,7 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue[0];
     if (head) {
       this.queuedRemoteCompatRefusals.delete(head);
+      this.safetyRefusalRetryMeta.delete(head);
     }
     this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
@@ -4538,13 +4565,29 @@ export class AgentInputCoordinator {
     return { merged: true, projection: this.getProjection(sessionId) };
   }
 
-  move(sessionId: string, clientId: string, targetIndex: number): AgentInputProjection {
+  move(sessionId: string, clientId: string, targetIndex: number, anchor?: QueueMoveAnchor): AgentInputProjection {
     const state = this.getState(sessionId);
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
+    if (anchor) {
+      const before = 'beforeClientId' in anchor;
+      const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
+      const anchorIndex = state.pendingQueue.findIndex((q) => q.clientId === anchorId);
+      if (anchorIndex === fromIndex) throwIpcError('INVALID_PARAMS', 'a queued input cannot be anchored to itself');
+      if (anchorIndex < 0) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`);
+      }
+      targetIndex = before ? anchorIndex : anchorIndex + 1;
+    }
     const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
     if (stopIndex >= 0) {
+      const crossesHold = fromIndex < stopIndex
+        ? targetIndex > stopIndex
+        : fromIndex > stopIndex && targetIndex <= stopIndex;
+      if (anchor && crossesHold) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`);
+      }
       if (fromIndex < stopIndex) {
         targetIndex = Math.min(targetIndex, stopIndex);
       } else if (fromIndex > stopIndex) {
@@ -6345,7 +6388,8 @@ export class AgentInputCoordinator {
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
-    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume && !head.originalSyntheticTrigger
+    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume
+      && (!head.originalSyntheticTrigger || head.originalSyntheticTrigger === 'continue')
       ? this.captureLiveQuotaRecovery?.(sessionId) : undefined;
     const liveQuotaController = liveQuotaRecovery ? new AbortController() : undefined;
     active.reconnectRecovery = liveQuotaController;
@@ -6618,6 +6662,9 @@ export class AgentInputCoordinator {
       const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
       this.localAcpRetryGenerations.delete(head);
       const safetyRebuildMeta = this.safetyRefusalRetryMeta.get(head);
+      const opts = head.createOpts;
+      const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
+        ? opts.providerId : null;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
@@ -6742,11 +6789,14 @@ export class AgentInputCoordinator {
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
-          routeAtSend === state.queuedRoute,
+          routeAtSend === state.queuedRoute, localCodexProviderId,
         );
         return;
       }
-      for (const item of items) this.orcaBatchDispatch.delete(item);
+      for (const item of items) {
+        this.orcaBatchDispatch.delete(item);
+        this.safetyRefusalRetryMeta.delete(item);
+      }
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
       const dispatchedState = this.getState(sessionId);
@@ -7094,6 +7144,7 @@ export class AgentInputCoordinator {
     rewoundScheduler = false,
     schedulerRunCancelled = false,
     routeUnchanged = false,
+    localCodexProviderId?: string | null,
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
@@ -7195,6 +7246,8 @@ export class AgentInputCoordinator {
       latest.recovery = {
         kind: 'queue-head',
         clientId: item.clientId,
+        ...(localCodexProviderId && message === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+          ? { failedLocalCodexProviderId: localCodexProviderId } : {}),
         ...(result.kind === 'host-send' && result.code === 'WORKDIR_MISSING'
           ? { workdirFailureId: crypto.randomUUID() }
           : {}),
@@ -8312,6 +8365,7 @@ export class AgentInputCoordinator {
   }
 
   private discardAutoResumeBeforeDispatch(sessionId: string, item: AgentInputQueuedMessage): void {
+    this.safetyRefusalRetryMeta.delete(item);
     this.autoResumeDispatchAttempts.delete(item.clientId);
     this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     this.discardReplayFollowers(sessionId, item);
@@ -9399,6 +9453,9 @@ export class AgentInputCoordinator {
     const item = recovery?.kind === 'active-turn' ? recovery.item
       : recovery?.kind === 'queue-head' ? state.pendingQueue.find(queued => queued.clientId === recovery.clientId) : null;
     if (!item) return false;
+    if (recovery && isSafetyRefusalTurnFailure(signals.message, signals)) {
+      this.safetyRefusalRecoveries.add(recovery);
+    }
     const takeover = this.notifyResumableTurnError(sessionId, item, signals.message, signals, false);
     if (!takeover) return false;
     state.autoResumePending = takeover;

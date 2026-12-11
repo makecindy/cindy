@@ -20,7 +20,7 @@ export interface WorkerTeamDevice extends ExecutionDeviceOption {
 
 export interface WorkerTeamLimits {
   activeCount: number;
-  softLimit: number;
+  softLimit?: number;
   hardLimit: number;
 }
 

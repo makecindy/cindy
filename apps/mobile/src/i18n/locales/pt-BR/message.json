@@ -338,6 +338,24 @@
     "you": "Você",
     "recentActivity": "Atividade recente"
   },
+  "svg": {
+    "viewSource": "Ver código-fonte",
+    "viewImage": "Ver imagem",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "copyFailed": "Não foi possível copiar",
+    "viewOriginal": "Ver original",
+    "lossyHint": "Alguns efeitos não são exibidos. Veja o original.",
+    "unsupported": "Não é possível exibir como imagem",
+    "background": "Fundo",
+    "backgroundLight": "Claro",
+    "backgroundDark": "Escuro",
+    "backgroundChecker": "Xadrez",
+    "fit": "Ajustar à janela",
+    "actualSize": "1:1",
+    "download": "Baixar",
+    "downloadFailed": "Não foi possível baixar"
+  },
   "actions": {
     "attachmentsPrefix": "Anexos: {{names}}",
     "justNow": "Agora mesmo",

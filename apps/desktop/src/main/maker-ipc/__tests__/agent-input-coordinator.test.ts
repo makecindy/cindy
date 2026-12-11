@@ -208,20 +208,45 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
-it('retains the original clientId across rehydrate failure and explicit retry', async () => {
+it('retains the failed local Codex connection when the queue is routed to another account', async () => {
+  const h = createHarness();
+  const sid = 'codex-account-switch';
+  const item = makeItem('queued-original', 'original input');
+  item.createOpts.agentKind = 'codex';
+  item.createOpts.providerId = 'first-account';
+  await h.coordinator.ensureQueueRestored(sid);
+  h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'codex not authenticated: no_oauth'));
+  h.coordinator.enqueue(sid, item);
+  await flush();
+  h.coordinator.refreshQueuedRoute(sid, { model: item.model, providerId: 'second-account' });
+  expect(h.coordinator.getProjection(sid)).toMatchObject({
+    pendingQueue: [{ createOpts: { providerId: 'second-account' } }],
+    recovery: { kind: 'queue-head', clientId: item.clientId, failedLocalCodexProviderId: 'first-account' },
+  });
+});
+
+it.each([
+  ['REHYDRATE_FAILED', 'Could not complete the project operation.'],
+  ['LAZY_CREATE_FAILED', 'codex not authenticated: no_oauth'],
+] as const)('retains the original clientId across %s until an explicit retry succeeds', async (code, reason) => {
   const h = createHarness(), sid = 'rehydrate-unsent-retry';
   await h.coordinator.ensureQueueRestored(sid);
-  h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+  const rejected = hostSendFailure(code, reason);
+  h.sendToAgent.mockResolvedValueOnce(rejected).mockResolvedValueOnce(rejected);
   h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
   await flush();
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await flush();
   expect(h.coordinator.getProjection(sid)).toMatchObject({
+    error: `${code}: ${reason}`,
     recovery: { kind: 'queue-head', clientId: 'original-client' },
     pendingQueue: [{ clientId: 'original-client' }],
   });
   expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
   await h.coordinator.retryLastError(sid, 'original-client');
   await flush();
-  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+    .toEqual(['original-client', 'original-client', 'original-client']);
   expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
 });
@@ -3061,6 +3086,7 @@ function createHarness(opts?: {
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
+  captureLiveQuotaRecovery?: ConstructorParameters<typeof AgentInputCoordinator>[1];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -3306,7 +3332,7 @@ function createHarness(opts?: {
       getPersistedClientIds
         ? getPersistedClientIds(sessionId, clientIds)
         : Promise.resolve(new Set()),
-  });
+  }, opts?.captureLiveQuotaRecovery);
 
   return {
     rewindPersistedUserMessageAfterClear,
@@ -14789,6 +14815,65 @@ describe('AgentInputCoordinator queue mutations', () => {
     ]);
   });
 
+  it('places an anchored move beside the named row after the queue shifted under a remote client', async () => {
+    const h = createHarness();
+    const sid = 'move-anchor';
+    h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
+    await flush();
+    for (const id of ['q-2', 'q-3', 'q-4', 'q-5']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    const ids = () => latestProjection(h.projections).pendingQueue.map((q) => q.clientId);
+    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    h.coordinator.remove(sid, 'q-2');
+    h.coordinator.move(sid, 'q-5', 2, { beforeClientId: 'q-4' });
+    expect(ids()).toEqual(['q-3', 'q-5', 'q-4']);
+
+    h.coordinator.enqueue(sid, makeItem('q-6', 'q-6'));
+    h.coordinator.move(sid, 'q-3', 2, { afterClientId: 'q-4' });
+    expect(ids()).toEqual(['q-5', 'q-4', 'q-3', 'q-6']);
+  });
+
+  it('rejects an anchored move whose neighbour left the queue and keeps the order', async () => {
+    const h = createHarness();
+    const sid = 'move-anchor-missing';
+    h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
+    await flush();
+    for (const id of ['q-2', 'q-3', 'q-4']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.coordinator.remove(sid, 'q-2');
+
+    expect(() => h.coordinator.move(sid, 'q-4', 0, { beforeClientId: 'q-2' }))
+      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+    expect(() => h.coordinator.move(sid, 'q-4', 0, { afterClientId: 'q-4' }))
+      .toThrow(/INVALID_PARAMS/);
+    expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-3', 'q-4']);
+
+    h.coordinator.move(sid, 'q-4', 0);
+    expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-4', 'q-3']);
+  });
+
+  it('rejects an anchored move that a newly held row now blocks instead of clamping it beside the hold', async () => {
+    const h = createHarness();
+    const sid = 'move-anchor-hold';
+    h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
+    await flush();
+    for (const id of ['q-2', 'q-3', 'q-4', 'q-5']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.coordinator.hold(sid, 'q-4');
+    const ids = () => latestProjection(h.projections).pendingQueue.map((q) => q.clientId);
+    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    expect(() => h.coordinator.move(sid, 'q-2', 4, { afterClientId: 'q-5' }))
+      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+    expect(() => h.coordinator.move(sid, 'q-5', 0, { beforeClientId: 'q-2' }))
+      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    h.coordinator.move(sid, 'q-2', 4);
+    expect(ids()).toEqual(['q-3', 'q-2', 'q-4', 'q-5']);
+  });
+
   it('updates pending row text and clears stale quote metadata before acceptance', async () => {
     const h = createHarness();
     const sid = 'edit-text';
@@ -25051,6 +25136,86 @@ describe('tail recovery', () => {
       .toBe('superseded');
     expect(h.coordinator.getProjection('worker').tailRecovery).toEqual({ id, action: 'continue' });
   });
+
+  it('skips projection building in refreshTailRecovery when there is no error or prior emission', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('idle', makeItem('first', 'hello'));
+    await flush();
+    const beforeSequence = h.coordinator.getProjection('idle').queueSnapshot!.sequence;
+    const emitted = h.projections.length;
+    h.coordinator.refreshTailRecovery('idle');
+    expect(h.projections).toHaveLength(emitted);
+    expect(h.coordinator.getProjection('idle').queueSnapshot!.sequence).toBe(beforeSequence + 1);
+  });
+
+  it('builds only one projection when refreshTailRecovery republishes a changed action', async () => {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    h.setPendingInteraction(true);
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+    const lastSequence = latestProjection(h.projections).queueSnapshot!.sequence;
+    h.setPendingInteraction(false);
+    h.coordinator.refreshTailRecovery('worker');
+    expect(latestProjection(h.projections)).toMatchObject({
+      tailRecovery: { action: 'continue' },
+      queueSnapshot: { sequence: lastSequence + 1 },
+    });
+  });
+
+  it.each([false, true])('captures live and reconnect recovery on manual Retry (hasAssistantProgress=%s)', async (hasProgress) => {
+    const liveRecovery = {
+      session: { id: 'shared-retry' } as never,
+      nativeId: 'native-shared-1',
+      recovery: {
+        signal: new AbortController().signal,
+        isCurrent: () => true,
+        close: async () => true,
+        takeOffer: () => undefined,
+        captureOffer: <T>(send: () => Promise<T>) => send(),
+        dispose: vi.fn(),
+      },
+    };
+    const captureLiveQuotaRecovery = vi.fn(() => liveRecovery);
+    const h = createHarness({ captureLiveQuotaRecovery });
+    h.setHasAssistantProgressAfter(async () => hasProgress);
+    h.coordinator.enqueue('shared-retry', makeItem('turn-1', 'first try'), { manualUiSend: true });
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent('shared-retry', 'error', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+    await flush();
+
+    captureLiveQuotaRecovery.mockClear();
+    await h.coordinator.retryLastError('shared-retry');
+    await flush();
+
+    expect(captureLiveQuotaRecovery).toHaveBeenCalledWith('shared-retry');
+    const retryOpts = h.sendToAgent.mock.calls.at(-1)?.[3];
+    expect(retryOpts?.reconnectRecovery?.liveQuota).toBe(liveRecovery);
+    expect(retryOpts?.reconnectRecovery?.liveQuotaOnly).toBeUndefined();
+  });
+
+  it('keeps manual reconnect recovery active on queue-head Retry after send rejection', async () => {
+    const captureLiveQuotaRecovery = vi.fn(() => undefined);
+    const h = createHarness({ captureLiveQuotaRecovery });
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] disabled'));
+    h.coordinator.enqueue('shared-queue-retry', makeItem('q-1', 'retry queue head'));
+    await flush();
+
+    await h.coordinator.retryLastError('shared-queue-retry');
+    await flush();
+
+    const retryOpts = h.sendToAgent.mock.calls.at(-1)?.[3];
+    expect(retryOpts?.reconnectRecovery).toBeDefined();
+    expect(retryOpts?.reconnectRecovery?.liveQuotaOnly).toBeUndefined();
+  });
 });
 
 describe('in-memory auto-resume turn-end hold helpers', () => {
@@ -25241,5 +25406,65 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
     const projection = h.coordinator.getProjection(sid);
     expect(projection.error).toBe('Blocked by upstream policy');
     expect(projection.errorReason).toBe('provider-safety-refusal');
+  });
+
+  it('does not treat a subsequent unrelated failure on the replacement model as a safety-refusal retry', async () => {
+    const progressSpy = vi.fn(async () => true);
+    const snapshotSpy = vi.fn(async () => ({
+      contextTokens: 20_000,
+      contextWindow: 200_000,
+      progressCount: 3,
+      recentProgress: [{ role: 'assistant' as const, summary: 'replacement model progress' }],
+    }));
+    const h = createHarness({
+      getRecoveryContextSnapshot: snapshotSpy,
+    });
+    h.setHasAssistantProgressAfter(progressSpy);
+    h.onResumableTurnError
+      .mockReturnValueOnce({
+        attempt: 1,
+        maxAttempts: 3,
+        sessionTotal: 1,
+        reason: 'provider-safety-refusal',
+        error: 'Blocked by policy',
+        recoveryAction: 'switch-source',
+      })
+      .mockReturnValueOnce({
+        attempt: 2,
+        maxAttempts: 3,
+        sessionTotal: 2,
+        reason: 'upstream-overload',
+        error: '529 overloaded',
+        recoveryAction: 'retry-source',
+      });
+    const sid = 'safety-refusal-then-overload';
+
+    h.coordinator.enqueue(sid, makeItem('u-refused-first', 'Review the audit findings.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Blocked by policy', { reason: 'provider-safety-refusal' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 1)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    expect(h.sendToAgent.mock.calls[1]![3]?.cleanSafetyRebuild).toEqual({
+      retryClientId: 'u-refused-first',
+      refusedTurnClientId: 'u-refused-first',
+    });
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '529 overloaded', { reason: 'upstream-overload' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 2)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(3));
+
+    expect(progressSpy).toHaveBeenCalledTimes(1);
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+    const thirdMessage = h.sendToAgent.mock.calls[2]![1];
+    const thirdOpts = h.sendToAgent.mock.calls[2]![3];
+    expect(String((thirdMessage as { content?: unknown }).content)).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(thirdOpts?.cleanSafetyRebuild).toBeUndefined();
   });
 });

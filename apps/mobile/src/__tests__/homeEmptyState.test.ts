@@ -62,7 +62,7 @@ it.each<ModeCase>([
     createElement, shouldReplaceListWithSearchResults, searchQuery, indexedSearch: { status },
     sharedRows: [], initialHomeLoading: status === 'searching', taskSuggestionsPending: false,
     filteredHome, hasDeviceSections: deviceSections === true, showRemoteGuide: false,
-    dedupeTeammateTasksInHome: deduped === true,
+    hideTeammatesEmptyState: deduped === true,
     nestedTaskKeys: new Set(nestedKeys),
     contentFilterCount: 0, taskSuggestionsMode: null, initialHomeError: false,
     emptyStateTitle: 'no matching tasks', emptyStateCopy: 'adjust search',

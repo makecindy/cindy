@@ -96,6 +96,7 @@ interface ErrorBannerProps {
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   inputNotDispatched?: boolean;
+  failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -162,6 +163,7 @@ export function ErrorBanner({
   getRecoveryClientId,
   queuedSendRecovery,
   inputNotDispatched = false,
+  failedLocalCodexProviderId,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -314,6 +316,11 @@ export function ErrorBanner({
     /\bcodex not authenticated: user_disconnected\b/.test(error);
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
+  const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
+    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+  const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
+    && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
+    ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
     state: openAiAuthState,
@@ -578,6 +585,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexAppServerRetired');
   } else if (isCodexThreadStale) {
     displayError = t('chat.errorBanner.codexThreadStale');
+  } else if (codexStartupAuthBlocked) {
+    displayError = t('chat.errorBanner.codexStartupAuthBlocked');
   } else if (isDefaultCodexDisconnected) {
     displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
@@ -778,6 +787,7 @@ export function ErrorBanner({
     explain = undefined;
   }
   const canShowErrorDetails =
+    codexStartupAuthBlocked ||
     isReconnectStalled ||
     piCloudContextRecovery ||
     certificateFailure ||
@@ -989,6 +999,9 @@ export function ErrorBanner({
           )}
           {isCodexLocalOAuthAuthMissing && !isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError && (
             <OpenAiConnectionSettingsAction providerId={authProviderId ?? 'openai'} />
+          )}
+          {localStartupAuthProvider && (
+            <OpenAiConnectionSettingsAction providerId={localStartupAuthProvider} />
           )}
           {canReloginLocalCodex && (
             <Button

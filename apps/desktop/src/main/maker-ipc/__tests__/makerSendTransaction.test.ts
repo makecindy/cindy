@@ -82,6 +82,8 @@ import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.j
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
+  isSubscriptionAccountUnavailableError,
+  liveSharedNativeId,
   restoreTrustedDesktopQueuedOrigin,
   stampTrustedDeviceLinkQueuedOrigin,
   stampTrustedDesktopQueuedOrigin,
@@ -1538,6 +1540,80 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
+    for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
+      expect(liveSharedNativeId({
+        agentKind, agentDeviceId: 'share:s-1', remoteHostId: null, sdkSessionId: 'native-1',
+      })).toBe('native-1');
+    }
+    expect(liveSharedNativeId({
+      agentKind: 'codex', agentDeviceId: 'own-device', remoteHostId: null, sdkSessionId: 'native-1',
+    })).toBeUndefined();
+    expect(liveSharedNativeId({
+      agentKind: 'acp', agentDeviceId: 'share:s-1', remoteHostId: null, sdkSessionId: '<pending>',
+    })).toBeUndefined();
+    expect(isSubscriptionAccountUnavailableError(
+      new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts'),
+    )).toBe(true);
+    expect(isSubscriptionAccountUnavailableError(
+      new Error('wrapped', { cause: new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] disabled') }),
+    )).toBe(true);
+    expect(isSubscriptionAccountUnavailableError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] limited'))).toBe(false);
+  });
+
+  it('rebuilds a live remote session without a native id once on SUBSCRIPTION_ACCOUNT_UNAVAILABLE without duplicating user persistence', async () => {
+    const staleSession = createSession({
+      id: 'session-1',
+      agentKind: 'codex',
+      agentDeviceId: 'own-remote-mac',
+      remoteHostId: null,
+      sdkSessionId: '<pending>',
+    });
+    const replacementSession = createSession({
+      id: 'session-1',
+      agentKind: 'codex',
+      agentDeviceId: 'own-remote-mac',
+      remoteHostId: null,
+      sdkSessionId: 'native-b',
+    });
+    let activeSession: MakerSendTransactionSession | undefined = staleSession;
+    vi.mocked(staleSession.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+    });
+    vi.mocked(replacementSession.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      return { accepted: true };
+    });
+    const closeSessionIfCurrent = vi.fn(async () => {
+      activeSession = undefined;
+    });
+    const bootstrapSession = vi.fn(async () => {
+      activeSession = replacementSession;
+      return { session: replacementSession, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+    const { deps } = createDeps({
+      getSession: () => activeSession,
+      closeSessionIfCurrent,
+      bootstrapSession,
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'retry turn', {
+      id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5.4', agentDeviceId: 'own-remote-mac',
+    }, {
+      persistUserMessage: { clientId: 'retry-input-1', content: 'retry turn' },
+    });
+    expect(result).toMatchObject({ accepted: true });
+    expect(closeSessionIfCurrent).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(bootstrapSession).toHaveBeenCalledOnce();
+    expect(replacementSession.send).toHaveBeenCalledOnce();
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      expect.objectContaining({ clientId: 'retry-input-1' }),
+      undefined,
+    );
+  });
   it.each([false, true])('records the actual model only at dispatch (scheduled=%s)', async (scheduled) => {
     const applyPendingAgentSwitch = vi.fn(async () => {});
     const onModelDispatched = vi.fn();
@@ -2384,6 +2460,7 @@ describe('maker SEND transaction', () => {
     const { deps } = createDeps({
       applyPendingAgentSwitch: async id => {
         await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
           readDeferredChoice: store.read,
           evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
@@ -7793,9 +7870,11 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(h.lastInput()).toContain(first.workerId);
   });
 
-  it('invokes prepareCleanSafetyRebuild for safety-refusal retries and error-tail continuations', async () => {
+  it('invokes applyPendingAgentSwitch and prepareCleanSafetyRebuild for safety-refusal retries and error-tail continuations', async () => {
     const { deps } = createDeps();
+    const applyPendingAgentSwitch = vi.fn(async () => {});
     const prepareCleanSafetyRebuild = vi.fn(async () => true);
+    deps.applyPendingAgentSwitch = applyPendingAgentSwitch;
     deps.prepareCleanSafetyRebuild = prepareCleanSafetyRebuild;
     const transaction = createMakerSendTransaction(deps);
 
@@ -7808,17 +7887,30 @@ describe('Orca roster notes at new turn dispatch', () => {
         cleanSafetyRebuild: { retryClientId: 'u-refused', refusedTurnClientId: 'u-refused-2' },
       },
     );
+    expect(applyPendingAgentSwitch).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({
+        cleanSafetyRebuild: { retryClientId: 'u-refused', refusedTurnClientId: 'u-refused-2' },
+      }),
+    );
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       retryClientId: 'u-refused',
       refusedTurnClientId: 'u-refused-2',
     });
 
+    applyPendingAgentSwitch.mockClear();
     prepareCleanSafetyRebuild.mockClear();
     await transaction.sendToAgentAccepted(
       'session-1',
       { type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT },
       undefined,
       {},
+    );
+    expect(applyPendingAgentSwitch).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({
+        cleanSafetyRebuild: { onlyIfTrailingRefusal: true },
+      }),
     );
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,

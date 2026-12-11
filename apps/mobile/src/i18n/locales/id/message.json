@@ -338,6 +338,24 @@
     "you": "Kamu",
     "recentActivity": "Aktivitas terbaru"
   },
+  "svg": {
+    "viewSource": "Lihat kode sumber",
+    "viewImage": "Lihat gambar",
+    "copy": "Salin",
+    "copied": "Disalin",
+    "copyFailed": "Gagal menyalin",
+    "viewOriginal": "Lihat gambar asli",
+    "lossyHint": "Beberapa efek tidak ditampilkan. Lihat gambar asli.",
+    "unsupported": "Tidak dapat ditampilkan sebagai gambar",
+    "background": "Latar",
+    "backgroundLight": "Terang",
+    "backgroundDark": "Gelap",
+    "backgroundChecker": "Papan catur",
+    "fit": "Sesuaikan jendela",
+    "actualSize": "1:1",
+    "download": "Unduh",
+    "downloadFailed": "Gagal mengunduh"
+  },
   "actions": {
     "attachmentsPrefix": "Lampiran: {{names}}",
     "justNow": "Baru saja",

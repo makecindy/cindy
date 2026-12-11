@@ -363,9 +363,16 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     clientId: string,
     content: AgentSwitchBoundaryContent,
   ): Promise<void>;
-  setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number, replay?: UserReplayHandoff): void;
+  setPendingHandoff(
+    sessionId: string,
+    handoff: string,
+    expectedGeneration?: number,
+    replay?: UserReplayHandoff,
+    opts?: { cleanSafetyRebuild?: boolean },
+  ): void;
   readPendingHandoffGeneration?(sessionId: string): number;
   peekPendingHandoff?(sessionId: string): Promise<string | null>;
+  hasCleanSafetyRebuild?(sessionId: string): boolean;
   rememberThinkingIntent?(input: {
     agentKind: AgentKind;
     providerId: string | null;
@@ -1816,8 +1823,13 @@ export async function performSessionAgentSwitch(
         ? parkedDeltaReplay
         : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId))
       : undefined;
-    if (retry) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
-    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    if (cleanSafetyRebuild) {
+      deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry, { cleanSafetyRebuild: true });
+    } else if (retry) {
+      deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
+    } else {
+      deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    }
 
     let engineReady = true;
     let bootstrapError: string | undefined;
@@ -1915,8 +1927,13 @@ export async function performSessionAgentSwitch(
             });
           }
           const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId);
-          if (fallbackRetry) deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration, fallbackRetry);
-          else deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
+          if (cleanSafetyRebuild) {
+            deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration, fallbackRetry, { cleanSafetyRebuild: true });
+          } else if (fallbackRetry) {
+            deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration, fallbackRetry);
+          } else {
+            deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
+          }
           if (fallbackCommitted && toDbKind !== 'acp') {
             try {
               await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled);
@@ -2018,7 +2035,18 @@ export function settleSystemRouteSwitchIntent(input: {
 export function applyPendingAgentSwitchIfIdle(
   deps: MakerSessionAgentSwitchHandlerDeps,
   sessionId: string,
-  opts?: { bootstrapAfterSwitch?: boolean; signal?: AbortSignal; expectedRevision?: number; nextInputChars?: number; scheduled?: boolean },
+  opts?: {
+    bootstrapAfterSwitch?: boolean;
+    signal?: AbortSignal;
+    expectedRevision?: number;
+    nextInputChars?: number;
+    scheduled?: boolean;
+    cleanSafetyRebuild?: {
+      retryClientId?: string;
+      refusedTurnClientId?: string;
+      onlyIfTrailingRefusal?: boolean;
+    };
+  },
 ): Promise<void> {
   if (opts?.scheduled && deps.pendingSwitches?.get(sessionId)?.localAutomationSwitch) return Promise.resolve();
   if (opts?.expectedRevision !== undefined && (!deps.pendingSwitches?.get(sessionId)
@@ -2139,6 +2167,19 @@ export function applyPendingAgentSwitchIfIdle(
         }
         return;
       }
+      let applyCleanSafetyRebuild = false;
+      if (opts?.cleanSafetyRebuild) {
+        if (opts.cleanSafetyRebuild.onlyIfTrailingRefusal) {
+          const historyPage = normalizeHandoffHistoryResult(
+            await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal),
+          );
+          throwIfAgentSwitchAborted(signal);
+          assertSelectionCurrent();
+          applyCleanSafetyRebuild = hasTrailingSafetyRefusal(historyPage.messages);
+        } else {
+          applyCleanSafetyRebuild = true;
+        }
+      }
       const result = await performSessionAgentSwitch(deps, {
         sessionId,
         targetAgentKind: intent.targetAgentKind,
@@ -2157,6 +2198,11 @@ export function applyPendingAgentSwitchIfIdle(
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
         ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
+        ...(applyCleanSafetyRebuild ? {
+          cleanSafetyRebuild: true,
+          ...(opts?.cleanSafetyRebuild?.retryClientId ? { retryClientId: opts.cleanSafetyRebuild.retryClientId } : {}),
+          ...(opts?.cleanSafetyRebuild?.refusedTurnClientId ? { refusedTurnClientId: opts.cleanSafetyRebuild.refusedTurnClientId } : {}),
+        } : {}),
         applyNow: true,
         signal,
         onNativeHistoryProgress: () => preparationTimer.refresh(),
@@ -2237,21 +2283,21 @@ export async function prepareCleanSafetyRebuildForSession(
   },
 ): Promise<boolean> {
   throwIfAgentSwitchAborted(options?.signal);
-  if (deps.peekPendingHandoff) {
-    const existing = await deps.peekPendingHandoff(sessionId);
-    if (existing) return false;
-  }
+  if (deps.hasCleanSafetyRebuild?.(sessionId)) return false;
   const live = deps.getLiveSession(sessionId);
   if (live?.isTurnRunning()) return false;
   const row = await readBeforeAgentSwitch(deps.getSessionRow(sessionId), options?.signal);
   throwIfAgentSwitchAborted(options?.signal);
+  const hasPendingNonCleanHandoff = Boolean(
+    !deps.hasCleanSafetyRebuild?.(sessionId) && (await deps.peekPendingHandoff?.(sessionId)),
+  );
   if (
     !row
     || row.status === 'deleted'
     || row.source === 'review'
     || row.remoteHostId
     || !row.model
-    || (!live && !row.sdkSessionId)
+    || (!live && !row.sdkSessionId && !hasPendingNonCleanHandoff)
   ) {
     return false;
   }

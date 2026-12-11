@@ -463,6 +463,8 @@
     "connectionFailed": "Impossible de se connecter au service de partage ou à l'ordinateur de l'hôte. Vérifiez votre réseau et réessayez.",
     "requestTimedOut": "La requête a expiré. Vérifiez votre réseau et la connexion de l'ordinateur de l'hôte, puis réessayez.",
     "retry": "Impossible d'effectuer l'action. Réessayez plus tard, ou rouvrez la tâche partagée si l'échec persiste.",
+    "hostRemoteControlOff": "Le contrôle à distance est désactivé sur l'ordinateur de l'hôte, cette tâche partagée ne peut donc pas être ouverte pour le moment. Activez le contrôle à distance dans Paramètres > Connexion à distance sur cet ordinateur, puis réessayez.",
+    "hostControlOffHere": "Le contrôle de l'ordinateur de l'hôte est désactivé sur cet ordinateur. Autorisez-le à nouveau dans Paramètres > Connexion à distance, puis réessayez.",
     "upgrade": "Le partage nécessite des clients et un serveur à jour.",
     "open": "Démarrer le partage",
     "host": "Hôte",
@@ -511,7 +513,11 @@
     "managementIntro": "Gérez les tâches que vous partagez et celles que vous rejoignez.",
     "returnToTasks": "Retour aux tâches",
     "closeAllLabel": "Arrêter tous les partages",
-    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé."
+    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé.",
+    "guestDelegation": "Autoriser les invités à déléguer du travail à d'autres tâches",
+    "guestDelegationHint": "Si cette option est activée, en traitant les messages envoyés par des invités dans une tâche partagée, l'Agent peut aussi créer des tâches sur cet ordinateur ou envoyer des messages à vos tâches existantes sur cet ordinateur et vos autres appareils. S'applique uniquement aux tâches partagées depuis cet ordinateur. Vos propres messages et les tâches planifiées ne sont pas concernés.",
+    "guestDelegationSaveError": "Échec de l'enregistrement. Réessayez.",
+    "guestDelegationLoadError": "Impossible de charger ce réglage. Réessayez."
   },
   "providerShare": {
     "officialRelayNote": "Les partages Agent-Net utilisent le relais de l’invitation ; les anciens partages utilisent toujours le relais Cindy.",
@@ -1231,7 +1237,7 @@
       "scrollHint": "Faites défiler vers le haut ou le bas dans la sélection, ou choisissez Défilement auto.",
       "recordHint": "Dessinez sur l'aperçu pour annoter l'enregistrement.",
       "format": "Format",
-      "videoFormat": "Vidéo (WebM)",
+      "videoFormat": "Vidéo (MP4)",
       "prepareHint": "Démarre après un compte à rebours de 3 secondes.",
       "countdown": "L'enregistrement démarre dans {{count}}",
       "systemAudio": "Haut-parleur",
@@ -1385,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnexion…",
     "connectionTimeout": "Délai de connexion dépassé. Vérifiez votre réseau et que l'ordinateur est en ligne, puis reconnectez-vous.",
+    "lockScreenServiceRequired": "L’ordinateur Windows est verrouillé et « Contrôle de l’écran de verrouillage » n’est pas actif (une nouvelle autorisation est requise après une mise à jour ou un redémarrage de Cindy). Déverrouillez d’abord l’ordinateur, autorisez à nouveau « Contrôle de l’écran de verrouillage » dans Cindy sous « Paramètres → Connexion à distance → Bureau à distance », puis reconnectez-vous.",
     "connectionBusy": "Un autre appareil est connecté à ce bureau à distance. Quittez le bureau à distance sur cet appareil, puis réessayez de vous connecter.",
     "takeoverConnection": "Prendre la main",
     "connectionBusyTakeover": "Un autre appareil est connecté à ce bureau. Prendre la main déconnectera cet appareil.",
@@ -5154,7 +5161,14 @@
           "writeFailed": "Impossible d’enregistrer l’emplacement d’exécution. Veuillez réessayer."
         },
         "sameAccountConnections": "Connexions enregistrées pour ce compte",
-        "sameAccountConnectionsHint": "Ce compte apparaît une seule fois. Choisir une connexion change uniquement les réglages à gérer ; les tâches existantes conservent leur connexion."
+        "sameAccountConnectionsHint": "Ce compte apparaît une seule fois. Choisir une connexion change uniquement les réglages à gérer ; les tâches existantes conservent leur connexion.",
+        "googleAiPlan": {
+          "title": "Crédits API mensuels Google AI Pro / Ultra",
+          "description": "Réclamez 10 $/mois (Pro) ou 40–100 $/mois (Ultra) dans AI Studio pour vos clés API Gemini payantes ; consultez le solde restant dans Google Cloud Billing.",
+          "viewBilling": "Facturation et solde",
+          "openAntigravity": "Ouvrir Antigravity",
+          "connectAntigravity": "Connecter l’abonnement Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "Détecté sur cet appareil",
@@ -5263,7 +5277,48 @@
           "signInWithGoogle": "Se connecter avec Google",
           "addAnotherAccount": "Connecter un autre compte Google",
           "signingInHint": "Terminez la connexion Google dans la fenêtre du navigateur.",
-          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google."
+          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google.",
+          "planSubtitle": "Choisissez comment connecter votre abonnement Google AI Pro ou Ultra.",
+          "pathGroupLabel": "Mode de connexion de l’abonnement Google AI",
+          "recommendedBadge": "Recommandé",
+          "perMonth": "/ mois",
+          "pathAntigravity": {
+            "title": "Plugin Antigravity",
+            "desc": "Utilisez directement le quota hebdomadaire de votre abonnement Google AI avec gestion multi-compte.",
+            "point1": "Quota hebdomadaire supérieur · Sans reconnexion à 7 jours",
+            "point2": "Recherche web et génération d’images incluses"
+          },
+          "pathApiCredits": {
+            "title": "Crédits API mensuels",
+            "desc": "Réclamez les crédits mensuels Google Cloud inclus dans Pro ou Ultra avec une clé API payante.",
+            "point1": "Pro 10 $ · Ultra 40 $ / 100 $ par mois",
+            "point2": "Sans CLI · Compatible avec tous les moteurs intégrés"
+          },
+          "setupSteps": {
+            "plugin": "Installer le plugin officiel",
+            "cli": "Vérifier la CLI locale",
+            "signIn": "Connexion Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Réclamer vos crédits mensuels Google Cloud dans AI Studio",
+            "claimDesc": "Associez un compte Cloud Billing (prépayé dès 5 $ ; chaque crédit mensuel est valable 12 mois et consommé en premier).",
+            "keyTitle": "Créer ou copier une clé API Gemini payante",
+            "keyDesc": "Utilisez une clé issue du projet lié à ce compte de facturation.",
+            "connectTitle": "Coller votre clé API dans Cindy",
+            "connectDesc": "Utilisez Gemini 4 dans Pi, Claude Code et Codex avec recherche web et génération d’images."
+          },
+          "claimCreditsAction": "Réclamer les crédits mensuels",
+          "continueApiKey": "Continuer vers la clé API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Vous avez un abonnement Google AI Pro ou Ultra ?",
+          "planHintDesc": "Les offres personnelles incluent 10 $/mois (Pro) ou 40 $/100 $/mois (Ultra) de crédits API Gemini (valables 12 mois). Saisissez une clé API payante pour tous les moteurs intégrés.",
+          "switchToAntigravity": "Utiliser le plugin Antigravity"
         }
       },
       "local": {
@@ -7519,6 +7574,7 @@
       },
       "toast": {
         "revoked": "Accès révoqué pour cet appareil",
+        "databasePending": "Paramètres enregistrés, confirmation de la base de données en attente",
         "revokeFailed": "Échec de la révocation de l'accès",
         "restored": "Accès rétabli pour cet appareil",
         "restoreFailed": "Échec du rétablissement de l'accès"
@@ -10389,6 +10445,8 @@
         "subscribeToolExecutionDetail": "Reçoit les noms, entrées, résultats et erreurs des outils. Observe sans modifier l’exécution.",
         "subscribeNativeRecovery": "Événements natifs de récupération",
         "subscribeNativeRecoveryDetail": "Reçoit l’état du moteur lors des nouvelles tentatives, de la compaction du contexte et de l’arrêt des tâches.",
+        "subscribeComposerState": "Événements du brouillon",
+        "subscribeComposerStateDetail": "Reçoit le texte non envoyé, les métadonnées des pièces jointes, les paramètres d’exécution en attente et le nombre de jetons de contexte de la tâche locale ouverte.",
         "subscribeTaskState": "Événements d’état des tâches",
         "subscribeTaskStateDetail": "Reçoit les changements d’exécution, d’attente, de fin, d’archivage et de masquage des tâches.",
         "subscribeActivity": "Observe quand l'IA réfléchit et quand elle attend votre intervention",
@@ -10544,6 +10602,7 @@
             "composer_toolbar": "barre d’outils de saisie",
             "session_header": "en-tête de la tâche",
             "statusbar": "barre d’état",
+            "statusbar_trailing": "côté droit de la barre d’état",
             "message_actions": "barre d’actions du message",
             "message_menu": "menu Plus du message",
             "turn_footer": "pied de la réponse",
@@ -10719,7 +10778,9 @@
         "browserActivated": "Extension de navigateur sélectionnée",
         "browserActivationFailed": "Impossible de sélectionner l'extension. Vérifiez qu'elle est activée et approuvez le changement de connexion, le cas échéant.",
         "automationHostSelect": "Utiliser cet ordinateur pour les tâches automatiques de {{name}} ?",
+        "automationHostSelectOther": "Utiliser {{device}} pour les tâches automatiques de {{name}} ?",
         "automationHostClear": "Retirer cet ordinateur comme hôte des tâches automatiques de {{name}} ?",
+        "automationHostClearCurrent": "Retirer l’ordinateur actuellement désigné pour les tâches automatiques de {{name}} ?",
         "browserSwitchTitle": "Changer la connexion de l’extension ?",
         "browserSwitchMessage": "Utiliser « {{name}} » pour cette connexion ?",
         "browserSwitchDetail": "Instance : {{instance}}\nEnregistrement : {{host}}\nRemplace l’enregistrement actuel. L’extension se connectera à ce plugin.",
@@ -14901,7 +14962,27 @@
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
-        "readersCount_many": "Lu par {{count}}"
+        "readersCount_many": "Lu par {{count}}",
+        "edit": {
+          "bannerTitle": "Modifier le message",
+          "placeholder": "Modifier le message…",
+          "save": "Enregistrer",
+          "cancel": "Annuler",
+          "edited": "Modifié",
+          "activeWorkWarning": "L’enregistrement arrêtera la tâche en cours et la relancera avec votre message modifié.",
+          "conflictNotice": "Ce message a été modifié sur un autre appareil.",
+          "reloadLatest": "Charger la dernière version",
+          "overwrite": "Enregistrer quand même",
+          "deleted": "Le message d'origine a été supprimé et ne peut plus être modifié.",
+          "notEditable": "Ce message ne peut pas être modifié.",
+          "tooLong": "Le message modifié est trop long.",
+          "empty": "Le message ne peut pas être vide.",
+          "attachmentsUnsupported": "Les pièces jointes ne peuvent pas être modifiées lors de l'édition d'un message.",
+          "rerunPending": "Modification enregistrée, mais la tâche précédente est encore en cours d’arrêt. Réessayez bientôt si elle ne redémarre pas.",
+          "activeWorkStopOnly": "L’enregistrement arrêtera la tâche en cours sans la relancer automatiquement.",
+          "rerunBlockedByPlan": "Modification enregistrée, mais la relance automatique a été ignorée car un plan actif est en cours dans ce groupe.",
+          "rerunFailed": "Modification enregistrée, mais la tâche précédente n’a pas pu être relancée automatiquement."
+        }
       },
       "lifecycle": {
         "dissolve": "Dissoudre le groupe",
@@ -14936,13 +15017,7 @@
       },
       "failureHint": {
         "title": "Réponses échouées",
-        "one": "{{name}} n’a pas pu répondre",
-        "oneAnonymous": "1 réponse échouée",
-        "many_one": "{{count}} réponse échouée",
-        "many_many": "{{count}} réponses échouées",
-        "many_other": "{{count}} réponses échouées",
-        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre",
-        "dismissAll": "Tout effacer"
+        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre"
       },
       "topicCard": {
         "replyTopic": "Répondre au sujet",
@@ -16379,7 +16454,17 @@
           "earlierSteps_many": "… {{count}} étapes précédentes non affichées",
           "recordTitle_one": "Journal d'activité · {{count}} étape · {{elapsed}}",
           "recordTitle_other": "Journal d'activité · {{count}} étapes · {{elapsed}}",
-          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}"
+          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} étape précédente masquée",
+          "planOmittedBefore_other": "… {{count}} étapes précédentes masquées",
+          "planOmittedBefore_many": "… {{count}} étapes précédentes masquées",
+          "planOmittedAfter_one": "… {{count}} étape suivante masquée",
+          "planOmittedAfter_other": "… {{count}} étapes suivantes masquées",
+          "planOmittedAfter_many": "… {{count}} étapes suivantes masquées",
+          "planRecordTitle": "Journal d'activité · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Journal d'activité · {{completed}}/{{total}} · {{count}} étape · {{elapsed}}",
+          "recordTitleWithPlan_other": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}",
+          "recordTitleWithPlan_many": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} image n'a pas pu être envoyée en pièce jointe.",
@@ -17616,6 +17701,7 @@
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
+      "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "other": "Cette action n'a pas abouti. Réessayez dans un instant.",
       "deleteConfirmTitle": "Supprimer ce message ?",
@@ -18717,6 +18803,7 @@
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
       "codexThreadStale": "Le mode d'authentification Codex a changé : cette tâche ne peut pas continuer. Démarrez une nouvelle tâche pour l'appliquer.",
+      "codexStartupAuthBlocked": "Codex n’a pas pu démarrer car la source du modèle nécessite une autorisation. Votre message n’a pas été envoyé. Rétablissez l’accès sur l’ordinateur ou le service qui fournit le modèle de cette tâche, puis réessayez.",
       "codexTaskLoginDisconnected": "La connexion Codex utilisée par cette tâche a été interrompue. Reconnectez-vous à ChatGPT, puis réessayez.",
       "codexSharedAuthLinkUnavailable": "Codex est connecté sur cet ordinateur, mais cette tâche ne peut pas l’utiliser : le lien vers ce compte ne peut pas être créé (avec un profil Windows standard, c’est généralement impossible). Vérifiez que {{appName}} a le droit de créer ce lien sur cet ordinateur (sous Windows, exécutez-le une fois en tant qu’administrateur ou activez le mode développeur), puis cliquez sur « Réessayer ». Vous pouvez aussi cliquer sur « Se reconnecter à ChatGPT » pour que Cindy utilise sa propre connexion pour cette tâche.",
       "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
@@ -19001,6 +19088,24 @@
       "zoomOut": "Zoom arrière",
       "zoomIn": "Zoom avant",
       "close": "Fermer"
+    },
+    "svg": {
+      "viewSource": "Voir la source",
+      "viewImage": "Voir l'image",
+      "copy": "Copier",
+      "copied": "Copié",
+      "viewOriginal": "Voir l'original",
+      "lossyHint": "Certains effets ne sont pas affichés. Voir l'original.",
+      "unsupported": "Impossible d'afficher comme image",
+      "background": "Arrière-plan",
+      "backgroundLight": "Clair",
+      "backgroundDark": "Sombre",
+      "backgroundChecker": "Damier",
+      "fit": "Ajuster à la fenêtre",
+      "actualSize": "1:1",
+      "download": "Télécharger",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière"
     },
     "lightbox": {
       "pathCopied": "Chemin copié",
@@ -19396,6 +19501,9 @@
         "directory": "Répertoire : ",
         "baseline": "Branche de base : ",
         "additionalDirectories": "Également : ",
+        "deliverySent": "Conclusions transmises à la tâche d’origine.",
+        "deliveryNotSent": "Les conclusions n’ont pas été envoyées à la tâche d’origine.",
+        "deliveryUnknown": "La réception est incertaine. Consultez la tâche d’origine avant tout nouvel envoi.",
         "unverifiedResult": "Le relecteur a produit ces constats, mais leur validité n'a pas pu être vérifiée."
       }
     },
@@ -20539,6 +20647,7 @@
         "custom": "Faites glisser les lignes"
       },
       "filterCreatorsHeading": "Amis",
+      "showTeammateTasks": "Afficher les tâches des amis",
       "filterCreatorsAny": "Tous",
       "hideHeading": "Masquer",
       "hideOptions": {
@@ -20906,7 +21015,15 @@
       "deepLink": {
         "copied": "Lien copié",
         "copyFailed": "Échec de la copie, veuillez copier manuellement",
-        "projectNotFound": "Projet introuvable : il a peut-être été archivé ou n'existe pas sur cet appareil"
+        "projectNotFound": "Projet introuvable : il a peut-être été archivé ou n'existe pas sur cet appareil",
+        "pluginNotFound": "Le plugin « {{plugin}} » n’est pas installé. Installez-le d’abord dans Plugins.",
+        "pluginAmbiguous": "Plusieurs instances du plugin « {{plugin}} » sont installées. Choisissez-en une dans Plugins.",
+        "pluginUnavailable": "Le plugin « {{name}} » est actuellement indisponible. Vérifiez son état dans Plugins.",
+        "pluginNeedsSetup": "Le plugin « {{name}} » doit être configuré avant utilisation. Terminez sa configuration dans Plugins.",
+        "replaceDraftTitle": "Remplacer le brouillon actuel ?",
+        "replaceDraftDescription": "Votre nouvelle tâche contient déjà un brouillon non envoyé. Le remplacer par la question de ce lien ?",
+        "replaceDraftConfirm": "Remplacer le brouillon",
+        "replaceDraftCancel": "Conserver le brouillon"
       },
       "railUnreadHint": "Nouveau message en attente de réponse",
       "railNav": {
@@ -22834,6 +22951,9 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
+    "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
+    "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
     "groupConfirm": "Envoyer les prochains résultats à {{name}}",
     "groupUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion au groupe et les droits d’accès.",
     "groupConfirmChanged": "L’automatisation ou son groupe a changé. Rouvrez les détails pour confirmer l’envoi.",
@@ -24238,6 +24358,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Mode de collaboration",
+      "single": "Individuel",
+      "team": "Équipe",
+      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
+    },
+    "teamProgress": {
+      "title": "Progression de la création de l’équipe",
+      "summary": "{{created}} membres créés sur {{total}}",
+      "initialInstructionNotSent": "La première tâche n’a pas été envoyée",
+      "initialInstructionUnconfirmed": "L’envoi de la première tâche n’a pas pu être confirmé",
+      "rosterCandidate": "Même nom dans la liste : {{name}}",
+      "retry": "Réessayer",
+      "retryFailed": "Réessayer les membres en échec",
+      "reconcile": "Vérifier la liste",
+      "edit": "Modifier l’équipe",
+      "background": "Continuer en arrière-plan",
+      "done": "Terminé",
+      "softLimitExceeded": "L’équipe dépasse la taille recommandée.",
+      "rosterUnavailable": "La liste des membres n’a pas pu être confirmée.",
+      "noCandidates": "Aucun membre portant le même nom n’a été trouvé.",
+      "status": {
+        "pending": "En attente",
+        "creating": "Création en cours",
+        "created": "Créé",
+        "not-created": "Non créé",
+        "uncertain": "Incertain",
+        "not-started": "Non démarré"
+      },
+      "reason": {
+        "owner-changed": "Le compte a changé.",
+        "team-changed": "L’équipe active a changé.",
+        "device-unavailable": "L’accès à l’ordinateur a changé.",
+        "stopped": "La création a été arrêtée.",
+        "state-unavailable": "L’équipe active ou les places restantes n’ont pas pu être confirmées.",
+        "capacity": "L’équipe a atteint le nombre maximal de membres.",
+        "first-member-failed": "Le premier membre n’a pas été créé.",
+        "first-member-uncertain": "Le résultat du premier membre est incertain."
+      }
+    },
+    "teamChatCard": {
+      "creating": "Création de l’équipe",
+      "finished": "Équipe prête",
+      "partial": "Une partie de l’équipe est prête",
+      "incomplete": "Création de l’équipe inachevée",
+      "count": "{{ready}} / {{total}} prêts",
+      "readyWaiting": "Prêt · En attente",
+      "readyWorking": "Prêt · Travail commencé",
+      "readyQueued": "Prêt · Première tâche en file d’attente",
+      "failed": "Création impossible : {{reason}}",
+      "unconfirmed": "À vérifier : {{reason}}",
+      "notStarted": "Non démarré : {{reason}}",
+      "branchUnavailable": "Branche indisponible",
+      "companionModel": "Modèle de l’ami",
+      "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
+      "viewProgress": "Voir la progression",
+      "retryFailed": "Réessayer pour les membres en échec"
+    },
     "teamView": {
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",
@@ -24261,6 +24439,7 @@
       "startsImmediately": "Démarre immédiatement",
       "companionUnavailable": "Ami indisponible",
       "invalidMember": "Vérifiez les paramètres du membre signalé.",
+      "permissionConflict": "Les autorisations choisies pour les autres membres de ce lot peuvent modifier celle de ce membre. Choisissez son autorisation.",
       "limitsUnavailable": "La limite de membres est indisponible.",
       "hardLimit": "Limite de l’équipe atteinte ({{count}}).",
       "lead": "Lead · {{name}}",
@@ -24564,6 +24743,7 @@
     "toast": {
       "failed": "Impossible de démarrer la revue",
       "remoteUnsupported": "Cette version ne peut passer en revue que les tâches locales",
+      "acceptanceUnconfirmed": "Le démarrage de la révision reste à confirmer. Réessayez sur cette page pour vérifier cette même révision.",
       "agentDeviceUnsupported": "La revue n'est pas encore disponible pour les tâches dont l'Agent s'exécute sur un autre ordinateur"
     },
     "externalArtifactConfirm": {
@@ -27212,6 +27392,8 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Lecture du quota restant…",
+    "usageTimedOut": "Le délai de lecture du quota est dépassé",
     "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
@@ -27394,7 +27576,9 @@
     "invalid": "Ce fichier Cindy est invalide ou endommagé. Obtiens une nouvelle copie.",
     "failed": "Impossible d’importer ce fichier. Réessaie.",
     "themeInstalled": "Thème ajouté. Sélectionne-le dans les paramètres d’apparence.",
-    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence."
+    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence.",
+    "installInCindy": "Installer dans Cindy",
+    "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
     "title": "Routage intelligent",
@@ -27415,7 +27599,7 @@
       },
       "rotate": {
         "title": "À tour de rôle",
-        "hint": "Chaque nouvelle tâche passe à la source suivante et répartit la charge."
+        "hint": "Chaque tâche passe à la source suivante et répartit la charge."
       },
       "cheapest": {
         "title": "Le moins cher",
@@ -27431,7 +27615,7 @@
       },
       "weighted": {
         "title": "Répartir par ratio",
-        "hint": "Répartit les nouvelles tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
+        "hint": "Répartit les tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
       }
     },
     "picker": {
@@ -27536,7 +27720,7 @@
       "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
       "quotaResetOn": "Quota épuisé, réinitialisation le {{time}}",
       "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
-      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",
@@ -27550,6 +27734,8 @@
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
+      "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
+      "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
       "try": {
         "title": "Essayer",
         "hint": "Voyez quelle source une nouvelle tâche utiliserait maintenant. Rien n'est envoyé et aucun quota n'est consommé.",
@@ -27571,7 +27757,7 @@
       "exceptions": {
         "title": "Exceptions",
         "hint": "Vérifiées avant la règle de choix, de haut en bas.",
-        "empty": "Aucune exception pour l'instant. Chaque nouvelle tâche suit la règle de choix ci-dessus.",
+        "empty": "Aucune exception pour l'instant. Chaque tâche suit la règle de choix ci-dessus.",
         "imageRule": "Quand le message contient des images, n'utiliser que les sources capables de les voir",
         "hoursRule": "{{from}}–{{to}} : utiliser « {{name}} » à la place",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} : utiliser « {{name}} » à la place",
@@ -27700,6 +27886,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
+      "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

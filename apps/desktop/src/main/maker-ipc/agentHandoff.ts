@@ -1962,9 +1962,16 @@ export function attachHandoffToUserMessage(
 }
 
 export interface AgentHandoffPendingRegistry {
-  set(sessionId: string, handoff: string, expectedGeneration?: number, replay?: UserReplayHandoff): void;
+  set(
+    sessionId: string,
+    handoff: string,
+    expectedGeneration?: number,
+    replay?: UserReplayHandoff,
+    opts?: { cleanSafetyRebuild?: boolean },
+  ): void;
   readGeneration(sessionId: string): number;
   peek(sessionId: string, retryClientId?: string): Promise<string | null>;
+  hasCleanSafetyRebuild(sessionId: string): boolean;
   consume(sessionId: string, assertCommit?: () => void): void;
   clear(sessionId: string): void;
   invalidate(sessionId: string): void;
@@ -1980,6 +1987,7 @@ export function createAgentHandoffPendingRegistry(
     text: string | null;
     replay?: UserReplayHandoff;
     decorated?: boolean;
+    cleanSafetyRebuild?: boolean;
   }
   const pending = new Map<string, Entry>();
   const clearEpoch = new Map<string, number>();
@@ -1988,12 +1996,19 @@ export function createAgentHandoffPendingRegistry(
   };
   const genOf = (sessionId: string): number => clearEpoch.get(sessionId) ?? 0;
   return {
-    set(sessionId, handoff, expectedGeneration, replay) {
+    set(sessionId, handoff, expectedGeneration, replay, opts) {
       if (expectedGeneration !== undefined && genOf(sessionId) !== expectedGeneration) return;
-      pending.set(sessionId, { text: handoff || null, replay });
+      pending.set(sessionId, {
+        text: handoff || null,
+        replay,
+        ...(opts?.cleanSafetyRebuild === true ? { cleanSafetyRebuild: true } : {}),
+      });
     },
     readGeneration(sessionId) {
       return genOf(sessionId);
+    },
+    hasCleanSafetyRebuild(sessionId) {
+      return pending.get(sessionId)?.cleanSafetyRebuild === true;
     },
     async peek(sessionId, retryClientId) {
       const forInput = (entry: Entry) =>
@@ -2009,6 +2024,7 @@ export function createAgentHandoffPendingRegistry(
             text: decorate ? decorate(entry.text) : entry.text,
             replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
             decorated: true,
+            ...(entry.cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
           };
           pending.set(sessionId, composed);
           return forInput(composed);
