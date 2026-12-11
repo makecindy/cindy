@@ -323,6 +323,20 @@ describe('findRetryableDismissedErrorTailClientId', () => {
     ];
     expect(findRetryableDismissedErrorTailClientId(rows, new Set())).toBeNull();
   });
+
+  it('marks provider safety refusal tail errors non-retryable on the same model', () => {
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+        reason: 'provider-safety-refusal',
+        message: 'This content was flagged for possible cybersecurity risk.',
+      })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: i18n.t('session.tail.providerSafetyRefusal'),
+      retryable: false,
+    });
+  });
 });
 
 describe('resolveSessionTailBanner — interrupted(session 双时间戳)', () => {

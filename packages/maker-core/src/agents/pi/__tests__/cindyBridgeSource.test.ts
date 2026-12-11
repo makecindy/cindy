@@ -1864,6 +1864,9 @@ describe('cindy-bridge extension source', () => {
     );
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("name = 'memory_review'");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("name = 'memory_consolidate'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('remove(serverName: string): void');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("request?.operation === 'mcp-sync'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('SECRET_ENV_NAMES.add(key)');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain("name: qualifiedName,\n        label: server.name + ': ' + tool.name");
   });
 
@@ -3140,4 +3143,114 @@ it('leaves a direct tool alone when its required name is not the Cindy envelope'
     .rejects.toThrow(/write_file failed/);
   expect(requests).toHaveLength(1);
   expect(requests[0].params).toEqual({ name: 'write_file', arguments: { content: 'text' } });
+});
+
+it('removes hot-unmounted MCP servers from CindyMcpGateway without affecting sibling servers', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const closeSlack = vi.fn(async () => {});
+  const closeHelper = vi.fn(async () => {});
+  const gateway = new context.Gateway();
+  gateway.add('cindy_helper', { close: closeHelper, request: async () => ({ content: [] }) }, [{ name: 'list_tools', inputSchema: { type: 'object', properties: {} } }], 'Helper');
+  gateway.add('cindy_slack', { close: closeSlack, request: async () => ({ content: [] }) }, [{ name: 'read_thread', inputSchema: { type: 'object', properties: {} } }], 'Slack');
+  expect(gateway.size).toBe(2);
+  expect(gateway.resolveCall({ server: 'cindy_slack', tool: 'read_thread', args: {} })).not.toBeNull();
+
+  gateway.remove('cindy_slack');
+  expect(closeSlack).toHaveBeenCalledTimes(1);
+  expect(closeHelper).not.toHaveBeenCalled();
+  expect(gateway.size).toBe(1);
+  expect(gateway.resolveCall({ server: 'cindy_slack', tool: 'read_thread', args: {} })).toBeNull();
+  expect(gateway.resolveCall({ server: 'cindy_helper', tool: 'list_tools', args: {} })).not.toBeNull();
+});
+
+it('retries failed MCP server connects on subsequent mcp-sync instead of caching a failed fingerprint', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const mcpServerFingerprints = new Map<string, string>();');
+  const end = source.indexOf('console.error(\'[cindy-bridge] MCP gateway ready', start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(
+    `async function run(ctx: any) {\n`
+      + `const { mcpGateway, connectServer, safeMcpFailure, pi, cfg, token, servers, SECRET_ENV_NAMES, createHash } = ctx;\n`
+      + `let syncMcpGateway: any = null;\n`
+      + source.slice(start, end)
+      + `\nreturn { syncMcpGateway, mcpServerFingerprints };\n}\n`
+      + `(globalThis as any).run = run;`,
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const sandbox: Record<string, any> = {
+    process: { env: {} },
+    console: { error: () => {} },
+    createHash,
+  };
+  runInNewContext(compiled, sandbox);
+  let slackAttempts = 0;
+  const added: string[] = [];
+  const unavailable: string[] = [];
+  const removed: string[] = [];
+  const mcpGateway = {
+    size: 0,
+    setServerDisplayName: () => {},
+    registerReconnect: () => {},
+    add: (name: string) => { added.push(name); },
+    markUnavailable: (name: string) => { unavailable.push(name); },
+    remove: (name: string) => { removed.push(name); },
+    register: () => {},
+  };
+  const connectServer = async (server: { name: string }) => {
+    if (server.name === 'cindy_slack') {
+      slackAttempts += 1;
+      if (slackAttempts === 1) throw new Error('temporary network outage');
+    }
+    return { client: { close: async () => {} }, tools: [] };
+  };
+  const { syncMcpGateway } = await sandbox.run({
+    mcpGateway,
+    connectServer,
+    safeMcpFailure: (err: unknown) => String(err),
+    pi: {},
+    cfg: { botMemoryFacade: false },
+    token: 'tok-1',
+    servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
+    SECRET_ENV_NAMES: new Set<string>(),
+    createHash,
+  });
+
+  const first = await syncMcpGateway({
+    token: 'tok-1',
+    servers: [
+      { name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' },
+      { name: 'cindy_slack', url: 'http://127.0.0.1:9000/mcp/cindy_slack' },
+    ],
+  }, {});
+  expect(first).toEqual({ failedServers: ['cindy_slack'] });
+  expect(unavailable).toEqual(['cindy_slack']);
+
+  const second = await syncMcpGateway({
+    token: 'tok-1',
+    servers: [
+      { name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' },
+      { name: 'cindy_slack', url: 'http://127.0.0.1:9000/mcp/cindy_slack' },
+    ],
+  }, {});
+  expect(second).toEqual({ failedServers: [] });
+  expect(slackAttempts).toBe(2);
+  expect(added).toContain('cindy_slack');
+
+  await syncMcpGateway({
+    token: 'tok-1',
+    servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
+  }, {});
+  expect(removed).toEqual(['cindy_slack']);
 });
