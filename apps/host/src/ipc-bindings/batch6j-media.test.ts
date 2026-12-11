@@ -18,6 +18,8 @@ import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts'
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.ts';
 import type { StorageReconcileResult, StorageStatsResult } from '../../../desktop/src/main/cindy-media/storageReadCore.ts';
 import { holdError } from '../agent/profile-hold.ts';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { resolveHostStartupOwner } from '../auth/startup-owner.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -402,6 +404,19 @@ test('persisted service and runtime lock databases do not hide definite orphans'
   const before = fingerprint(f.profile, { ignoreShm: true });
   assertOrphans(await f.call(reconcile), 1, 4);
   assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+test('a failed drafts scan withholds orphans while retaining missing-blob diagnostics', async t => {
+  const f = await fixture(t);
+  configureHostOwner({ userDataDir: f.profile, ownerId });
+  f.cleanup.after(() => configureHostOwner({ userDataDir: f.profile, ownerId: null }));
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  put(ownerScopedPath('composer-drafts.json'), '{');
+  const report = await f.call(reconcile);
+  assert.equal(report.success, true);
+  assertOrphans(report, 0, 0, true);
+  assert.equal(report.missingCount, 1);
+  assert.deepEqual(report.missingSamples, [ledgerOnlyHash + '.png']);
 });
 
 for (const persisted of [false, true]) {

@@ -573,6 +573,53 @@ describe('composerDraftsCore', () => {
     expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
   });
 
+  it.each(['untraversable', 'linked'] as const)('fails the protection scan when the drafts directory is %s', async kind => {
+    const attachment = { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image' as const, mediaUrl: BLOB_A };
+    await makeStore().mutate({ op: 'addAttachment', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, attachment }, { caller: 'local' });
+    if (kind === 'untraversable') {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      await fs.chmod(tmpDir, 0o000);
+      try {
+        expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+      } finally { await fs.chmod(tmpDir, 0o700); }
+      return;
+    }
+    const directory = path.join(tmpDir, owner);
+    const moved = path.join(tmpDir, 'moved-owner');
+    await fs.rename(directory, moved);
+    await fs.symlink(moved, directory, 'junction');
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+  });
+
+  it('keeps media protection unavailable without a resolvable owner boundary', () => {
+    expect(makeStore({ isBoundaryPending: () => true }).getAllProtectedMediaUrlsSync()).toEqual([]);
+    expect(makeStore({ resolveOwnerScope: () => { throw new Error('no owner'); } }).getAllProtectedMediaUrlsSync()).toEqual([]);
+    const resolveFilePath = vi.fn(() => { throw new Error('draft path unavailable'); });
+    expect(makeStore({ hasDataOwner: () => false, resolveFilePath }).getAllProtectedMediaUrlsSync()).toEqual([]);
+    expect(resolveFilePath).not.toHaveBeenCalled();
+    expect(() => makeStore({ resolveFilePath }).getAllProtectedMediaUrlsSync()).toThrow('draft path unavailable');
+  });
+
+  it('reads the current drafts file for media protection after an in-place update', async () => {
+    const store = makeStore();
+    await store.mutate({ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'text only' }, { caller: 'local' });
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([]);
+    owner = 'owner-b';
+    const attachment = { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image' as const, mediaUrl: BLOB_A };
+    await makeStore().mutate({ op: 'addAttachment', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, attachment }, { caller: 'local' });
+    const withAttachment = await fs.readFile(path.join(tmpDir, owner, 'composer-drafts.json'));
+    owner = 'owner-a';
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    const before = await fs.stat(file, { bigint: true });
+    await fs.writeFile(file, withAttachment);
+    const after = await fs.stat(file, { bigint: true });
+    expect([after.dev, after.ino]).toEqual([before.dev, before.ino]);
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    expect(makeStore().getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    await fs.writeFile(file, '{');
+    expect(() => store.getAllProtectedMediaUrlsSync()).toThrow(SyntaxError);
+  });
+
   it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
     const store = makeStore();
     await store.mutate(

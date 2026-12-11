@@ -55,6 +55,7 @@ export interface ComposerDraftStoreDeps {
   resolveOwnerScope: () => string;
   resolveFilePath: () => string;
   resolveProfileRoot: () => string;
+  hasDataOwner?: () => boolean;
   isBoundaryPending?: () => boolean;
   withMediaLock?: <T>(work: (beforePublish: () => void) => Promise<T>) => Promise<T>;
   assertMediaAvailable?: (url: string) => void;
@@ -523,7 +524,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     if (deps.isBoundaryPending?.()) {
       throwIpcError('PRECONDITION_FAILED', 'Account boundary is changing');
     }
-    const scope = deps.resolveOwnerScope();
+    return resolveDraftScope(deps.resolveOwnerScope());
+  }
+
+  function resolveDraftScope(scope: string): DraftScope {
     const filePath = deps.resolveFilePath();
     const profileRoot = path.resolve(deps.resolveProfileRoot());
     assertOwnerPath(filePath, profileRoot);
@@ -1383,31 +1387,43 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     );
   }
 
-  function getAllProtectedMediaUrlsSync(): string[] {
-    let target: DraftScope;
+  function resolveProtectionScope(): DraftScope | null {
+    let scope: string;
     try {
-      target = currentScope();
+      if (deps.isBoundaryPending?.() || deps.hasDataOwner?.() === false) return null;
+      scope = deps.resolveOwnerScope();
     } catch {
-      return [];
+      return null;
+    }
+    return resolveDraftScope(scope);
+  }
+
+  function getAllProtectedMediaUrlsSync(): string[] {
+    const target = resolveProtectionScope();
+    if (!target) return [];
+    let descriptor: number;
+    try {
+      descriptor = fs.openSync(target.filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        adoptRead(target, { state: emptyFile(), file: null });
+        return [];
+      }
+      throw error;
     }
     let state: PersistedDraftFile;
     try {
-      const existing = cachedFor(target);
-      if (existing) state = adoptRead(target, existing);
-      else {
-        const fd = fs.openSync(target.filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-        try {
-          const file = fs.fstatSync(fd, { bigint: true });
-          const read = { state: emptyFile(), file };
-          adoptRead(target, read);
-          read.state = normalizePersistedFile(JSON.parse(fs.readFileSync(fd, 'utf8')), now()).state;
-          state = adoptRead(target, read);
-        } finally { fs.closeSync(fd); }
+      const file = fs.fstatSync(descriptor, { bigint: true });
+      adoptRead(target, { state: emptyFile(), file });
+      const raw = fs.readFileSync(descriptor, 'utf8');
+      assertScopeCurrent(target);
+      const current = fs.lstatSync(target.filePath, { bigint: true });
+      if (!current.isFile() || current.nlink !== 1n || current.dev !== file.dev || current.ino !== file.ino ||
+        current.ctimeNs !== file.ctimeNs || current.mtimeNs !== file.mtimeNs || current.size !== file.size) {
+        throwIpcError('PRECONDITION_FAILED', 'Composer drafts file changed');
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
+      state = normalizePersistedFile(JSON.parse(raw), now()).state;
+    } finally { fs.closeSync(descriptor); }
     const urls = new Set<string>();
     for (const draft of Object.values(state.drafts)) {
       for (const att of draft.attachments) {

@@ -36,7 +36,7 @@ import { createComposerDraftStore } from '../maker-host/composerDraftsCore.js';
 import { cleanupDraftStagedFile, createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
 import { withOutboxMediaLock, assertOutboxMediaAvailable } from '../cindy-media/outboxProtection.js';
 import { getUserDataDir } from '../userDataPath.js';
-import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { activeDataOwnerId, hasCommittedOwner, ownerScopedPath } from '../ownerContext.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { setDesktopComposerDraftLifecycleClearer } from './composerDraftLifecycle.js';
@@ -80,6 +80,7 @@ function getComposerDraftStore() {
       resolveOwnerScope: activeOwnerScopeKey,
       resolveProfileRoot: () => activeDataOwnerId() ? getUserDataDir() : os.tmpdir(),
       resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
+      hasDataOwner: hasCommittedOwner,
       isBoundaryPending: isAppSessionBoundaryPending,
       isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
       materializeAttachment: async ({ attachment, assertScopeCurrent }) => {

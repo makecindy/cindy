@@ -18,7 +18,7 @@ import {
   createComposerDraftStore,
   type ComposerDraftMutationContext,
 } from '../../../desktop/src/main/maker-host/composerDraftsCore.js';
-import { isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -76,6 +76,7 @@ const store = createComposerDraftStore({
   resolveOwnerScope: activeOwnerScopeKey,
   resolveProfileRoot: getUserDataDir,
   resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
+  hasDataOwner: hasCommittedOwner,
   isBoundaryPending: isOwnerBoundaryPending,
   isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
   materializeAttachment: async ({ attachment, assertScopeCurrent }) => {
