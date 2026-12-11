@@ -643,6 +643,27 @@ describe('live shared Claude subscription refusal', () => {
     return { callId: await written.promise, result };
   };
 
+  it.each(['text', 'error'] as const)('delivers background %s without settling the foreground refusal', async type => {
+    const login = { code: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+      message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' };
+    const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+    const f = fixture('claude-code', undefined, () => evidence);
+    try {
+      const pending = await beginSend(f);
+      const foreground = frame(login);
+      const background = { type, source: 'claude-code', turnScope: 'background',
+        data: type === 'text' ? { text: 'background progress' } : { ...foreground.event.data, isTerminal: true } };
+      f.deliver(foreground);
+      f.deliver({ t: 'event', event: background });
+      f.deliver(foreground);
+      f.deliver({ t: 'result', callId: pending.callId, ok: false, error: login });
+      await pending.result;
+      await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining(background)));
+      expect(evidence.liveQuotaRejection).toMatchObject({ callId: pending.callId });
+      expect(f.seen.filter(event => event.type === 'error' && event.turnScope !== 'background')).toEqual([]);
+    } finally { await f.session.close(); }
+  });
+
   it.each(['same-batch', 'lost-result', 'provider-start', 'stop', 'late-other-error', 'new-send'] as const)(
     'tracks pre-dispatch refusal with %s', async scenario => {
       const attempts: SharedReconnectSendEvidence[] = [];

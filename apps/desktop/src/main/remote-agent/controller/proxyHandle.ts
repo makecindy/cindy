@@ -936,6 +936,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
       const typed = event as AgentEvent;
+      if (claude && typed.turnScope === 'background') {
+        deliverRemoteEvent(typed);
+        return;
+      }
       if (liveQuotaProgress && !liveQuotaProgress.observed && isDeferredPreDispatchAccountError(typed)) {
         const deferred = liveQuotaProgress.deferredAccountError;
         if (!deferred) {
