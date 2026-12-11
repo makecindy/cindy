@@ -26,17 +26,13 @@ export function dialTimeoutError(input: {
   if (!input.tcpConnected) {
     return timeoutError(
       SSH_CONNECT_TIMEOUT_CODE,
-      `SSH connection to ${target} timed out before the TCP connection was established. `
-      + 'The host may be down, the port may be filtered by a firewall or security group, '
-      + 'or this computer\'s address may be temporarily banned by the server.',
+      `SSH connection to ${target} timed out before the TCP connection was established`,
       input.cause,
     );
   }
   return timeoutError(
     SSH_HANDSHAKE_TIMEOUT_CODE,
-    `SSH handshake with ${target} timed out after the TCP connection opened: the server accepted `
-    + 'the connection but did not complete the SSH handshake (no version line, or a stalled key exchange). '
-    + 'Check that the SSH service is listening on this port and is not overloaded.',
+    `SSH handshake with ${target} timed out after the TCP connection opened`,
     input.cause,
   );
 }
