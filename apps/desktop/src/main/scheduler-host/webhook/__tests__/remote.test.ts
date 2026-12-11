@@ -20,7 +20,7 @@ vi.mock('../../../appSessionState.js', () => ({
 vi.mock('../../../plugin-oauth/identityStore.js', () => ({ oauthSecureStorageAvailable: () => true }));
 
 import { ScheduleWebhookHost } from '../index';
-import { ScheduleWebhookRemote } from '../remote';
+import { ScheduleWebhookRemote, type ScheduleWebhookRemoteDeps } from '../remote';
 import { beginGithubConnect } from '../githubConnect';
 import { matchingGithubPrs, type GithubPrRefresh } from '../github';
 
@@ -1024,6 +1024,44 @@ it.each(['PUT', 'DELETE'])('does not dispatch reconciliation %s after replacemen
     expect(server.requests).toEqual(requests);
     expect([...server.endpoints.keys()]).toEqual(original.map(entry => entry.id));
   } finally { token.resolve('token-1'); remote.stop(); await server.close(); }
+});
+
+it.each(['PUT', 'DELETE'])('does not dispatch reconciliation %s after replacement during proxy resolution', async method => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const proxyResolving = Promise.withResolvers<void>();
+  const proxyResolved = Promise.withResolvers<void>();
+  let holdWrites = false;
+  const proxiedFetch: ScheduleWebhookRemoteDeps['fetch'] = async (input, init, beforeDispatch) => {
+    if (holdWrites && (init?.method === 'PUT' || init?.method === 'DELETE')) {
+      holdWrites = false;
+      proxyResolving.resolve();
+      await proxyResolved.promise;
+    }
+    beforeDispatch?.();
+    return fetch(input, init);
+  };
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch: proxiedFetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const existing = schedule('existing');
+  const changing = schedule('changing');
+  const original = method === 'PUT' ? [existing] : [existing, changing];
+  const next = method === 'PUT' ? [existing, changing] : [existing];
+  try {
+    await remote.sync(original);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    const requests = [...server.requests];
+    holdWrites = true;
+    const reconciling = remote.sync(next);
+    await proxyResolving.promise;
+    server.sockets[0]?.close(4409, 'replaced');
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(false));
+    proxyResolved.resolve();
+    await reconciling;
+
+    expect(server.requests).toEqual(requests);
+    expect([...server.endpoints.keys()]).toEqual(original.map(entry => entry.id));
+  } finally { proxyResolved.resolve(); remote.stop(); await server.close(); }
 });
 
 it.each(['PUT', 'DELETE'])('keeps the delivery grace period expired until endpoint %s succeeds', async method => {

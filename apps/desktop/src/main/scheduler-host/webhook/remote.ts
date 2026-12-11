@@ -58,7 +58,7 @@ export interface ScheduleWebhookRemoteDeps {
   baseUrl(): string;
   getAccessToken(): Promise<string | null>;
   refreshAccessToken(): Promise<boolean>;
-  fetch: typeof fetch;
+  fetch(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], beforeDispatch?: () => void): Promise<Response>;
   socketOptions(url: string): Promise<Pick<ClientOptions, 'agent'>>;
   onBatch(batch: RemoteWebhookBatch): Promise<void>;
   onChanged?(): void;
@@ -840,10 +840,13 @@ export class ScheduleWebhookRemote {
 
   private async request<T>(method: string, path: string, body?: unknown, generation = this.generation): Promise<T> {
     const baseUrl = this.deps.baseUrl();
+    const assertCurrent = (): void => {
+      if (generation !== this.generation || baseUrl !== this.deps.baseUrl()) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
+    };
     const send = async (): Promise<Response> => {
       if (generation !== this.generation) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
       const token = await this.deps.getAccessToken();
-      if (generation !== this.generation || baseUrl !== this.deps.baseUrl()) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
+      assertCurrent();
       if (!token) throw new RemoteRequestError(401, 'SIGNED_OUT');
       return this.deps.fetch(`${baseUrl}/api/v1${path}`, {
         method,
@@ -854,7 +857,7 @@ export class ScheduleWebhookRemote {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
+      }, assertCurrent);
     };
     let response = await send();
     if (generation !== this.generation || baseUrl !== this.deps.baseUrl()) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
