@@ -142,7 +142,12 @@ function runSharedPoll(): void {
           anyChanged = true;
           notifyWatcher(entry, seq);
         } else if (previous && previous.tunnelAddresses !== next.tunnelAddresses) {
-          try { entry.onTunnelAddressesChanged?.(); } catch {}
+          if (entry.onTunnelAddressesChanged) {
+            try { entry.onTunnelAddressesChanged(); } catch {}
+          } else {
+            anyChanged = true;
+            notifyWatcher(entry, seq);
+          }
         }
       }
       pollWatcherProxy(entry, seq, false);

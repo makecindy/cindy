@@ -193,6 +193,31 @@ it('ignores link-local addresses and ephemeral macOS P2P interfaces while still 
   stop();
 });
 
+it('notifies the general callback once for a tunnel ULA change without a dedicated callback', () => {
+  vi.useFakeTimers();
+  const read = vi.mocked(networkInterfaces);
+  const tunnelAddress = {
+    internal: false,
+    family: 'IPv6' as const,
+    address: 'fd12::1',
+    netmask: 'ffff:ffff:ffff:ffff::',
+    mac: '00:00:00:00:00:00',
+    cidr: 'fd12::1/64',
+    scopeid: 0,
+  };
+  read.mockReturnValue({ utun0: [tunnelAddress] });
+  const changed = vi.fn();
+  watchTracked(changed);
+  expect(changed).not.toHaveBeenCalled();
+
+  read.mockReturnValue({ utun0: [{ ...tunnelAddress, address: 'fd12::2', cidr: 'fd12::2/64' }] });
+  vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+  expect(changed).toHaveBeenCalledTimes(1);
+
+  vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+  expect(changed).toHaveBeenCalledTimes(1);
+});
+
 it('shares a single periodic networkInterfaces poll across concurrent subscribers and stops only when the last unsubscribes', () => {
   vi.useFakeTimers();
   const read = vi.mocked(networkInterfaces);
