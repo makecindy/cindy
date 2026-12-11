@@ -890,6 +890,40 @@ describe("WecomIM routing and ownership", () => {
     });
   });
 
+  it.each(["init", "reconnect"] as const)("returns to idle when %s throws after its lease becomes stale without aborting", async (operation) => {
+    const { host, ipcHandlers } = createHost();
+    const lease = new AbortController();
+    const client = new FakeClient();
+    const disconnect = vi.spyOn(client, "disconnect");
+    let stale = false;
+    vi.spyOn(client, "connect").mockImplementation(() => {
+      client.isConnected = true;
+      stale = true;
+      throw new Error("startup failed");
+    });
+    const im = new WecomIM(host, {
+      clientFactory: () => client as never,
+      captureOwnership: () => ({
+        signal: lease.signal,
+        assertCurrent: () => { if (stale) throw new Error("lease is stale"); },
+      }),
+    });
+
+    if (operation === "init") {
+      await im.init();
+    } else {
+      im.registerIpc();
+      const reconnect = ipcHandlers.get("wecomBot:reconnect");
+      if (!reconnect) throw new Error("reconnect IPC handler not registered");
+      await reconnect(undefined);
+    }
+
+    expect(lease.signal.aborted).toBe(false);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(client.isConnected).toBe(false);
+    expect(im.getStatus()).toEqual({ kind: "idle" });
+  });
+
   it("preserves the concrete authentication failure after retries are exhausted", async () => {
     const { host } = createHost();
     const client = new FakeClient();
