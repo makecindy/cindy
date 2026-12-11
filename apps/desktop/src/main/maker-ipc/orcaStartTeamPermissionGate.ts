@@ -77,14 +77,14 @@ export async function approveSavedTeamBatch(
   const teamDefault = batch.tool === 'start_team' ? batch.workerPermissionMode : active?.workerPermissionMode;
   const defaultMode = teamDefault ?? resolveDefaultOrcaWorkerPermissionMode(preference, leadMode);
   const permissionByLabel = new Map(batch.workers.map(worker => [worker.label, worker.requestedMode ?? defaultMode]));
-  const fullAccessWorkers = batch.workers.flatMap(worker => permissionByLabel.get(worker.label) === 'bypassPermissions'
-    ? [{ ...worker.preview, worker_permission_mode: 'bypassPermissions' }] : []);
   const leadIsFullAccess = isFullAccessLeadPermissionMode(leadMode);
   const explicitFullAccess = batch.tool === 'start_team' && batch.workerPermissionMode === 'bypassPermissions';
   const upgradingDefault = explicitFullAccess && preference !== 'bypassPermissions';
   if (!await batch.isTeamCurrent()) return ended;
   batch.assertCurrent();
-  if (leadIsFullAccess || (!upgradingDefault && !fullAccessWorkers.length)) {
+  const requestsFullAccess = batch.workers.some(worker => worker.requestedMode === 'bypassPermissions');
+  const needsConfirmation = !leadIsFullAccess && (upgradingDefault || requestsFullAccess);
+  if (!needsConfirmation) {
     return {
       ok: true, permissionByLabel, confirmedUpgrade: false,
       ...(upgradingDefault && leadIsFullAccess ? { persistWorkerPermissionMode: false as const } : {}),
@@ -92,6 +92,8 @@ export async function approveSavedTeamBatch(
   }
   if (deps.hasConfirmationChannel?.(batch.leadSessionId) === false)
     return { ok: false, errorCode: 'USER_CANCELLED', message: '请在已连接的设备上打开这个任务，确认成员的 Full access。' };
+  const fullAccessWorkers = batch.workers.flatMap(worker => permissionByLabel.get(worker.label) === 'bypassPermissions'
+    ? [{ ...worker.preview, worker_permission_mode: 'bypassPermissions' }] : []);
   const decision = await deps.confirm.request(batch.leadSessionId, {
     ...deps.copy,
     action: {
