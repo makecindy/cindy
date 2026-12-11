@@ -4032,7 +4032,9 @@ describe('computer mcp integration', () => {
 
   it.each([
     { failure: 'timeout', keepOutputOpen: true, detail: 'INPUT_HANDOFF_HELPER_TIMEOUT' },
-    { failure: 'native error', stdout: '{"error":"permission"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
+    { failure: 'permission denied', stdout: '{"error":"permission"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: permission' },
+    { failure: 'locked screen', stdout: '{"error":"locked"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: locked' },
+    { failure: 'target gone', stdout: '{"error":"target_gone"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: target_gone' },
     { failure: 'non-boolean verdict', stdout: '{"secure":"false"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
   ])('refuses paste when the desktop secure-field probe returns $failure', async ({ detail, ...reply }) => {
     setPlatform('darwin');
