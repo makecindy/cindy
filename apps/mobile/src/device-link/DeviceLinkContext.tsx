@@ -303,6 +303,7 @@ import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
+import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
 const UNKNOWN_IP_CHECK_MIN_INTERVAL_MS = 1_000;
 
@@ -2912,7 +2913,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
-    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]), openLink);
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
@@ -3414,17 +3415,9 @@ async function rebuildSessionSnapshot(
   if (batchFailure.kind === 'reject') throw batchFailure.error;
 }
 
-const CONNECT_READY_TIMEOUT_MS = 1_500;
-
 function canUsePeerData(client: PeerLinks, deviceId: string): boolean {
   const connection = client.connectionFor(deviceId);
   return connection.getStatus() === 'online' || connection.hasOfflineDirectPath(deviceId);
-}
-
-function ensureOnlineForRequest(client: PeerLinks, deviceId?: string): Promise<void> {
-  const connection = deviceId ? client.connectionFor(deviceId) : client;
-  if (connection.getStatus() === 'online' || (deviceId && connection.hasOfflineDirectPath(deviceId))) return Promise.resolve();
-  return connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
 }
 
 function sendOpenLinkWithAccessHandling(
@@ -3508,8 +3501,12 @@ async function sendInvoke<T>(
   const slot = acquireDeviceSendSlot(deviceId, opts?.responsivenessCohort, {
     allowProbe: opts?.allowProbe,
   });
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   try {
-    await ensureOnlineForRequest(client, deviceId);
+    await ensureOnlineForRequest(client, deviceId, {
+      cancelBeforeWrite: opts?.cancelBeforeWrite,
+      requestTimeoutMs,
+    });
     opts?.preSend?.();
   } catch (err) {
     settleDeviceSend(deviceId, slot, 'inconclusive');
@@ -3521,7 +3518,7 @@ async function sendInvoke<T>(
     const handOff = () => client.invoke(
       deviceId,
       { channel, args },
-      opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args),
+      requestTimeoutMs,
       { cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();
