@@ -127,4 +127,21 @@ describe('streaming Markdown block reuse', () => {
     expect(domKeys).toEqual(state.sourceStateByKey.get('0')!.previous.map(segment => segment.key));
     expect(new Set(domKeys).size).toBe(domKeys.length);
   });
+
+  it('增长段落中旧词定格坍缩为纯文本时，活动词保留原 DOM 节点且零冗余 span', () => {
+    const state = createWordFadeState();
+    let now = 0;
+    state.timeline.nowFn = () => now;
+    const view = render(<Harness content="alpha beta gamma" state={state} />);
+    const firstSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    expect(firstSpans).toHaveLength(3);
+    state.timeline.settled.add(firstSpans[0]!.dataset.wfKey!);
+    now = 50;
+    view.rerender(<Harness content="alpha beta gamma delta" state={state} />);
+    const secondSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    expect(view.container.querySelector('p')?.textContent).toBe('alpha beta gamma delta');
+    expect(secondSpans.map((span) => span.textContent)).toEqual(['beta ', 'gamma ', 'delta']);
+    expect(secondSpans[0]).toBe(firstSpans[1]);
+    expect(secondSpans[1]).toBe(firstSpans[2]);
+  });
 });

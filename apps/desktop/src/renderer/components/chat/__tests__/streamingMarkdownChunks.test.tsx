@@ -218,10 +218,29 @@ describe('splitStreamingMarkdownChunks', () => {
       '<?instruction\n\nvalue?>\n\nafter',
       '<![CDATA[hidden\n\ncontent]]>\n\nafter',
       '<!DOCTYPE html>\n\nafter',
+      '<script>\nconst x = 1;\n\nconst y = 2;\n</script>\n\nafter',
+      '<table>\n<tr><td>a</td></tr>\n</table>\n\nafter',
     ]) {
       expect(splitStreamingMarkdownChunks(htmlBlock)).toEqual([
         { start: 0, content: htmlBlock },
       ]);
+    }
+  });
+
+  it('常见内联 HTML 标签与泛型写法不触发整篇退化，仍按顶层空行分片', () => {
+    for (const inlineHtml of [
+      '# Section 1\n\n<br/>\n\n# Section 2',
+      '# Section 1\n\n<span>inline text</span>\n\n# Section 2',
+      '# Section 1\n\n<kbd>Ctrl</kbd> + <kbd>K</kbd>\n\n# Section 2',
+      '# Section 1\n\n<strong>Note:</strong> details\n\n# Section 2',
+      '# Section 1\n\n<sub>2</sub> + <sup>3</sup>\n\n# Section 2',
+      '# Section 1\n\n<a href="https://example.com">link</a>\n\n# Section 2',
+      '# Section 1\n\n<img src="https://example.com/a.png" alt="a" />\n\n# Section 2',
+      '# Section 1\n\n<T> represents a generic parameter\n\n# Section 2',
+    ]) {
+      const chunks = splitStreamingMarkdownChunks(inlineHtml);
+      expect(chunks.length, inlineHtml).toBeGreaterThan(1);
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe(inlineHtml);
     }
   });
 });
@@ -345,13 +364,12 @@ describe('StreamingMarkdownChunk', () => {
     const secondFrame = Array.from(
       view.container.querySelectorAll<HTMLSpanElement>('[data-wf-key]'),
     );
-    const byKey = new Map(secondFrame.map((span) => [span.dataset.wfKey!, span]));
-    expect(completedKeys.every((key) => byKey.has(key))).toBe(true);
-    expect(completedKeys.every((key) => !byKey.get(key)!.classList.contains('stream-word'))).toBe(
-      true,
-    );
-    expect(secondFrame.filter((span) => span.classList.contains('stream-word'))).toHaveLength(1);
-    expect(secondFrame.at(-1)?.textContent).toBe('Second');
+    expect(view.container.textContent).toContain('First');
+    expect(view.container.textContent).toContain('stable prefix');
+    expect(view.container.textContent).toContain('live tail');
+    expect(secondFrame).toHaveLength(1);
+    expect(secondFrame[0]?.classList.contains('stream-word')).toBe(true);
+    expect(secondFrame[0]?.textContent).toBe('Second');
     expect(state.sourceStateByKey.size).toBe(1);
   });
 });

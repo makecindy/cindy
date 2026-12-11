@@ -264,19 +264,29 @@ const SPLIT_CACHE_MAX = 500;
 const SPLIT_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 let splitCacheBytes = 0;
 
+function isWhitespaceOnly(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 32 && code !== 160 && (code < 0x2000 || code > 0x200b) && code !== 0xfeff) {
+      return false;
+    }
+  }
+  return text.trim().length === 0;
+}
+
 function splitWordsUncached(text: string): string[] {
   const out: string[] = [];
   if (segmenter) {
     for (const seg of segmenter.segment(text)) {
       const s = seg.segment;
-      if (!s.trim() && out.length > 0) out[out.length - 1] += s;
+      if (isWhitespaceOnly(s) && out.length > 0) out[out.length - 1] += s;
       else out.push(s);
     }
     return out;
   }
   for (const s of text.split(/(\s+)/)) {
     if (!s) continue;
-    if (!s.trim() && out.length > 0) out[out.length - 1] += s;
+    if (isWhitespaceOnly(s) && out.length > 0) out[out.length - 1] += s;
     else out.push(s);
   }
   return out;
@@ -303,12 +313,25 @@ export function splitWords(text: string): string[] {
   return words;
 }
 
+export interface BlockWordFadeKeyRange {
+  keys: readonly string[];
+  start: number;
+  end: number;
+}
+
+const blockWordFadeKeys = new WeakMap<Element, BlockWordFadeKeyRange>();
+
+export function getBlockWordFadeKeyRange(node: Element): BlockWordFadeKeyRange | undefined {
+  return blockWordFadeKeys.get(node);
+}
+
 interface TextSlot {
   kind: 'text';
   parent: Root | Element;
   index: number;
   words: string[];
   segmentStart: number;
+  segmentEnd: number;
 }
 
 interface InlineCodeSlot {
@@ -327,10 +350,17 @@ interface MarkerEntry {
   segmentEnd: number;
 }
 
+interface TopLevelBlockEntry {
+  node: Element;
+  start: number;
+  end: number;
+}
+
 interface Collected {
   slots: FadeSlot[];
   segments: FadeSegment[];
   markers: MarkerEntry[];
+  topLevelBlocks: TopLevelBlockEntry[];
 }
 
 function elementText(node: Element): string {
@@ -342,43 +372,64 @@ function elementText(node: Element): string {
   return out;
 }
 
-function collect(node: Root | Element, out: Collected): void {
+function collectChild(parent: Root | Element, index: number, child: ElementContent, out: Collected): void {
+  if (child.type === 'element') {
+    if (SKIP_TAGS.has(child.tagName) || isKatexSubtree(child)) return;
+    if (child.tagName === 'code') {
+      const segmentStart = out.segments.length;
+      out.slots.push({ kind: 'inline-code', parent, index, node: child, segmentStart });
+      out.segments.push({ kind: 'inline-code', content: elementText(child) });
+      return;
+    }
+    if (child.tagName === 'li') {
+      const entry: MarkerEntry = {
+        node: child,
+        segmentStart: out.segments.length,
+        segmentEnd: 0,
+      };
+      out.markers.push(entry);
+      collect(child, out);
+      entry.segmentEnd = out.segments.length;
+      return;
+    }
+    collect(child, out);
+    return;
+  }
+  if (child.type !== 'text') return;
+  const words = splitWords(child.value);
+  if (words.length === 0 || (words.length === 1 && isWhitespaceOnly(words[0]))) return;
+  const segmentStart = out.segments.length;
+  for (const w of words) if (!isWhitespaceOnly(w)) out.segments.push({ kind: 'text', content: w });
+  out.slots.push({
+    kind: 'text',
+    parent,
+    index,
+    words,
+    segmentStart,
+    segmentEnd: out.segments.length,
+  });
+}
+
+function collect(node: Element, out: Collected): void {
   const children = node.children;
+  for (let i = 0; i < children.length; i++) {
+    collectChild(node, i, children[i], out);
+  }
+}
+
+function collectRoot(tree: Root, out: Collected): void {
+  const children = tree.children;
   for (let i = 0; i < children.length; i++) {
     const child = children[i];
     if (child.type === 'element') {
-      if (SKIP_TAGS.has(child.tagName) || isKatexSubtree(child)) continue;
-      if (child.tagName === 'code') {
-        const segmentStart = out.segments.length;
-        out.slots.push({ kind: 'inline-code', parent: node, index: i, node: child, segmentStart });
-        out.segments.push({ kind: 'inline-code', content: elementText(child) });
-        continue;
-      }
-      if (child.tagName === 'li') {
-        const entry: MarkerEntry = {
-          node: child,
-          segmentStart: out.segments.length,
-          segmentEnd: 0,
-        };
-        out.markers.push(entry);
-        collect(child, out);
-        entry.segmentEnd = out.segments.length;
-        continue;
-      }
-      collect(child, out);
+      const start = out.segments.length;
+      collectChild(tree, i, child, out);
+      out.topLevelBlocks.push({ node: child, start, end: out.segments.length });
       continue;
     }
-    if (child.type !== 'text') continue;
-    const words = splitWords(child.value);
-    if (words.length === 0 || (words.length === 1 && !words[0].trim())) continue;
-    out.slots.push({
-      kind: 'text',
-      parent: node,
-      index: i,
-      words,
-      segmentStart: out.segments.length,
-    });
-    for (const w of words) if (w.trim()) out.segments.push({ kind: 'text', content: w });
+    if (child.type === 'text') {
+      collectChild(tree, i, child, out);
+    }
   }
 }
 
@@ -386,39 +437,68 @@ function segmentLookupKey(segment: FadeSegment): string {
   return `${segment.kind}\u0000${segment.content}`;
 }
 
+function matchesPreviousSegment(prev: PreviousSegment, segment: FadeSegment): boolean {
+  return (
+    prev.kind === segment.kind &&
+    (prev.content === segment.content ||
+      (segment.kind === 'text' &&
+        prev.content.length > 0 &&
+        segment.content.startsWith(prev.content)))
+  );
+}
+
 function assignKeys(segments: FadeSegment[], state: WordFadeState): string[] {
-  const unmatched = new Set<number>(state.previous.keys());
-  const byContent = new Map<string, number[]>();
-  for (let i = state.previous.length - 1; i >= 0; i--) {
-    const lookupKey = segmentLookupKey(state.previous[i]);
-    const arr = byContent.get(lookupKey);
-    if (arr) arr.push(i);
-    else byContent.set(lookupKey, [i]);
+  const prevList = state.previous;
+  const prevLen = prevList.length;
+  const segLen = segments.length;
+  const keys = new Array<string>(segLen);
+
+  let prefixLen = 0;
+  const minLen = prevLen < segLen ? prevLen : segLen;
+  while (prefixLen < minLen && matchesPreviousSegment(prevList[prefixLen], segments[prefixLen])) {
+    keys[prefixLen] = prevList[prefixLen].key;
+    prefixLen += 1;
   }
-  const keys = segments.map((segment, i) => {
-    const prev = state.previous[i];
-    if (
-      prev &&
-      unmatched.has(i) &&
-      prev.kind === segment.kind &&
-      (prev.content === segment.content ||
-        (segment.kind === 'text' &&
-          prev.content.length > 0 &&
-          segment.content.startsWith(prev.content)))
-    ) {
-      unmatched.delete(i);
-      return prev.key;
+
+  if (prefixLen === prevLen) {
+    for (let i = prefixLen; i < segLen; i++) {
+      keys[i] = `wf-${state.keyPrefix}${state.nextId++}`;
     }
-    const candidates = byContent.get(segmentLookupKey(segment));
-    let idx = candidates?.pop();
-    while (idx !== undefined && !unmatched.has(idx)) idx = candidates?.pop();
-    if (idx !== undefined) {
-      unmatched.delete(idx);
-      return state.previous[idx].key;
+  } else {
+    const unmatched = new Uint8Array(prevLen);
+    const byContent = new Map<string, number[]>();
+    for (let i = prevLen - 1; i >= prefixLen; i--) {
+      unmatched[i] = 1;
+      const lookupKey = segmentLookupKey(prevList[i]);
+      const arr = byContent.get(lookupKey);
+      if (arr) arr.push(i);
+      else byContent.set(lookupKey, [i]);
     }
-    return `wf-${state.keyPrefix}${state.nextId++}`;
-  });
-  state.previous = keys.map((key, i) => ({ ...segments[i], key }));
+    for (let i = prefixLen; i < segLen; i++) {
+      const segment = segments[i];
+      if (i < prevLen && unmatched[i] === 1 && matchesPreviousSegment(prevList[i], segment)) {
+        unmatched[i] = 0;
+        keys[i] = prevList[i].key;
+        continue;
+      }
+      const candidates = byContent.get(segmentLookupKey(segment));
+      let idx = candidates?.pop();
+      while (idx !== undefined && unmatched[idx] === 0) idx = candidates?.pop();
+      if (idx !== undefined) {
+        unmatched[idx] = 0;
+        keys[i] = prevList[idx].key;
+        continue;
+      }
+      keys[i] = `wf-${state.keyPrefix}${state.nextId++}`;
+    }
+  }
+
+  const nextPrevious = new Array<PreviousSegment>(segLen);
+  for (let i = 0; i < segLen; i++) {
+    const segment = segments[i];
+    nextPrevious[i] = { kind: segment.kind, content: segment.content, key: keys[i] };
+  }
+  state.previous = nextPrevious;
   return keys;
 }
 
@@ -452,12 +532,11 @@ function makeFadeNode(
   nowMs: number,
   segmentIndex: number,
 ): ElementContent {
-  const settled = hasSettled(state.timeline, key);
   return {
     type: 'element',
     tagName: 'span',
     properties: {
-      ...(settled ? {} : { className: ['stream-word'] }),
+      className: ['stream-word'],
       style: `--wf-delay:${renderDelay(key, state, nowMs, segmentIndex)}ms`,
       dataWfKey: key,
     },
@@ -465,40 +544,55 @@ function makeFadeNode(
   };
 }
 
-function appendPlainText(nodes: ElementContent[], value: string): void {
-  if (!value) return;
-  const last = nodes[nodes.length - 1];
-  if (last?.type === 'text') last.value += value;
-  else nodes.push({ type: 'text', value });
-}
-
 function makeSlotNodes(
   slot: FadeSlot,
   keys: string[],
   state: WordFadeState,
   nowMs: number,
-): ElementContent[] {
+): ElementContent[] | null {
   if (slot.kind === 'inline-code') {
     const key = keys[slot.segmentStart];
+    if (hasSettled(state.timeline, key)) return null;
     return [makeFadeNode([slot.node], key, state, nowMs, slot.segmentStart)];
   }
+  let allSettled = true;
+  for (let i = slot.segmentStart; i < slot.segmentEnd; i++) {
+    if (!hasSettled(state.timeline, keys[i])) {
+      allSettled = false;
+      break;
+    }
+  }
+  if (allSettled) return null;
   const nodes: ElementContent[] = [];
   let segmentIndex = slot.segmentStart;
+  let plainBuffer = '';
   for (const word of slot.words) {
-    if (!word.trim()) {
-      appendPlainText(nodes, word);
+    if (isWhitespaceOnly(word)) {
+      plainBuffer += word;
       continue;
     }
-    const key = keys[segmentIndex++];
+    const currentIndex = segmentIndex++;
+    const key = keys[currentIndex];
+    if (hasSettled(state.timeline, key)) {
+      plainBuffer += word;
+      continue;
+    }
+    if (plainBuffer) {
+      nodes.push({ type: 'text', value: plainBuffer });
+      plainBuffer = '';
+    }
     nodes.push(
       makeFadeNode(
         [{ type: 'text', value: word }],
         key,
         state,
         nowMs,
-        segmentIndex - 1,
+        currentIndex,
       ),
     );
+  }
+  if (plainBuffer) {
+    nodes.push({ type: 'text', value: plainBuffer });
   }
   return nodes;
 }
@@ -523,11 +617,14 @@ function applyMarkerFade(
 
 export const rehypeStreamWordFade: Plugin<[WordFadeState], Root> = (state) => {
   return (tree) => {
-    const collected: Collected = { slots: [], segments: [], markers: [] };
-    collect(tree, collected);
-    const { slots, segments, markers } = collected;
+    const collected: Collected = { slots: [], segments: [], markers: [], topLevelBlocks: [] };
+    collectRoot(tree, collected);
+    const { slots, segments, markers, topLevelBlocks } = collected;
     if (segments.length === 0 && markers.length === 0) return;
     const keys = assignKeys(segments, state);
+    for (const block of topLevelBlocks) {
+      blockWordFadeKeys.set(block.node, { keys, start: block.start, end: block.end });
+    }
     const nowMs = (state.timeline.nowFn ?? (() => performance.now()))();
     const degradeNewSegments = shouldDegradeWordFadeForHighThroughput(state.timeline, nowMs);
     for (const key of keys) {
@@ -542,11 +639,10 @@ export const rehypeStreamWordFade: Plugin<[WordFadeState], Root> = (state) => {
         addSettled(state.timeline, key);
       }
     }
-    const nodesBySlot = slots.map((slot) => makeSlotNodes(slot, keys, state, nowMs));
     for (let s = slots.length - 1; s >= 0; s--) {
-      const nodes = nodesBySlot[s];
       const slot = slots[s];
-      slot.parent.children.splice(slot.index, 1, ...nodes);
+      const nodes = makeSlotNodes(slot, keys, state, nowMs);
+      if (nodes) slot.parent.children.splice(slot.index, 1, ...nodes);
     }
     for (const m of markers) applyMarkerFade(m, keys, state, nowMs);
   };

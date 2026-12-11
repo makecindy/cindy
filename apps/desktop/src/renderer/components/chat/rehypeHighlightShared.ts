@@ -1,4 +1,4 @@
-import type { Element } from 'hast';
+import type { Element, ElementContent, Properties } from 'hast';
 import rehypeHighlight from 'rehype-highlight';
 import { common } from 'lowlight';
 import { visit } from 'unist-util-visit';
@@ -9,58 +9,170 @@ import http from 'highlight.js/lib/languages/http';
 import solidity from 'highlightjs-solidity/src/languages/solidity.js';
 
 type HighlightTransformer = ReturnType<typeof rehypeHighlight>;
+
 interface HighlightEntry {
-  children: string;
+  children: Element['children'];
   classes: string[];
   classesKey: string;
   codeText: string;
   bytes: number;
+  hitCount: number;
 }
 
 const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 128;
+const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const cache = new Map<string, HighlightEntry>();
+const latestUnreusedByClasses = new Map<string, string>();
 let cacheBytes = 0;
 let sharedTransformer: HighlightTransformer | undefined;
 
-function remember(key: string, classesKey: string, codeText: string, node: Element): void {
-  const children = JSON.stringify(node.children);
+function cloneProperties(properties: Properties | undefined): Properties {
+  if (!properties) return {};
+  const cloned: Properties = {};
+  for (const key in properties) {
+    if (!Object.hasOwn(properties, key)) continue;
+    const value = properties[key];
+    cloned[key] = Array.isArray(value) ? [...value] : value;
+  }
+  return cloned;
+}
+
+function cloneHastNode(node: ElementContent): ElementContent {
+  if (node.type === 'text') return { type: 'text', value: node.value };
+  if (node.type === 'element') {
+    return {
+      type: 'element',
+      tagName: node.tagName,
+      properties: cloneProperties(node.properties),
+      children: cloneHastChildren(node.children),
+    };
+  }
+  if (node.type === 'comment') return { type: 'comment', value: node.value };
+  return { ...node };
+}
+
+function cloneHastChildren(children: readonly ElementContent[]): ElementContent[] {
+  const cloned = new Array<ElementContent>(children.length);
+  for (let i = 0; i < children.length; i++) {
+    cloned[i] = cloneHastNode(children[i]);
+  }
+  return cloned;
+}
+
+function estimateHastBytes(children: readonly ElementContent[]): number {
+  let total = 32;
+  for (let i = 0; i < children.length; i++) {
+    const node = children[i];
+    if (node.type === 'text') {
+      total += 32 + node.value.length * 2;
+    } else if (node.type === 'element') {
+      total += 64 + node.tagName.length * 2;
+      const className = node.properties?.className;
+      if (Array.isArray(className)) {
+        for (let j = 0; j < className.length; j++) {
+          total += 16 + String(className[j]).length * 2;
+        }
+      }
+      total += estimateHastBytes(node.children);
+    } else if (node.type === 'comment') {
+      total += 32 + node.value.length * 2;
+    } else {
+      total += 64;
+    }
+  }
+  return total;
+}
+
+function isUnclosedFencedCodeBlock(preNode: Element, fileValue: unknown): boolean {
+  if (typeof fileValue !== 'string') return false;
+  const startOffset = preNode.position?.start?.offset;
+  const endOffset = preNode.position?.end?.offset;
+  if (typeof startOffset !== 'number' || typeof endOffset !== 'number') return false;
+  if (endOffset < fileValue.length) return false;
+  const firstNewline = fileValue.indexOf('\n', startOffset);
+  const openEnd = firstNewline === -1 || firstNewline > endOffset ? endOffset : firstNewline;
+  let openLine = fileValue.slice(startOffset, openEnd);
+  if (openLine.endsWith('\r')) openLine = openLine.slice(0, -1);
+  const openMatch = OPEN_FENCE_RE.exec(openLine);
+  if (!openMatch) return false;
+  if (firstNewline === -1 || firstNewline >= endOffset) return true;
+  const lastNewline = fileValue.lastIndexOf('\n', endOffset - 1);
+  if (lastNewline < firstNewline) return true;
+  let closeLine = fileValue.slice(lastNewline + 1, endOffset);
+  if (closeLine.endsWith('\r')) closeLine = closeLine.slice(0, -1);
+  const closeMatch = OPEN_FENCE_RE.exec(closeLine);
+  if (!closeMatch) return true;
+  if (closeMatch[1][0] !== openMatch[1][0] || closeMatch[1].length < openMatch[1].length) {
+    return true;
+  }
+  return closeLine.slice(closeMatch[0].length).trim().length > 0;
+}
+
+function deleteEntry(key: string, entry: HighlightEntry): void {
+  cacheBytes -= entry.bytes;
+  cache.delete(key);
+  if (latestUnreusedByClasses.get(entry.classesKey) === key) {
+    latestUnreusedByClasses.delete(entry.classesKey);
+  }
+}
+
+function remember(
+  key: string,
+  classesKey: string,
+  codeText: string,
+  node: Element,
+  seenKeys: Set<string>,
+): void {
   const classes = node.properties.className;
   if (!Array.isArray(classes)) return;
-  const bytes = 2 * (key.length + children.length + JSON.stringify(classes).length);
+  const children = cloneHastChildren(node.children);
+  const bytes = 2 * (key.length + classesKey.length) + estimateHastBytes(children);
   if (bytes > MAX_CACHE_BYTES) return;
   const previous = cache.get(key);
   if (previous) {
-    cacheBytes -= previous.bytes;
-    cache.delete(key);
+    deleteEntry(key, previous);
   } else {
-    for (const [existingKey, existing] of cache) {
+    const latestKey = latestUnreusedByClasses.get(classesKey);
+    if (latestKey !== undefined && latestKey !== key && !seenKeys.has(latestKey)) {
+      const latestEntry = cache.get(latestKey);
       if (
-        existing.classesKey === classesKey &&
-        existing.codeText.length < codeText.length &&
-        codeText.startsWith(existing.codeText)
+        latestEntry &&
+        latestEntry.hitCount === 0 &&
+        latestEntry.codeText.length < codeText.length &&
+        codeText.startsWith(latestEntry.codeText)
       ) {
-        cacheBytes -= existing.bytes;
-        cache.delete(existingKey);
-        break;
+        deleteEntry(latestKey, latestEntry);
       }
     }
   }
-  cache.set(key, { children, classes: [...classes], classesKey, codeText, bytes });
+  cache.set(key, {
+    children,
+    classes: classes.map(String),
+    classesKey,
+    codeText,
+    bytes,
+    hitCount: 0,
+  });
+  latestUnreusedByClasses.set(classesKey, key);
   cacheBytes += bytes;
   while (cacheBytes > MAX_CACHE_BYTES || cache.size > MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value!;
-    cacheBytes -= cache.get(oldest)!.bytes;
-    cache.delete(oldest);
+    deleteEntry(oldest, cache.get(oldest)!);
   }
 }
 
 export function rehypeHighlightShared(): HighlightTransformer {
   if (sharedTransformer) return sharedTransformer;
-  const highlight = rehypeHighlight({ languages: { ...common, protobuf, powershell, fsharp, http, solidity } });
+  const highlight = rehypeHighlight({
+    languages: { ...common, protobuf, powershell, fsharp, http, solidity },
+  });
   sharedTransformer = (tree, file) => {
     const misses: Array<{ key: string; classesKey: string; codeText: string; node: Element }> = [];
     const hits: Array<{ node: Element; entry: HighlightEntry }> = [];
+    const seenKeys = new Set<string>();
+    let needsHighlight = false;
+
     visit(tree, 'element', (node, _index, parent) => {
       if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
       const classes = node.properties.className;
@@ -76,32 +188,55 @@ export function rehypeHighlightShared(): HighlightTransformer {
         node.children.length !== 1 ||
         node.children[0].type !== 'text' ||
         node.children[0].value.length > 64 * 1024
-      )
+      ) {
+        needsHighlight = true;
         return;
+      }
       const codeText = node.children[0].value;
-      const classesKey = JSON.stringify(classes);
+      const classesKey = classes.join('\0');
       const key = `${classesKey}\0${codeText}`;
+      seenKeys.add(key);
       const entry = cache.get(key);
       if (!entry) {
-        misses.push({ key, classesKey, codeText, node });
+        needsHighlight = true;
+        if (!isUnclosedFencedCodeBlock(parent, file.value)) {
+          misses.push({ key, classesKey, codeText, node });
+        }
         return;
+      }
+      entry.hitCount += 1;
+      if (latestUnreusedByClasses.get(entry.classesKey) === key) {
+        latestUnreusedByClasses.delete(entry.classesKey);
       }
       cache.delete(key);
       cache.set(key, entry);
       hits.push({ node, entry });
-      node.properties.className = [...entry.classes, 'no-highlight'];
     });
+
+    if (!needsHighlight) {
+      for (const { node, entry } of hits) {
+        node.children = cloneHastChildren(entry.children);
+        node.properties.className = [...entry.classes];
+      }
+      return;
+    }
+
+    for (const { node, entry } of hits) {
+      node.properties.className = [...entry.classes, 'no-highlight'];
+    }
     const messagesBefore = file.messages.length;
     try {
       highlight(tree, file);
     } finally {
       for (const { node, entry } of hits) {
-        node.children = JSON.parse(entry.children) as Element['children'];
+        node.children = cloneHastChildren(entry.children);
         node.properties.className = [...entry.classes];
       }
     }
     if (file.messages.length === messagesBefore) {
-      for (const { key, classesKey, codeText, node } of misses) remember(key, classesKey, codeText, node);
+      for (const { key, classesKey, codeText, node } of misses) {
+        remember(key, classesKey, codeText, node, seenKeys);
+      }
     }
   };
   return sharedTransformer;
