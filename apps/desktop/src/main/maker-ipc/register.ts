@@ -18093,17 +18093,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sql`${messages.createdAt} > ${row?.clearedAt ?? 0}`,
         sql`(${messages.createdAt} < ${anchor.createdAt} OR (${messages.createdAt} = ${anchor.createdAt} AND rowid < ${anchor.rowid}))`))
       .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1) : [];
-    const [errorAnchor] = status === 'error' || row?.status === 'archived'
-      ? await epoch.client.drizzle.select({createdAt:messages.createdAt, agentMeta:messages.agentMeta, rowid:sql<number>`rowid`}).from(messages)
+    const [errorAnchor] = ['error', 'done', 'idle'].includes(status) || row?.status === 'archived'
+      ? await epoch.client.drizzle.select({createdAt:messages.createdAt, agentMeta:messages.agentMeta, content:messages.content, rowid:sql<number>`rowid`}).from(messages)
         .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'error'), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`))
         .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1)
       : [];
     const flow = await createOrcaDiagnosticsDeps().getWorkerFlowStatus(sessionId);
     if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-    const evidence = {status, sessionStatus:row?.status ?? null, working:flow.isWorking, queued:flow.queuedCount, paused:flow.queuePaused, startedAt:row?.activeTurnStartedAt ?? null, endedAt:row?.lastTurnEndedAt ?? null, clearedAt:row?.clearedAt, anchor, errorAnchor, taskInput};
+    const evidence = {status, working:flow.isWorking, queued:flow.queuedCount, paused:flow.queuePaused, startedAt:row?.activeTurnStartedAt ?? null, endedAt:row?.lastTurnEndedAt ?? null, clearedAt:row?.clearedAt, anchor, errorAnchor, taskInput};
     const completedAt = pluginWorkerCompletedAt(evidence);
     const failedAt = completedAt === null ? pluginWorkerFailedAt(evidence) : null;
-    return {row, completedAt, failedAt, status: completedAt !== null ? 'done' : status === 'done' ? 'idle' : status};
+    return {row, completedAt, failedAt, status: completedAt !== null ? 'done' : failedAt !== null ? 'error' : status === 'done' ? 'idle' : status};
   };
   const handlePluginTask = async (pluginId: string, request: PluginTaskRequest, explicitWriteAccess = false, assertCallerCurrent = () => {}): Promise<unknown> => {
     const service = pluginTaskServiceForCurrentOwner!();
@@ -18284,7 +18284,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await validate();
             return {ok:true,workerId:record.id};
           }
-          const result = await orcaTeamService.archiveWorker({callerLeadSessionId:request.taskId,workerId:record.id,onlyIfIdle:true,beforeArchive:validate});
+          const result = await orcaTeamService.archiveWorker({callerLeadSessionId:request.taskId,workerId:record.id,onlyIfIdle:true,beforeArchive:validate,preserveErrorStatus:true});
           assertPluginTaskResult(result, 'Worker could not be released');
           return result;
         });

@@ -8,9 +8,15 @@ export interface PluginWorkerMessageAnchor {
   rowid?: number;
 }
 
+export interface PluginWorkerErrorAnchor {
+  createdAt: number;
+  agentMeta: string | null;
+  content?: string | null;
+  rowid?: number;
+}
+
 export interface PluginWorkerCompletionInput {
   status: string;
-  sessionStatus?: string | null;
   working: boolean;
   queued: number;
   paused: boolean;
@@ -18,7 +24,7 @@ export interface PluginWorkerCompletionInput {
   endedAt: number | null;
   clearedAt?: number | null;
   anchor?: PluginWorkerMessageAnchor;
-  errorAnchor?: {createdAt: number; agentMeta: string | null; rowid?: number};
+  errorAnchor?: PluginWorkerErrorAnchor;
   taskInput?: {createdAt: number; content: string};
 }
 
@@ -54,10 +60,38 @@ function isAfterMessage(
   return false;
 }
 
+function parseErrorOccurredAtMs(content: string | null | undefined): number | null {
+  if (typeof content !== 'string') return null;
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const occurredAtMs = (parsed as Record<string, unknown>).occurredAtMs;
+      if (typeof occurredAtMs === 'number' && Number.isFinite(occurredAtMs) && occurredAtMs > 0) {
+        return occurredAtMs;
+      }
+    }
+  } catch { }
+  return null;
+}
+
+function resolveValidErrorAnchorTime(
+  errorAnchor: PluginWorkerErrorAnchor | undefined,
+  clearedAt: number | null | undefined,
+  endedAt: number,
+): number | null {
+  if (!errorAnchor || errorAnchor.createdAt <= (clearedAt ?? 0)) return null;
+  const errorMeta = parseAnchorMeta(errorAnchor.agentMeta);
+  if (errorMeta?.parentUuid) return null;
+  const errorTime = parseErrorOccurredAtMs(errorAnchor.content) ?? errorAnchor.createdAt;
+  if (errorTime <= (clearedAt ?? 0) || errorTime > endedAt) return null;
+  return errorTime;
+}
+
 export function pluginWorkerCompletedAt(input: PluginWorkerCompletionInput): number | null {
   if (input.working || input.queued !== 0 || input.paused || !['idle', 'done'].includes(input.status)) return null;
-  const {startedAt, endedAt, anchor} = input;
+  const {startedAt, endedAt, anchor, errorAnchor} = input;
   if (!startedAt || !endedAt || endedAt < startedAt || !anchor || anchor.role !== 'assistant' || anchor.createdAt < startedAt || anchor.createdAt > endedAt || anchor.createdAt <= (input.clearedAt ?? 0)) return null;
+  if (errorAnchor && resolveValidErrorAnchorTime(errorAnchor, input.clearedAt, endedAt) !== null && isAfterMessage(errorAnchor, anchor)) return null;
   if (!isValidPluginWorkerTaskInput(input.taskInput, input.clearedAt, anchor.createdAt)) return null;
   const meta = parseAnchorMeta(anchor.agentMeta);
   return meta?.turnCompleted === true && !meta.parentUuid ? endedAt : null;
@@ -65,18 +99,12 @@ export function pluginWorkerCompletedAt(input: PluginWorkerCompletionInput): num
 
 export function pluginWorkerFailedAt(input: PluginWorkerCompletionInput): number | null {
   if (input.working || input.queued !== 0 || input.paused) return null;
-  const {status, sessionStatus, startedAt, endedAt, clearedAt, anchor, errorAnchor, taskInput} = input;
+  const {status, startedAt, endedAt, clearedAt, anchor, errorAnchor, taskInput} = input;
   if (!startedAt || !endedAt || endedAt < startedAt || endedAt <= (clearedAt ?? 0)) return null;
-  const errorMeta = errorAnchor ? parseAnchorMeta(errorAnchor.agentMeta) : null;
-  const validErrorAnchor = Boolean(
-    errorAnchor
-    && !errorMeta?.parentUuid
-    && errorAnchor.createdAt > (clearedAt ?? 0)
-    && errorAnchor.createdAt <= endedAt,
-  );
-  if (validErrorAnchor && errorAnchor && (!anchor || isAfterMessage(errorAnchor, anchor))) {
-    if (status !== 'error' && sessionStatus !== 'archived') return null;
-    if (!anchor) return null;
+  const errorTime = resolveValidErrorAnchorTime(errorAnchor, clearedAt, endedAt);
+  if (errorTime !== null && errorAnchor && (!anchor || isAfterMessage(errorAnchor, anchor))) {
+    if (!['error', 'done', 'idle'].includes(status)) return null;
+    if (!anchor || anchor.createdAt > endedAt) return null;
     const anchorMeta = parseAnchorMeta(anchor.agentMeta);
     const inputForError = anchor.role === 'user' && !isAutoResumeMeta(anchorMeta) && typeof anchor.content === 'string'
       ? {createdAt: anchor.createdAt, content: anchor.content}
@@ -91,7 +119,7 @@ export function pluginWorkerFailedAt(input: PluginWorkerCompletionInput): number
     return isValidPluginWorkerTaskInput(taskInput, clearedAt, anchor.createdAt) ? endedAt : null;
   }
   if (anchor.role === 'user') {
-    if (errorAnchor && isAfterMessage(anchor, errorAnchor)) return null;
+    if (errorTime !== null && errorAnchor && errorTime >= startedAt && isAfterMessage(anchor, errorAnchor)) return null;
     if (anchor.createdAt > startedAt) return null;
     if (isAutoResumeMeta(anchorMeta)) {
       return isValidPluginWorkerTaskInput(taskInput, clearedAt, anchor.createdAt) ? endedAt : null;
