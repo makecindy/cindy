@@ -1,3 +1,4 @@
+import { bindHostReview } from './review/start.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { eq, or } from 'drizzle-orm';
 import { sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.js';
@@ -46,14 +47,15 @@ export function hostSessionRowPorts(): Required<Pick<HostRuntimeSessionCreatePor
 
 export const makerSessionLifecycleFamily = {
   family: 'maker-session-lifecycle',
-  ports: { runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
-  replyChannels: ['maker:create-session', 'maker:resolve-session-workspace-kind', 'maker:persist-turn-error-deferred'],
+  ports: { reviewStart: 'lazy', runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
+  replyChannels: ['maker:review:start', 'maker:create-session', 'maker:resolve-session-workspace-kind', 'maker:persist-turn-error-deferred'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   resultFields: { 'maker:create-session': { result: {
     sessionId: 'required', workDir: 'required', agentKind: 'required', capabilities: 'optional',
     usedProjectContext: 'optional', session: 'optional',
   } } },
   bind: ctx => ({
+    'maker:review:start': bindHostReview(ctx),
     'maker:create-session': ([input], caller) => {
       const snapshot = getCurrentDbClientSnapshot();
       const check = captureHostTaskWriteAdmission(ctx.localDbAdmission, { owner: caller.owner });

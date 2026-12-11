@@ -5,6 +5,7 @@ import { findInstalledGhostByInstanceId, installedGhostPhysicalRelId, parsePlugi
 export interface GhostUninstallOptions {
   skipMarketLedger?: boolean;
   assertCurrent?: () => void;
+  onNodeStopSettledLate?: () => void;
   confirmed?: ConfirmedGhostUninstall;
 }
 

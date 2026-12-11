@@ -179,7 +179,7 @@ interface RunnableProviderModel {
 function runnableProviderModels(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'>,
   view: ProviderView,
-  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier'>,
+  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier' | 'allowCredits'>,
   account?: SourceCatalogAccount,
 ): RunnableProviderModel[] {
   if (!usable(view)) return [];
@@ -205,6 +205,7 @@ function runnableProviderModels(
         ...(source.off ? { off: true } : {}),
         ...(source.weight ? { weight: source.weight } : {}),
         ...(source.tier ? { tier: source.tier } : {}),
+        ...(source.allowCredits === true ? { allowCredits: true } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
       seen.add(key);
@@ -443,6 +444,7 @@ export function buildAutoSourceRoutes(
         ...source,
         ...(kept?.source.off ? { off: true } : {}),
         ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+        ...(kept?.exact && kept.source.allowCredits === true ? { allowCredits: true } : {}),
         ...(kept?.source.tier && (kept.exact || !accountPayAsYouGo) ? { tier: kept.source.tier } : {}),
       }));
     const customName = config.autoName?.[id]?.trim().slice(0, MODEL_GROUP_LIMITS.name) || '';
@@ -499,7 +501,7 @@ export function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: 
       if (accounts) {
         changed = true;
         for (const account of accounts) {
-          const { tier: wholeTier, ...sourceRest } = source;
+          const { tier: wholeTier, allowCredits: _wholeCredits, ...sourceRest } = source;
           const item: ModelGroupSource = {
             ...sourceRest,
             ...(wholeTier && !account.apiConnectionId ? { tier: wholeTier } : {}),

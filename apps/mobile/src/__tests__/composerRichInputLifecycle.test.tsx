@@ -783,6 +783,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     sending: false,
     setSending: vi.fn(),
     remoteSessionStore: { acquireSessionMessageWork: () => ({ release: () => {} }) },
+    params: {}, readRouteParam: () => undefined,
     sessionId: 's1',
     taskAutoArchive,
     deviceId: 'd1',
