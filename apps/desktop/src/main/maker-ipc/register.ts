@@ -19503,7 +19503,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ensureRemoteReadyForSessionStart: async (params) => {
       await ensureRemoteReadyForSessionStart({ createOpts: params.createOpts });
     },
-    bootstrapSession,
+    bootstrapSession: async (opts, assertLease) => {
+      const bootstrapped = await bootstrapSession(opts, assertLease);
+      return { ...bootstrapped, releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); } };
+    },
     admitPluginEngineWorker: resolveDispatchedPluginEngine,
     addOrUpdateWorker: async (worker, check) => {
       await addOrUpdateWorker(worker, check);
@@ -19633,17 +19636,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         context,
       });
     },
-    rollbackCreatedWorker: async ({ workerId, workerSessionId }) => {
-      if (await orcaRemoteWorkers.rollbackCreatedWorker(workerSessionId)) return;
-      const workerSession = maker.getSession(workerSessionId);
-      if (workerSession) {
+    rollbackCreatedWorker: async ({ workerId, workerSessionId, releaseCreatedSession }, check) => {
+      check?.();
+      if (await orcaRemoteWorkers.rollbackCreatedWorker(workerSessionId, check)) return;
+      check?.();
+      if (releaseCreatedSession) {
+        await releaseCreatedSession().catch(() => undefined);
+      } else if (maker.getSession(workerSessionId)) {
         await maker.closeSession(workerSessionId).catch(() => undefined);
       }
+      check?.();
       forgetKnownOrcaWorkerSession(workerSessionId);
       await archiveSingleWorkerSession(workerSessionId).catch(() => undefined);
+      check?.();
       try {
         await removeWorker(workerId);
       } finally {
+        check?.();
         if (worktreeManager.getForSession(workerSessionId)) await discardWorkerWorktree(workerSessionId);
       }
     },

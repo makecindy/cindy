@@ -137,43 +137,75 @@ it.each(['create', 'enable'])('forwards the original creation lease for %s', asy
 });
 
 describe('OrcaLifecycleService', () => {
-  it.each(['created', 'placeholder'])('rolls back a Worker when its lease is revoked at %s', async stage => {
-    let revoked = false;
+  function leaseScenario(options: { revokeAfterCreate?: boolean } = {}) {
+    const lease = { revoked: false };
     const error = new Error('lease revoked');
-    const check = () => { if (revoked) throw error; };
-    const { service, deps } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
-    if (stage === 'created') {
-      vi.mocked(deps.createWorkerInTeam).mockImplementationOnce(async () => {
-        revoked = true;
-        return createdWorker();
-      });
-    } else {
+    const check = () => { if (lease.revoked) throw error; };
+    const releaseCreatedSession = vi.fn(async () => undefined);
+    const { service, deps } = createDeps();
+    vi.mocked(deps.createWorkerInTeam).mockImplementationOnce(async (params, _assertCurrent, onCreated) => {
+      onCreated?.(async () => { check(); }, releaseCreatedSession);
+      if (options.revokeAfterCreate) lease.revoked = true;
+      return createdWorker({ teamId: params.teamId });
+    });
+    return { lease, error, check, releaseCreatedSession, service, deps };
+  }
+
+  it.each(['created', 'placeholder'])('only releases its own session handle when the Worker lease is lost at %s', async stage => {
+    const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario({ revokeAfterCreate: stage === 'created' });
+    deps.getActiveTeamByLead = async () => activeTeam();
+    if (stage === 'placeholder') {
       vi.mocked(deps.sendWorkerReadyPlaceholder).mockImplementationOnce(async (_params, assertCurrent) => {
-        revoked = true;
+        lease.revoked = true;
         await assertCurrent?.();
       });
     }
     await expect(service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'codex' }, check)).rejects.toBe(error);
-    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(expect.objectContaining({ workerId: 'worker-1', workerSessionId: 'worker-session-1' }));
+    expect(releaseCreatedSession).toHaveBeenCalledTimes(1);
+    expect(deps.rollbackCreatedWorker).not.toHaveBeenCalled();
     expect(deps.markTeamEnded).not.toHaveBeenCalled();
     expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+    expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
   });
 
-  it('compensates a newly created team when its lease is revoked before the ready turn', async () => {
-    let revoked = false;
-    const error = new Error('lease revoked');
-    const check = () => { if (revoked) throw error; };
-    const { service, deps } = createDeps();
+  it('leaves the shared team and Lead state untouched when the team lease is lost before the ready turn', async () => {
+    const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario();
     vi.mocked(deps.sendWorkerReadyPlaceholder).mockImplementationOnce(async (_params, assertCurrent) => {
-      revoked = true;
+      lease.revoked = true;
       await assertCurrent?.();
     });
     await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check)).rejects.toBe(error);
-    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith({ workerId: 'worker-1', workerSessionId: 'worker-session-1' });
+    expect(releaseCreatedSession).toHaveBeenCalledTimes(1);
+    expect(deps.rollbackCreatedWorker).not.toHaveBeenCalled();
+    expect(deps.markTeamEnded).not.toHaveBeenCalled();
+    expect(deps.setSessionOrcaRole).not.toHaveBeenCalledWith('lead-1', null);
+    expect(deps.clearLeadVendorOptions).not.toHaveBeenCalled();
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  });
+
+  it('stops team compensation as soon as the lease is lost during the Worker rollback', async () => {
+    const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario();
+    vi.mocked(deps.sendWorkerReadyPlaceholder).mockRejectedValueOnce(new Error('ready turn rejected'));
+    vi.mocked(deps.rollbackCreatedWorker).mockImplementationOnce(async () => { lease.revoked = true; });
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check)).rejects.toBe(error);
+    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(
+      { workerId: 'worker-1', workerSessionId: 'worker-session-1', releaseCreatedSession }, check);
+    expect(deps.markTeamEnded).not.toHaveBeenCalled();
+    expect(deps.setSessionOrcaRole).not.toHaveBeenCalledWith('lead-1', null);
+    expect(deps.clearLeadVendorOptions).not.toHaveBeenCalled();
+  });
+
+  it('compensates the team under the held lease with the created session handle', async () => {
+    const { check, releaseCreatedSession, service, deps } = leaseScenario();
+    vi.mocked(deps.sendWorkerReadyPlaceholder).mockRejectedValueOnce(new Error('ready turn rejected'));
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check))
+      .resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL', message: 'ready turn rejected' });
+    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(
+      { workerId: 'worker-1', workerSessionId: 'worker-session-1', releaseCreatedSession }, check);
+    expect(releaseCreatedSession).not.toHaveBeenCalled();
     expect(deps.markTeamEnded).toHaveBeenCalledWith('team-1', 'failed');
     expect(deps.setSessionOrcaRole).toHaveBeenLastCalledWith('lead-1', null);
     expect(deps.clearLeadVendorOptions).toHaveBeenCalledWith('lead-1');
-    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {

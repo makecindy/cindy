@@ -669,7 +669,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
         if (startToken) await ports.modelGroups.attach(session.id, startToken);
         assertCurrent();
         controllerAuthority.exit(() => ports.input.startPorts().bindSession(id, session));
-        return { session, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        return {
+          session, didInjectOrcaInstructions: true, didInjectProjectContext: false,
+          async releaseIfCurrent() {
+            if (ports.getMaker() === taskMaker && taskMaker.getSession(id) === session) await ports.input.closeRuntime(id);
+            else await taskMaker.closeSessionIfCurrent(session);
+          },
+        };
       } catch (error) {
         const live = taskMaker.getSession(id);
         if (live) await taskMaker.closeSessionIfCurrent(live).catch(() => {});
@@ -752,13 +758,17 @@ export function createHostOrca(ports: HostOrcaPorts) {
       }));
       if (result?.kind !== 'session-dispatch' || !result.dispatched) throw new Error('Worker ready turn was not accepted');
     },
-    async rollbackCreatedWorker({ workerId, workerSessionId: id }) {
+    async rollbackCreatedWorker({ workerId, workerSessionId: id, releaseCreatedSession }, check) {
       if (!ownerDbIsCurrent()) return;
-      if (await remoteWorkers.rollbackCreatedWorker(id)) return;
-      await ports.input.closeRuntime(id).catch(() => {});
+      check?.();
+      if (await remoteWorkers.rollbackCreatedWorker(id, check)) return;
+      check?.();
+      await (releaseCreatedSession ? releaseCreatedSession() : ports.input.closeRuntime(id)).catch(() => {});
       assertRollbackStorage();
+      check?.();
       forgetKnownOrcaWorkerSession(id);
       await store.removeWorker(workerId);
+      check?.();
       await discardWorkerWorktree(id);
     },
     broadcastSessionCreated: publishCreated,

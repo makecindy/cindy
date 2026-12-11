@@ -818,6 +818,47 @@ describe('hook installation ownership and admission', () => {
     expect(requestText).not.toHaveBeenCalled();
   });
 
+  it.each(['complete script', 'model edit'])('keeps a subproject script when a %s moves the schedule to the parent project', async mode => {
+    const workingDir = path.join(root, 'project');
+    const previousDir = path.join(workingDir, 'subproject', 'scripts', 'schedule-checks');
+    mkdirSync(previousDir, { recursive: true });
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    const deps = { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true, requestText };
+    const currentCommand = buildHookCommand(previous);
+
+    let result;
+    if (mode === 'complete script') {
+      const installed = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
+      expect(installed.test.status).toBe('passed');
+      result = installed;
+    } else {
+      result = await generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' });
+    }
+
+    expect(path.dirname(result.filePath)).toBe(path.join(workingDir, 'scripts', 'schedule-checks'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).toHaveBeenCalledTimes(mode === 'model edit' ? 1 : 0);
+  });
+
+  it('still edits a script in place inside the project hooks directory', async () => {
+    const workingDir = path.join(root, 'project');
+    const hooksDir = path.join(workingDir, 'scripts', 'schedule-checks');
+    mkdirSync(hooksDir, { recursive: true });
+    const previous = path.join(hooksDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const deps = { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true };
+
+    const result = await installHookScript(deps, { workingDir, currentCommand: buildHookCommand(previous), script: 'process.exit(0)' });
+
+    expect(result.filePath).toBe(previous);
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(0)\n');
+    expect(result.test.status).toBe('passed');
+  });
+
   it('checks the lease after model completion before creating any directories', async () => {
     let current = true;
     await expect(generateHookScript({

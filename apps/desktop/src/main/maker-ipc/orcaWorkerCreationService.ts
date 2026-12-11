@@ -321,6 +321,7 @@ export interface OrcaWorkerCreationDeps {
     session: { id: string; agentKind: EngineKind };
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
+    releaseIfCurrent?: () => Promise<void>;
   }>;
   admitPluginEngineWorker?(target: {
     providerId: string | null;
@@ -401,10 +402,15 @@ export interface OrcaWorkerCreationDeps {
   discardRemoteWorker?(input: { proxySessionId: string; deviceId: string; remoteSessionId: string }): Promise<void>;
 }
 
+export type OrcaWorkerCreatedCallback = (
+  assertCreatedCurrent: () => Promise<void>,
+  releaseCreatedSession?: () => Promise<void>,
+) => void;
+
 export interface OrcaWorkerCreationService {
   createWorker(params: OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>): Promise<OrcaWorkerCreationResult>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
-    onCreated?: (assertCreatedCurrent: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult>;
+    onCreated?: OrcaWorkerCreatedCallback): Promise<OrcaWorkerCreationResult>;
 }
 
 function toInternalFailure(err: unknown): Extract<OrcaWorkerCreationResult, { ok: false }> {
@@ -778,7 +784,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     lead: OrcaLeadSessionSnapshot;
     settings: { workerSoftLimit: number; workerHardLimit: number };
     assertCurrent?: () => Promise<void>;
-    onCreated?: (assertCreatedCurrent: () => Promise<void>) => void;
+    onCreated?: OrcaWorkerCreatedCallback;
   }): Promise<OrcaWorkerCreationResult> {
     const { params, role, label, lead, settings, assertCurrent, onCreated } = input;
     const deviceId = typeof params.executionDeviceId === 'string' ? params.executionDeviceId.trim() : '';
@@ -1002,7 +1008,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
   }
 
   async function createWorkerInTeam(request: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest,
-    assertCurrent?: () => Promise<void>, onCreated?: (guard: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult> {
+    assertCurrent?: () => Promise<void>, onCreated?: OrcaWorkerCreatedCallback): Promise<OrcaWorkerCreationResult> {
     if (request.botId !== undefined) {
       const botId = request.botId.trim();
       if (!botId) {
@@ -1067,7 +1073,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
   async function createResolvedWorkerInTeam(
     rawParams: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & { agent?: EngineKind },
     assertCurrent?: () => Promise<void>,
-    onCreated?: (assertCreatedCurrent: () => Promise<void>) => void,
+    onCreated?: OrcaWorkerCreatedCallback,
     rememberedRouting?: OrcaWorkerProviderRoutingContext,
     hasExplicitFallbackAgent = true,
   ): Promise<OrcaWorkerCreationResult> {
@@ -1721,6 +1727,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
         const leaseArgs: [check?: () => void] = params.assertLease ? [params.assertLease] : [];
         let workerSession: { id: string; agentKind: EngineKind };
+        let releaseCreatedSession: (() => Promise<void>) | undefined;
         try {
           if (workerLead.remoteHostId && deps.ensureRemoteReadyForSessionStart) {
             await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
@@ -1728,6 +1735,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           await assertCurrent?.();
           const bootstrapped = await deps.bootstrapSession(workerOpts, ...leaseArgs);
           workerSession = bootstrapped.session;
+          releaseCreatedSession = bootstrapped.releaseIfCurrent;
         } catch (err) {
           if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
           return toInternalFailure(err);
@@ -1779,7 +1787,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           return toInternalFailure(err);
         }
 
-        onCreated?.(async () => { await assertCurrent?.(); });
+        onCreated?.(async () => { await assertCurrent?.(); }, releaseCreatedSession);
         creationSucceeded = true;
         return {
           ok: true,

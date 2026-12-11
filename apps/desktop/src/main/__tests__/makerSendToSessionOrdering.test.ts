@@ -883,7 +883,8 @@ describe('sendToSession ordering', () => {
     const ipcCreateBlock = extractOrcaWorkerCreateHandlerSource();
     const desktopTeamBinding = extractDesktopOrcaTeamBindingSource();
     const creation = extractBetween(source, 'const orcaWorkerCreationService = createOrcaWorkerCreationService({', 'const orcaUiAssignmentHistoryGate =');
-    expect(creation).toMatch(/^    bootstrapSession,$/m);
+    expect(creation).toContain('const bootstrapped = await bootstrapSession(opts, assertLease);');
+    expect(creation).toContain('releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); }');
     expect(creation).toContain('markOrcaRoleIfNeeded: (id, role, check) => markOrcaRoleIfNeeded(id, role, undefined, undefined, check)');
     expect(creation).toContain('linkBotToCollabSession: async (botId, sessionId, check) => Boolean(await linkBotToCollabSession(botId, sessionId, check))');
     const mcpCreateBlock = extractBetween(

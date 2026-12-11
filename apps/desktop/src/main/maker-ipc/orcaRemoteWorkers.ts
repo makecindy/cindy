@@ -693,14 +693,16 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
 
     archive,
     wrapTeamDeps,
-    async rollbackCreatedWorker(proxySessionId: string): Promise<boolean> {
+    async rollbackCreatedWorker(proxySessionId: string, check?: () => void): Promise<boolean> {
       const owner = ownerToken();
       assertOwner(owner);
       const row = await getRemoteWorkerByProxySession(proxySessionId);
       assertOwner(owner);
       if (!row) return false;
+      check?.();
       await removeWorker(row.workerId);
       assertOwner(owner);
+      check?.();
       runtime.untrack(proxySessionId);
       await releaseAndMark(row);
       return true;

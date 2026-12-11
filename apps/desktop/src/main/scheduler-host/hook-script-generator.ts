@@ -230,6 +230,7 @@ async function withHookScript(
     throw Error('Hook script is outside the approved directory');
   }
   const target = outside ? null : previousTarget;
+  const reusable = !!target && path.dirname(target) === generatedDir;
 
   deps.assertCurrent?.();
   const generated = pinHookDirectory(generatedDir);
@@ -242,9 +243,11 @@ async function withHookScript(
     const bytes = content.endsWith('\n') ? content : content + '\n';
     let filePath: string;
     deps.assertCurrent?.();
-    if (existing && old !== null && target) {
+    let replaced = false;
+    if (reusable && existing && old !== null && target) {
       existing.access(path.basename(target), 'replace', bytes);
       filePath = target;
+      replaced = true;
     } else {
       const slug = hookScriptSlug(input.scheduleName, input.description);
       let name = slug + '.mjs';
@@ -256,7 +259,7 @@ async function withHookScript(
     }
     const command = buildHookCommand(filePath);
     deps.logger?.info?.(authored ? '[hook-script-generator] agent-authored script installed' : '[hook-script-generator] script written', {
-      filePath, command, modified: old !== null, ...(!authored && { elapsedMs: Date.now() - startedAt }),
+      filePath, command, modified: replaced, ...(!authored && { elapsedMs: Date.now() - startedAt }),
     });
     return { filePath, command, content };
   } finally {
