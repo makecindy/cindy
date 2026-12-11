@@ -1920,3 +1920,60 @@ describe('output-limit guidance', () => {
     expect(screen.getByText(`logic.errors.outputLimitUsage ${expected}`)).toBeTruthy();
   });
 });
+
+describe('Codex fallback metadata mismatch', () => {
+  const error =
+    'LAZY_CREATE_FAILED: Codex native fallback metadata changed; update the bundled compatibility descriptor';
+
+  it('reports a startup failure instead of a queued message and keeps Retry', () => {
+    const retry = vi.fn();
+    render(
+      <ErrorBanner
+        error={error}
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={retry}
+        agentKind="codex"
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStale')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeTruthy();
+    expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText((text) => text.includes('update the bundled compatibility descriptor'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+  });
+
+  it('does not claim updating local Codex helps a remote task', () => {
+    render(
+      <ErrorBanner
+        error={error}
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={vi.fn()}
+        agentKind="codex"
+        agentDeviceId="device-1"
+      />,
+    );
+
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStale')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeNull();
+  });
+
+  it('leaves other queue-head failures on the queued presentation', () => {
+    render(
+      <ErrorBanner
+        error="Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL"
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={vi.fn()}
+        agentKind="codex"
+      />,
+    );
+
+    expect(screen.getByText('newChat.pendingQueue.queued')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStale')).toBeNull();
+  });
+});
