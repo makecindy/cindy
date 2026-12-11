@@ -68,6 +68,7 @@ describe('persisted alignment', () => {
 
   it('reads the pending target after restarting and projects it without replacing the current route', async () => {
     prepare();
+    // reset-modules: model a cold start without the in-memory dispatch binding index.
     vi.resetModules();
     const restarted = await import('../sessionBindings.js');
     const binding = await restarted.readModelGroupBindingForDispatch('session');
