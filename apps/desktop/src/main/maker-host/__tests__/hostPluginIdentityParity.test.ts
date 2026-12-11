@@ -264,7 +264,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
 
   it('with a personal account signed in and a Forge copy that was never confirmed for debug identity', async () => {
     const { summary, kinds } = await compare('cloud', PERSONAL_USER);
-    expect(summary.debugIdentity).toEqual({ facts: 'ready', verified: false, broker: false, audience: false });
+    expect(summary.debugIdentity).toEqual({ facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false });
     expect(kinds.debugIdentity).toBeNull();
     expect(kinds.publicIdentity).toEqual({ kind: 'public', audience: 'cindy:public:identity-fixture', releaseId: 'release-1' });
   }, PARITY_TIMEOUT_MS);
