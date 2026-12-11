@@ -18824,6 +18824,8 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "chooseAnotherModel": "Elegir otro modelo",
+      "localInputNotQueued": "Tu mensaje no se añadió a la cola. Puedes volver a enviarlo desde el cuadro de mensaje.",
+      "localInputDeliveryUnconfirmed": "Cindy no pudo confirmar si tu mensaje se añadió a la cola. Revisa la cola y el historial del chat antes de volver a enviarlo.",
       "replyFailed": "No se pudo completar la respuesta",
       "queuedSendRecovery": "Tu mensaje no se envió. Selecciona «Reintentar» para enviarlo tal cual. Si envías un mensaje nuevo, reemplazará al anterior.",
       "retryTitle": "Reenviar el último mensaje",

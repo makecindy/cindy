@@ -18637,6 +18637,8 @@
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "chooseAnotherModel": "Anderes Modell wählen",
+      "localInputNotQueued": "Deine Nachricht wurde nicht in die Warteschlange aufgenommen. Du kannst sie aus dem Eingabefeld erneut senden.",
+      "localInputDeliveryUnconfirmed": "Cindy konnte nicht bestätigen, ob deine Nachricht in der Warteschlange steht. Prüfe die Warteschlange und den Chatverlauf, bevor du sie erneut sendest.",
       "replyFailed": "Antwort konnte nicht abgeschlossen werden",
       "queuedSendRecovery": "Deine Nachricht wurde nicht gesendet. Wähle „Erneut versuchen“, um sie unverändert zu senden. Eine neue Nachricht ersetzt sie.",
       "retryTitle": "Letzte Nachricht erneut senden",

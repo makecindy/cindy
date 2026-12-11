@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createSourceFile, forEachChild, isCallExpression, isFunctionDeclaration, isVariableDeclaration, ScriptTarget, transpileModule, type Node } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { withLocalInputEnqueueReceipt } from '../localInputEnqueueReceiptCore';
 import { assertCindyMakeEnabled, assertCindyMakeSessionAvailable } from '../../cindy-make/featureGate';
 import { assertReviewSessionExternalInputAllowed } from '../../reviewer/reviewSessionInputPolicy';
 
@@ -52,6 +53,7 @@ describe('disabled Cindy Make execution', () => {
           && node.arguments[0]?.getText(source) === `MAKER_INVOKE.${channel}` ? node.arguments[1] : undefined,
       ), { requireSessionId: (id: string) => id, isDeviceLinkInvoke: () => false,
         assertReviewExternalInputAllowed: assertExternalInput, assertRemoteInputControlBoundary,
+        withLocalInputEnqueueReceipt, assertTrustedAppRendererEvent: () => undefined, getCurrentDbClientSnapshot: () => ({}),
         prepareSharedTaskInput, inputCoordinator });
       await expect(handler({}, 'old-make', {})).rejects.toThrow(/\[UNSUPPORTED_CAPABILITY\]/);
     }

@@ -18672,6 +18672,8 @@
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "chooseAnotherModel": "Choose another model",
+      "localInputNotQueued": "Your message wasn’t queued. You can send it again from the message box.",
+      "localInputDeliveryUnconfirmed": "Cindy couldn’t confirm whether your message was queued. Check the queue and chat history before sending it again.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",

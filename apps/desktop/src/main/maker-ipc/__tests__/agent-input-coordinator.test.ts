@@ -1044,6 +1044,80 @@ describe('MCP App queued message grants', () => {
   });
 });
 
+describe('local INPUT_ENQUEUE database receipt', () => {
+  const lost = () => Object.assign(new Error('sensitive local diagnostic'), { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+
+  it('returns the real pending entry after a lost reply without admitting the same input twice', async () => {
+    const h = createHarness();
+    const sessionId = 'existing-local-queued';
+    h.coordinator.setInteractionLock(sessionId, 'fixture', true);
+    const item = makeItem('local-client-id', 'Fixture message');
+    const readReceipts = vi.fn(async () => []);
+    const commitAutoTitle = vi.fn(() => { throw lost(); });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false, commitAutoTitle, readReceipts });
+
+    await expect(enqueue({}, sessionId, item)).resolves.toMatchObject({
+      pendingQueue: [expect.objectContaining({ clientId: item.clientId })],
+    });
+    await enqueue({}, sessionId, item);
+    expect(h.coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual([item.clientId]);
+    expect(commitAutoTitle).toHaveBeenCalledOnce();
+    expect(readReceipts).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('does not wait for another database timeout before showing that delivery is unconfirmed', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const item = makeItem('slow-receipt', 'Fixture message');
+      const readReceipts = vi.fn(() => new Promise<never>(() => {}));
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+        remote: false, readReceipts,
+        observeLocalInputClearBoundary: async () => { throw lost(); },
+      });
+
+      const result = expect(enqueue({}, 'existing-local', item)).rejects.toMatchObject({
+        message: '[INTERNAL] LOCAL_INPUT_DELIVERY_UNCONFIRMED',
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await result;
+      expect(readReceipts).toHaveBeenCalledOnce();
+      expect(h.coordinator.getProjection('existing-local').pendingQueue).toEqual([]);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['missing', 'accepted', 'removed', 'unavailable'] as const)(
+    'classifies a failure before the coordinator with an exact %s receipt',
+    async state => {
+      const h = createHarness();
+      const sessionId = 'existing-local-receipt';
+      const item = makeItem('local-client-id', 'Fixture message');
+      const observeLocalInputClearBoundary = vi.fn(async () => { throw lost(); });
+      const readReceipts = vi.fn(async (_sid: string, ids: string[]) => {
+        if (state === 'unavailable') throw lost();
+        return ids.map(clientId => ({ clientId, state: state === 'missing' ? 'unknown' as const : state }));
+      });
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false, observeLocalInputClearBoundary, readReceipts });
+
+      const send = enqueue({}, sessionId, item);
+      if (state === 'accepted') {
+        await expect(send).resolves.toMatchObject({ pendingQueue: [] });
+      } else {
+        const marker = state === 'missing' ? 'LOCAL_INPUT_NOT_QUEUED' : 'LOCAL_INPUT_DELIVERY_UNCONFIRMED';
+        await expect(send).rejects.toMatchObject({ message: `[INTERNAL] ${marker}` });
+      }
+      expect(readReceipts).toHaveBeenCalledTimes(1);
+      expect(readReceipts).toHaveBeenCalledWith(sessionId, [item.clientId], { readOnly: true, supportsUnsentInputs: true });
+      expect(h.coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
   it.each(['lead-computer', 'other-computer', 'database-unavailable', 'released-before-enqueue'])('authorizes ACP input from the linked Lead (%s)', async controllerDeviceId => {
     const h = createHarness();

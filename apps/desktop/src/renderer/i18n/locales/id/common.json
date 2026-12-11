@@ -18656,6 +18656,8 @@
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "chooseAnotherModel": "Pilih model lain",
+      "localInputNotQueued": "Pesan Anda tidak masuk antrean. Anda dapat mengirimnya lagi dari kotak pesan.",
+      "localInputDeliveryUnconfirmed": "Cindy tidak dapat memastikan apakah pesan Anda masuk antrean. Periksa antrean dan riwayat chat sebelum mengirimnya lagi.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",

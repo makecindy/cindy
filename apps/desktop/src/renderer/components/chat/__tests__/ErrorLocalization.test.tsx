@@ -841,3 +841,17 @@ it.each(['live', 'history'] as const)('shows certificate guidance in %s', async 
     : <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} />}</I18nextProvider>);
   expect(screen.getByText(zhCN.providerError.CERT_ERROR)).toBeTruthy();
 });
+
+it.each([
+  ['LOCAL_INPUT_NOT_QUEUED', '消息未进入队列，可以从输入框重新发送。'],
+  ['LOCAL_INPUT_DELIVERY_UNCONFIRMED', '暂时无法确认消息是否已进入队列。请先查看队列和对话记录，不要直接重发。'],
+])('explains local enqueue result %s without offering a turn retry', async (marker, guidance) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = remoteErrorMessageForBanner(new Error(`Error invoking remote method 'maker:input:enqueue': Error: [INTERNAL] ${marker}`));
+  render(<I18nextProvider i18n={i18n}><ErrorBanner error={error} agentKind="codex"
+    retryText="原消息" onRetry={vi.fn()} onContinueAfterError={vi.fn()} /></I18nextProvider>);
+  expect(screen.getByText(guidance)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.retry })).toBeNull();
+});

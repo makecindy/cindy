@@ -18572,6 +18572,8 @@
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
       "chooseAnotherModel": "別のモデルを選ぶ",
+      "localInputNotQueued": "メッセージはキューに追加されませんでした。入力欄から再送信できます。",
+      "localInputDeliveryUnconfirmed": "メッセージがキューに追加されたか確認できません。再送信する前に、キューとチャット履歴を確認してください。",
       "replyFailed": "返信を完了できませんでした",
       "queuedSendRecovery": "直前のメッセージは送信されていません。「再試行」でそのまま送信できます。新しいメッセージを送ると、直前のメッセージは置き換わります。",
       "retryTitle": "最後のメッセージを再送信",
