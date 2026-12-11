@@ -1,10 +1,11 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { app } from 'electron';
+
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
-import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { createLogger } from '../logger.js';
 import { defaultClassifyEnv, groupFor, hiddenCategoryFor, type ClassifyEnv } from './classify.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
@@ -76,7 +77,7 @@ export function invalidateImportScan(): void {
 }
 
 function scope(): string {
-  return getCurrentDbClientUserId() ?? '__no-user__';
+  return JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientUserId(), getCurrentDbClientSnapshot()?.clientEpoch]);
 }
 
 export async function readExistingKeysFromDb(
@@ -175,22 +176,12 @@ export async function readExistingKeysFromDb(
 }
 
 async function readExistingKeys(scopeKey: string): Promise<ExistingKeyIndex> {
-  const db = getDbClient();
+  const db = importExecution.getStore()?.client ?? getDbClient();
   const dbEpoch = getCurrentDbClientSnapshot()?.clientEpoch ?? null;
   if (!historicalSdkCache || historicalSdkCache.scopeKey !== scopeKey || historicalSdkCache.dbEpoch !== dbEpoch) {
     historicalSdkCache = { scopeKey, dbEpoch, lastRowid: 0, bySession: new Map() };
   }
   return readExistingKeysFromDb(db, historicalSdkCache);
-}
-
-function classifyEnv(): ClassifyEnv {
-  let appData: string | null = null;
-  try {
-    appData = app.getPath('appData');
-  } catch {
-    appData = null;
-  }
-  return defaultClassifyEnv({ appDataDir: appData, dialogueRoots: dialogueWorkspaceRoots() });
 }
 
 export function mergeScannedSessions(params: {
@@ -308,10 +299,11 @@ export function mergeScannedSessions(params: {
 
 async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> {
   const startedAt = Date.now();
-  const env = classifyEnv();
-  const ctx = { homeDir: os.homedir(), cindyUserDataDir: safeUserData() };
+  const paths = importRuntime().scanPaths();
+  const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues });
+  const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData };
   const [settled, existing] = await Promise.all([
-    Promise.all(SOURCE_ADAPTERS.map(async (adapter) => {
+    Promise.all((importExecution.getStore()?.sources ?? SOURCE_ADAPTERS).map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {
@@ -331,16 +323,9 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
 }
 
-function safeUserData(): string | null {
-  try {
-    return app.getPath('userData');
-  } catch {
-    return null;
-  }
-}
-
 async function snapshot(force: boolean): Promise<ScanSnapshot> {
   const s = scope();
+  importExecution.getStore()?.preSend();
   if (!force && cached && cached.scope === s && cached.expiresAt > Date.now()) return cached;
   if (inFlight?.scope === s) {
     const active = inFlight;
@@ -348,10 +333,14 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
     if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
       return snapshot(true);
     }
+    if (s !== scope()) throw Error('account changed during import scan');
+    importExecution.getStore()?.preSend();
     return snapshotResult;
   }
   const promise = runScan(s, force).then((snap) => {
-    if (scope() === s) cached = snap;
+    if (scope() !== s) throw Error('account changed during import scan');
+    importExecution.getStore()?.preSend();
+    cached = snap;
     return snap;
   }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
@@ -361,7 +350,11 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
 }
 
 export async function scanImportSources(force = false): Promise<ImportScanResult> {
-  return (await snapshot(force)).result;
+  const owner = scope();
+  const snap = await snapshot(force);
+  if (scope() !== owner) throw Error('account changed during import scan');
+  importExecution.getStore()?.preSend();
+  return snap.result;
 }
 
 export async function resolveSourceSessions(
