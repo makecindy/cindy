@@ -1,23 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText, type RemoteText } from '@cindy/device-link';
 import { isLooseBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { GhostRemoteCardSource } from './ghostCardStore';
 
 export interface RemoteCardIdentity { name: string; icon: string | null }
 
-const identities = new Map<string, Promise<RemoteCardIdentity | null>>();
-const resolvedIdentities = new Map<string, { owner: ReturnType<typeof getDataOwnerGeneration>; value: RemoteCardIdentity }>();
+const MAX_IDENTITIES = 64;
+const identities = new Map<string, { read: Promise<RemoteCardIdentity | null>; value?: RemoteCardIdentity }>();
+const identityKey = (deviceId: string, sessionId: string, pluginId: string, locale: string) =>
+  JSON.stringify([deviceId, sessionId, pluginId, locale]);
 
-export function getCachedRemoteCardIdentity(deviceId: string, pluginId: string): RemoteCardIdentity | null {
-  const key = `${deviceId}\n${pluginId}`;
-  const entry = resolvedIdentities.get(key);
-  if (!entry) return null;
-  if (!isDataOwnerGenerationCurrent(entry.owner)) {
-    resolvedIdentities.delete(key);
-    return null;
-  }
-  return entry.value;
+subscribeDataOwnerGeneration(() => identities.clear());
+
+export function getCachedRemoteCardIdentity(deviceId: string, sessionId: string, pluginId: string, locale: string): RemoteCardIdentity | null {
+  return identities.get(identityKey(deviceId, sessionId, pluginId, locale))?.value ?? null;
 }
 
 export function readRemoteCardIdentity(
@@ -26,11 +23,11 @@ export function readRemoteCardIdentity(
   pluginId: string,
   locale: string,
 ): Promise<RemoteCardIdentity | null> {
-  const owner = getDataOwnerGeneration();
-  const key = `${owner.dataOwnerId ?? ''}\n${owner.generation}\n${deviceId}\n${pluginId}\n${locale}`;
-  let read = identities.get(key);
-  if (!read) {
-    read = window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
+  const key = identityKey(deviceId, sessionId, pluginId, locale);
+  const cached = identities.get(key);
+  if (cached) return cached.read;
+  const entry: { read: Promise<RemoteCardIdentity | null>; value?: RemoteCardIdentity } = {
+    read: window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
       client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['image'], locale },
       ref: { collectionId: 'plugin-identities', kind: 'plugin', id: JSON.stringify([sessionId, pluginId]) },
     }]).then((raw) => {
@@ -42,36 +39,39 @@ export function readRemoteCardIdentity(
         ? parseBase64DataUrl(url, /^data:image\/(?:png|jpeg|webp);base64$/)
         : null;
       const icon = typeof url === 'string' && parsedIcon && isLooseBase64Chars(parsedIcon.payload) ? url : null;
-      const value = name ? { name, icon } : null;
-      if (value && isDataOwnerGenerationCurrent(owner)) {
-        resolvedIdentities.set(`${deviceId}\n${pluginId}`, { owner, value });
-      }
-      return value;
-    }).catch(() => {
-      identities.delete(key);
-      return null;
-    });
-    identities.set(key, read);
+      return name ? { name, icon } : null;
+    }).catch(() => null),
+  };
+  if (identities.size >= MAX_IDENTITIES) {
+    const oldest = identities.keys().next().value;
+    if (oldest !== undefined) identities.delete(oldest);
   }
-  return read;
+  identities.set(key, entry);
+  void entry.read.then((value) => {
+    if (identities.get(key) !== entry) return;
+    if (value) entry.value = value;
+    else identities.delete(key);
+  });
+  return entry.read;
 }
 
 export function __resetRemoteCardIdentityForTest(): void {
   identities.clear();
-  resolvedIdentities.clear();
 }
 
 export function useRemoteCardIdentity(remote: GhostRemoteCardSource | undefined, pluginId: string, locale: string): RemoteCardIdentity | null {
-  const [identity, setIdentity] = useState<{ key: string; value: RemoteCardIdentity | null } | null>(null);
-  const key = remote ? `${remote.deviceId}\n${pluginId}\n${locale}` : '';
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const deviceId = remote?.deviceId;
+  const sessionId = remote?.sessionId;
+  const key = deviceId && sessionId ? identityKey(deviceId, sessionId, pluginId, locale) : '';
+  const [identity, setIdentity] = useState<{ key: string; owner: typeof owner; value: RemoteCardIdentity | null } | null>(null);
   useEffect(() => {
-    if (!remote) return;
+    if (!deviceId || !sessionId) return;
     let active = true;
-    const owner = getDataOwnerGeneration();
-    void readRemoteCardIdentity(remote.deviceId, remote.sessionId, pluginId, locale).then((value) => {
-      if (active && isDataOwnerGenerationCurrent(owner)) setIdentity({ key, value });
+    void readRemoteCardIdentity(deviceId, sessionId, pluginId, locale).then((value) => {
+      if (active && getDataOwnerGeneration() === owner) setIdentity({ key, owner, value });
     });
     return () => { active = false; };
-  }, [key]);
-  return identity?.key === key ? identity.value : null;
+  }, [deviceId, sessionId, pluginId, locale, key, owner]);
+  return identity?.key === key && identity.owner === owner ? identity.value : null;
 }

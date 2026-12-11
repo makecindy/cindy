@@ -378,6 +378,7 @@ function CardControls({
   useEffect(() => { if (readonly) uploadAbort.current?.abort(); }, [readonly]);
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
+  const noticeGeneration = useRef(0);
   const page = useRef<string | undefined>(undefined);
   const [lease, setLease] = useState<string>();
   const [foreground, setForeground] = useState(
@@ -478,6 +479,7 @@ function CardControls({
     unconfirmedChange.current = false;
     setUnknown(false);
     setActionFailed(false);
+    noticeGeneration.current += 1;
     setPluginNotice("");
   }, [revision]);
   useEffect(() => {
@@ -512,6 +514,8 @@ function CardControls({
       timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       if (disposed || !current()) return;
+      const expectedNoticeGeneration = noticeGeneration.current;
+      const expectedRevision = revisionRef.current;
       try {
         const result = await invokePlugin<PluginPagePoll>(
           invoke,
@@ -527,8 +531,10 @@ function CardControls({
             (intent): intent is Extract<NativeIntent, { kind: 'preview' }> =>
               intent.kind === 'preview' && !dismissedPreviews.current.has(intent.id),
           ));
-          const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
-          if (latestNotice) setPluginNotice(latestNotice);
+          if (noticeGeneration.current === expectedNoticeGeneration && revisionRef.current === expectedRevision) {
+            const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
+            if (latestNotice) setPluginNotice(latestNotice);
+          }
         }
       } catch (error) {
         if (!disposed && current()) {
@@ -591,6 +597,7 @@ function CardControls({
       inFlightClick.current = click;
       setLocalClick(click);
       setActionFailed(false);
+      noticeGeneration.current += 1;
       setPluginNotice("");
     }
     const endClick = () => {
@@ -1386,7 +1393,8 @@ function CardControls({
             : pendingNotice?.kind === "rejected" ? (pendingNotice.note ?? t("plugins.actionRejected"))
               : t("plugins.actionUnconfirmed")}
         </Text>
-      ) : pluginNotice ? (
+      ) : null}
+      {pluginNotice ? (
         <Text accessibilityLiveRegion="polite" style={styles.note}>
           {pluginNotice}
         </Text>

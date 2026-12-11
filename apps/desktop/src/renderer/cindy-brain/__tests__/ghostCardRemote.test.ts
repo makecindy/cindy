@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PLUGIN_COLLECTION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -12,6 +12,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
 import { __resetGhostCardActionsForTest, dispatchGhostCardAction } from '../ghostCardActions';
+import { getCachedRemoteCardIdentity, readRemoteCardIdentity } from '../useRemoteCardIdentity';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
@@ -37,6 +38,7 @@ function stubApi() {
     },
   };
   vi.stubGlobal('window', { electronAPI: api });
+  vi.stubGlobal('document', { visibilityState: 'visible', documentElement: { hasAttribute: () => false } });
   return { api, push: (...args: Parameters<typeof push>) => push(...args) };
 }
 
@@ -48,6 +50,11 @@ describe('remote plugin cards', () => {
     vi.useRealTimers();
     __resetGhostCardStoreForTest();
     __resetGhostCardActionsForTest();
+  });
+  afterEach(() => {
+    __resetGhostCardActionsForTest();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('reads cards through the task computer, follows its change notices and asks an older host once', async () => {
@@ -193,6 +200,7 @@ describe('remote plugin cards', () => {
     const { api } = stubApi();
     const iconUrl = 'data:image/png;base64,iVBORw0KGgo=';
     let pollCount = 0;
+    let retried = false;
     api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
       if (channel === REMOTE_RESOURCE_GET_CHANNEL) {
         return {
@@ -201,6 +209,7 @@ describe('remote plugin cards', () => {
         };
       }
       const request = args[0] as { collectionId: string; actionId: string };
+      if (request.actionId === 'pr:retry') retried = true;
       if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'open-interaction') {
         return { effects: [], result: { pageId: 'page-1' } };
       }
@@ -211,15 +220,17 @@ describe('remote plugin cards', () => {
           result: {
             events: [],
             confirms: [],
-            notifications: pollCount <= 2
-              ? [{ id: 'n-expired', text: '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作' }]
-              : [{ id: 'n-warn', text: 'Rate limited', tone: 'warning' }],
+            notifications: retried ? [{ id: 'n-retry', text: 'Tried again' }]
+              : pollCount <= 2
+                ? [{ id: 'n-expired', text: '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作' }]
+                : [{ id: 'n-warn', text: 'Rate limited', tone: 'warning' }],
           },
         };
       }
       return { effects: [] };
     });
 
+    retainRemoteCardSession('host', 'session');
     ensureRemoteCard('host', 'session', 'expired-card');
     await vi.advanceTimersByTimeAsync(0);
     expect(await dispatchGhostCardAction('expired-card', 'pr:publish')).toEqual({ ok: true });
@@ -245,6 +256,60 @@ describe('remote plugin cards', () => {
       duration: 3000,
       source: { name: 'GitHub', iconDataUrl: iconUrl },
     });
+
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(await dispatchGhostCardAction('expired-card', 'pr:retry')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Tried again' })]);
+  });
+
+  it.each(['expiry', 'unmount', 'hidden'] as const)('receives late notices and stops polling on %s', async (stop) => {
+    vi.useFakeTimers();
+    const { api } = stubApi();
+    const noticeAt = Date.now() + 22_000;
+    const poll = vi.fn(() => ({ result: { notifications: Date.now() >= noticeAt ? [{ id: 'late', text: 'Finished' }] : [] } }));
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [rawRequest]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'GitHub' } };
+      const request = rawRequest as { actionId: string };
+      if (request.actionId === 'open-interaction') return { result: { pageId: 'page-1' } };
+      if (request.actionId === 'poll') return poll();
+      return { effects: [] };
+    });
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'late-notice-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('late-notice-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(26_000);
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Finished' })]);
+    if (stop === 'expiry') await vi.advanceTimersByTimeAsync(64_000);
+    if (stop === 'unmount') release();
+    if (stop === 'hidden') Object.assign(window, { __xdtHiddenAnimationGateLastHidden: true });
+    const count = poll.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(poll).toHaveBeenCalledTimes(count);
+  });
+
+  it('bounds cached identities and does not restore a previous owner’s in-flight result', async () => {
+    const { api } = stubApi();
+    let resolveOld!: (value: unknown) => void;
+    api.deviceLink.invoke.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    api.deviceLink.invoke.mockResolvedValue({ display: { title: 'GitHub' } });
+    const read = (pluginId: string, locale = 'en') => readRemoteCardIdentity('host', 'session', pluginId, locale);
+    const cached = (pluginId: string, locale = 'en') => getCachedRemoteCardIdentity('host', 'session', pluginId, locale);
+    const old = read('scoped');
+    expect(read('scoped')).toBe(old);
+    setDataOwnerGeneration('new-owner');
+    await read('scoped');
+    resolveOld({ display: { title: 'Old identity' } });
+    await old;
+    expect(cached('scoped')).toEqual({ name: 'GitHub', icon: null });
+    expect(cached('scoped', 'zh-Hans')).toBeNull();
+    expect(getCachedRemoteCardIdentity('host', 'other-session', 'scoped', 'en')).toBeNull();
+    await Promise.all(Array.from({ length: 64 }, (_, index) => read(String(index))));
+    expect(cached('scoped')).toBeNull();
+    expect(cached('63')).toEqual({ name: 'GitHub', icon: null });
+    setDataOwnerGeneration('another-owner');
+    expect(cached('63')).toBeNull();
   });
 
   it('falls back to logical plugin id when remote identity is unavailable and drops stale-owner notices', async () => {
@@ -272,6 +337,7 @@ describe('remote plugin cards', () => {
       return Promise.resolve({ effects: [] });
     });
 
+    retainRemoteCardSession('host', 'session');
     ensureRemoteCard('host', 'session', 'owner-card');
     await vi.advanceTimersByTimeAsync(0);
     expect(await dispatchGhostCardAction('owner-card', 'pr:publish')).toEqual({ ok: true });
@@ -296,6 +362,7 @@ describe('remote plugin cards', () => {
       return { effects: [] };
     });
 
+    retainRemoteCardSession('host', 'session');
     ensureRemoteCard('host', 'session', 'fallback-card');
     await vi.advanceTimersByTimeAsync(0);
     expect(await dispatchGhostCardAction('fallback-card', 'pr:publish')).toEqual({ ok: true });
