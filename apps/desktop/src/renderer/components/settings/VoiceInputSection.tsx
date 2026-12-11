@@ -1074,23 +1074,24 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     waylandGlobalShortcuts.isHyprland === true &&
     waylandVoiceBound &&
     !waylandVoiceTrigger;
-  const [configuringWaylandShortcut, setConfiguringWaylandShortcut] = useState(false);
+  const waylandConfigureAttemptRef = useRef(0);
   const handleConfigureWaylandShortcuts = useCallback(async () => {
     const configure = window.electronAPI.appShortcuts?.configureWaylandGlobalShortcuts;
-    if (!configure || configuringWaylandShortcut) return;
-    setConfiguringWaylandShortcut(true);
+    if (!configure) return;
+    const attemptId = waylandConfigureAttemptRef.current + 1;
+    waylandConfigureAttemptRef.current = attemptId;
     try {
       const result = await configure();
+      if (waylandConfigureAttemptRef.current !== attemptId) return;
       if (!result.ok && !result.cancelled) {
         toast.error(t('settings.shortcuts.errors.saveFailed'));
       }
     } catch (error) {
+      if (waylandConfigureAttemptRef.current !== attemptId) return;
       log.warn('configureWaylandGlobalShortcuts failed', error);
       toast.error(t('settings.shortcuts.errors.saveFailed'));
-    } finally {
-      setConfiguringWaylandShortcut(false);
     }
-  }, [configuringWaylandShortcut, t]);
+  }, [t]);
   const supportsSystemAudioMuteSetting =
     window.electronAPI.platform === 'darwin' ||
     window.electronAPI.platform === 'win32' ||
@@ -2694,7 +2695,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                 size="md"
                 compact
                 type="button"
-                disabled={configuringWaylandShortcut}
                 onClick={() => void handleConfigureWaylandShortcuts()}
                 className="shrink-0"
               >

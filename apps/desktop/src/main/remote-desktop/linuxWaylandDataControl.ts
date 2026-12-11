@@ -13,6 +13,69 @@ const exec = promisify(execFile);
 
 export const WL_PASTE_EXECUTABLE = '/usr/bin/wl-paste';
 
+export type WaylandDataControlErrorReason =
+  | 'binary_missing'
+  | 'build_failed'
+  | 'protocol_unavailable'
+  | 'display_connect_failed'
+  | 'roundtrip_failed'
+  | 'seat_unavailable'
+  | 'selection_failed'
+  | 'timeout'
+  | 'spawn_error'
+  | 'invalid_ready'
+  | 'exited';
+
+const ALLOWED_WRITER_STDERR_REASONS = new Set<WaylandDataControlErrorReason>([
+  'protocol_unavailable',
+  'display_connect_failed',
+  'roundtrip_failed',
+  'seat_unavailable',
+  'selection_failed',
+]);
+
+const ALL_DATA_CONTROL_ERROR_REASONS = new Set<string>([
+  'binary_missing',
+  'build_failed',
+  'protocol_unavailable',
+  'display_connect_failed',
+  'roundtrip_failed',
+  'seat_unavailable',
+  'selection_failed',
+  'timeout',
+  'spawn_error',
+  'invalid_ready',
+  'exited',
+]);
+
+function attachWaylandDataControlErrorReason(
+  error: Error,
+  reason: WaylandDataControlErrorReason,
+): Error {
+  return Object.assign(error, { reason });
+}
+
+export function getWaylandDataControlErrorReason(
+  error: unknown,
+): WaylandDataControlErrorReason | null {
+  if (!error || typeof error !== 'object' || !('reason' in error)) return null;
+  const candidate = (error as { reason?: unknown }).reason;
+  if (typeof candidate !== 'string' || !ALL_DATA_CONTROL_ERROR_REASONS.has(candidate)) {
+    return null;
+  }
+  return candidate as WaylandDataControlErrorReason;
+}
+
+function parseWriterStderrReason(stderrText: string): WaylandDataControlErrorReason | null {
+  for (const rawLine of stderrText.split(/\r?\n/)) {
+    const token = rawLine.trim();
+    if (ALLOWED_WRITER_STDERR_REASONS.has(token as WaylandDataControlErrorReason)) {
+      return token as WaylandDataControlErrorReason;
+    }
+  }
+  return null;
+}
+
 export function hasWlPasteBinary(): boolean {
   try {
     accessSync(WL_PASTE_EXECUTABLE, constants.X_OK);
@@ -140,7 +203,12 @@ export async function resolveLinuxClipboardBinary(): Promise<string> {
   building = (async () => {
     const source = path.join(app.getAppPath(), 'native', 'remote-desktop', 'linux-clipboard');
     const hash = createHash('sha256').update(process.arch);
-    for (const file of ['main.c', 'build.mjs', 'wlr-data-control-unstable-v1.xml']) {
+    for (const file of [
+      'main.c',
+      'build.mjs',
+      'ext-data-control-v1.xml',
+      'wlr-data-control-unstable-v1.xml',
+    ]) {
       hash.update(await fs.readFile(path.join(source, file)));
     }
     const directory = path.join(
@@ -162,7 +230,10 @@ export async function resolveLinuxClipboardBinary(): Promise<string> {
     return target;
   })()
     .catch(() => {
-      throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      throw attachWaylandDataControlErrorReason(
+        new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'),
+        'build_failed',
+      );
     })
     .finally(() => {
       building = undefined;
@@ -175,28 +246,62 @@ export async function spawnWaylandDataControlWriter(
   content: RemoteClipboardContent,
 ): Promise<ChildProcessWithoutNullStreams> {
   const child = spawn(executable, [], { stdio: 'pipe' });
-  child.stderr.resume();
+  let stderrText = '';
+  const onStderrData = (chunk: Buffer) => {
+    if (stderrText.length >= 256) return;
+    stderrText += chunk.toString('utf8', 0, Math.min(chunk.length, 256 - stderrText.length));
+  };
+  const hasStderrOn = typeof child.stderr?.on === 'function';
+  if (hasStderrOn) {
+    child.stderr.on('data', onStderrData);
+  } else {
+    child.stderr?.resume?.();
+  }
   child.stdin.on('error', () => {});
   try {
     await new Promise<void>((resolve, reject) => {
       let response = '';
-      const finish = (ready: boolean) => {
+      let settled = false;
+      const finish = (ready: boolean, reason: WaylandDataControlErrorReason = 'exited') => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         child.stdout.off('data', data);
-        child.off('error', failed);
-        child.off('exit', failed);
-        if (ready) resolve();
-        else reject(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'));
+        if (hasStderrOn) {
+          if (typeof child.stderr.off === 'function') {
+            child.stderr.off('data', onStderrData);
+          } else {
+            child.stderr.removeListener?.('data', onStderrData);
+          }
+          child.stderr.resume?.();
+        }
+        child.off('error', onError);
+        child.off('exit', onExit);
+        if (ready) {
+          resolve();
+        } else {
+          reject(
+            attachWaylandDataControlErrorReason(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'), reason),
+          );
+        }
       };
-      const failed = () => finish(false);
+      const onError = (error: NodeJS.ErrnoException) => {
+        const reason: WaylandDataControlErrorReason =
+          error?.code === 'ENOENT' || error?.code === 'EACCES' ? 'binary_missing' : 'spawn_error';
+        finish(false, reason);
+      };
+      const onExit = () => {
+        finish(false, parseWriterStderrReason(stderrText) ?? 'exited');
+      };
+      const onTimeout = () => finish(false, 'timeout');
       const data = (chunk: Buffer) => {
         response += chunk.toString();
-        if (response.length > 32) failed();
-        else if (response.includes('\n')) finish(response === 'ready\n');
+        if (response.length > 32) finish(false, 'invalid_ready');
+        else if (response.includes('\n')) finish(response === 'ready\n', 'invalid_ready');
       };
-      const timer = setTimeout(failed, 5000);
-      child.once('error', failed);
-      child.once('exit', failed);
+      const timer = setTimeout(onTimeout, 5000);
+      child.once('error', onError);
+      child.once('exit', onExit);
       child.stdout.on('data', data);
       child.stdin.write(
         JSON.stringify({

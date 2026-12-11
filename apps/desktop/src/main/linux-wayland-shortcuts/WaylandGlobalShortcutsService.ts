@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -25,8 +26,9 @@ import { createLogger } from '../logger.js';
 const log = createLogger('linux-wayland-shortcuts');
 const PYTHON_EXECUTABLE = '/usr/bin/python3';
 const DEFAULT_STARTUP_DESCRIPTION = 'Voice Input';
+const WAYLAND_SHORTCUTS_STATE_FILE_NAME = 'wayland-global-shortcuts.v1.json';
 const MAX_STDOUT_LINE_BYTES = 65_536;
-const BIND_TIMEOUT_MS = 125_000;
+const BIND_TIMEOUT_MS = 135_000;
 const READY_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 500;
 const FORCE_KILL_AFTER_SIGTERM_MS = 2_000;
@@ -86,6 +88,7 @@ export interface WaylandGlobalShortcutsServiceDeps {
   env?: NodeJS.ProcessEnv;
   resolveHelperScriptPath?: () => string;
   resolveAppId?: () => string;
+  resolveStateFilePath?: () => string | null;
   spawnProcess?: (
     command: string,
     args: string[],
@@ -204,6 +207,15 @@ function defaultHelperScriptPath(): string {
     'linux-wayland-shortcuts',
     'global-shortcuts-portal.py',
   );
+}
+
+function defaultStateFilePath(): string | null {
+  try {
+    const userData = app.getPath('userData');
+    return userData ? path.join(userData, WAYLAND_SHORTCUTS_STATE_FILE_NAME) : null;
+  } catch {
+    return null;
+  }
 }
 
 function isPortalShortcutId(value: unknown): value is WaylandPortalShortcutId {
@@ -329,12 +341,14 @@ export class WaylandGlobalShortcutsService {
   private readonly isHyprland: boolean;
   private readonly resolveHelperScriptPath: () => string;
   private readonly resolveAppId: () => string;
+  private readonly resolveStateFilePath: () => string | null;
   private readonly spawnProcess: (
     command: string,
     args: string[],
   ) => ChildProcessWithoutNullStreams;
 
   private appId: string | null = null;
+  private persistedVoiceBound: boolean | null = null;
   private startupShortcutSpec: WaylandPortalShortcutSpec | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
   private started = false;
@@ -348,6 +362,7 @@ export class WaylandGlobalShortcutsService {
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private lineBuffer = '';
   private nextRequestId = 1;
+  private activeConfigureRequestId: number | null = null;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly statusListeners = new Set<StatusListener>();
   private readonly shortcutHandlers = new Map<
@@ -364,6 +379,7 @@ export class WaylandGlobalShortcutsService {
     this.isHyprland = isWayland && isHyprlandWaylandSession(this.platform, this.env);
     this.resolveHelperScriptPath = deps.resolveHelperScriptPath ?? defaultHelperScriptPath;
     this.resolveAppId = deps.resolveAppId ?? (() => resolveLinuxPortalAppId());
+    this.resolveStateFilePath = deps.resolveStateFilePath ?? defaultStateFilePath;
     this.spawnProcess =
       deps.spawnProcess ??
       ((command, args) =>
@@ -451,6 +467,57 @@ export class WaylandGlobalShortcutsService {
     };
   }
 
+  private isVoiceShortcutPersistedBound(): boolean {
+    if (this.persistedVoiceBound !== null) return this.persistedVoiceBound;
+    const filePath = this.resolveStateFilePath();
+    if (!filePath) {
+      this.persistedVoiceBound = false;
+      return false;
+    }
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        Array.isArray((parsed as { boundShortcutIds?: unknown }).boundShortcutIds)
+      ) {
+        this.persistedVoiceBound = (parsed as { boundShortcutIds: unknown[] }).boundShortcutIds.includes(
+          'voice-input',
+        );
+        return this.persistedVoiceBound;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        log.warn('failed to read Wayland global shortcuts state', { error });
+      }
+    }
+    this.persistedVoiceBound = false;
+    return false;
+  }
+
+  private setVoiceShortcutPersistedBound(bound: boolean): void {
+    const current = this.isVoiceShortcutPersistedBound();
+    if (current === bound) return;
+    this.persistedVoiceBound = bound;
+    const filePath = this.resolveStateFilePath();
+    if (!filePath) return;
+    try {
+      if (!bound && !fs.existsSync(filePath)) return;
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.tmp`;
+      fs.writeFileSync(
+        tmpPath,
+        JSON.stringify({ version: 1, boundShortcutIds: bound ? ['voice-input'] : [] }),
+        'utf8',
+      );
+      fs.renameSync(tmpPath, filePath);
+    } catch (error) {
+      log.warn('failed to persist Wayland global shortcuts state', { bound, error });
+    }
+  }
+
   private clearReconnectTimer(): void {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -497,7 +564,7 @@ export class WaylandGlobalShortcutsService {
         '--startup-preferred-trigger',
         preferredTrigger,
       ];
-      if (this.isHyprland) {
+      if (this.isHyprland || this.isVoiceShortcutPersistedBound()) {
         args.push('--auto-bind-empty');
       }
       child = this.spawnProcess(PYTHON_EXECUTABLE, args);
@@ -577,6 +644,16 @@ export class WaylandGlobalShortcutsService {
       return { ok: false, status: this.getStatus() };
     }
     this.interruptActiveShortcuts('rebind');
+    if (this.activeConfigureRequestId !== null) {
+      const previous = this.pending.get(this.activeConfigureRequestId);
+      if (previous) {
+        this.pending.delete(this.activeConfigureRequestId);
+        clearTimeout(previous.timer);
+        previous.resolve({ ok: false, cancelled: true });
+      }
+      this.activeConfigureRequestId = null;
+    }
+    let requestId: number | null = null;
     const reply = await this.sendRequest(
       {
         op: 'bind',
@@ -587,13 +664,29 @@ export class WaylandGlobalShortcutsService {
         })),
       },
       BIND_TIMEOUT_MS,
+      (assignedId) => {
+        requestId = assignedId;
+        this.activeConfigureRequestId = assignedId;
+      },
     );
+    const superseded = requestId !== null && this.activeConfigureRequestId !== requestId;
+    if (!superseded && requestId !== null) {
+      this.activeConfigureRequestId = null;
+    }
+    if (superseded) {
+      return { ok: false, cancelled: true, status: this.getStatus() };
+    }
     if (!reply) {
       return { ok: false, status: this.getStatus() };
     }
     if (reply.ok === true) {
-      this.updateStatus(this.buildStatus(true, parseShortcutState(reply.shortcuts)));
+      const parsed = parseShortcutState(reply.shortcuts);
+      this.setVoiceShortcutPersistedBound(parsed.boundShortcuts['voice-input'] === true);
+      this.updateStatus(this.buildStatus(true, parsed));
       return { ok: true, status: this.getStatus() };
+    }
+    if (this.status.boundShortcuts?.['voice-input'] !== true) {
+      this.setVoiceShortcutPersistedBound(false);
     }
     return {
       ok: false,
@@ -675,6 +768,7 @@ export class WaylandGlobalShortcutsService {
       pending.resolve(null);
     }
     this.pending.clear();
+    this.activeConfigureRequestId = null;
     if (reapGraceMs !== null && child.exitCode === null) {
       scheduleChildReap(child, reapGraceMs);
     }
@@ -696,12 +790,14 @@ export class WaylandGlobalShortcutsService {
   private sendRequest(
     payload: Record<string, unknown>,
     timeoutMs: number,
+    onAssignedId?: (id: number) => void,
   ): Promise<Record<string, unknown> | null> {
     const child = this.child;
     if (!child || child.exitCode !== null || child.stdin.destroyed) {
       return Promise.resolve(null);
     }
     const id = this.nextRequestId++;
+    onAssignedId?.(id);
     return new Promise<Record<string, unknown> | null>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -766,6 +862,9 @@ export class WaylandGlobalShortcutsService {
       const parsed = available
         ? parseShortcutState(message.shortcuts)
         : { triggers: {}, boundShortcuts: {} };
+      if (available) {
+        this.setVoiceShortcutPersistedBound(parsed.boundShortcuts['voice-input'] === true);
+      }
       this.updateStatus(
         this.buildStatus(
           available,
@@ -789,6 +888,9 @@ export class WaylandGlobalShortcutsService {
       const parsed = available
         ? parseShortcutState(message.shortcuts)
         : { triggers: {}, boundShortcuts: {} };
+      if (available) {
+        this.setVoiceShortcutPersistedBound(parsed.boundShortcuts['voice-input'] === true);
+      }
       this.updateStatus(
         this.buildStatus(
           available,
@@ -802,7 +904,9 @@ export class WaylandGlobalShortcutsService {
 
     if (type === 'shortcuts-changed') {
       this.interruptActiveShortcuts('shortcuts-changed');
-      this.updateStatus(this.buildStatus(true, parseShortcutState(message.shortcuts)));
+      const parsed = parseShortcutState(message.shortcuts);
+      this.setVoiceShortcutPersistedBound(parsed.boundShortcuts['voice-input'] === true);
+      this.updateStatus(this.buildStatus(true, parsed));
       return;
     }
 

@@ -55,6 +55,20 @@ def validate_app_id(value):
     return value
 
 
+def is_gnome_desktop(env):
+    if not isinstance(env, dict):
+        return False
+    for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"):
+        raw = env.get(key, "")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        for part in raw.split(":"):
+            token = part.strip().upper()
+            if token == "GNOME" or token.startswith("GNOME-"):
+                return True
+    return False
+
+
 def is_app_id_required_error(error):
     text = str(error or "")
     lower = text.lower()
@@ -79,6 +93,7 @@ def parse_cli_args(argv):
     auto_bind_empty = False
     startup_description = DEFAULT_STARTUP_DESCRIPTION
     startup_preferred_trigger = DEFAULT_STARTUP_TRIGGER
+    request_timeout_ms = REQUEST_TIMEOUT_MS
     idx = 0
     while idx < len(argv):
         flag = argv[idx]
@@ -109,6 +124,17 @@ def parse_cli_args(argv):
                 return None
             startup_preferred_trigger = raw_trigger.strip()[:MAX_TRIGGER_CHARS]
             idx += 2
+        elif flag == "--request-timeout-ms":
+            if idx + 1 >= len(argv):
+                return None
+            try:
+                parsed_timeout = int(argv[idx + 1])
+            except (TypeError, ValueError):
+                return None
+            if parsed_timeout < 100 or parsed_timeout > 600_000:
+                return None
+            request_timeout_ms = parsed_timeout
+            idx += 2
         else:
             return None
     return {
@@ -117,6 +143,7 @@ def parse_cli_args(argv):
         "auto_bind_empty": auto_bind_empty,
         "startup_description": startup_description,
         "startup_preferred_trigger": startup_preferred_trigger,
+        "request_timeout_ms": request_timeout_ms,
     }
 
 
@@ -237,6 +264,7 @@ class GlobalShortcutsClient:
         auto_bind_empty=False,
         startup_description=DEFAULT_STARTUP_DESCRIPTION,
         startup_preferred_trigger=DEFAULT_STARTUP_TRIGGER,
+        request_timeout_ms=REQUEST_TIMEOUT_MS,
     ):
         self.Gio = Gio
         self.GLib = GLib
@@ -245,6 +273,8 @@ class GlobalShortcutsClient:
         self.auto_bind_empty = bool(auto_bind_empty)
         self.startup_description = startup_description
         self.startup_preferred_trigger = startup_preferred_trigger
+        self.request_timeout_ms = request_timeout_ms
+        self.is_gnome = is_gnome_desktop(dict(os.environ))
         self.bus = None
         self.loop = GLib.MainLoop()
         self.version = 0
@@ -259,6 +289,7 @@ class GlobalShortcutsClient:
         self.stdin_buf = b""
         self.closed = False
         self.in_flight = False
+        self.in_flight_bind = None
         self.active_request = None
         self.queue = []
         self.known_shortcut_ids = set()
@@ -366,7 +397,7 @@ class GlobalShortcutsClient:
             try:
                 code, results = params.unpack()
             except Exception:
-                finish(2, {})
+                finish(2, {"dbus_error": True})
                 return
             finish(int(code), results if isinstance(results, dict) else {})
 
@@ -382,7 +413,13 @@ class GlobalShortcutsClient:
 
         def on_timeout():
             state["timer_id"] = None
-            finish(2, {})
+            if state["done"]:
+                return False
+            if self.active_request is state:
+                self._cancel_active_request(send_close=True)
+                on_done(1, {"timed_out": True})
+            else:
+                finish(1, {"timed_out": True})
             return False
 
         state["timer_id"] = self.GLib.timeout_add(timeout_ms, on_timeout)
@@ -412,7 +449,7 @@ class GlobalShortcutsClient:
                     on_response,
                 )
         except Exception as exc:
-            err_results = {}
+            err_results = {"dbus_error": True}
             if is_app_id_required_error(exc):
                 err_results["reason"] = "app-id-required"
             finish(2, err_results)
@@ -613,9 +650,23 @@ class GlobalShortcutsClient:
             )
         return restored
 
-    def _execute_bind(self, req_id, specs):
+    def _execute_bind(self, req_id, specs, force_recreate=False):
+        self.in_flight_bind = {"req_id": req_id}
+
+        def is_current_bind():
+            return (
+                not self.closed
+                and self.in_flight_bind is not None
+                and self.in_flight_bind["req_id"] == req_id
+            )
+
         requested_ids = {spec["id"] for spec in specs}
-        if self.version >= 2 and requested_ids.issubset(self.known_shortcut_ids):
+        if (
+            not force_recreate
+            and self.version >= 2
+            and requested_ids.issubset(self.known_shortcut_ids)
+            and self.session_handle
+        ):
             try:
                 self._call_sync(
                     PORTAL_BUS_NAME,
@@ -626,6 +677,7 @@ class GlobalShortcutsClient:
                     None,
                     timeout_ms=5000,
                 )
+                self.in_flight_bind = None
                 self.in_flight = False
                 emit(
                     {
@@ -645,15 +697,17 @@ class GlobalShortcutsClient:
         had_active_shortcuts = bool(previous_shortcuts and previous_specs)
 
         def finish_failed_bind(fail_reply):
+            if not is_current_bind():
+                return
             if not had_active_shortcuts:
+                self.in_flight_bind = None
                 self.in_flight = False
                 emit(fail_reply)
                 self._pump_queue()
                 return
 
             def after_restore_bind(restore_code, restore_results):
-                if self.closed:
-                    self.in_flight = False
+                if not is_current_bind():
                     return
                 if restore_code == 0:
                     restored = normalize_portal_shortcuts(restore_results.get("shortcuts", []))
@@ -665,18 +719,19 @@ class GlobalShortcutsClient:
                     self._record_shortcuts([])
                     self.last_bound_specs = []
                     emit({"type": "shortcuts-changed", "shortcuts": []})
+                self.in_flight_bind = None
                 self.in_flight = False
                 emit(fail_reply)
                 self._pump_queue()
 
             def after_restore_recreate(recreated, fail_reason):
-                if self.closed:
-                    self.in_flight = False
+                if not is_current_bind():
                     return
                 if not recreated:
                     self._record_shortcuts([])
                     self.last_bound_specs = []
                     emit({"type": "shortcuts-changed", "shortcuts": []})
+                    self.in_flight_bind = None
                     self.in_flight = False
                     emit(fail_reply)
                     emit(
@@ -697,13 +752,13 @@ class GlobalShortcutsClient:
             self._recreate_session(after_restore_recreate)
 
         def done_bind(code, results):
-            if self.closed:
-                self.in_flight = False
+            if not is_current_bind():
                 return
             if code == 0:
                 shortcuts = normalize_portal_shortcuts(results.get("shortcuts", []))
                 self._record_shortcuts(shortcuts)
                 self.last_bound_specs = [dict(spec) for spec in specs]
+                self.in_flight_bind = None
                 self.in_flight = False
                 emit(
                     {
@@ -714,21 +769,30 @@ class GlobalShortcutsClient:
                 )
                 self._pump_queue()
                 return
-            fail_reply = (
-                {"id": req_id, "ok": False, "cancelled": True}
-                if code == 1
-                else {"id": req_id, "ok": False, "code": code}
+            is_gnome_cancel = (
+                code == 2
+                and self.is_gnome
+                and isinstance(results, dict)
+                and len(results) == 0
             )
+            if code == 1 or is_gnome_cancel:
+                fail_reply = {"id": req_id, "ok": False, "cancelled": True}
+                if code != 1:
+                    fail_reply["code"] = code
+                if isinstance(results, dict) and results.get("timed_out") is True:
+                    fail_reply["timedOut"] = True
+            else:
+                fail_reply = {"id": req_id, "ok": False, "code": code}
             finish_failed_bind(fail_reply)
 
-        if self.bind_attempted_in_session:
+        if force_recreate or self.bind_attempted_in_session or not self.session_handle:
             def after_recreate(recreated, fail_reason):
-                if self.closed:
-                    self.in_flight = False
+                if not is_current_bind():
                     return
                 if not recreated:
                     self._record_shortcuts([])
                     self.last_bound_specs = []
+                    self.in_flight_bind = None
                     self.in_flight = False
                     emit({"id": req_id, "ok": False, "code": 2})
                     emit(
@@ -740,12 +804,12 @@ class GlobalShortcutsClient:
                     )
                     self.shutdown(close_session=False)
                     return
-                self._call_bind_shortcuts(specs, done_bind)
+                self._call_bind_shortcuts(specs, done_bind, timeout_ms=self.request_timeout_ms)
 
             self._recreate_session(after_recreate)
             return
 
-        self._call_bind_shortcuts(specs, done_bind)
+        self._call_bind_shortcuts(specs, done_bind, timeout_ms=self.request_timeout_ms)
 
     def _pump_queue(self):
         if self.closed or self.in_flight or not self.queue:
@@ -787,7 +851,11 @@ class GlobalShortcutsClient:
             return
 
         if op == "bind":
-            self._execute_bind(req_id, req["shortcuts"])
+            self._execute_bind(
+                req_id,
+                req["shortcuts"],
+                force_recreate=bool(req.get("force_recreate")),
+            )
 
     def _on_stdin_readable(self, fd, condition):
         if condition & self.GLib.IO_IN:
@@ -812,6 +880,21 @@ class GlobalShortcutsClient:
                     if req["op"] == "close":
                         self.shutdown()
                         return False
+                    if req["op"] == "bind":
+                        if self.in_flight_bind is not None:
+                            prev_req_id = self.in_flight_bind["req_id"]
+                            self.in_flight_bind = None
+                            self.in_flight = False
+                            self._cancel_active_request(send_close=True)
+                            emit({"id": prev_req_id, "ok": False, "cancelled": True})
+                            req["force_recreate"] = True
+                        remaining = []
+                        for queued in self.queue:
+                            if queued["op"] == "bind":
+                                emit({"id": queued["id"], "ok": False, "cancelled": True})
+                            else:
+                                remaining.append(queued)
+                        self.queue = remaining
                     self.queue.append(req)
                     self._pump_queue()
             if len(self.stdin_buf) > MAX_LINE_BYTES:
@@ -827,6 +910,7 @@ class GlobalShortcutsClient:
         self.closed = True
         self.queue.clear()
         self.in_flight = False
+        self.in_flight_bind = None
         for sig_id in self.unix_signal_ids:
             try:
                 self.GLib.source_remove(sig_id)
@@ -1135,7 +1219,18 @@ def run_self_test():
         "auto_bind_empty": True,
         "startup_description": "Voice Input",
         "startup_preferred_trigger": "CTRL+ALT+space",
+        "request_timeout_ms": REQUEST_TIMEOUT_MS,
     }, parsed_cli
+    assert parse_cli_args(["--app-id", "cindy", "--request-timeout-ms", "500"]) == {
+        "self_test": False,
+        "app_id": "cindy",
+        "auto_bind_empty": False,
+        "startup_description": DEFAULT_STARTUP_DESCRIPTION,
+        "startup_preferred_trigger": DEFAULT_STARTUP_TRIGGER,
+        "request_timeout_ms": 500,
+    }
+    assert parse_cli_args(["--request-timeout-ms", "10"]) is None
+    assert parse_cli_args(["--request-timeout-ms", "bad"]) is None
     assert parse_cli_args(["--app-id", "cindy.desktop"]) is None
     assert parse_cli_args(["--unknown"]) is None
 
@@ -1209,6 +1304,12 @@ def run_self_test():
     assert parse_portal_activation_signal("Activated", ("/other/session", "voice-input", 1234), sess) is None
     assert parse_portal_activation_signal("Activated", (sess, "region-screenshot", 1234), sess) is None
     assert parse_portal_activation_signal("Activated", (sess, "unknown-id", 1234), sess) is None
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "GNOME"}) is True
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}) is True
+    assert is_gnome_desktop({"XDG_SESSION_DESKTOP": "gnome-wayland"}) is True
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "KDE"}) is False
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "Hyprland"}) is False
+    assert is_gnome_desktop({}) is False
 
     print("self-test: ok")
     return 0
@@ -1245,6 +1346,7 @@ def main():
         auto_bind_empty=cli["auto_bind_empty"],
         startup_description=cli["startup_description"],
         startup_preferred_trigger=cli["startup_preferred_trigger"],
+        request_timeout_ms=cli["request_timeout_ms"],
     ).run()
 
 

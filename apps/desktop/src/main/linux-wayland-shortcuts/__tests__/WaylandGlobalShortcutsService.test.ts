@@ -805,4 +805,231 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(formatWaylandTriggerDescription('')).toBe('');
     expect(formatWaylandTriggerDescription(undefined)).toBe('');
   });
+
+  it('persists GNOME portal binding locally so restart and reconnect silently auto-bind, and clears it on cancel/clear/startup-failure', async () => {
+    vi.useFakeTimers();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wayland-gs-state-'));
+    const stateFilePath = path.join(tmpDir, 'wayland-global-shortcuts.v1.json');
+    try {
+      const gnomeEnv = {
+        WAYLAND_DISPLAY: 'wayland-0',
+        XDG_SESSION_TYPE: 'wayland',
+        XDG_CURRENT_DESKTOP: 'GNOME',
+      };
+
+      const first = createFakeChild();
+      const firstReconnect = createFakeChild();
+      const spawn1 = vi
+        .fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>()
+        .mockReturnValueOnce(first.child)
+        .mockReturnValueOnce(firstReconnect.child);
+      const service1 = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: gnomeEnv,
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        resolveStateFilePath: () => stateFilePath,
+        spawnProcess: spawn1,
+      });
+
+      const start1 = service1.start({
+        id: 'voice-input',
+        description: 'Voice',
+        preferredTrigger: 'CTRL+ALT+space',
+      });
+      expect(spawn1.mock.calls[0]?.[1]).not.toContain('--auto-bind-empty');
+      first.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+      await expect(start1).resolves.toBe(true);
+
+      const cancelFirst = service1.configureShortcuts([
+        { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+      ]);
+      await Promise.resolve();
+      const cancelReq = JSON.parse(first.written[0]);
+      first.stdout.write(JSON.stringify({ id: cancelReq.id, ok: false, cancelled: true }) + '\n');
+      await expect(cancelFirst).resolves.toMatchObject({ ok: false, cancelled: true });
+
+      const bindFirst = service1.configureShortcuts([
+        { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+      ]);
+      await Promise.resolve();
+      const bindReq = JSON.parse(first.written[1]);
+      first.stdout.write(
+        JSON.stringify({
+          id: bindReq.id,
+          ok: true,
+          shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      await expect(bindFirst).resolves.toMatchObject({ ok: true });
+
+      const cancelRebindWhileBound = service1.configureShortcuts([
+        { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+      ]);
+      await Promise.resolve();
+      const cancelRebindReq = JSON.parse(first.written[2]);
+      first.stdout.write(JSON.stringify({ id: cancelRebindReq.id, ok: false, cancelled: true }) + '\n');
+      await expect(cancelRebindWhileBound).resolves.toMatchObject({ ok: false, cancelled: true });
+
+      first.stdout.write(JSON.stringify({ type: 'status', available: false, reason: 'session-closed' }) + '\n');
+      first.raw.exitCode = 0;
+      first.raw.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(spawn1).toHaveBeenCalledTimes(2);
+      expect(spawn1.mock.calls[1]?.[1]).toContain('--auto-bind-empty');
+      firstReconnect.stdout.write(
+        JSON.stringify({
+          type: 'ready',
+          available: true,
+          version: 2,
+          shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      service1.stop();
+
+      const second = createFakeChild();
+      const spawn2 = vi.fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>(() => second.child);
+      const service2 = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: gnomeEnv,
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        resolveStateFilePath: () => stateFilePath,
+        spawnProcess: spawn2,
+      });
+      const start2 = service2.start({
+        id: 'voice-input',
+        description: 'Voice',
+        preferredTrigger: 'CTRL+ALT+space',
+      });
+      expect(spawn2.mock.calls[0]?.[1]).toContain('--auto-bind-empty');
+      second.stdout.write(
+        JSON.stringify({
+          type: 'ready',
+          available: true,
+          version: 2,
+          shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      await expect(start2).resolves.toBe(true);
+      expect(service2.getStatus().triggers).toEqual({ 'voice-input': 'Press <Control><Alt>space' });
+
+      second.stdout.write(JSON.stringify({ type: 'shortcuts-changed', shortcuts: [] }) + '\n');
+      service2.stop();
+
+      const third = createFakeChild();
+      const spawn3 = vi.fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>(() => third.child);
+      const service3 = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: gnomeEnv,
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        resolveStateFilePath: () => stateFilePath,
+        spawnProcess: spawn3,
+      });
+      const start3 = service3.start({
+        id: 'voice-input',
+        description: 'Voice',
+        preferredTrigger: 'CTRL+ALT+space',
+      });
+      expect(spawn3.mock.calls[0]?.[1]).not.toContain('--auto-bind-empty');
+      third.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+      await expect(start3).resolves.toBe(true);
+
+      const rebind3 = service3.configureShortcuts([
+        { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+      ]);
+      await Promise.resolve();
+      const req3 = JSON.parse(third.written[0]);
+      third.stdout.write(
+        JSON.stringify({
+          id: req3.id,
+          ok: true,
+          shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      await expect(rebind3).resolves.toMatchObject({ ok: true });
+      service3.stop();
+
+      const fourth = createFakeChild();
+      const spawn4 = vi.fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>(() => fourth.child);
+      const service4 = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: gnomeEnv,
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        resolveStateFilePath: () => stateFilePath,
+        spawnProcess: spawn4,
+      });
+      const start4 = service4.start();
+      expect(spawn4.mock.calls[0]?.[1]).toContain('--auto-bind-empty');
+      fourth.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+      await expect(start4).resolves.toBe(true);
+      service4.stop();
+
+      const fifth = createFakeChild();
+      const spawn5 = vi.fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>(() => fifth.child);
+      const service5 = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: gnomeEnv,
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        resolveStateFilePath: () => stateFilePath,
+        spawnProcess: spawn5,
+      });
+      const start5 = service5.start();
+      expect(spawn5.mock.calls[0]?.[1]).not.toContain('--auto-bind-empty');
+      fifth.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+      await expect(start5).resolves.toBe(true);
+      service5.stop();
+    } finally {
+      vi.useRealTimers();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels an in-flight configureShortcuts call immediately when a second configureShortcuts call arrives', async () => {
+    const fake = createFakeChild();
+    const service = new WaylandGlobalShortcutsService({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'GNOME' },
+      resolveHelperScriptPath: () => '/opt/portal.py',
+      resolveAppId: () => 'cindy',
+      resolveStateFilePath: () => null,
+      spawnProcess: () => fake.child,
+    });
+
+    const startPromise = service.start();
+    fake.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+    await expect(startPromise).resolves.toBe(true);
+
+    const firstPromise = service.configureShortcuts([
+      { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+    ]);
+    await Promise.resolve();
+    expect(fake.written).toHaveLength(1);
+
+    const secondPromise = service.configureShortcuts([
+      { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+    ]);
+    await expect(firstPromise).resolves.toMatchObject({ ok: false, cancelled: true });
+    expect(fake.written).toHaveLength(2);
+
+    const req2 = JSON.parse(fake.written[1]!);
+    fake.stdout.write(
+      JSON.stringify({
+        id: req2.id,
+        ok: true,
+        shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Press <Control><Alt>space' }],
+      }) + '\n',
+    );
+    await expect(secondPromise).resolves.toMatchObject({
+      ok: true,
+      status: {
+        triggers: { 'voice-input': 'Press <Control><Alt>space' },
+        boundShortcuts: { 'voice-input': true },
+      },
+    });
+    service.stop();
+  });
 });
