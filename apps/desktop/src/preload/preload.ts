@@ -7121,6 +7121,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       options?: import('../shared/companionCloud').CompanionTakeOverOptions,
     ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
       ipcRenderer.invoke('maker:companion-cloud:take-over', botId, options),
+    deleteCompanion: (
+      botId: string,
+      options?: import('../shared/companionCloud').CompanionDeleteOptions,
+    ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:delete', botId, options),
     repairCompanionProfile: (botId: string, request: import('../shared/companionCloud').CompanionProfileRepairRequest): Promise<import('../shared/companionCloud').CompanionProfileRepairResult> =>
       ipcRenderer.invoke('maker:companion-cloud:repair-profile', botId, request),
     switchCompanionHome: (

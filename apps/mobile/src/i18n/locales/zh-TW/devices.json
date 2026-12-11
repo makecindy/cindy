@@ -1132,7 +1132,10 @@
       "discord": "Discord"
     },
     "voice": "語音通話",
-    "wallpaper": "桌布"
+    "wallpaper": "桌布",
+    "keepLocalProject": "保留本機專案目錄與自動化",
+    "deleteDescriptionPurge": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，並徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。此操作無法復原。",
+    "deleteDescriptionKeepProject": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，但會保留本機專案目錄、檔案與自動化，作為普通專案繼續使用。"
   },
   "companionImport": {
     "title": "匯入夥伴",
@@ -1269,7 +1272,12 @@
     "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
     "homeOutdated": "主力電腦「{{device}}」上的 Cindy 版本較舊，請先更新它，或在那台電腦上更換",
     "homeUnreachable": "現在連不上「{{device}}」，它需要在線並開啟「允許同帳號裝置控制本機」",
-    "sendUnreachable": "訊息還沒送到主力電腦「{{device}}」，它可能已離線。可以換一台電腦繼續。"
+    "sendUnreachable": "訊息還沒送到主力電腦「{{device}}」，它可能已離線。可以換一台電腦繼續。",
+    "deleteAction": "刪除夥伴",
+    "deleteTitle": "刪除「{{name}}」？",
+    "deleteConfirm": "刪除夥伴",
+    "deleteDescriptionPurge": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動在背景徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。",
+    "deleteDescriptionKeepProject": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動將本機目錄、檔案與自動化保留為普通專案。"
   },
   "sessionImport": {
     "entry": "從其他工具匯入",

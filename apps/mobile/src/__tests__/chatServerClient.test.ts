@@ -1995,4 +1995,34 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ chatMode: 'topic', topicPostPermission: 'managers' }), id(10));
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(30)}`, 'DELETE', { operationId: 'op-4' }, undefined);
   });
+
+  it('deletes a companion via cloud with purge or keep_project disposition markers', async () => {
+    const actorId = id(50);
+    const calls: Array<{ route: string; method: string; body: unknown }> = [];
+    const request = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      calls.push({ route, method, body });
+      return { ok: true };
+    });
+    const client = createChatServerClient(request as never);
+    await client.deleteCompanion(actorId, 'purge');
+    expect(calls).toEqual([
+      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v1:${actorId}`, value: actorId }) },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+
+    calls.length = 0;
+    await client.deleteCompanion(actorId, 'keep_project');
+    expect(calls).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({
+          key: `companion.deletion-disposition.v1:${actorId}`,
+          value: { actorId, disposition: 'keep_project' },
+        }),
+      },
+      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v1:${actorId}`, value: actorId }) },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+  });
 });

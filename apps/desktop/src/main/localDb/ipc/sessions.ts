@@ -2463,8 +2463,16 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   sessionIds: string[],
   keepTaskHistory: boolean,
   projectSessionIds: string[] = [],
+  options?: {
+    preserveProjectSessions?: boolean;
+    oldProjectDir?: string;
+    retainedProjectDir?: string;
+    recycleWorktrees?: boolean;
+  },
 ): Promise<void> {
-  const ids = [...new Set([...sessionIds, ...projectSessionIds])];
+  const ids = options?.preserveProjectSessions
+    ? [...new Set(sessionIds)]
+    : [...new Set([...sessionIds, ...projectSessionIds])];
   const ownerScope = captureOwnerScope();
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
@@ -2474,6 +2482,9 @@ export async function deleteBotProfileAndDetachSessionsInDb(
       sessionIds: [...new Set(sessionIds)],
       keepTaskHistory,
       projectSessionIds,
+      preserveProjectSessions: options?.preserveProjectSessions,
+      oldProjectDir: options?.oldProjectDir,
+      retainedProjectDir: options?.retainedProjectDir,
     });
   const prepared: SharedTaskClosurePreparation[] = [];
   let committedStatus = false;
@@ -2517,6 +2528,11 @@ export async function deleteBotProfileAndDetachSessionsInDb(
     notifyGhostSessionStatusChange(id, sessionStatus, null);
     removeHookAttachmentDir(id, sessionStatus);
     if (sessionStatus === 'deleted') {
+      if (options?.recycleWorktrees !== false) {
+        void recycleSessionWorktreeForStatusChange(id, 'deleted').catch((error) => {
+          log.warn('Bot task worktree cleanup failed', { sessionId: id, error: String(error) });
+        });
+      }
       void imageCacheStore.removeSession(id).catch((error) => {
         log.warn('Bot task image cleanup failed', { sessionId: id, error: String(error) });
       });

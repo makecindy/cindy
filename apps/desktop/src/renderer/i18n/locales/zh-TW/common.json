@@ -13763,14 +13763,20 @@
       "resume": "恢復夥伴",
       "delete": "永久刪除",
       "deleteTitle": "永久刪除夥伴",
-      "deleteDescription": "刪除 {{name}} 後，夥伴的資料、記憶、工作目錄、通道連線與自動化任務將被移除，無法復原。任務歷史與獨立 worktree 會保留。",
+      "deleteDescription": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，並徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。此操作無法復原。",
       "working": "正在更新…",
       "actionFailed": "操作未完成，請稍後重試。",
       "deleteFailed": "刪除沒有完成。",
       "restart": "重新啟動夥伴",
       "restartDescription": "停止目前執行並重新準備，保留對話記錄、記憶和檔案。",
       "restarting": "正在重新啟動…",
-      "restarted": "已重新啟動，傳送訊息即可繼續。"
+      "restarted": "已重新啟動，傳送訊息即可繼續。",
+      "deleteNamedTitle": "刪除「{{name}}」？",
+      "deleteDescriptionKeepProject": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，但會保留本機專案目錄、檔案與自動化，作為普通專案繼續使用。",
+      "deleteOfflineDescription": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動在背景徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。",
+      "deleteOfflineDescriptionKeepProject": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動將本機目錄、檔案與自動化保留為普通專案。",
+      "keepLocalProject": "保留本機專案目錄與自動化",
+      "deleted": "夥伴已刪除"
     },
     "backToChat": "返回對話",
     "memory": {

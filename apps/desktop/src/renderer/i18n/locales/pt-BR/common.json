@@ -13950,14 +13950,20 @@
       "resume": "Retomar amigo",
       "delete": "Excluir permanentemente",
       "deleteTitle": "Excluir amigo permanentemente",
-      "deleteDescription": "Excluir {{name}} remove permanentemente o perfil, a memória, o diretório de trabalho, as conexões de canais e as tarefas automatizadas do amigo. O histórico de tarefas e os worktrees separados são mantidos.",
+      "deleteDescription": "Remove {{name}}, desconecta chats em grupo e canais de IM externos e limpa a pasta local, automações, histórico e worktrees. Esta ação não pode ser desfeita.",
       "working": "Atualizando…",
       "actionFailed": "A ação não foi concluída. Tente novamente em instantes.",
       "deleteFailed": "O amigo não foi excluído.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Interrompa a execução atual e prepare um novo início. O histórico da conversa, as memórias e os arquivos são mantidos.",
       "restarting": "Reiniciando…",
-      "restarted": "Reiniciado. Envie uma mensagem para continuar."
+      "restarted": "Reiniciado. Envie uma mensagem para continuar.",
+      "deleteNamedTitle": "Excluir “{{name}}”?",
+      "deleteDescriptionKeepProject": "Remove {{name}} e desconecta chats em grupo e canais de IM externos, mantendo a pasta local, os arquivos e as automações como projeto comum.",
+      "deleteOfflineDescription": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele limpará em segundo plano a pasta local, automações, histórico e worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele manterá em segundo plano a pasta local, os arquivos e as automações como projeto comum.",
+      "keepLocalProject": "Manter pasta do projeto local e automações",
+      "deleted": "Amigo excluído"
     },
     "backToChat": "Voltar à conversa",
     "memory": {

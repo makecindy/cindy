@@ -445,6 +445,24 @@ describe('project automation concurrent mutations', () => {
       expect(stored.size).toBe(2);
     });
   });
+
+  it('migrates schedules and consent to the retained project directory', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored, files, fileKey }) => {
+      const target = path.join(path.dirname(dir), 'retained-project');
+      await loader.upsertSchedule(dir, projectConfig({ id: 'daily', followTeammateModel: true }));
+      expect(stored.size).toBe(1);
+      const sourceFileKey = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const targetFileKey = fileKey(path.join(target, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const content = files.get(sourceFileKey)!;
+      files.delete(sourceFileKey);
+      files.set(targetFileKey, content);
+
+      const migrated = await loader.migrateProjectSchedules(dir, target);
+      expect(migrated).toBe(1);
+      expect([...stored.values()].map((s) => s.workingDir)).toEqual([target]);
+      expect(await loader.reconcile(target)).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
+    });
+  });
 });
 
 describe('project automation import approval', () => {

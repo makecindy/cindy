@@ -863,6 +863,9 @@ export interface BotsDeleteProfileArgs {
   keepTaskHistory: boolean;
   at: number;
   projectSessionIds?: string[];
+  preserveProjectSessions?: boolean;
+  oldProjectDir?: string;
+  retainedProjectDir?: string;
 }
 export interface ImRotateSessionArgs {
   previousSessionId: string | null;

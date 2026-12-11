@@ -15,6 +15,7 @@ export interface BotLifecycleActionRequest {
   botId: string;
   action: BotLifecycleAction;
   confirmName?: string;
+  keepLocalProject?: boolean;
   worktreeDisposition?: BotWorktreeDisposition;
   keepTaskHistory?: boolean;
 }

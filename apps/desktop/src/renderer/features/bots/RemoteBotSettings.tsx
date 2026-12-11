@@ -66,7 +66,7 @@ export function RemoteBotSettings(props: Props) {
 function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home', wallpaperEntry }: Props) {
   const { t, i18n } = useTranslation();
   const homeActor = cloudCompanionAt(useCompanionCloud(), bot.deviceId, bot.id);
-  const { confirm } = useConfirmDialog();
+  const { confirm, confirmWithCheckbox } = useConfirmDialog();
   const [data, setData] = useState<RemoteBotSettingsData | null>(null);
   const [resourceId, setResourceId] = useState(initialPage === 'memory' ? `settings:${bot.id}/memory` : initialPage === 'capabilities' ? `settings:${bot.id}/connections` : bot.id);
   const [page, setPage] = useState<string | null>(null);
@@ -239,27 +239,47 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     setReceipt(null);
     try {
       const confirmation = target.action.confirmation;
-      if (
-        confirmation &&
-        !(await confirm(
-          {
-            title: label(confirmation.title),
-            description: confirmation.body ? label(confirmation.body) : undefined,
-            confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : undefined,
-            confirmVariant: target.action.tone === 'destructive' ? 'destructive' : 'default',
-            ...(target.id === 'delete'
-              ? {
-                  requireTypedConfirmation: {
-                    expected: label(data.resource.display.title),
-                    label: t('bots.creationName'),
-                  },
-                }
-              : {}),
-          },
-          abort.current?.signal,
-        ))
-      )
-        return false;
+      const supportsKeepLocalProject = target.id === 'delete'
+        && Boolean(target.action.fields?.some((field) => field.id === 'keepLocalProject'));
+      let keepLocalProject = false;
+      if (confirmation) {
+        if (supportsKeepLocalProject) {
+          const companionName = label(data.resource.display.title);
+          const result = await confirmWithCheckbox({
+            title: t('bots.lifecycle.deleteNamedTitle', { name: companionName }),
+            description: t('bots.lifecycle.deleteDescription', { name: companionName }),
+            confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : t('bots.lifecycle.delete'),
+            confirmVariant: 'destructive',
+            checkboxLabel: t('bots.lifecycle.keepLocalProject'),
+            checkboxDefaultChecked: false,
+            checkedOverrides: {
+              description: t('bots.lifecycle.deleteDescriptionKeepProject', { name: companionName }),
+              confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : t('bots.lifecycle.delete'),
+              confirmVariant: 'destructive',
+            },
+          });
+          if (!result.ok) return false;
+          keepLocalProject = result.checked;
+        } else if (
+          !(await confirm(
+            {
+              title: target.id === 'delete'
+                ? t('bots.lifecycle.deleteNamedTitle', { name: label(data.resource.display.title) })
+                : label(confirmation.title),
+              description: target.id === 'delete'
+                ? t('bots.lifecycle.deleteDescription', { name: label(data.resource.display.title) })
+                : confirmation.body
+                  ? label(confirmation.body)
+                  : undefined,
+              confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : undefined,
+              confirmVariant: target.action.tone === 'destructive' ? 'destructive' : 'default',
+            },
+            abort.current?.signal,
+          ))
+        ) {
+          return false;
+        }
+      }
       if (!current() || !online.current) return false;
       const fresh = await read(resourceId);
       if (!current() || !online.current) return false;
@@ -275,6 +295,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       const cleanWallpaper = target.id === 'delete' && mutation
         ? prepareRemoteCompanionWallpaperCleanup(bot.deviceId, bot.id)
         : undefined;
+      const freshSupportsKeepProject = Boolean(action.fields?.some((field) => field.id === 'keepLocalProject'));
       const response = (await window.electronAPI.deviceLink.invoke(
         bot.deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -286,7 +307,9 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
             actionId: action.id,
             input:
               target.id === 'delete'
-                ? { confirmName: label(fresh.resource.display.title) }
+                ? freshSupportsKeepProject
+                  ? { keepLocalProject }
+                  : { confirmName: label(fresh.resource.display.title) }
                 : values,
           },
         ],
@@ -434,7 +457,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
   const fields = (item: SettingsPanel) =>
     item.action?.fields?.map((field) => {
       const id = `remote-bot-${field.id}`;
-      if (['modelChain', 'taskModel', 'taskFollowsPrimary', 'confirmName'].includes(field.id)) return null;
+      if (['modelChain', 'taskModel', 'taskFollowsPrimary', 'confirmName', 'keepLocalProject'].includes(field.id)) return null;
       const change = (value: string | boolean) => {
         if (!disabled && !revisionPendingRef.current)
           setDraft((valueBefore) => ({ ...valueBefore, [field.id]: value }));

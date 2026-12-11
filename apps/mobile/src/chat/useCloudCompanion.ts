@@ -84,6 +84,21 @@ export function useCloudCompanionHome(enabled: boolean) {
     if (!actor) throw new Error('COMPANION_NOT_FOUND');
     return actor.homeDeviceId;
   }, [api]);
+  const deleteCompanion = useCallback(async (actorId: string, options?: { keepLocalProject?: boolean }): Promise<void> => {
+    await api.client.deleteCompanion(actorId, options?.keepLocalProject ? 'keep_project' : 'purge');
+    await forgetCloudConversation(actorId).catch(() => undefined);
+    const previous = peekCachedCloudHome(api.userId, api.realm);
+    if (previous) {
+      const nextActors = previous.actors.filter(actor => actor.id !== actorId);
+      const nextCindyIds = (previous.cindyIds ?? []).filter(id => nextActors.some(actor => actor.externalId === id));
+      await cacheCloudHome(api.userId, api.realm, {
+        ...previous,
+        actors: nextActors,
+        cindyIds: nextCindyIds,
+      }, api.current);
+    }
+    void refresh();
+  }, [api, refresh]);
   return { supported: cached?.supported === true, actors: cached?.actors ?? NO_ACTORS,
-    cindyIds: cached?.cindyIds ?? NO_CINDY_IDS, deviceNames, error: failure?.owner === api.owner ? failure.error : null, refresh, setHome, readHome };
+    cindyIds: cached?.cindyIds ?? NO_CINDY_IDS, deviceNames, error: failure?.owner === api.owner ? failure.error : null, refresh, setHome, readHome, deleteCompanion };
 }

@@ -8,6 +8,9 @@ export async function commitBotProfileDeletion(input: {
   sessionIds: string[];
   keepTaskHistory: boolean;
   projectSessionIds?: string[];
+  preserveProjectSessions?: boolean;
+  oldProjectDir?: string;
+  retainedProjectDir?: string;
   assertCurrent?(): void;
 }): Promise<BotsDeleteProfileResult> {
   const client = getDbClient();
@@ -27,6 +30,9 @@ export async function commitBotProfileDeletion(input: {
       sessionIds: [...new Set(input.sessionIds)],
       keepTaskHistory: input.keepTaskHistory,
       ...(input.projectSessionIds?.length ? { projectSessionIds: [...new Set(input.projectSessionIds)] } : {}),
+      ...(input.preserveProjectSessions ? { preserveProjectSessions: true } : {}),
+      ...(input.oldProjectDir ? { oldProjectDir: input.oldProjectDir } : {}),
+      ...(input.retainedProjectDir ? { retainedProjectDir: input.retainedProjectDir } : {}),
       at: Date.now(),
     });
   });

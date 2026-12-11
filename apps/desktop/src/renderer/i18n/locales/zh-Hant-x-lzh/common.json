@@ -13763,14 +13763,20 @@
       "resume": "恢復同伴",
       "delete": "永刪之",
       "deleteTitle": "永久刪除同伴",
-      "deleteDescription": "刪 {{name}} 後，同伴之資料、記憶、工作目錄、通道連線與自運差事皆將移除，不可復原。差事歷史與獨立 worktree 則存。",
+      "deleteDescription": "刪 {{name}} 後，除其同伴之名，斷群聊與外道，並盡清本機目錄、自運、對話與 worktree。此舉不可復原。",
       "working": "方更…",
       "actionFailed": "操作未竟，請稍後再試。",
       "deleteFailed": "刪除未竟。",
       "restart": "重啟同伴",
       "restartDescription": "止當前之行而重備，言談錄、記憶與卷皆存。",
       "restarting": "方重啟…",
-      "restarted": "已重啟，遣訊即可續之。"
+      "restarted": "已重啟，遣訊即可續之。",
+      "deleteNamedTitle": "刪「{{name}}」乎？",
+      "deleteDescriptionKeepProject": "刪 {{name}} 後，除其同伴之名，斷群聊與外道，然仍留本機目錄、卷宗與自運，作常務專案續用。",
+      "deleteOfflineDescription": "立除 {{name}} 之同伴名並斷群聊與外道；原機他日復連時，自於後台盡清本機目錄、自運、對話與 worktree。",
+      "deleteOfflineDescriptionKeepProject": "立除 {{name}} 之同伴名並斷群聊與外道；原機他日復連時，自於後台留其本機目錄、卷宗與自運為常務專案。",
+      "keepLocalProject": "保留本機專案目錄與自運",
+      "deleted": "同伴已刪"
     },
     "backToChat": "歸言談",
     "memory": {

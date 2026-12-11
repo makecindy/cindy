@@ -13950,14 +13950,20 @@
       "resume": "Reanudar amigo",
       "delete": "Eliminar permanentemente",
       "deleteTitle": "Eliminar amigo permanentemente",
-      "deleteDescription": "Al eliminar a {{name}} permanentemente, se eliminan su perfil, memoria, directorio de trabajo, conexiones de canales y tareas automatizadas. Se conservan el historial de tareas y los worktrees independientes.",
+      "deleteDescription": "Elimina a {{name}}, desconecta los chats grupales y canales IM externos, y limpia su carpeta local, automatizaciones, historial y worktrees. Esta acción no se puede deshacer.",
       "working": "Actualizando…",
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
-      "restarted": "Se reinició. Envía un mensaje para continuar."
+      "restarted": "Se reinició. Envía un mensaje para continuar.",
+      "deleteNamedTitle": "¿Eliminar a «{{name}}»?",
+      "deleteDescriptionKeepProject": "Elimina a {{name}} y desconecta los chats grupales y canales IM externos, pero conserva la carpeta local, los archivos y las automatizaciones como proyecto normal.",
+      "deleteOfflineDescription": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, limpiará en segundo plano la carpeta local, las automatizaciones, el historial y los worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, conservará en segundo plano la carpeta local, los archivos y las automatizaciones como proyecto normal.",
+      "keepLocalProject": "Conservar la carpeta del proyecto local y las automatizaciones",
+      "deleted": "Amigo eliminado"
     },
     "backToChat": "Volver al chat",
     "memory": {

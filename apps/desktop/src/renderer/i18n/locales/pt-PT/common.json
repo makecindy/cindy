@@ -13950,14 +13950,20 @@
       "resume": "Retomar amigo",
       "delete": "Eliminar permanentemente",
       "deleteTitle": "Eliminar amigo permanentemente",
-      "deleteDescription": "Eliminar {{name}} remove permanentemente o perfil, a memória, o diretório de trabalho, as ligações a canais e as tarefas automatizadas do amigo. O histórico de tarefas e as worktrees separadas são mantidos.",
+      "deleteDescription": "Remove {{name}}, desliga chats de grupo e canais IM externos e limpa a pasta local, automatizações, histórico e worktrees. Esta ação não pode ser anulada.",
       "working": "A atualizar…",
       "actionFailed": "A ação não foi concluída. Tente novamente dentro de momentos.",
       "deleteFailed": "O amigo não foi eliminado.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Pare a execução atual e prepare um novo início. O histórico de conversas, as memórias e os ficheiros são mantidos.",
       "restarting": "A reiniciar…",
-      "restarted": "Reiniciado. Envie uma mensagem para continuar."
+      "restarted": "Reiniciado. Envie uma mensagem para continuar.",
+      "deleteNamedTitle": "Eliminar “{{name}}”?",
+      "deleteDescriptionKeepProject": "Remove {{name}} e desliga chats de grupo e canais IM externos, mantendo a pasta local, os ficheiros e as automatizações como projeto normal.",
+      "deleteOfflineDescription": "Remove {{name}} de imediato e desliga chats de grupo e canais IM externos. Quando o computador original voltar a ficar online, irá limpar em segundo plano a pasta local, automatizações, histórico e worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Remove {{name}} de imediato e desliga chats de grupo e canais IM externos. Quando o computador original voltar a ficar online, irá manter em segundo plano a pasta local, os ficheiros e as automatizações como projeto normal.",
+      "keepLocalProject": "Manter pasta do projeto local e automatizações",
+      "deleted": "Amigo eliminado"
     },
     "backToChat": "Voltar à conversa",
     "memory": {

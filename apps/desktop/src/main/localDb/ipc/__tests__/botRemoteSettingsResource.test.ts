@@ -113,11 +113,18 @@ describe('opaque teammate settings actions', () => {
   });
   it('uses the registered lifecycle coordinator and does not leak raw cleanup errors', async () => {
     const f = fixture(); const resource = await f.get();
+    const delAction = resource.actions!.find(action => action.id === actionId(resource, 'delete'))!;
+    expect(delAction.fields?.map(field => field.id)).toEqual(['keepLocalProject']);
     vi.mocked(f.deps.lifecycle).mockResolvedValueOnce({ warnings: ['PRIVATE/path/token'] });
-    const result = await f.host.invoke(f.context, f.request(actionId(resource, 'delete'), { confirmName: 'Cindy' }));
-    expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', 'Cindy', expect.any(Function));
+    const result = await f.host.invoke(f.context, f.request(delAction.id, { keepLocalProject: true }));
+    expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', { confirmName: undefined, keepLocalProject: true }, expect.any(Function));
     expect(JSON.stringify(result)).not.toContain('PRIVATE');
     expect(result.effects.some(effect => effect.kind === 'refresh-resource')).toBe(false);
+  });
+  it('accepts legacy confirmName on delete and defaults keepLocalProject to false', async () => {
+    const f = fixture(); const resource = await f.get();
+    await f.host.invoke(f.context, f.request(actionId(resource, 'delete'), { confirmName: 'Cindy' }));
+    expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', { confirmName: 'Cindy', keepLocalProject: false }, expect.any(Function));
   });
   it('confirms resuming a paused teammate with resume copy, not the restart warning', async () => {
     const f = fixture(); const active = await f.get();

@@ -388,6 +388,46 @@ export class ProjectAutomationLoader {
     });
   }
 
+  async migrateProjectSchedules(
+    fromWorkingDir: string,
+    toWorkingDir: string,
+    assertCurrent?: () => void,
+  ): Promise<number> {
+    const oldKey = workingDirKey(fromWorkingDir);
+    const oldSpelling = workingDirStoragePath(fromWorkingDir);
+    await this.deleteProjectSchedules(fromWorkingDir, assertCurrent ? {
+      assertCurrent,
+      async finish() {
+        assertCurrent();
+      },
+    } : undefined);
+    assertCurrent?.();
+    const db = this.deps.getDb();
+    if (typeof db?.delete === 'function') {
+      await db
+        .delete(projectAutomationConsents)
+        .where(eq(projectAutomationConsents.workingDir, oldSpelling))
+        .catch(() => undefined);
+    }
+    const allSchedules = await this.deps.storage.list();
+    let migrated = 0;
+    for (const schedule of allSchedules) {
+      if (schedule.source === 'project' || !schedule.workingDir) continue;
+      if (workingDirKey(schedule.workingDir) !== oldKey) continue;
+      assertCurrent?.();
+      await this.deps.scheduler.update(schedule.id, { workingDir: toWorkingDir });
+      migrated += 1;
+    }
+    assertCurrent?.();
+    const read = await this.readProjectAutomations(toWorkingDir, { force: true });
+    if (read.kind === 'loaded') {
+      assertCurrent?.();
+      const result = await this.reconcile(toWorkingDir, read.configHash);
+      migrated += result.inserted + result.updated;
+    }
+    return migrated;
+  }
+
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
     const key = workingDirKey(workingDir);
     const previous = this.mutationTails.get(key) ?? Promise.resolve();

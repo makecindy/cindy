@@ -1,4 +1,8 @@
-import { createBotLifecycleCore } from './botLifecycleCore.js';
+import {
+  createBotLifecycleCore,
+  type BotDeletedContext,
+  type BotLifecycleRunOptions,
+} from './botLifecycleCore.js';
 
 import { app, BrowserWindow, ipcMain } from 'electron';
 import type { Maker } from '@cindy/maker-core';
@@ -25,6 +29,8 @@ import {
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 
+export type { BotDeletedContext, BotLifecycleRunOptions };
+
 const log = createLogger('maker-ipc:bot-lifecycle');
 
 export interface BotLifecycleServiceDeps {
@@ -34,12 +40,22 @@ export interface BotLifecycleServiceDeps {
     sessionIds: string[],
     keepTaskHistory: boolean,
     projectSessionIds?: string[],
+    options?: {
+      preserveProjectSessions?: boolean;
+      oldProjectDir?: string;
+      retainedProjectDir?: string;
+      recycleWorktrees?: boolean;
+    },
   ) => Promise<void>;
   restartRuntime?: (sessionId: string, assertOwnerCurrent: () => void) => Promise<void>;
   now?: () => number;
   onPaused?: (botId: string) => void | Promise<void>;
   onBeforeDelete?: (botId: string) => void | Promise<void>;
-  onDeleted?: (botId: string, assertOwnerCurrent: () => void) => void | Promise<void>;
+  onDeleted?: (
+    botId: string,
+    assertOwnerCurrent: () => void,
+    context?: BotDeletedContext,
+  ) => void | Promise<void>;
   onResumed?: (botId: string) => void | Promise<void>;
   onLifecycleChanged?: (botId: string) => void | Promise<void>;
 }
@@ -59,19 +75,33 @@ function broadcastBotLifecycleChanged(payload: {
   }
 }
 
+function broadcastRecentProjectChanged(projectDir: string): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('local-db:recent-workdirs:changed', { path: projectDir });
+  }
+}
+
 export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
   return createBotLifecycleCore({
-    ...deps, db: getDbClient, closeSession: id => deps.maker.closeSession(id),
+    ...deps,
+    db: getDbClient,
+    closeSession: id => deps.maker.closeSession(id),
     deleteProfileAndDetachSessions: deps.deleteProfileAndDetachSessions ?? deleteBotProfileAndDetachSessionsInDb,
-    activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath,
-    resolveBotCanonicalSession, broadcastBotLifecycleChanged, broadcastBotRemoteResourceChanged,
-    userDataDir: () => app.getPath('userData'), log,
+    activeOwnerScopeKey,
+    isAppSessionBoundaryPending,
+    ownerScopedUserDataPath,
+    resolveBotCanonicalSession,
+    broadcastBotLifecycleChanged,
+    broadcastBotRemoteResourceChanged,
+    userDataDir: () => app.getPath('userData'),
+    log,
     async removeRecentProject(projectDir) {
       if ((await removeRecentWorkdir(projectDir)).deleted) {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) win.webContents.send('local-db:recent-workdirs:changed', { path: projectDir });
-        }
+        broadcastRecentProjectChanged(projectDir);
       }
+    },
+    notifyRecentProjectChanged(projectDir) {
+      broadcastRecentProjectChanged(projectDir);
     },
     async removeWallpaper(botId) {
       broadcastCompanionWallpapers(await deleteCompanionWallpaper(botId));
@@ -80,9 +110,13 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
 }
 
 let registeredLifecycleService: ReturnType<typeof createBotLifecycleService> | null = null;
-export function runRegisteredBotLifecycleAction(request: BotLifecycleActionRequest, beforeRun: () => Promise<void>) {
+export function runRegisteredBotLifecycleAction(
+  request: BotLifecycleActionRequest,
+  beforeRun: () => Promise<void>,
+  options?: BotLifecycleRunOptions,
+) {
   if (!registeredLifecycleService) throwIpcError('PRECONDITION_FAILED', 'Lifecycle unavailable');
-  return registeredLifecycleService.run(request, beforeRun);
+  return registeredLifecycleService.run(request, beforeRun, options);
 }
 
 export function registerBotLifecycleHandlers(deps: BotLifecycleServiceDeps): void {
@@ -100,11 +134,12 @@ export function registerBotLifecycleHandlers(deps: BotLifecycleServiceDeps): voi
       botId,
       action: action as BotLifecycleActionRequest['action'],
       confirmName: typeof body.confirmName === 'string' ? body.confirmName : undefined,
+      keepLocalProject: typeof body.keepLocalProject === 'boolean' ? body.keepLocalProject : undefined,
       worktreeDisposition:
         body.worktreeDisposition === 'retain' || body.worktreeDisposition === 'recycle'
           ? body.worktreeDisposition
           : undefined,
-      keepTaskHistory: body.keepTaskHistory === true,
+      keepTaskHistory: typeof body.keepTaskHistory === 'boolean' ? body.keepTaskHistory : undefined,
     });
   });
 }

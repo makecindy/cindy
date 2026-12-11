@@ -18,7 +18,12 @@ export interface BotRemoteSettingsDeps {
   assertOwner(owner: string): void;
   read(botId: string): Promise<Settings>;
   update(input: Record<string, unknown>, version: number): Promise<unknown>;
-  lifecycle(botId: string, operation: 'restart' | 'delete' | 'resume', confirmName: string | undefined, guard: () => Promise<void>): Promise<{ warnings?: string[] }>;
+  lifecycle(
+    botId: string,
+    operation: 'restart' | 'delete' | 'resume',
+    options: { confirmName?: string; keepLocalProject?: boolean } | undefined,
+    guard: () => Promise<void>,
+  ): Promise<{ warnings?: string[] }>;
   skills(botId: string): Promise<Array<{ slug: string; name: string; description: string; updatedAt: string | number }>>;
   directHistory?(botId: string): Promise<string>;
   modelGroups?(): ModelGroupsConfig;
@@ -45,7 +50,8 @@ const copy = {
   restart: text('Restart Buddy', '重启伙伴', '重新啟動夥伴', '仲間を再起動', '동반자 다시 시작', {"es":"Reiniciar amigo","fr":"Redémarrer l’ami","de":"Freund neu starten","pt-PT":"Reiniciar amigo","pt-BR":"Reiniciar amigo","id":"Mulai ulang Buddy","zh-Hant-x-lzh":"重啟同伴","zh-Hans-x-lzh":"重启同伴"}),
   restartBody: text('Stop current work and rebuild context on your next message. History, memory and files stay. Independent sessions continue; queued input stays paused.', '停止当前工作，下一条消息重建上下文。记录、记忆和文件保留，独立任务继续，排队输入保持暂停。', '停止目前工作，下一則訊息重建上下文。記錄、記憶和檔案保留，獨立任務繼續，排隊輸入保持暫停。', '現在の作業を停止し、次のメッセージでコンテキストを再構築します。履歴、記憶、ファイルは保持されます。独立したタスクは続行し、待機中の入力は一時停止します。', '현재 작업을 중지하고 다음 메시지에서 컨텍스트를 다시 구성합니다. 기록, 기억, 파일은 유지됩니다. 독립 작업은 계속 실행되며 대기 입력은 일시 중지됩니다.', {"es":"Detiene el trabajo actual y reconstruye el contexto con tu próximo mensaje. Se conservan el historial, la memoria y los archivos. Las tareas independientes continúan; las entradas en cola siguen en pausa.","fr":"Arrêter le travail en cours et reconstruire le contexte à votre prochain message. L’historique, la mémoire et les fichiers sont conservés. Les tâches indépendantes continuent ; les messages en attente restent en pause.","de":"Aktuelle Arbeit stoppen und den Kontext bei deiner nächsten Nachricht neu aufbauen. Verlauf, Gedächtnis und Dateien bleiben erhalten. Unabhängige Aufgaben laufen weiter; Eingaben in der Warteschlange bleiben pausiert.","pt-PT":"Interrompe o trabalho atual e reconstrói o contexto na sua próxima mensagem. O histórico, a memória e os ficheiros são mantidos. As tarefas independentes continuam; as entradas em fila permanecem em pausa.","pt-BR":"Interrompe o trabalho atual e reconstrói o contexto na sua próxima mensagem. O histórico, a memória e os arquivos são mantidos. Tarefas independentes continuam; as entradas na fila permanecem pausadas.","id":"Hentikan pekerjaan saat ini dan bangun ulang konteks pada pesan kamu berikutnya. Riwayat, memori, dan file tetap ada. Tugas independen tetap berjalan; input dalam antrean tetap dijeda.","zh-Hant-x-lzh":"止目前之工作，下一則訊至時重建上下文。記錄、記憶與卷皆存，獨立差事照行，排隊之輸入仍暫停。","zh-Hans-x-lzh":"止目前之工作，下一则讯至时重建上下文。记录、记忆与卷皆存，独立差事照行，排队之输入仍暂停。"}),
   delete: text('Delete Buddy', '删除伙伴', '刪除夥伴', '仲間を削除', '동반자 삭제', {"es":"Eliminar amigo","fr":"Supprimer l’ami","de":"Freund löschen","pt-PT":"Eliminar amigo","pt-BR":"Excluir amigo","id":"Hapus Buddy","zh-Hant-x-lzh":"刪同伴","zh-Hans-x-lzh":"删同伴"}),
-  deleteBody: text('Permanently delete this buddy’s profile, memory, skills and workspace. Session history and independent worktrees are retained. Type the full name to delete.', '永久删除伙伴的资料、记忆、技能和工作区。任务记录和独立 worktree 保留。输入完整名字后删除。', '永久刪除夥伴的資料、記憶、技能和工作區。任務記錄和獨立 worktree 保留。輸入完整名字後刪除。', 'プロフィール、記憶、スキル、ワークスペースを完全に削除します。タスク履歴と独立した worktree は保持されます。削除するには名前全体を入力してください。', '프로필, 기억, 스킬, 작업 공간을 영구 삭제합니다. 작업 기록과 독립 worktree는 유지됩니다. 삭제하려면 전체 이름을 입력하세요.', {"es":"Elimina permanentemente el perfil, la memoria, las habilidades y el espacio de trabajo de este amigo. Se conservan el historial de tareas y los worktrees independientes. Escribe el nombre completo para eliminarlo.","fr":"Supprimer définitivement le profil, la mémoire, les compétences et l’espace de travail de cet ami. L’historique des tâches et les worktrees indépendants sont conservés. Saisissez le nom complet pour confirmer la suppression.","de":"Profil, Gedächtnis, Skills und Arbeitsbereich dieses Freundes dauerhaft löschen. Aufgabenverlauf und unabhängige Worktrees bleiben erhalten. Gib zum Löschen den vollständigen Namen ein.","pt-PT":"Elimine permanentemente o perfil, a memória, as competências e o espaço de trabalho deste amigo. O histórico de tarefas e as worktrees independentes são mantidos. Escreva o nome completo para eliminar.","pt-BR":"Exclui permanentemente o perfil, a memória, as habilidades e o espaço de trabalho deste amigo. O histórico de tarefas e as worktrees independentes são mantidos. Digite o nome completo para excluir.","id":"Hapus permanen profil, memori, Skill, dan ruang kerja buddy ini. Riwayat tugas dan worktree independen tetap disimpan. Ketik nama lengkap untuk menghapus.","zh-Hant-x-lzh":"永久刪除同伴之資料、記憶、技藝與工作區。差事記錄與獨立 worktree 保留。輸入完整之名，方可刪除。","zh-Hans-x-lzh":"永久删除同伴之资料、记忆、技艺与工作区。差事记录与独立 worktree 保留。输入完整之名，方可删除。"}),
+  deleteBody: text('Removes this buddy, disconnects group chats and external IM channels, and clears its local folder, automations, chat history, and worktrees. Turn on the option below to keep the local project folder and automations as a regular project.', '将移除伙伴身份、断开群聊与外部 IM 通道，并清理本地伙伴目录、自动化、对话记录与关联 worktree。如需保留目录与自动化作为普通项目继续使用，请开启下方选项。', '將移除夥伴身分、中斷群聊與外部 IM 通道，並清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。如需保留目錄與自動化作為普通專案繼續使用，請開啟下方選項。', '仲間を削除し、グループチャットや外部 IM 連携を解除して、ローカルフォルダ、自動化、チャット履歴、worktree を削除します。通常のプロジェクトとして残す場合は下のオプションをオンにしてください。', '동반자를 삭제하고 그룹 채팅과 외부 IM 연결을 해제하며 로컬 폴더, 자동화, 대화 기록 및 worktree를 정리합니다. 일반 프로젝트로 유지하려면 아래 옵션을 켜세요.', {"es":"Elimina este amigo, desconecta chats grupales y canales IM externos y limpia su carpeta local, automatizaciones, historial y worktrees. Activa la opción inferior para conservar la carpeta y las automatizaciones como proyecto normal.","fr":"Supprime cet ami, déconnecte les discussions de groupe et canaux IM externes, et efface son dossier local, ses automatisations, son historique et ses worktrees. Activez l’option ci-dessous pour conserver le dossier et les automatisations comme projet ordinaire.","de":"Entfernt diesen Freund, trennt Gruppenchats und externe IM-Kanäle und löscht den lokalen Ordner, Automatisierungen, Chatverlauf und Worktrees. Aktiviere die Option unten, um Ordner und Automatisierungen als reguläres Projekt zu behalten.","pt-PT":"Remove este amigo, desliga chats de grupo e canais IM externos e limpa a pasta local, automatizações, histórico e worktrees. Ative a opção abaixo para manter a pasta e as automatizações como projeto normal.","pt-BR":"Remove este amigo, desconecta chats em grupo e canais de IM externos e limpa a pasta local, automações, histórico e worktrees. Ative a opção abaixo para manter a pasta e as automações como projeto comum.","id":"Menghapus rekan ini, memutus obrolan grup dan saluran IM eksternal, serta membersihkan folder lokal, otomasi, riwayat obrolan, dan worktree. Aktifkan opsi di bawah untuk menyimpan folder lokal dan otomasi sebagai proyek biasa.","zh-Hant-x-lzh":"刪此同伴，斷群聊與外道，並盡除本機目錄、自運、對話與 worktree。若欲留目錄與自運為常務專案，請啟下項。","zh-Hans-x-lzh":"删此同伴，断群聊与外道，并尽除本机目录、自运、对话与 worktree。若欲留目录与自运为常务项目，请启下项。"}),
+  keepLocalProject: text('Keep local project folder and automations', '保留本地项目目录与自动化', '保留本機專案目錄與自動化', 'ローカルプロジェクトと自動化を残す', '로컬 프로젝트 폴더 및 자동화 유지', {"es":"Conservar la carpeta del proyecto local y las automatizaciones","fr":"Conserver le dossier du projet local et les automatisations","de":"Lokalen Projektordner und Automatisierungen behalten","pt-PT":"Manter pasta do projeto local e automatizações","pt-BR":"Manter pasta do projeto local e automações","id":"Simpan folder proyek lokal dan otomasi","zh-Hant-x-lzh":"保留本機專案目錄與自運","zh-Hans-x-lzh":"保留本机项目目录与自运"}),
   resume: text('Resume Buddy', '恢复伙伴', '恢復夥伴', '仲間を再開', '동반자 재개', {"es":"Reanudar amigo","fr":"Réactiver l’ami","de":"Freund fortsetzen","pt-PT":"Retomar amigo","pt-BR":"Retomar amigo","id":"Lanjutkan Buddy","zh-Hant-x-lzh":"復起同伴","zh-Hans-x-lzh":"复起同伴"}),
   resumeBody: text('Your buddy starts taking messages and background work again. History, memory and files are unchanged; automations you paused yourself stay paused.', '恢复后伙伴重新接收消息和后台工作。记录、记忆和文件不变，你手动暂停的自动化仍保持暂停。', '恢復後夥伴重新接收訊息和背景工作。記錄、記憶和檔案不變，你手動暫停的自動化仍保持暫停。', '再開すると、仲間はメッセージとバックグラウンド作業を再び受け付けます。履歴、記憶、ファイルは変わらず、手動で一時停止した自動化は一時停止のままです。', '재개하면 동반자가 메시지와 백그라운드 작업을 다시 받습니다. 기록, 기억, 파일은 그대로이며 직접 일시 중지한 자동화는 계속 일시 중지됩니다.', {"es":"Tu amigo vuelve a recibir mensajes y trabajo en segundo plano. El historial, la memoria y los archivos no cambian; las automatizaciones que pausaste manualmente siguen en pausa.","fr":"Votre ami recommence à recevoir des messages et à travailler en arrière-plan. L’historique, la mémoire et les fichiers restent inchangés ; les automatisations que vous avez vous-même mises en pause le restent.","de":"Dein Freund nimmt wieder Nachrichten und Hintergrundarbeiten an. Verlauf, Gedächtnis und Dateien bleiben unverändert; Automatisierungen, die du selbst pausiert hast, bleiben pausiert.","pt-PT":"O seu amigo volta a aceitar mensagens e trabalho em segundo plano. O histórico, a memória e os ficheiros permanecem inalterados; as automatizações que colocou em pausa manualmente continuam em pausa.","pt-BR":"Seu amigo volta a receber mensagens e tarefas em segundo plano. O histórico, a memória e os arquivos não mudam; as automações que você pausou manualmente permanecem pausadas.","id":"Buddy kamu kembali menerima pesan dan kerja di latar belakang. Riwayat, memori, dan file tidak berubah; Otomasi yang kamu jeda sendiri tetap dijeda.","zh-Hant-x-lzh":"復起之後，同伴重新受訊、行背景工作。記錄、記憶與卷不變；君手動暫停之自運仍暫停。","zh-Hans-x-lzh":"复起之后，同伴重新受讯、行背景工作。记录、记忆与卷不变；君手动暂停之自运仍暂停。"}),
   save: text('Save Changes', '保存更改', '儲存變更', '変更を保存', '변경 사항 저장', {"es":"Guardar cambios","fr":"Enregistrer les modifications","de":"Änderungen speichern","pt-PT":"Guardar alterações","pt-BR":"Salvar alterações","id":"Simpan perubahan","zh-Hant-x-lzh":"存變更","zh-Hans-x-lzh":"存变更"}),
@@ -115,7 +121,7 @@ export function createBoundBotResourceActions(
 export function botDeleteAction(id: string) {
   return { id, label: copy.delete, tone: 'destructive',
     confirmation: { title: copy.delete, body: copy.deleteBody, confirmLabel: copy.delete },
-    fields: [{ id: 'confirmName', label: copy.name, kind: 'text', required: true }] } satisfies RemoteActionDescriptor;
+    fields: [{ id: 'keepLocalProject', label: copy.keepLocalProject, kind: 'toggle' }] } satisfies RemoteActionDescriptor;
 }
 
 const botDeletionReceipts = new WeakMap<object, string>();
@@ -238,7 +244,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
     };
     await guard();
     const input = request.input ?? {};
-    const allowed: readonly string[] = { models: ['followsDefault', 'modelChain', 'taskFollowsPrimary', 'taskModel'], profile: ['name', 'description', 'identity'], memory: ['memory', 'userContext'], permissions: ['permissions'], restart: [], resume: [], delete: ['confirmName'] }[grant.operation];
+    const allowed: readonly string[] = { models: ['followsDefault', 'modelChain', 'taskFollowsPrimary', 'taskModel'], profile: ['name', 'description', 'identity'], memory: ['memory', 'userContext'], permissions: ['permissions'], restart: [], resume: [], delete: ['keepLocalProject', 'confirmName'] }[grant.operation];
     if (Object.keys(input).some(key => !allowed.includes(key))) throwIpcError('INVALID_PARAMS', 'Unknown buddy field');
     const string = (key: string, max = 12_000) => {
       const value = input[key];
@@ -282,13 +288,29 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       if (!['ask', 'auto', 'trusted'].includes(String(input.permissions))) throwIpcError('INVALID_PARAMS', 'Invalid permissions');
       patch = { capabilities: { permissions: input.permissions } };
     }
+    if (grant.operation === 'delete') {
+      if ('keepLocalProject' in input && typeof input.keepLocalProject !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'Invalid delete option');
+      }
+      if ('confirmName' in input) string('confirmName', 200);
+    }
     if (grants.get(request.actionId) !== grant)
       throwIpcError('PRECONDITION_FAILED', 'Action already submitted; refresh buddy settings');
     grants.delete(request.actionId);
     let warnings: string[] | undefined;
     if (patch) await deps.update({ id: grant.botId, ...patch }, grant.version);
     else if (grant.operation === 'restart' || grant.operation === 'delete' || grant.operation === 'resume')
-      ({ warnings } = await deps.lifecycle(grant.botId, grant.operation, grant.operation === 'delete' ? string('confirmName', 200) : undefined, guard));
+      ({ warnings } = await deps.lifecycle(
+        grant.botId,
+        grant.operation,
+        grant.operation === 'delete'
+          ? {
+              ...(typeof input.confirmName === 'string' ? { confirmName: input.confirmName } : {}),
+              keepLocalProject: input.keepLocalProject === true,
+            }
+          : undefined,
+        guard,
+      ));
     else throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Action unavailable');
     deps.assertOwner(grant.owner);
     if (grant.operation === 'delete') return botDeleteResponse(grant.botId, !!warnings?.length);

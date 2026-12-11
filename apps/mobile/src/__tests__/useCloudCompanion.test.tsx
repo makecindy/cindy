@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   owner: 'owner:1:global', current: true, readDeviceList: vi.fn(),
-  capabilities: vi.fn(), actors: vi.fn(), cindyCompanionIds: vi.fn(),
+  capabilities: vi.fn(), actors: vi.fn(), cindyCompanionIds: vi.fn(), deleteCompanion: vi.fn(),
   disk: new Map<string, string>(),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
@@ -24,7 +24,7 @@ vi.mock('@/chat/useChatServer', async () => {
   const { useMemo } = await import('react');
   return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true,
     userId: h.owner.split(':')[0], realm: h.owner.split(':')[2],
-    current: () => h.current, client: { capabilities: h.capabilities, actors: h.actors, cindyCompanionIds: h.cindyCompanionIds } }), [h.owner]) };
+    current: () => h.current, client: { capabilities: h.capabilities, actors: h.actors, cindyCompanionIds: h.cindyCompanionIds, deleteCompanion: h.deleteCompanion } }), [h.owner]) };
 });
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList }) }));
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -116,5 +116,15 @@ it('isolates companion renders from ten unrelated roster updates and still publi
   await act(async () => patchCachedCloudHome('owner', 'global', { deviceNames: [['studio', 'Renamed']] }, () => true));
   expect(result.deviceNames.get('studio')).toBe('Renamed');
   await act(async () => clearRemoteResourceCache());
+  expect(result.actors).toEqual([]);
+});
+
+it('evicts the deleted companion immediately from cached cloud home', async () => {
+  h.deleteCompanion.mockResolvedValueOnce(undefined);
+  await render();
+  expect(result.actors).toEqual([actor]);
+  h.actors.mockResolvedValue([]);
+  await act(async () => result.deleteCompanion('actor', { keepLocalProject: true }));
+  expect(h.deleteCompanion).toHaveBeenCalledWith('actor', 'keep_project');
   expect(result.actors).toEqual([]);
 });

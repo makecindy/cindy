@@ -69,8 +69,9 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useRemoteBots } from './useRemoteBots';
-import { useCompanionCloud } from './companionCloudStore';
+import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -279,6 +280,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     y: number;
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BotProfile | null>(null);
+  const [remoteDeleteTarget, setRemoteDeleteTarget] = useState<RemoteBot | null>(null);
   const menuOriginRef = useRef<HTMLButtonElement | null>(null);
   const menuPointerGuard = useTeammateMenuPointerGuard(contextMenu);
   const menuRestoreFocusRef = useRef(true);
@@ -1214,6 +1216,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       {renderContextMenu('remote', menuRemoteBot ? remoteBotKey(menuRemoteBot) : '', menuRemoteBot && (() => {
         const route = `/bots/remote/${encodeURIComponent(menuRemoteBot.deviceId)}/${encodeURIComponent(menuRemoteBot.id)}`;
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
+        const canCloudDelete = isCloudCompanionRemote(cloud, menuRemoteBot)
+          && typeof companionCloudApi()?.deleteCompanion === 'function';
         return (
           <>
             <DropdownMenuItem onSelect={() => void openTargetInNewWindow(route)}>
@@ -1225,6 +1229,15 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               <EyeOff size={14} className="mr-2" />
               {t('bots.list.hide')}
             </DropdownMenuItem>
+            {canCloudDelete ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="danger" onSelect={() => setRemoteDeleteTarget(menuRemoteBot)}>
+                  <Trash2 size={14} className="mr-2" />
+                  {t('bots.lifecycle.delete')}
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </>
         );
       })())}
@@ -1920,6 +1933,33 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         }}
         onDeleted={(deletedBotId) => {
           if (botId !== deletedBotId) return;
+          const fallback = bots.find(
+            (candidate) => candidate.id !== deletedBotId && candidate.status !== 'archived',
+          );
+          navigate(fallback ? `/bots/${fallback.id}` : '/bots', { replace: true });
+        }}
+      />
+      <BotDeleteDialog
+        bot={remoteDeleteTarget ? { id: remoteDeleteTarget.id, name: remoteDeleteTarget.name } : null}
+        offline={remoteDeleteTarget ? !remoteDeleteTarget.online : false}
+        deleteAction={remoteDeleteTarget ? async ({ keepLocalProject }) => {
+          const targetBot = remoteDeleteTarget;
+          const api = companionCloudApi();
+          if (!api || typeof api.deleteCompanion !== 'function') throw new Error('NOT_ENABLED');
+          const cleanWallpaper = prepareRemoteCompanionWallpaperCleanup(targetBot.deviceId, targetBot.id);
+          const result = await api.deleteCompanion(targetBot.id, { keepLocalProject });
+          if (!result.ok) throw new Error(result.code);
+          await cleanWallpaper();
+          refreshCompanionCloud();
+        } : undefined}
+        onOpenChange={(open) => {
+          if (!open) setRemoteDeleteTarget(null);
+        }}
+        onDeleted={(deletedBotId) => {
+          const deletedDeviceId = remoteDeleteTarget?.deviceId;
+          setRemoteDeleteTarget(null);
+          toast.success(t('bots.lifecycle.deleted'));
+          if (botId !== deletedBotId || (deletedDeviceId && deviceId !== deletedDeviceId)) return;
           const fallback = bots.find(
             (candidate) => candidate.id !== deletedBotId && candidate.status !== 'archived',
           );

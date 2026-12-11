@@ -12,7 +12,13 @@ import { companionFailureCode } from '../control.js';
 import { SessionModelUnavailableError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { restoreCloudAvatar } from '../avatarRestore.js';
 import { readTranscriptPage } from '../room.js';
-import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
+import {
+  readCompanionDeletionMarker,
+  startCompanionCloud,
+  type CompanionCloudHost,
+  type CompanionCloudRuntime,
+  type CompanionRuntimeActor,
+} from '../runtime.js';
 import type { CompanionApi } from '../types.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../maker-ipc/chatWorkPolling.js';
 import { fakeApi, fakeLocal, memoryState, rejection, type ApiHandler } from './fakes.js';
@@ -2112,4 +2118,136 @@ it('lists a single remaining Cindy by profile identity, without running a merge'
   } });
   expect(await t.runtime.cindyCopies()).toEqual([{ botId: 'bot_mia', name: 'Mia', homeDeviceId: 'laptop' }]);
   expect(t.calls.every(call => call.method === 'GET')).toBe(true);
+});
+
+describe('offline companion deletion and disposition convergence', () => {
+  it('deletes an offline companion via cloud with purge or keep_project disposition', async () => {
+    const writes: Array<{ route: string; method: string; body: unknown; actorId?: string }> = [];
+    const purgeRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      handler: (route, method, body, actorId) => {
+        if (method !== 'GET') writes.push({ route, method, body, actorId });
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await purgeRun.runtime.deleteCompanion('bot_mia')).toEqual({ ok: true });
+    expect(writes).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }),
+        actorId: undefined,
+      },
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null }, actorId: undefined },
+    ]);
+    runtime?.dispose();
+
+    writes.length = 0;
+    const keepRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      handler: (route, method, body, actorId) => {
+        if (method !== 'GET') writes.push({ route, method, body, actorId });
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await keepRun.runtime.deleteCompanion('bot_mia', { keepLocalProject: true })).toEqual({ ok: true });
+    expect(writes).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({
+          key: 'companion.deletion-disposition.v1:actor-1',
+          value: { actorId: 'actor-1', disposition: 'keep_project' },
+        }),
+        actorId: undefined,
+      },
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }),
+        actorId: undefined,
+      },
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null }, actorId: undefined },
+    ]);
+  });
+
+  it('parses legacy string, object, disposition preference, and actor hint deletion markers', async () => {
+    const apiFor = (prefs: Array<{ key: string; value: unknown }>) =>
+      fakeApi((route, method) => (route === '/preferences' && method === 'GET' ? prefs : {})).api;
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }]),
+      'actor-1',
+    )).toEqual({ actorId: 'actor-1', disposition: 'purge' });
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([
+        { key: 'companion.deleted.v1:actor-1', value: 'actor-1' },
+        { key: 'companion.deletion-disposition.v1:actor-1', value: { actorId: 'actor-1', disposition: 'keep_project' } },
+      ]),
+      'actor-1',
+    )).toEqual({ actorId: 'actor-1', disposition: 'keep_project' });
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: { actorId: 'actor-1', disposition: 'keep_project' } }]),
+      'actor-1',
+    )).toEqual({ actorId: 'actor-1', disposition: 'keep_project' });
+
+    expect(await readCompanionDeletionMarker(apiFor([]), 'actor-1', 'keep_project'))
+      .toEqual({ actorId: 'actor-1', disposition: 'keep_project' });
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'other-actor' }]),
+      'actor-1',
+    )).toBeNull();
+  });
+
+  it('converges an offline-deleted companion with keep_project when the original home reconnects', async () => {
+    const retired: CompanionRuntimeActor[] = [];
+    const actors: CompanionRuntimeActor[] = [
+      { id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: null, disabled: true },
+    ];
+    const api = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') {
+        return [
+          { key: 'companion.deleted.v1:actor-1', value: 'actor-1', revision: 2 },
+          { key: 'companion.deletion-disposition.v1:actor-1', value: { actorId: 'actor-1', disposition: 'keep_project' }, revision: 1 },
+        ];
+      }
+      return {};
+    });
+    const local = fakeLocal();
+    const host: CompanionCloudHost = {
+      homes: createCompanionHomeRegistry(),
+      openState: () => memoryState().state,
+      readValues: async () => [],
+      canonicalSession: async () => 's1',
+      rowsAfter: async () => [],
+      latestRows: async () => [],
+      deliverToCanonical: async () => ({ ok: true as const }),
+      materializer: local.host,
+    };
+    runtime = startCompanionCloud({
+      api: api.api,
+      endpoint: 'http://cloud.local',
+      humanActorId: 'owner-1',
+      selfDeviceId: 'laptop',
+      current: () => true,
+      actors: () => actors,
+      bots: () => [],
+      initialKick: false,
+      host,
+      onRetiredCopy: (actor) => { retired.push(actor); },
+    });
+    await runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(retired).toEqual([actors[0]]);
+    expect(await readCompanionDeletionMarker(api.api, retired[0]!.id)).toEqual({
+      actorId: 'actor-1',
+      disposition: 'keep_project',
+    });
+  });
 });

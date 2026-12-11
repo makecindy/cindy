@@ -61,6 +61,7 @@ interface HostCompanionLocalPorts {
   listMcpServers: CompanionCloudHostPorts['listMcpServers'];
   projectIo: CompanionCloudHostPorts['projectIo'];
   deleteProjectSchedules: Parameters<typeof createHostCompanionRemoval>[0]['deleteProjectSchedules'];
+  migrateProjectSchedules?: Parameters<typeof createHostCompanionRemoval>[0]['migrateProjectSchedules'];
   stopRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['stopTask'];
   withTaskInputSuspended: Parameters<typeof createHostCompanionRemoval>[0]['withTaskInputSuspended'];
   onRetiredTasksChanged: Parameters<typeof createHostCompanionRemoval>[0]['tasksChanged'];
@@ -271,6 +272,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     host, ensureCanonical,
     removeRetired: createHostCompanionRemoval({
       captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
+      ...(ports.migrateProjectSchedules ? { migrateProjectSchedules: ports.migrateProjectSchedules } : {}),
       stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
       tasksChanged: ports.onRetiredTasksChanged,
       onProjectChanged: ports.onProjectAliasesChanged,

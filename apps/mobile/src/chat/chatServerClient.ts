@@ -1296,6 +1296,32 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         return { ok: false, homeDeviceId: typeof conflict.homeDeviceId === 'string' && conflict.homeDeviceId ? conflict.homeDeviceId : null };
       }
     },
+    async deleteCompanion(actorId: string, disposition: 'purge' | 'keep_project' = 'purge'): Promise<void> {
+      const id = chatId(actorId);
+      if (disposition === 'keep_project') {
+        const dispositionKey = `companion.deletion-disposition.v1:${id}`;
+        await request('/preferences', 'POST', {
+          operationId: dispositionKey,
+          key: dispositionKey,
+          expectedRevision: 0,
+          value: { actorId: id, disposition },
+        }).catch(error => {
+          if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
+        });
+      }
+      const key = `companion.deleted.v1:${id}`;
+      await request('/preferences', 'POST', {
+        operationId: key,
+        key,
+        expectedRevision: 0,
+        value: id,
+      }).catch(error => {
+        if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
+      });
+      await request(`/actors/${id}`, 'PATCH', { disabled: true, homeDeviceId: null }).catch(error => {
+        if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
+      });
+    },
     async companionRoom(actorId: string, name: string, hash: (text: string) => Promise<string>): Promise<string> {
       const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [chatId(actorId)], sourceId: actorId };
       let room: { id: string };

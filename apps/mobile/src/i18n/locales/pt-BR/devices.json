@@ -1140,7 +1140,10 @@
       "discord": "Discord"
     },
     "voice": "Chamada de voz",
-    "wallpaper": "Papel de parede"
+    "wallpaper": "Papel de parede",
+    "keepLocalProject": "Manter pasta do projeto local e automações",
+    "deleteDescriptionPurge": "Remove {{name}}, desconecta chats em grupo e canais de IM externos e limpa a pasta local, automações, histórico e worktrees. Esta ação não pode ser desfeita.",
+    "deleteDescriptionKeepProject": "Remove {{name}} e desconecta chats em grupo e canais de IM externos, mantendo a pasta local, os arquivos e as automações como projeto comum."
   },
   "companionImport": {
     "title": "Importar um amigo",
@@ -1279,7 +1282,12 @@
     "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
     "homeOutdated": "O computador principal “{{device}}” executa uma versão mais antiga do Cindy. Atualize-a ou altere o computador principal por lá",
     "homeUnreachable": "Não é possível acessar “{{device}}”. Ele precisa estar online com “Permitir que dispositivos da mesma conta controlem esta máquina” ativado",
-    "sendUnreachable": "Sua mensagem não chegou ao computador principal “{{device}}”; ele pode estar offline. Você pode continuar em outro computador."
+    "sendUnreachable": "Sua mensagem não chegou ao computador principal “{{device}}”; ele pode estar offline. Você pode continuar em outro computador.",
+    "deleteAction": "Excluir amigo",
+    "deleteTitle": "Excluir “{{name}}”?",
+    "deleteConfirm": "Excluir amigo",
+    "deleteDescriptionPurge": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele limpará em segundo plano a pasta local, automações, histórico e worktrees.",
+    "deleteDescriptionKeepProject": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele manterá em segundo plano a pasta local, os arquivos e as automações como projeto comum."
   },
   "sessionImport": {
     "search": "Buscar tarefas ou pastas",

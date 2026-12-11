@@ -739,6 +739,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       assertActive();
       return host.getProjectAutomationLoader().deleteProjectSchedules(...args);
     },
+    migrateCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['migrateProjectSchedules']>) {
+      assertActive();
+      return host.getProjectAutomationLoader().migrateProjectSchedules(...args);
+    },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();
       return {

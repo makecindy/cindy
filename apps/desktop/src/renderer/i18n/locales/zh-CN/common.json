@@ -13763,14 +13763,20 @@
       "resume": "恢复伙伴",
       "delete": "永久删除",
       "deleteTitle": "永久删除伙伴",
-      "deleteDescription": "删除 {{name}} 后，伙伴的资料、记忆、工作目录、通道连接与自动化将被永久移除，无法撤销。任务历史与独立 worktree 会保留。",
+      "deleteDescription": "删除 {{name}} 后，将移除伙伴身份、断开群聊与外部 IM 通道，并彻底清理本地伙伴目录、自动化、对话记录与关联 worktree。此操作无法撤销。",
       "working": "正在更新…",
       "actionFailed": "操作未完成，请稍后重试。",
       "deleteFailed": "删除没有完成。",
       "restart": "重启伙伴",
       "restartDescription": "停止当前运行并重新准备，保留对话记录、记忆和文件。",
       "restarting": "正在重启…",
-      "restarted": "已重启，发送消息即可继续。"
+      "restarted": "已重启，发送消息即可继续。",
+      "deleteNamedTitle": "删除「{{name}}」？",
+      "deleteDescriptionKeepProject": "删除 {{name}} 后，将移除伙伴身份、断开群聊与外部 IM 通道，但会保留本地项目目录、文件与自动化，作为普通项目继续使用。",
+      "deleteOfflineDescription": "将立即移除 {{name}} 的伙伴身份并断开群聊与外部 IM 通道；原电脑下次上线后，会自动在后台彻底清理本地伙伴目录、自动化、对话记录与关联 worktree。",
+      "deleteOfflineDescriptionKeepProject": "将立即移除 {{name}} 的伙伴身份并断开群聊与外部 IM 通道；原电脑下次上线后，会自动将本地目录、文件与自动化保留为普通项目。",
+      "keepLocalProject": "保留本地项目目录与自动化",
+      "deleted": "伙伴已删除"
     },
     "backToChat": "返回对话",
     "memory": {

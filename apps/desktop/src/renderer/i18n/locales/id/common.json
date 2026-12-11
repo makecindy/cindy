@@ -13816,14 +13816,20 @@
       "resume": "Lanjutkan Rekan",
       "delete": "Hapus permanen",
       "deleteTitle": "Hapus Rekan secara permanen",
-      "deleteDescription": "Setelah {{name}} dihapus, profil, memori, direktori kerja, koneksi saluran, dan otomasi Rekan akan dihapus permanen dan tidak dapat dibatalkan. Riwayat tugas dan worktree terpisah tetap disimpan.",
+      "deleteDescription": "Menghapus {{name}}, memutus obrolan grup dan saluran IM eksternal, serta membersihkan folder lokal, otomasi, riwayat obrolan, dan worktree. Tindakan ini tidak dapat dibatalkan.",
       "working": "Memperbarui…",
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
-      "restarted": "Sudah dimulai ulang. Kirim pesan untuk melanjutkan."
+      "restarted": "Sudah dimulai ulang. Kirim pesan untuk melanjutkan.",
+      "deleteNamedTitle": "Hapus “{{name}}”?",
+      "deleteDescriptionKeepProject": "Menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal, namun tetap menyimpan folder lokal, file, dan otomasi sebagai proyek biasa.",
+      "deleteOfflineDescription": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, otomasi, riwayat obrolan, dan worktree akan dibersihkan otomatis di latar belakang.",
+      "deleteOfflineDescriptionKeepProject": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, file, dan otomasi akan disimpan otomatis sebagai proyek biasa.",
+      "keepLocalProject": "Simpan folder proyek lokal dan otomasi",
+      "deleted": "Rekan dihapus"
     },
     "backToChat": "Kembali ke obrolan",
     "memory": {

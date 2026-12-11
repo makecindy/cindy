@@ -5325,6 +5325,7 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      migrateProjectSchedules: hostScheduler.migrateCompanionProjectSchedules,
       onRetiredTasksChanged: (states) => {
         for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
           sessionId: id, status, patch: { status, source } });

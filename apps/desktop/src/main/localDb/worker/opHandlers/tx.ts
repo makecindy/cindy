@@ -1302,6 +1302,9 @@ function botsDeleteProfile(
   const projectSessionIds = [...new Set((p.projectSessionIds === undefined ? [] : expectArray(p.projectSessionIds, 'projectSessionIds'))
     .map((value, index) => expectString(value, `projectSessionIds.${index}`)))]
     .filter((id) => !sessionIds.includes(id));
+  const preserveProjectSessions = p.preserveProjectSessions === true;
+  const oldProjectDir = typeof p.oldProjectDir === 'string' && p.oldProjectDir.trim() ? p.oldProjectDir : undefined;
+  const retainedProjectDir = typeof p.retainedProjectDir === 'string' && p.retainedProjectDir.trim() ? p.retainedProjectDir : undefined;
   const status: 'archived' | 'deleted' = keepTaskHistory ? 'archived' : 'deleted';
   return db.transaction(() => {
     const profile = db.prepare('SELECT status FROM bot_profiles WHERE id = ?').get(botId) as
@@ -1374,13 +1377,50 @@ function botsDeleteProfile(
       }
     }
     let projectChanged: string[] = [];
-    if (projectSessionIds.length > 0) {
+    if (projectSessionIds.length > 0 && !preserveProjectSessions) {
       const placeholders = projectSessionIds.map(() => '?').join(',');
       projectChanged = (db.prepare(`SELECT id FROM sessions WHERE status != 'deleted' AND id IN (${placeholders})`)
         .all(...projectSessionIds) as Array<{ id: string }>).map((row) => row.id);
       if (projectChanged.length > 0) {
         db.prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id IN (${projectChanged.map(() => '?').join(',')})`)
           .run(status, at, ...projectChanged);
+      }
+    }
+    if (oldProjectDir && retainedProjectDir && oldProjectDir !== retainedProjectDir) {
+      const relocatedIds = [...allSessionIds, ...projectSessionIds];
+      if (relocatedIds.length > 0) {
+        const placeholders = relocatedIds.map(() => '?').join(',');
+        const hasProjectDir = tableColumns(db, 'sessions').has('project_dir');
+        const oldNormalized = oldProjectDir.replace(/[\\/]+$/, '');
+        const retainedNormalized = retainedProjectDir.replace(/[\\/]+$/, '');
+        const rewriteDir = (value: string | null | undefined): string | null => {
+          if (!value) return null;
+          const trimmed = value.replace(/[\\/]+$/, '');
+          if (trimmed === oldNormalized) return retainedNormalized;
+          if (value.startsWith(`${oldNormalized}/`) || value.startsWith(`${oldNormalized}\\`)) {
+            return `${retainedNormalized}${value.slice(oldNormalized.length)}`;
+          }
+          return null;
+        };
+        const rows = db.prepare(
+          hasProjectDir
+            ? `SELECT id, working_dir, project_dir FROM sessions WHERE id IN (${placeholders})`
+            : `SELECT id, working_dir FROM sessions WHERE id IN (${placeholders})`,
+        ).all(...relocatedIds) as Array<{ id: string; working_dir: string | null; project_dir?: string | null }>;
+        for (const row of rows) {
+          const nextWorkingDir = rewriteDir(row.working_dir);
+          const nextProjectDir = hasProjectDir ? rewriteDir(row.project_dir) : null;
+          if (nextWorkingDir !== null && nextProjectDir !== null) {
+            db.prepare('UPDATE sessions SET working_dir = ?, project_dir = ?, updated_at = ? WHERE id = ?')
+              .run(nextWorkingDir, nextProjectDir, at, row.id);
+          } else if (nextWorkingDir !== null) {
+            db.prepare('UPDATE sessions SET working_dir = ?, updated_at = ? WHERE id = ?')
+              .run(nextWorkingDir, at, row.id);
+          } else if (nextProjectDir !== null) {
+            db.prepare('UPDATE sessions SET project_dir = ?, updated_at = ? WHERE id = ?')
+              .run(nextProjectDir, at, row.id);
+          }
+        }
       }
     }
 

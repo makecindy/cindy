@@ -52,6 +52,7 @@ const maker = {
   getCompanionAttachment: vi.fn(),
   takeOverCompanion: vi.fn(),
   repairCompanionProfile: vi.fn(),
+  deleteCompanion: vi.fn(),
   getCompanionHomeChoices: vi.fn(),
   switchCompanionHome: vi.fn(),
 };
@@ -1249,5 +1250,22 @@ describe('CompanionShadowBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
     await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+  });
+
+  it('deletes an offline companion directly from CloudCompanionOfflineView with keepLocalProject choice', async () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.deleteCompanion.mockResolvedValue({ ok: true });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    const confirmButtons = screen.getAllByRole('button', { name: 'bots.lifecycle.delete' });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
+
+    await waitFor(() => expect(maker.deleteCompanion).toHaveBeenCalledWith('mia', { keepLocalProject: true }));
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots', { replace: true }));
   });
 });

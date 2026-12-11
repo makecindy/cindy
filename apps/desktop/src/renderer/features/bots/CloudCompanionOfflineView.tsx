@@ -16,7 +16,9 @@ import type { BotGroupAttachment } from '../../../shared/botGroupChat';
 import type { BotProfileSourceFailure } from '../../../shared/botProfileSources';
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { BotAvatar } from './BotAvatar';
+import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './BotSessionContentHeader';
 import { ensureBotProfilesLoaded } from './botStore';
 import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
@@ -65,6 +67,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const [state, setState] = useState<TakeOverState>({ kind: 'idle' });
   const [repairOpen, setRepairOpen] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const stickToBottom = useRef(true);
@@ -207,7 +210,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
         details={`INVALID_PARAMS: ${sourceFailure.field} > ${sourceFailure.maxLength}`}
         actions={<><CompanionCindyConflictAction action={conflict.action} />
           {typeof companionCloudApi()?.repairCompanionProfile === 'function' && <Button variant="primary" size="md" disabled={state.kind === 'running'} onClick={() => setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
-          <Button variant="secondary" size="md" loading={state.kind === 'running'} disabled={state.kind === 'running'} onClick={() => void takeOver()}>{t('bots.retry')}</Button></>}
+          <Button variant="secondary" size="md" loading={state.kind === 'running'} disabled={state.kind === 'running'} onClick={() => void takeOver()}>{t('bots.retry')}</Button>
+          {typeof companionCloudApi()?.deleteCompanion === 'function' && <Button variant="secondary" tone="danger" size="md" disabled={state.kind === 'running'} onClick={() => setDeleteOpen(true)}>{t('bots.lifecycle.delete')}</Button>}</>}
       /> : recoveryHere ? <CompanionShadowBanner botId={botId} name={name} /> : <section
         role="status"
         className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
@@ -231,6 +235,18 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
           <Button type="button" variant="primary" size="md"
             onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
             {t('bots.model.openSettings')}
+          </Button>
+        ) : null}
+        {typeof companionCloudApi()?.deleteCompanion === 'function' ? (
+          <Button
+            variant="secondary"
+            tone="danger"
+            size="md"
+            type="button"
+            disabled={state.kind === 'running'}
+            onClick={() => setDeleteOpen(true)}
+          >
+            {t('bots.lifecycle.delete')}
           </Button>
         ) : null}
         <Button
@@ -291,6 +307,27 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       <p className="border-t border-[var(--border-default)] px-6 py-3 text-center text-12 text-[var(--text-tertiary)]">
         {t('bots.cloud.readOnlyNote')}
       </p>
+      <BotDeleteDialog
+        bot={deleteOpen ? { id: botId, name } : null}
+        offline
+        deleteAction={async ({ keepLocalProject }) => {
+          const api = companionCloudApi();
+          if (!api || typeof api.deleteCompanion !== 'function') throw new Error('NOT_ENABLED');
+          const cleanWallpaper = prepareRemoteCompanionWallpaperCleanup(deviceId, botId);
+          const owner = getDataOwnerGeneration();
+          const result = await api.deleteCompanion(botId, { keepLocalProject });
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          if (!result.ok) throw new Error(result.code);
+          await cleanWallpaper();
+          transcriptPages.delete(botId);
+          refreshCompanionCloud();
+        }}
+        onOpenChange={setDeleteOpen}
+        onDeleted={() => {
+          toast.success(t('bots.lifecycle.deleted'));
+          navigate('/bots', { replace: true });
+        }}
+      />
     </main>
   );
 }

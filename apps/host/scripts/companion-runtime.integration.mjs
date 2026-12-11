@@ -1024,8 +1024,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const blankTask = { status: 'deleted', source: 'bot' };
-  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
+  const blankTask = { status: 'deleted', source: 'desktop' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'deleted', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
     assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
@@ -1103,15 +1103,15 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       await retireAtDesktop();
       changed(actorChanged);
       await assertClean(id, fixture);
-      assert.deepEqual(taskHistory(fixture.taskId), history);
-      assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, unsent,
-        'ordinary archive keeps the previously retained unsent messages');
+      assert.deepEqual(taskHistory(fixture.taskId), [], 'default purge clears companion chat history');
+      assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, [],
+        'default purge clears queued and unsent messages');
       assert.equal(lateInput?.ok, false, JSON.stringify(lateInput));
       assert.equal(remoteInputRefusal(lateInput.error?.message ?? ''), 'taskInactive');
       assert.ok(!(await loadAgentInputQueueSnapshotState(projectTaskId)).items.some(item => item.clientId === 'late-project-input'));
       assert.ok(!sent.some(item => item.id === projectTaskId));
       assert.equal(maker.getSession(projectTaskId), null);
-      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'archived', source: 'desktop' });
+      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'deleted', source: 'desktop' });
     } finally {
       afterRuntimeClosed = undefined;
       setSessionRouteLockImplementation(null);
@@ -1132,11 +1132,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     const fixture = await installDeletionFixture(id);
     const action = await readDeletionAction(id);
     assert.equal((await phone.invoke('node-fixture', {
-      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: id } }],
+      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: {} }],
     }, 3500)).ok, false, 'another controller cannot use the deletion grant');
-    assert.equal((await desktop.invoke('node-fixture', {
-      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: 'wrong name' } }],
-    }, 3500)).ok, false);
     assert.equal(actor.disabled, undefined);
     await input.setInteractionLock(fixture.taskId, 'retire-queue', true);
     const item = { clientId: 'retire-pending-input', text: 'Do not dispatch after retirement', durableDelivery: true };
@@ -1147,7 +1144,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     const granted = await readDeletionAction(id);
     retirementPush = { timing, active: false, started: Promise.withResolvers(), proceed: Promise.withResolvers() };
     try {
-      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: { confirmName: id } }]);
+      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: {} }]);
       assert.ok(receipt.effects.some(effect => effect.kind === 'refresh-collection'));
       assert.equal(receipt.effects.find(effect => effect.kind === 'toast')?.message.fallback, 'Buddy deleted');
       assert.equal(actor.disabled, true);

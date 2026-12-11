@@ -13763,14 +13763,20 @@
       "resume": "동반자 재개",
       "delete": "영구 삭제",
       "deleteTitle": "동반자 영구 삭제",
-      "deleteDescription": "{{name}}을(를) 삭제하면 프로필, 메모리, 작업 디렉터리, 채널 연결 및 자동화 작업이 영구적으로 삭제됩니다. 작업 기록과 별도의 worktree는 유지됩니다.",
+      "deleteDescription": "{{name}}을(를) 삭제하면 그룹 채팅과 외부 IM 연결이 해제되고 로컬 폴더, 자동화, 대화 기록 및 worktree가 모두 정리됩니다. 이 작업은 되돌릴 수 없습니다.",
       "working": "업데이트 중…",
       "actionFailed": "작업이 완료되지 않았습니다. 잠시 후 다시 시도하세요.",
       "deleteFailed": "삭제가 완료되지 않았습니다.",
       "restart": "동반자 다시 시작",
       "restartDescription": "현재 실행을 중지하고 새로 시작할 준비를 합니다. 대화 기록, 메모리, 파일은 유지됩니다.",
       "restarting": "다시 시작하는 중…",
-      "restarted": "다시 시작했습니다. 메시지를 보내 계속하세요."
+      "restarted": "다시 시작했습니다. 메시지를 보내 계속하세요.",
+      "deleteNamedTitle": "“{{name}}”을(를) 삭제할까요?",
+      "deleteDescriptionKeepProject": "{{name}}을(를) 삭제하고 그룹 채팅과 외부 IM 연결을 해제하지만 로컬 프로젝트 폴더, 파일 및 자동화는 일반 프로젝트로 유지합니다.",
+      "deleteOfflineDescription": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 자동화, 대화 기록 및 worktree를 자동으로 정리합니다.",
+      "deleteOfflineDescriptionKeepProject": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 파일 및 자동화를 일반 프로젝트로 전환해 유지합니다.",
+      "keepLocalProject": "로컬 프로젝트 폴더 및 자동화 유지",
+      "deleted": "동반자를 삭제했습니다"
     },
     "backToChat": "채팅으로 돌아가기",
     "memory": {

@@ -13950,14 +13950,20 @@
       "resume": "Reprendre l’ami",
       "delete": "Supprimer définitivement",
       "deleteTitle": "Supprimer définitivement l’ami",
-      "deleteDescription": "Supprimer {{name}} efface définitivement le profil, la mémoire, le répertoire de travail, les connexions aux canaux et les tâches automatisées de l’ami. L'historique des tâches et les worktrees distincts sont conservés.",
+      "deleteDescription": "Supprime {{name}}, déconnecte les discussions de groupe et canaux IM externes, et efface son dossier local, ses automatisations, son historique et ses worktrees. Cette action est irréversible.",
       "working": "Mise à jour…",
       "actionFailed": "L'action n'a pas abouti. Réessayez dans un instant.",
       "deleteFailed": "L’ami n'a pas été supprimé.",
       "restart": "Redémarrer l’ami",
       "restartDescription": "Arrête l'exécution en cours et prépare un nouveau départ. L'historique des conversations, les mémoires et les fichiers sont conservés.",
       "restarting": "Redémarrage…",
-      "restarted": "Redémarré. Envoyez un message pour continuer."
+      "restarted": "Redémarré. Envoyez un message pour continuer.",
+      "deleteNamedTitle": "Supprimer « {{name}} » ?",
+      "deleteDescriptionKeepProject": "Supprime {{name}} et déconnecte les discussions de groupe et canaux IM externes, tout en conservant le dossier local, les fichiers et les automatisations comme projet ordinaire.",
+      "deleteOfflineDescription": "Supprime immédiatement {{name}} et déconnecte les discussions de groupe et canaux IM externes. Dès que l’ordinateur d’origine sera de nouveau en ligne, il nettoiera en arrière-plan le dossier local, les automatisations, l’historique et les worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Supprime immédiatement {{name}} et déconnecte les discussions de groupe et canaux IM externes. Dès que l’ordinateur d’origine sera de nouveau en ligne, il conservera en arrière-plan le dossier local, les fichiers et les automatisations comme projet ordinaire.",
+      "keepLocalProject": "Conserver le dossier du projet local et les automatisations",
+      "deleted": "Ami supprimé"
     },
     "backToChat": "Retour à la conversation",
     "memory": {

@@ -217,8 +217,8 @@ export function createHostCompanionAssembly(ports: {
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
         accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
-        async removeRetired(botId, assertRetired) {
-          await local.removeRetired(botId, assertRetired);
+        async removeRetired(botId, disposition, assertRetired) {
+          await local.removeRetired(botId, disposition, assertRetired);
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },

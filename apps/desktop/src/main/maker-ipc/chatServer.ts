@@ -82,7 +82,7 @@ import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
-import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
+import { readCompanionDeletionMarker, startCompanionCloud, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../companion-cloud/runtime.js';
 import type { CompanionCloudSyncSetting } from '../../shared/companionCloudSync.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -1181,6 +1181,47 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       throw error;
     }), current);
   }
+  const retiredCleanups = new Map<string, Promise<void>>();
+  const retiredRetryAt = new Map<string, number>();
+  const RETIRED_CLEANUP_RETRY_MS = 60_000;
+  function handleRetiredCopy(actor: CompanionRuntimeActor) {
+    const remove = deps.companionCloud?.removeRetiredCompanion;
+    if (!remove || !current() || retiredCleanups.has(actor.id) || Date.now() < (retiredRetryAt.get(actor.id) ?? 0)) return;
+    const assertRetired = () => {
+      if (!current()) throw new Error('OWNER_CHANGED');
+      const matching = actors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === actor.externalId);
+      const verified = matching[0];
+      if (matching.length !== 1 || verified?.id !== actor.id || !verified.disabled || verified.homeDeviceId !== null) {
+        throw new Error('COMPANION_RETIREMENT_CHANGED');
+      }
+    };
+    const task = (async () => {
+      assertRetired();
+      const marker = await readCompanionDeletionMarker(workApi, actor.id, actor.deletionDisposition);
+      if (!marker) {
+        retiredRetryAt.set(actor.id, Date.now() + RETIRED_CLEANUP_RETRY_MS);
+        return;
+      }
+      assertRetired();
+      await remove(actor.externalId, marker.disposition, assertRetired);
+      retiredRetryAt.delete(actor.id);
+      if (current()) {
+        profiles = profiles.filter(profile => profile.id !== actor.externalId);
+        publishHomes();
+      }
+    })().catch(error => {
+      if (current()) {
+        retiredRetryAt.set(actor.id, Date.now() + RETIRED_CLEANUP_RETRY_MS);
+        deps.log?.warn('Retired companion local cleanup will retry', {
+          actorId: actor.id,
+          code: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN',
+        });
+      }
+    }).finally(() => {
+      retiredCleanups.delete(actor.id);
+    });
+    retiredCleanups.set(actor.id, task);
+  }
   async function syncCompanionHomes(request: typeof workApi) {
     const host = deps.companionCloud;
     if (!host || !current()) return;
@@ -1221,6 +1262,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       paused: botId => profiles.find(p => p.id === botId)?.status === 'paused',
       actors: () => actors, refresh: () => refreshHomes('background'), refreshForeground: () => refreshHomes('foreground'),
       publish: publishHomes, syncProfile: syncActorProfiles,
+      ...(host.removeRetiredCompanion ? { onRetiredCopy: handleRetiredCopy } : {}),
       drainActorRegistration: async () => { await groupIdentity.pending()?.catch(() => undefined); },
       onShadowChanged: signalBotProfilesChanged,
       media: { upload: async (room, source, files, author) => {
