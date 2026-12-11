@@ -1,3 +1,4 @@
+import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -81,6 +82,28 @@ describe('diagnosticSink', () => {
       code: 'SYNC_OFFLINE',
       meta: { action: 'invoke', channel: 'local-db:sessions:list' },
     });
+  });
+
+  it('filters expected local disconnections and projects only whitelisted IPC details', async () => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    for (const operation of ['unsubscribe', 'open-link']) {
+      for (const code of ['DEVICE_OFFLINE', 'NOT_CONNECTED']) recordSyncDiagnostic({ operation, channel: operation, code });
+    }
+    recordSyncDiagnostic({ operation: 'unsubscribe', channel: 'unsubscribe', code: 'LINK_NOT_OPEN' });
+    expect(reporter.peekQueue()).toHaveLength(0);
+    for (const detail of ['NOT_FOUND', 'PRIVATE_ALICE']) {
+      recordSyncDiagnostic({ operation: 'invoke', channel: 'invoke', code: 'IPC_ERROR',
+        rawError: `[IPC_ERROR] [${detail}] /Users/alice?token=secret` });
+    }
+    expect(reporter.peekQueue().map(({ event }) => event.meta?.reason)).toEqual(['NOT_FOUND', 'IPC_ERROR']);
+    expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret/);
   });
 
   it('records TURN failures with numeric context only', () => {

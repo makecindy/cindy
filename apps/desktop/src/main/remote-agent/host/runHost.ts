@@ -90,7 +90,7 @@ import {
 } from './groupRelay';
 import { PROVIDER_GROUP_LOCAL_MEMBER_KEY, type ProviderGroupUsageLimit } from '../../../shared/providerGroup';
 import { planGroupReplacement, sameRelayMember } from '../../provider-group/guestRelay';
-import { isClaudeSubscriptionStartupRejection, isRemovedClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
+import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, isRemovedClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError } from '../../provider-group/failurePolicy';
 import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js';
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
@@ -3283,8 +3283,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const dispatchRejected = error instanceof RemoteAgentRemoteError
         ? error.info.code === 'TURN_DISPATCH_REJECTED' : info.code === 'TURN_DISPATCH_REJECTED';
       if (dispatchRejected) info.code = 'TURN_DISPATCH_REJECTED';
+      const unconfirmedAccountFailure = method === 'send' && sendInvoked && run.kind === 'claude-code'
+        && info.code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && isKnownSubscriptionAccountError(info)
+        && !(error instanceof RemoteAgentRemoteError && error.info.code === info.code);
+      if (unconfirmedAccountFailure) info.code = 'AGENT_ERROR';
+      const accountSendFailure = !unconfirmedAccountFailure && isAccountSendFailure(info);
       if (method === 'send' && run.lastSendCallId === callId && run.relay === relay) {
-        const accountFailure = run.accountFailure !== undefined || isAccountSendFailure(info);
+        const accountFailure = run.accountFailure !== undefined || accountSendFailure;
         const previous = dispatchRejected && !accountFailure && !run.closing ? run.terminalOwnership?.rejectSend(callId) : undefined;
         if (previous) {
           run.abortRequested = run.abortRequested === true || previous.aborted;
@@ -3293,7 +3298,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.activeTurn = false;
         }
         if (run.accountFailure) await run.accountFailure.delivery;
-        else if (isAccountSendFailure(info)) {
+        else if (accountSendFailure) {
           await deliverAccountFailure(run, relay.member, info, relay.model ?? run.authorizedModel ?? '');
         }
       }

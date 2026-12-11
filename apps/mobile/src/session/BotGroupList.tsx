@@ -16,8 +16,8 @@ import { parseMobileMarkdownInlines } from './messageMarkdown';
 
 export const OFFLINE_AVATAR_OPACITY = 0.45;
 
-export function BotGroupListRow({ row, online, last = false, statusOverride, trailingAction, onPress }: {
-  row: HostedRemoteCollectionItem; online: boolean; last?: boolean; statusOverride?: TeammateStatus; trailingAction?: ReactNode; onPress(): void;
+export function BotGroupListRow({ row, online, active, last = false, statusOverride, trailingAction, onPress }: {
+  row: HostedRemoteCollectionItem; online: boolean; active?: boolean; last?: boolean; statusOverride?: TeammateStatus; trailingAction?: ReactNode; onPress(): void;
 }) {
   const { t, i18n } = useTranslation();
   const identityFor = useBotGroupIdentities(row.host.deviceId);
@@ -32,11 +32,12 @@ export function BotGroupListRow({ row, online, last = false, statusOverride, tra
   const preview = display.preview ? parseMobileMarkdownInlines(resolveRemoteText(display.preview, i18n.language))
     .map((inline) => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim() : '';
   const summary = preview || t(!row.host.deviceId && display.preview === undefined ? 'groupChat.server.previewUnavailable' : 'groupChat.list.noMessages');
-  const activity = display.teammateActivity?.phase === 'running' || display.teammateActivity?.phase === 'error'
-    ? undefined
-    : display.teammateActivity;
+  const activity = display.teammateActivity?.phase === 'needs-interaction'
+    ? display.teammateActivity
+    : undefined;
   const baseStatus = resolveTeammateStatus({ online, unread, activities: [activity] });
   const status = statusOverride ?? baseStatus;
+  const avatarStatus: TeammateStatus = status === 'unread' && unreadCount !== undefined ? 'idle' : status;
   const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
     identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)));
   const timestamp = display.timestamp;
@@ -44,13 +45,13 @@ export function BotGroupListRow({ row, online, last = false, statusOverride, tra
   const offline = online ? '' : t('devices.resources.hostOffline');
   return <CompanionListRow
     testID={`botGroups.item.${row.host.deviceId}.${row.item.ref.id}`}
-    accessibilityLabel={[title, isExternal ? t('groupChat.externalBadge') : '', unread ? t('devices.companions.unread') : '', status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', offline, summary]
+    accessibilityLabel={[title, isExternal ? t('groupChat.externalBadge') : '', unread ? t('devices.companions.unread') : '', mentioned ? t('groupChat.thread.mentioned') : '', status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', offline, summary]
       .filter(Boolean).join(', ')}
     avatar={<View>
       <View style={offline ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
       <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }} />
       </View>
-      <TeammateStatusDot status={status} />
+      <TeammateStatusDot status={avatarStatus} group mentioned={Boolean(mentioned) && unreadCount === undefined} active={active} />
     </View>}
     title={title}
     titleBadge={isExternal ? <BotGroupExternalBadge /> : undefined}
@@ -62,6 +63,7 @@ export function BotGroupListRow({ row, online, last = false, statusOverride, tra
     unreadCount={unreadCount}
     mentioned={mentioned}
     unreadLabel={t('devices.companions.unread')}
+    active={active}
     disabled={!online}
     last={last}
     onPress={onPress} />;
