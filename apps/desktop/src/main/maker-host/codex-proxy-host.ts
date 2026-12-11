@@ -34,7 +34,7 @@ import {
   type RoutingDescriptor,
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
-import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
+import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, PI_PROVIDER_HISTORY_PREFIX, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
@@ -254,14 +254,34 @@ function isFullCodexWebSocketReplay(body: unknown): boolean {
   return isPlainObject(body) && !Object.prototype.hasOwnProperty.call(body, 'previous_response_id');
 }
 
-function stripUnverifiableWebSocketReasoning(body: unknown): Record<string, unknown> | null {
-  if (!isPlainObject(body) || body.previous_response_id || !Array.isArray(body.input)) return null;
-  const input = body.input.filter((item) => !(
-    isPlainObject(item)
-    && item.type === 'reasoning'
-    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0)
-  ));
-  return input.length === body.input.length ? null : { ...body, input };
+function stripIncompatibleOAuthReasoning(body: unknown): Record<string, unknown> | null {
+  if (
+    !isPlainObject(body) || !Array.isArray(body.input)
+    || body.previous_response_id != null || body.conversation != null
+  ) return null;
+
+  const incompatible = (item: unknown): item is Record<string, unknown> => (
+    isPlainObject(item) && item.type === 'reasoning'
+    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0
+      || item.encrypted_content.startsWith(PI_PROVIDER_HISTORY_PREFIX))
+  );
+  if (!body.input.some(incompatible)) return null;
+
+  const removedIds = new Set<string>();
+  const input = body.input.filter((item) => {
+    if (!incompatible(item)) return true;
+    if (typeof item.id === 'string') removedIds.add(item.id);
+    return false;
+  });
+  for (const item of input) {
+    if (isPlainObject(item) && item.type !== 'item_reference' && typeof item.id === 'string') {
+      removedIds.delete(item.id);
+    }
+  }
+  return { ...body, input: input.filter((item) => !(
+    isPlainObject(item) && item.type === 'item_reference' && typeof item.id === 'string'
+    && removedIds.has(item.id)
+  )) };
 }
 
 export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES): boolean {
@@ -3799,6 +3819,7 @@ function resolveCodexCustomProviderRoutingDecision(
 }
 
 function createTransformRequestChain(
+  filterOAuthReplayReasoning: (body: unknown, ctx: RequestTransformCtx) => Record<string, unknown> | null,
   frozenAuthInjection?: CodexProxyAuthInjection,
   execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log }),
   pricing: XaiRequestPricing = new Map(),
@@ -3839,6 +3860,11 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
+  const stripResponsesItemIds = createActiveStripTransform({
+    controller: responsesItemIdStripController,
+    enabled: () => true,
+    strip: stripNonCanonicalResponsesItemIdsFromBody,
+  });
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -3862,11 +3888,10 @@ function createTransformRequestChain(
       enabled: () => true,
       strip: sanitizeXaiModelInputFromBody,
     }),
-    createActiveStripTransform({
-      controller: responsesItemIdStripController,
-      enabled: () => true,
-      strip: stripNonCanonicalResponsesItemIdsFromBody,
-    }),
+    (body, ctx) => {
+      const compatible = filterOAuthReplayReasoning(body, ctx);
+      return stripResponsesItemIds(compatible ?? body, ctx) ?? compatible;
+    },
     createActiveStripTransform({
       controller: responsesItemIdLengthStripController,
       enabled: () => true,
@@ -3994,7 +4019,14 @@ async function createCodexProxyHandle(
     }
     : modelRoute;
   const frozenReasoning = createCustomProviderReasoningTransform(frozenCustomProviderRoutes);
-  const lateReplayRequests = new WeakSet<Readonly<Record<string, string>>>();
+  const replayProjection = new WeakMap<Readonly<Record<string, string>>, { deferred: boolean; openAiSubscription: boolean }>();
+  const filterOAuthReplayReasoning = (body: unknown, ctx: RequestTransformCtx) =>
+    replayProjection.get(ctx.headers)?.openAiSubscription && isPlainObject(body) && body.store === false
+      ? stripIncompatibleOAuthReasoning(body) : null;
+  const projectResponsesReplay: RequestTransform = (body, ctx) => {
+    const compatible = filterOAuthReplayReasoning(body, ctx);
+    return normalizeReplayCallIds(compatible ?? body, ctx) ?? compatible;
+  };
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
   const settleResponsesAttempt = new Map<number, () => void>();
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
@@ -4036,15 +4068,18 @@ async function createCodexProxyHandle(
           }
         }
         const rewrite = decision?.transformRequestBody;
-        if (decision && rewrite && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
-          lateReplayRequests.add(ctx.headers);
-          decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
-            const rewritten = await rewrite(raw, transformCtx);
-            let parsed: unknown;
-            try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
-            const normalized = normalizeReplayCallIds(parsed, transformCtx);
-            return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
-          } };
+        if (decision && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
+          const openAiSubscription = ctx.method === 'POST' && decision.upstreamOverride === CODEX_OAUTH_UPSTREAM;
+          if (rewrite || openAiSubscription) replayProjection.set(ctx.headers, { deferred: !!rewrite, openAiSubscription });
+          if (rewrite) {
+            decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
+              const rewritten = await rewrite(raw, transformCtx);
+              let parsed: unknown;
+              try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
+              const normalized = projectResponsesReplay(parsed, transformCtx);
+              return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
+            } };
+          }
         }
         if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
           return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
@@ -4353,7 +4388,7 @@ async function createCodexProxyHandle(
         const fastSessionId = context.sessionId ?? guestSessionId;
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
         const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
-        const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+        const sanitizedReasoning = stripIncompatibleOAuthReasoning(restricted ?? body) ?? restricted;
         const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
         const fullReplay = isFullCodexWebSocketReplay(body);
@@ -4417,8 +4452,10 @@ async function createCodexProxyHandle(
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
-      ctx => { plaintextCollaborationResponses.add(ctx.headers); }).map(
+    transformRequest: createTransformRequestChain(
+      filterOAuthReplayReasoning, frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); },
+    ).map(
       (transform): RequestTransform => {
         const scoped: RequestTransform = (body, ctx) => {
           if (crossProviderRequests.has(ctx.headers)) {
@@ -4450,7 +4487,7 @@ async function createCodexProxyHandle(
     }, { errorMode: 'reject-request' as const, onRequestSettled(reqId: number) {
       settleResponsesAttempt.get(reqId)?.();
       settleResponsesAttempt.delete(reqId);
-    } }), (body, ctx) => lateReplayRequests.has(ctx.headers) ? null : normalizeReplayCallIds(body, ctx)),
+    } }), (body, ctx) => replayProjection.get(ctx.headers)?.deferred ? null : projectResponsesReplay(body, ctx)),
     routeOpaqueRequestBody: (ctx) => isCodexCustomProviderNamespacePath(ctx.url),
     bypassRequestTransforms: (_body, ctx) => {
       const path = parseCodexCustomProviderPath(ctx.url);

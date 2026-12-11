@@ -11,6 +11,8 @@
 
 **Codex 原生审批策略**：线程级 `auto_review.policy` 只覆盖核验过的版本，保留原生租户策略优先权及用户／项目自定义策略，不修改 sandbox、审批者或用户配置。未知版本保留原生策略；升级打包版本时用 `native-auto-review-policy.test.ts` 检查版本表（Codex 0.174.0、0.175.0、0.177.1 已核验，复用 0.153.4 的租户策略）。0.177.1 与 0.153.4 的原生 reviewer 请求中，默认租户策略段逐字节一致（含段落边界空白，SHA-256 `5511e690e4dd77e56ce8c7f7d2bbe913f4c2564b9a55627d27a46805fcc28e35`）。
 
+**OpenAI 订阅重放**：本地代理经 WebSocket 或 `store: false` 的 HTTP 请求重放完整上下文时，出站前去掉无密文的推理条目、Cindy Pi 桥接专用的推理封装及仅指向已丢弃条目的引用。消息、工具记录、压缩摘要、原生密文和原生历史均保留。带 `previous_response_id` 或 `conversation` 的续聊保留上游引用。
+
 **重复工具调用复核**：辅助模型在后台复核，Agent 不暂停；模型回答 STOP 时中断，CONTINUE 时给予 20 次普通结果的宽限。复核缺席、无候选、失败、超时或回答无效时，仅当调度工具连续四次以相同参数收到相同的结构化 `INVALID_ARGS` 拒绝才中断；成功轮询、截图与可恢复错误仍有宽限。每个 turn 最多复核三次（Claude Code 子代理共享），用尽后按复核缺席处理，硬上限仍有效。日志 `outcome` 记录模型判断、失败或跳过原因，`decision` 记录守卫动作。
 
 **记忆索引与缓存**：Claude Code 的记忆索引快照由 `MakerMemoryManager.getPromptIndex` 生成，账号级在前、项目在后，置于逐轮用户提示词之前。作用域和索引规则见 [Cindy 记忆](../product-rules/cindy-memory.md)。
