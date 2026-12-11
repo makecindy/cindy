@@ -1,9 +1,3 @@
-/**
- * Desktop host wiring for member plugin publishing.
- *
- * Identity is the current org membership. Audience is Host-minted
- * `<orgSlug>:cindy-publisher` and never goes through the plugin resolver.
- */
 import { app, type WebContents } from 'electron';
 
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
@@ -16,8 +10,19 @@ import {
 import { isReservedConnectionPluginSlug } from '../cindy-brain/connectionAudienceResolver.js';
 import { createLogger } from '../logger.js';
 import { onQuit } from '../lifecycle.js';
-import { PluginMarketApi } from '../plugin-market/api.js';
+import { createDesktopPluginMarketApi } from '../plugin-market/api.desktop.js';
+import { createPluginAuthorApi } from '../plugin-author/host.js';
+import type { PublisherAudienceHint } from '../../shared/pluginPublisher.js';
 import { PluginPublisherApi } from './api.js';
+import { loadPublisherAudienceContext } from './audienceContext.js';
+import type { ContributionInstallationBinding } from '../../shared/pluginContributions.js';
+import {
+  getPreparedContribution,
+  prepareInstalledContribution,
+  readContributionInstallation,
+  releasePreparedContribution,
+} from '../plugin-contributions/prepared.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { PluginPublisherConfirmBridge } from './confirmBridge.js';
 import {
   createPluginPublisherOrchestrator,
@@ -65,6 +70,15 @@ export function currentPublisherIdentity(): PluginPublisherIdentity | null {
   };
 }
 
+export function currentPublishTargets(): Array<'organization' | 'public'> | null {
+  const state = getAuthState();
+  const user = state.isAuthenticated ? state.user : null;
+  if (!user) return null;
+  if (user.membershipKind === 'personal') return ['public'];
+  if (user.membershipKind === 'org' && currentPublisherIdentity()) return ['organization', 'public'];
+  return null;
+}
+
 async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | null> {
   const identity = currentPublisherIdentity();
   if (!identity || identity.orgSlug !== null) return identity;
@@ -77,7 +91,7 @@ async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | nul
   if (!refreshed || refreshed.membershipId !== identity.membershipId) return null;
   if (refreshed.orgSlug !== null) return refreshed;
   try {
-    const { currentOrganization } = await new PluginMarketApi(undefined, () => app.getVersion()).catalog({ scope: 'public', limit: 1, counts: false });
+    const { currentOrganization } = await createDesktopPluginMarketApi().catalog({ scope: 'public', limit: 1, counts: false });
     if (publisherIdentityContextKey() !== contextKey) return null;
     const current = currentPublisherIdentity();
     if (!current || current.membershipId !== identity.membershipId) return null;
@@ -130,6 +144,10 @@ export function trackPublisherConfirmRequester(contents: WebContents): void {
   });
 }
 
+export function readOwnedPublisherTransfer(id: string, owner: Parameters<PluginPublisherOrchestrator['snapshotForOwner']>[1]) {
+  return orchestratorSingleton?.snapshotForOwner(id, owner) ?? null;
+}
+
 export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
   if (!orchestratorSingleton) {
     orchestratorSingleton = createPluginPublisherOrchestrator({
@@ -150,7 +168,7 @@ export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
           version: inspected.canonicalManifest.version,
         };
       },
-      confirm(facts, signal) {
+      confirm(facts, signal, audience) {
         const ownerStamp = getActiveDataOwnerPushStamp();
         return confirmBridge.request(
           0,
@@ -160,7 +178,11 @@ export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
             return sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
           },
           signal,
+          audience,
         );
+      },
+      audienceContext(input, signal) {
+        return loadPublisherAudienceContext({ api: createPluginAuthorApi() }, input, signal);
       },
       onProgress(progress: PluginPublisherProgress) {
         sendToTrustedAppWindows(PLUGIN_PUBLISHER_PROGRESS_CHANNEL, progress);
@@ -208,6 +230,7 @@ export function startPluginPublish(
   filePath: string,
   requester: WebContents | null = null,
   sourceBinding?: PluginPublisherSourceBinding,
+  audienceHint?: PublisherAudienceHint,
 ) {
   const identity = currentPublisherIdentity();
   if (!identity) {
@@ -216,7 +239,8 @@ export function startPluginPublish(
   log.info('plugin publish started');
   return getPluginPublisherOrchestrator().start(filePath, {
     ...(sourceBinding ? { sourceBinding } : {}),
-    confirm: (facts, signal) => {
+    ...(audienceHint ? { audienceHint } : {}),
+    confirm: (facts, signal, audience) => {
       const ownerStamp = getActiveDataOwnerPushStamp();
       const requesterId = requester && !requester.isDestroyed() ? requester.id : 0;
       if (requester && !requester.isDestroyed()) trackPublisherConfirmRequester(requester);
@@ -232,7 +256,33 @@ export function startPluginPublish(
           return sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
         },
         signal,
+        audience,
       );
     },
   });
+}
+
+export async function startInstalledPluginPublish(
+  instanceId: string,
+  expected: ContributionInstallationBinding | undefined,
+  requester: WebContents,
+) {
+  if (!currentPublisherIdentity()) throwIpcError('PERMISSION_DENIED', '需要组织身份才能发布到团队共享');
+  const { source } = readContributionInstallation(instanceId, expected);
+  if (source.kind !== 'local') {
+    throwIpcError('PERMISSION_DENIED', 'Only local plugin installations can be published to the organization');
+  }
+  const prepared = await prepareInstalledContribution(instanceId, 'manual', expected);
+  try {
+    const entry = getPreparedContribution(prepared.preparedId);
+    entry.pinned = true;
+    return startPluginPublish(entry.filePath, requester, {
+      manifestId: prepared.ghostId,
+      packageSha256: prepared.sha256,
+      onTerminal: () => releasePreparedContribution(prepared.preparedId),
+    });
+  } catch (error) {
+    await releasePreparedContribution(prepared.preparedId);
+    throw error;
+  }
 }

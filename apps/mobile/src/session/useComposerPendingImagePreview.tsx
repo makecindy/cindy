@@ -4,7 +4,6 @@ import { buildMediaPayload } from "./messagePayload";
 import type { MobileMessageGalleryImage } from "./messageGallery";
 import type { ComposerAttachmentTrayProps } from "./ComposerAttachmentTray";
 
-/** Keep the viewer at screen level: the tray unmounts when the keyboard blurs. */
 export function useComposerPendingImagePreview({
   attachments,
   previews,
@@ -35,7 +34,6 @@ export function useComposerPendingImagePreview({
   return {
     open: setLocalId,
     active: images.length > 0,
-    // The lightbox follows the stable image key when the uploader replaces its URI.
     host:
       images.length > 0 ? (
         <ImageLightbox

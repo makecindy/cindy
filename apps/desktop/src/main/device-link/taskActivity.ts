@@ -3,13 +3,32 @@ import {
   type HostTaskActivity,
   type HostTaskActivityCompanion,
 } from '@cindy/device-link';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
+import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 
-/**
- * Execution-host counts from the island overview (not Home pagination), so the phone matches this computer.
- * `includeCompanion` adds the selected task's companion identity for the same-account
- * device-link snapshot. The official task-activity upload keeps its documented body.
- */
+export function keepInboxCountedTasks(
+  rows: readonly AgentIslandSessionSnapshot[],
+  factsFor: (sessionId: string) => SessionInboxFacts | null | undefined,
+  now: number,
+): AgentIslandSessionSnapshot[] {
+  return rows.filter((row) => {
+    const facts = factsFor(row.sessionId);
+    if (!facts) return true;
+    if (facts.status === 'archived') return false;
+    const waiting = row.phase === 'needs-interaction';
+    const failed = row.phase === 'error' && row.attention;
+    const running = row.phase === 'running';
+    const unread = row.phase === 'completed' && row.attention;
+    if (facts.kind === 'canonical') {
+      return resolveTeammateStatus({ waiting, failed, working: running, unread }) !== 'idle';
+    }
+    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task' }, now);
+    return section === 'inbox' || section === 'working';
+  });
+}
+
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
   options: { includeCompanion?: boolean } = {},
@@ -25,12 +44,17 @@ export function projectHostTaskActivity(
   const companion = options.includeCompanion && first && first.phase !== 'running'
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
+  const waitingCount = candidates.filter((row) => row.phase === 'needs-interaction').length;
+  const unreadCount = candidates.filter((row) => row.phase === 'completed' || row.phase === 'error').length;
+  const runningCount = candidates.filter((row) => row.phase === 'running').length;
+  const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
+    ? candidates.find((row) => row.phase === 'running')
+    : undefined;
   return {
     schemaVersion: 1 as const,
-    waitingCount: candidates.filter((row) => row.phase === 'needs-interaction').length,
-    unreadCount: candidates.filter((row) => row.phase === 'completed' || row.phase === 'error')
-      .length,
-    runningCount: candidates.filter((row) => row.phase === 'running').length,
+    waitingCount,
+    unreadCount,
+    runningCount,
     selected: first
       ? {
           sessionId: first.sessionId,
@@ -39,10 +63,18 @@ export function projectHostTaskActivity(
           ...(companion ? { companion } : {}),
         }
       : null,
+    ...(ongoingRow
+      ? {
+          ongoingSelected: {
+            sessionId: ongoingRow.sessionId,
+            title: [...ongoingRow.title].slice(0, 100).join(''),
+            status: 'running' as const,
+          },
+        }
+      : {}),
   };
 }
 
-/** Same identity and thumbnail bound as the macOS Live Activity companion. */
 function hostTaskActivityCompanion(
   companion: AgentIslandSessionSnapshot['companion'],
 ): HostTaskActivityCompanion | undefined {
@@ -58,8 +90,6 @@ function hostTaskActivityCompanion(
   };
 }
 
-/** One outstanding whole snapshot, with a bounded trailing flush for event bursts.
- * Heartbeats refresh server freshness; no per-task polling or notification fanout. */
 export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promise<void>) {
   let active = false;
   let disposed = false;
@@ -78,7 +108,6 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
     try {
       await send(controller.signal);
     } catch {
-      /* best effort; next state/heartbeat re-sends the full snapshot */
     } finally {
       if (captured === generation) {
         request = undefined;

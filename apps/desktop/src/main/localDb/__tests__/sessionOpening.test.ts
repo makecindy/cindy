@@ -45,7 +45,6 @@ beforeEach(() => {
     return { ...request, model: route.model, providerId: route.providerId, effort: route.effort ?? '' };
   });
 });
-// Unit: the opening boundary must persist membership independently of cwd.
 it('persists the selected project while initializing Git only in the execution directory', async () => {
   const opened = await openSession({ id: 'task', body: { ...body,
     workspaceKind: 'project', projectDir: '/product', workingDir: '/temporary/checkout' } });
@@ -58,6 +57,17 @@ it.each(['desktop', 'plugin'] as const)('opens the same normal Session for %s wi
   expect(opened.row).toMatchObject({ id: 'session', model: 'model', providerId: 'connected', agentKind: 'codex',
     effort: '', permissionMode: 'ask', source, workingDir: '/dialogue/session' });
   expect(h.run).toHaveBeenCalledOnce();
+});
+it('persists a page Session without an Agent, model or directory', async () => {
+  const admit = vi.fn(async () => { throw new Error('No models'); });
+  setSessionOpeningModelAdmission(admit);
+  await openSession({ id: 'page', source: 'plugin-page', body: { title: 'Page' } });
+  expect(h.values).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: 'page', title: 'Page', source: 'plugin-page', model: '', agentKind: '', workingDir: null,
+    projectDir: null, listMessageCount: 0,
+  }));
+  expect(admit).not.toHaveBeenCalled();
+  expect(h.bootstrap).not.toHaveBeenCalled();
 });
 it('rejects an unavailable route before directory preparation and persistence', async () => {
   await expect(openSession({ body: { ...body, providerId: 'disconnected' } })).rejects.toThrow('供应商');
@@ -94,7 +104,6 @@ it('lets a queued commit recheck the account before its actual insert', async ()
 });
 
 it("leaves model admission to the computer running the agent when the task's agent runs elsewhere", async () => {
-  // 那台的模型(如内网 Spark)本机目录里没有：本机不校验，由那台启动时按它的目录裁决。
   const opened = await openSession({ id: 'device-task', body: { ...body, model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b' } });
   expect(opened.row).toMatchObject({ model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b' });
   expect(h.run).toHaveBeenCalledOnce();
@@ -225,7 +234,6 @@ it('keeps a persisted remote Worker recognizable after startup fails or the host
   };
   await expect(createOrcaRemoteWorkerHost(deps).open(remoteRequest)).rejects.toThrow('startup interrupted');
   expect(broadcastSessionCreated).not.toHaveBeenCalled();
-  // 重建 Host，仅使用已 INSERT 的任务身份；同 ID 重试可对账，无 ALREADY_EXISTS。
   await expect(createOrcaRemoteWorkerHost(deps).open(remoteRequest)).resolves.toMatchObject({ sessionId: 'remote-worker', model: 'model', effort: '' });
   expect(h.run).toHaveBeenCalledOnce();
   expect(start).toHaveBeenCalledOnce();

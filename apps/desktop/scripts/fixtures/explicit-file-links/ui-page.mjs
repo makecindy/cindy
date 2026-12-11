@@ -18,8 +18,6 @@ export default {
   },
   async check(page, ui) {
     if (ui.case === 'html-shortcut') {
-      // DESIGN §14.5: unlike the DOM tests, this browser run sends a real
-      // modified pointer click to MarkdownRenderer and observes the host boundary.
       await page.evaluate(() => localStorage.setItem('chat.localLinkOpenPreference', 'sidebar'));
       await page.getByTestId('restore-file').click();
       const demo = page.getByRole('link', { name: 'demo.html', exact: true });
@@ -46,8 +44,6 @@ export default {
     await page.getByTestId('restore-file').click();
     await page.getByRole('link', { name: '下载 PDF', exact: true }).focus();
     await page.keyboard.press('Enter');
-    // The shared attachment contract now opens files in Cindy first. Preserve
-    // the real keyboard/link/preview path, then request OS opening explicitly.
     const preview = page.getByRole('dialog', { name: 'report.pdf', exact: true });
     await preview.waitFor();
     assert.equal(await preview.getByTestId('pdf-preview-path').textContent(), '/fixture/report.pdf');

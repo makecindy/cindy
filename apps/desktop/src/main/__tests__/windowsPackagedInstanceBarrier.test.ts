@@ -21,8 +21,10 @@ vi.mock('node:child_process', async () => {
 
 import {
   acquireWindowsPackagedInstanceBarrier,
+  type WindowsPackagedInstanceBarrierLease,
   __testing,
 } from '../windowsPackagedInstanceBarrier.js';
+import { createSharedBarrierGuard } from '../worktree/legacyRuntimeGuard.js';
 
 describe('windowsPackagedInstanceBarrier', () => {
   it('parses only complete helper statuses', () => {
@@ -57,8 +59,6 @@ describe('windowsPackagedInstanceBarrier', () => {
     expect(__testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT).toContain(
       'CINDY_SINGLETON_WINDOW_TITLE',
     );
-    // Native probing must happen while holding the startup mutex, or a packaged
-    // process could appear between the scan and local-profile adoption.
     expect(
       __testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT.indexOf('{"status":"locked"}'),
     ).toBeLessThan(
@@ -83,8 +83,6 @@ describe('windowsPackagedInstanceBarrier', () => {
       });
 
     await vi.waitFor(() => expect(child.kill).toHaveBeenCalledOnce(), {
-      // 20ms 的强制终止定时器在有负载的 runner 上可能晚触发；
-      // 只放宽观察窗口，不改变「exit 事件前不得 finish」的断言。
       timeout: 200,
       interval: 5,
     });
@@ -98,9 +96,6 @@ describe('windowsPackagedInstanceBarrier', () => {
   it.runIf(process.platform === 'win32')(
     'holds the packaged startup mutex until release and allows a later retry',
     async () => {
-      // CI's probe timed out after acquiring the mutex. Keep the real PowerShell,
-      // mutex and Win32 calls, but make compiler use fail immediately: the probe
-      // must not depend on starting a C# compiler under runner contention.
       helperFault.scriptPrefix = 'function Add-Type { throw "compiler unavailable during native probe" }';
       try {
         const programName = `CindyBarrierTest${process.pid}`;
@@ -143,10 +138,6 @@ describe('windowsPackagedInstanceBarrier', () => {
   it.runIf(process.platform === 'win32')(
     'rejects an occupied Unicode message-only window and only exempts its actual owner',
     async () => {
-      // The absent-window smoke cannot detect broken Unicode/handle/PID
-      // marshalling. This fixture creates an actual, invisible legacy singleton
-      // window; all observations below go through the production acquire API.
-      // It compiles only the fixture, once, outside the production helper.
       const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
       const programName = `CindyBarrierWindow${process.pid}`;
       const userDataDir = path.join(os.tmpdir(), programName, '\u6d4b\u8bd5');
@@ -210,8 +201,6 @@ public static class CindyBarrierWindowFixture {
       );
       let output = '';
       let errors = '';
-      // Bound fixture setup so even a hung compiler reaches our child cleanup.
-      // This does not change any production barrier or Vitest timeout.
       const setupSignal = AbortSignal.timeout(30_000);
       let stopWaitingForSetup = (): void => {};
       try {
@@ -233,6 +222,7 @@ public static class CindyBarrierWindowFixture {
         });
         stopWaitingForSetup();
         expect(ownerPid).toBe(fixture.pid);
+        helperFault.scriptPrefix = 'function ConvertTo-Json { throw "serializer unavailable during native probe" }';
         const options = { userDataDir, programName, timeoutMs: 1_000 };
         await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
           `legacy packaged instance ${ownerPid} is using shared userData`,
@@ -243,10 +233,24 @@ public static class CindyBarrierWindowFixture {
         } finally {
           await ownWindow.release();
         }
+        const verifiedClient = await acquireWindowsPackagedInstanceBarrier({
+          ...options,
+          verifyClientOwner: async pid => pid === ownerPid,
+        });
+        try {
+          expect(verifiedClient.isHeld()).toBe(true);
+          await expect(acquireWindowsPackagedInstanceBarrier({ ...options, timeoutMs: 100 }))
+            .rejects.toThrow('startup barrier is busy');
+        } finally {
+          await verifiedClient.release();
+        }
+        await expect(acquireWindowsPackagedInstanceBarrier({ ...options, verifyClientOwner: async () => false }))
+          .rejects.toThrow(`legacy packaged instance ${ownerPid} is using shared userData`);
         await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
           `legacy packaged instance ${ownerPid} is using shared userData`,
         );
       } finally {
+        helperFault.scriptPrefix = '';
         stopWaitingForSetup();
         if (!fixture.stdin.destroyed) fixture.stdin.end('\n');
         await __testing.waitForExit(fixture);
@@ -260,4 +264,121 @@ public static class CindyBarrierWindowFixture {
       }
     },
   );
+
+  it('shares a single in-process barrier across concurrent, nested, releasing, and crashed leases without self-deadlock', async () => {
+    const leases: Array<{ held: boolean; releaseCalls: number; finishRelease?: () => void }> = [];
+    let acquireInFlightResolve: ((lease: WindowsPackagedInstanceBarrierLease) => void) | null = null;
+    const acquireMock = vi.fn(async () => {
+      const state: { held: boolean; releaseCalls: number; finishRelease?: () => void } = {
+        held: true,
+        releaseCalls: 0,
+      };
+      leases.push(state);
+      const lease: WindowsPackagedInstanceBarrierLease = {
+        isHeld: () => state.held,
+        release: () => {
+          state.releaseCalls += 1;
+          state.held = false;
+          if (state.finishRelease) {
+            return new Promise<void>((resolve) => {
+              const prev = state.finishRelease;
+              state.finishRelease = () => {
+                prev?.();
+                resolve();
+              };
+            });
+          }
+          return Promise.resolve();
+        },
+      };
+      if (leases.length === 1) {
+        return new Promise<WindowsPackagedInstanceBarrierLease>((resolve) => {
+          acquireInFlightResolve = resolve;
+          queueMicrotask(() => {
+            if (acquireInFlightResolve) {
+              const r = acquireInFlightResolve;
+              acquireInFlightResolve = null;
+              r(lease);
+            }
+          });
+        });
+      }
+      return lease;
+    });
+
+    const guard = createSharedBarrierGuard(acquireMock);
+    const opts = { userDataDir: 'C:\\Users\\Test\\CindyDev', programName: 'Cindy' };
+
+    let firstHeldBefore!: boolean;
+    let firstHeldAfterSecond!: boolean;
+    let secondHeld!: boolean;
+    let nestedHeld!: boolean;
+    let resumeFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { resumeFirst = resolve; });
+    let markFirstReady!: () => void;
+    const firstReady = new Promise<void>((resolve) => { markFirstReady = resolve; });
+
+    const firstTask = guard(opts, async (isHeld) => {
+      firstHeldBefore = isHeld();
+      markFirstReady();
+      await firstGate;
+      firstHeldAfterSecond = isHeld();
+      return 'first';
+    });
+
+    const secondTask = guard(opts, async (isHeld) => {
+      secondHeld = isHeld();
+      await guard(opts, async (innerHeld) => {
+        nestedHeld = innerHeld();
+      });
+      return 'second';
+    });
+
+    await expect(secondTask).resolves.toBe('second');
+    await firstReady;
+    expect(acquireMock).toHaveBeenCalledTimes(1);
+    expect(leases[0].releaseCalls).toBe(0);
+    expect(firstHeldBefore).toBe(true);
+    expect(secondHeld).toBe(true);
+    expect(nestedHeld).toBe(true);
+
+    leases[0].finishRelease = () => {};
+
+    resumeFirst();
+    await vi.waitFor(() => expect(leases[0].releaseCalls).toBe(1));
+
+    const thirdTask = guard(opts, async (isHeld) => isHeld());
+    await Promise.resolve();
+    expect(acquireMock).toHaveBeenCalledTimes(1);
+
+    leases[0].finishRelease?.();
+    await expect(firstTask).resolves.toBe('first');
+    expect(firstHeldAfterSecond).toBe(true);
+    await expect(thirdTask).resolves.toBe(true);
+    expect(acquireMock).toHaveBeenCalledTimes(2);
+    expect(leases[1].releaseCalls).toBe(1);
+
+    let resumeDeadHolder!: () => void;
+    const deadHolderGate = new Promise<void>((resolve) => { resumeDeadHolder = resolve; });
+    let markDeadHolderReady!: () => void;
+    const deadHolderReady = new Promise<void>((resolve) => { markDeadHolderReady = resolve; });
+    let deadObserved!: boolean;
+
+    const deadHolderTask = guard(opts, async (isHeld) => {
+      markDeadHolderReady();
+      await deadHolderGate;
+      deadObserved = isHeld();
+    });
+    await deadHolderReady;
+    expect(acquireMock).toHaveBeenCalledTimes(3);
+    leases[2].held = false;
+
+    await expect(guard(opts, async (isHeld) => isHeld())).resolves.toBe(true);
+    expect(acquireMock).toHaveBeenCalledTimes(4);
+    expect(leases[3].releaseCalls).toBe(1);
+
+    resumeDeadHolder();
+    await deadHolderTask;
+    expect(deadObserved).toBe(false);
+  });
 });

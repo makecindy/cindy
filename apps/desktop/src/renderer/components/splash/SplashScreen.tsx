@@ -1,3 +1,4 @@
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -5,6 +6,12 @@ import type {
   DbSlimmingStartupPhase,
   DbSlimmingStartupProgress,
 } from '../../../shared/localDbMaintenance';
+import {
+  DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
+  DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS,
+  type DbMigrationStartupPhase,
+  type DbMigrationStartupProgress,
+} from '../../../shared/localDbMigration';
 import type {
   WorkspaceMigrationStartupPhase,
   WorkspaceMigrationStartupProgress,
@@ -12,6 +19,7 @@ import type {
 import { formatBytes } from '@/components/chat/formatBytes';
 
 import { cn } from '@/lib/utils';
+import { readInitialDesktopOrgSplash } from '@/lib/orgSplash';
 import {
   readSplashPhaseFixture,
   splashPhaseForFixture,
@@ -41,34 +49,6 @@ import { formatDownloadEta } from '@/components/ui/download-meter';
 import type { DownloadProgress } from '../../../shared/downloadProgress';
 import { modernLocaleOf, type SupportedLocale } from '../../../shared/locale';
 
-/**
- * SplashScreen — wave4 白底统一面板版(implementation-plan Step 3b WHAT1)。
- *
- * 所有权(v4/v6.12):品牌视觉(白底体系背景/立绘/字标/Slogan)已整体迁入
- * `LoginBrandStage`(唯一渲染者,z-[9980],本组件透过透明根透出它);本组件退化为
- * loading/tips/进度层——登录同款白面板(680×440 r36 @570,1229,与登录帧同坐标系
- * 同 desktopScale 缩放)承载全部 Splash 状态。面板高 440 由 SPLASH_PANEL.height 固定,
- * 不跟随登录面板 2026-07-27 的 500(增高只为登录面板内的「跳过登录」入口)。
- *
- * 状态机零删改:useSplash 14-phase 与动作映射未动,本组件只消费。
- * 帧↔状态映射(design.md §8.1 / figma §10.3):
- *   379:581 checking_update / 379:525 updating(downloading 无专属帧复用面板形态,
- *   文案用现网 splash.tips.waking+(x/2)) / 379:607 update_done / 379:633 checking /
- *   379:655 failed(标题「环境初始化失败」+ 主按钮「重试」540×80@70,300,取代旧
- *   白字下划线交互)。
- * 三失败弹窗(manifest/download/spawn)仅统一面板视觉形态,文案与 action 语义沿现网:
- *   manifest_failed/download_failed = 各自重试动作(checkEnvironment);
- *   spawn_failed 的 CTA =「前往下载」打开现网下载页(onSpawnFailedDownload),禁 retry。
- *
- * 不透明白底全盖 + 首启/热更 3s、已有会话返回启动 2s 的最短停留机制:前者由
- * LoginBrandStage 背景子层承载(var(--surface) token),后者仍在 useSplash
- * (fake-timer 用例覆盖)。加载安全门不变；返回启动淡出复用标准 motion-enter。
- *
- * dev-only 状态遍历:VITE_SPLASH_PHASE_FIXTURE(readSplashPhaseFixture,DEV 短路)
- * 只覆盖**显示** phase,生命周期(fade/卸载/data-splash-active)仍跟真实 phase。
- */
-
-/** 面板标题的 splash.tips 现网 key 映射(verbatim,splash-chain.copy 行)。 */
 function splashTitleFor(
   phase: SplashPhase,
   t: (key: string) => string,
@@ -85,7 +65,6 @@ function splashTitleFor(
     case 'splash_checking':
       return t('splash.tips.checkingEnv');
     case 'splash_downloading': {
-      // D 场景(两个及以上 vendor 需要下载)显示 (x/y) 进度标签;B/C 场景维持单文案。
       const suffix = step && totalSteps ? `(${step}/${totalSteps})` : '';
       return `${t('splash.tips.waking')}${suffix}`;
     }
@@ -93,8 +72,6 @@ function splashTitleFor(
     case 'fading_out':
       return t('splash.tips.waking');
     case 'splash_failed':
-      // wave4 379:655:标题「环境初始化失败」(现网 splash.tips.envFailed 语义拆分,
-      // 「重试」交互改主按钮,PR2b 新增 5 语 key)。
       return t('splash.envFailed.title');
     case 'splash_manifest_failed':
       return t('splash.manifestFailed.title');
@@ -143,17 +120,32 @@ function workspaceMigrationPhaseTranslationKey(phase: WorkspaceMigrationStartupP
   }
 }
 
+function dbMigrationPhaseTranslationKey(phase: DbMigrationStartupPhase): string {
+  switch (phase) {
+    case 'backing-up':
+      return 'splash.databaseMigration.phase.backingUp';
+    case 'migrating':
+      return 'splash.databaseMigration.phase.migrating';
+    case 'finalizing':
+      return 'splash.databaseMigration.phase.finalizing';
+  }
+}
+
 export function SplashScreen() {
   const { t, i18n } = useTranslation();
   const splash = useSplash();
   const { step, totalSteps } = useEnvCheck();
-  const { coverHeld } = useAppShellCover();
+  const { coverHeld, localDbGateStatus } = useAppShellCover();
   const reducedMotion = useReducedMotion();
   const handoff = useLoginHandoff();
   const [shellCoverFading, setShellCoverFading] = useState(false);
   const [dbCleanupProgress, setDbCleanupProgress] = useState<DbSlimmingStartupProgress | null>(
     null,
   );
+  const [dbMigrationProgress, setDbMigrationProgress] =
+    useState<DbMigrationStartupProgress | null>(null);
+  const [hostOpening, setHostOpening] = useState(() => !!window.electronAPI?.localDb?.migration?.observeHost);
+  const [dbMigrationRevealedFor, setDbMigrationRevealedFor] = useState<number | null>(null);
   const [workspaceMigrationProgress, setWorkspaceMigrationProgress] =
     useState<WorkspaceMigrationStartupProgress | null>(null);
   const [dbCleanupNow, setDbCleanupNow] = useState(() => Date.now());
@@ -174,7 +166,6 @@ export function SplashScreen() {
     };
     const unsubscribe = maintenance.onStartupProgress(applyProgress);
     void maintenance.getStartupProgress().then(applyProgress, () => {
-      // Startup presentation is best-effort; ensureReady remains the source of truth.
     });
     return () => {
       disposed = true;
@@ -192,7 +183,6 @@ export function SplashScreen() {
     };
     const unsubscribe = migration.onStartupProgress(applyProgress);
     void migration.getStartupProgress().then(applyProgress, () => {
-      // Startup presentation is best-effort; ensureReady remains the source of truth.
     });
     return () => {
       disposed = true;
@@ -201,13 +191,82 @@ export function SplashScreen() {
   }, []);
 
   useEffect(() => {
+    const dbMigration = window.electronAPI?.localDb?.migration;
+    if (dbMigration?.observeHost) {
+      let off: (() => void) | undefined;
+      let generation = 0;
+      const bind = () => {
+        const subscription = ++generation;
+        off?.();
+        const owner = getDataOwnerGeneration();
+        let seq = -1;
+        let done = false;
+        setDbMigrationProgress(null);
+        setHostOpening(true);
+        off = dbMigration.observeHost!(frame => {
+          if (subscription !== generation || owner !== getDataOwnerGeneration() || done || frame.seq <= seq) return;
+          seq = frame.seq;
+          done = frame.done || !!frame.unavailable;
+          setHostOpening(!done && !frame.waiting);
+          setDbMigrationProgress(done ? null : frame.progress);
+        });
+      };
+      bind();
+      const unlisten = subscribeDataOwnerGeneration(bind);
+      return () => { generation++; unlisten(); off?.(); };
+    }
+    if (!dbMigration?.onStartupProgress || !dbMigration.getStartupProgress) return;
+    let disposed = false;
+    let receivedPush = false;
+    const unsubscribe = dbMigration.onStartupProgress((progress) => {
+      if (disposed) return;
+      receivedPush = true;
+      setDbMigrationProgress(progress);
+    });
+    void dbMigration.getStartupProgress().then(
+      (progress) => {
+        if (disposed || receivedPush) return;
+        setDbMigrationProgress(progress);
+      },
+      () => {
+      },
+    );
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const dbMigrationStartedAt = dbMigrationProgress?.startedAt ?? null;
+  const dbMigrationTotalBytes = dbMigrationProgress?.totalBytes ?? 0;
+
+  useEffect(() => {
+    if (dbMigrationStartedAt === null) {
+      setDbMigrationRevealedFor(null);
+      return;
+    }
+    if (dbMigrationTotalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES) {
+      return;
+    }
+    const elapsedMs = Math.max(0, Date.now() - dbMigrationStartedAt);
+    const remainingDelayMs = Math.max(0, DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS - elapsedMs);
+    if (remainingDelayMs === 0) {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+    }, remainingDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [dbMigrationStartedAt, dbMigrationTotalBytes]);
+
+  useEffect(() => {
     if (!dbCleanupProgress) return;
     setDbCleanupNow(Date.now());
     const timer = window.setInterval(() => setDbCleanupNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, [dbCleanupProgress?.requestId]);
 
-  // dev fixture 只改显示 phase(附录 A splash 行;PROD 恒 null)。
   const fixture = readSplashPhaseFixture();
   const realPhase = splash.phase;
   const holdAfterDone =
@@ -234,8 +293,6 @@ export function SplashScreen() {
     onTransitionEnd,
   } = splash;
 
-  // D 场景顺序下载切换 codex 段时主进程发 reset payload,resetSignal 自增。
-  // skipTransition 必须和 width=0 同帧生效,否则 transition 已经先把 100→0 跑成动画。
   const prevResetRef = useRef(resetSignal);
   const skipTransition = resetSignal !== prevResetRef.current;
   useEffect(() => {
@@ -247,9 +304,6 @@ export function SplashScreen() {
 
   useEffect(() => {
     const splashFinished = realPhase === 'splash_done' || realPhase === 'splash_skipped';
-    // If reduced-motion is enabled while the shell fade is in progress, the
-    // effect cleanup cancels its timer. Clear the in-flight fade explicitly so
-    // the Splash can still report completion and unmount.
     if (reducedMotion && !coverHeld && splashFinished) {
       setShellCoverFading(false);
       prevCoverHeldRef.current = coverHeld;
@@ -266,25 +320,34 @@ export function SplashScreen() {
   }, [coverHeld, holdAfterDone, realPhase, reducedMotion]);
 
   const shellCoverVisible = holdAfterDone || shellCoverFading;
-  // The cover-release effect below sets shellCoverFading in a subsequent
-  // render. Include that one-render handoff window in the lock so completion
-  // cannot be reported before the fade state is visible to this component.
   const shellCoverFadePending =
     !reducedMotion &&
     prevCoverHeldRef.current &&
     !coverHeld &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped');
-  const startupMaintenanceActive = Boolean(workspaceMigrationProgress || dbCleanupProgress);
+  const dbMigrationVisible =
+    dbMigrationProgress !== null &&
+    (dbMigrationProgress.totalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES ||
+      dbMigrationRevealedFor === dbMigrationProgress.startedAt);
+  const activeDbMigrationProgress =
+    !dbMigrationVisible || (!hostOpening && localDbGateStatus === 'ready') || localDbGateStatus === 'fatal'
+      ? null
+      : dbMigrationProgress;
+  const holdForHost = hostOpening && localDbGateStatus !== 'fatal';
+  const startupMaintenanceActive = Boolean(
+    workspaceMigrationProgress || dbCleanupProgress || activeDbMigrationProgress,
+  );
   const splashCanUnmount =
     !fixture &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped') &&
+    !holdForHost &&
     !shellCoverVisible &&
     !shellCoverFadePending &&
     !startupMaintenanceActive;
 
   useEffect(() => {
     const root = document.documentElement;
-    if (splashLifecycleActive || shellCoverVisible || startupMaintenanceActive) {
+    if (splashLifecycleActive || shellCoverVisible || startupMaintenanceActive || holdForHost) {
       root.setAttribute('data-splash-active', '1');
     } else {
       root.removeAttribute('data-splash-active');
@@ -292,12 +355,11 @@ export function SplashScreen() {
     return () => {
       root.removeAttribute('data-splash-active');
     };
-  }, [shellCoverVisible, splashLifecycleActive, startupMaintenanceActive]);
+  }, [shellCoverVisible, splashLifecycleActive, startupMaintenanceActive, holdForHost]);
 
-  // handoff 推进锚之一:Splash 开始退场(fading_out/done/skipped)即上报。
   const splashExitReportedRef = useRef(false);
   useEffect(() => {
-    if (splashExitReportedRef.current) return;
+    if (splashExitReportedRef.current || holdForHost) return;
     if (
       realPhase === 'fading_out' ||
       realPhase === 'splash_done' ||
@@ -306,10 +368,8 @@ export function SplashScreen() {
       splashExitReportedRef.current = true;
       handoff.reportSplashExited();
     }
-  }, [realPhase, handoff]);
+  }, [realPhase, handoff, holdForHost]);
 
-  // 布局锁定要覆盖整个 opacity fade；只有 Splash 真正进入 done/skipped 并卸载后，
-  // 未登录分支才允许 LoginBrandStage 切到带面板避让的登录布局。
   const splashExitCompletedRef = useRef(false);
   useEffect(() => {
     if (splashExitCompletedRef.current) return;
@@ -319,8 +379,6 @@ export function SplashScreen() {
     }
   }, [handoff, splashCanUnmount]);
 
-  // dev fixture 激活时冻结停留:真实生命周期跑完也不退场,供状态遍历/视觉走查
-  // (readSplashPhaseFixture 在 PROD 恒 null,本分支不可达)。
   if (splashCanUnmount) {
     return null;
   }
@@ -333,17 +391,15 @@ export function SplashScreen() {
       : t('splash.workspaceMigration.title')
     : dbCleanupProgress
       ? t('splash.databaseCleanup.title')
-      : splashTitleFor(displayPhase, t, step, totalSteps);
-  // 进度条仅更新下载态面板形态(updating/downloading);fixture 模式按显示 phase。
+      : activeDbMigrationProgress
+        ? t('splash.databaseMigration.title')
+        : splashTitleFor(displayPhase, t, step, totalSteps);
   const isDownloading =
     !startupMaintenanceActive &&
     (fixture
       ? displayPhase === 'splash_updating' || displayPhase === 'splash_downloading'
       : realIsDownloading);
-  // fixture 冻结走查没有真实下载遥测,给进度行一组演示数据看排版
-  // (dev-only:readSplashPhaseFixture 在 PROD 恒 null,本分支不可达)。
   const statsProgress = fixture && !realIsDownloading ? 31 : downloadProgress;
-  // Keep raw precision in the bar; only completed transfers show 100% in the label.
   const statsPercent = Number.isFinite(statsProgress)
     ? Math.min(statsProgress >= 100 ? 100 : 99, Math.max(0, Math.round(statsProgress)))
     : 0;
@@ -351,10 +407,6 @@ export function SplashScreen() {
     fixture && !realIsDownloading
       ? { speed: '11.5 MB/s', downloaded: '29.7 MB', total: '97.1 MB' }
       : downloadInfo;
-  // The splash keeps its registered brand-canvas bar (§16 / loginDesignTokens) instead of the
-  // standard DownloadMeter; only its stats line follows the shared progress: a non-transfer
-  // phase (retrying and why, verifying, installing) replaces speed and bytes, and an active
-  // transfer adds time left.
   const statsDownload: DownloadProgress | undefined =
     fixture && !realIsDownloading ? undefined : downloadInfo.download;
   const statsStatus = splashDownloadStatus(statsDownload, t);
@@ -367,7 +419,6 @@ export function SplashScreen() {
           ),
         })
       : null;
-  // 三失败弹窗 → 统一面板形态(fixture 模式按显示 phase 遍历)。
   const dialogKind = fixture
     ? displayPhase === 'splash_manifest_failed'
       ? 'manifest'
@@ -385,8 +436,20 @@ export function SplashScreen() {
           : null;
   const isEnvFailed = displayPhase === 'splash_failed';
   const showSpinner = !startupMaintenanceActive && dialogKind === null && !isEnvFailed;
+  const orgSplash = handoff.startSignals?.splashExitCompleted ? null : readInitialDesktopOrgSplash();
+  const useCompactOrgSplashPill = Boolean(
+    orgSplash
+      && !startupMaintenanceActive
+      && !isDownloading
+      && dialogKind === null
+      && !isEnvFailed
+      && handoff.brandLayout === 'splash',
+  );
   const workspaceMigrationPercent = workspaceMigrationProgress
     ? Math.round(Math.min(100, Math.max(0, workspaceMigrationProgress.progress)))
+    : 0;
+  const dbMigrationPercent = activeDbMigrationProgress
+    ? Math.round(Math.min(100, Math.max(0, activeDbMigrationProgress.progress)))
     : 0;
   const dbCleanupPercent = dbCleanupProgress
     ? Math.round(Math.min(100, Math.max(0, dbCleanupProgress.progress)))
@@ -418,14 +481,12 @@ export function SplashScreen() {
     <div
       className={cn(
         'fixed inset-0 z-fullscreen overflow-hidden',
-        (realPhase === 'fading_out' || shellCoverFading) && !fixture && !startupMaintenanceActive
+        (realPhase === 'fading_out' || shellCoverFading) && !fixture && !startupMaintenanceActive && !holdForHost
           ? 'pointer-events-none opacity-0'
           : 'opacity-100',
       )}
       style={
         {
-          // 根透明:不透明白底全盖由 LoginBrandStage 背景子层(var(--surface))承载,
-          // 品牌五要素从下层透出——本层只叠状态面板与窗口 chrome。
           transition: `opacity ${
             isReturningSession ? 'var(--motion-enter)' : 'var(--splash-fade-duration)'
           } var(--splash-fade-easing)`,
@@ -435,7 +496,6 @@ export function SplashScreen() {
       onTransitionEnd={onTransitionEnd}
       data-testid="splash-root"
     >
-      {/* Toolbar:z-10(关闭/最小化,仅 Windows 原生 chrome) */}
       <div className="relative z-raised flex h-[46px] shrink-0 items-center justify-end px-2">
         {!isMac && !startupMaintenanceActive && (
           <div style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
@@ -444,7 +504,32 @@ export function SplashScreen() {
         )}
       </div>
 
-      {/* 1819×2098 设计画布(与 LoginBrandStage/LoginStage 同 desktopScale 对齐) */}
+      {useCompactOrgSplashPill ? (
+        <div
+          data-testid="org-splash-status-pill"
+          className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center px-6"
+        >
+          <div
+            role="status"
+            aria-label={title ?? t('splash.tips.waking')}
+            className="inline-flex items-center gap-2.5 rounded-full border border-[var(--login-panel-border)] bg-[var(--login-panel-bg)]/90 px-4 py-2 backdrop-blur-md"
+          >
+            <span
+              data-testid="splash-loading-ring"
+              className="inline-flex h-4 w-4 animate-spin rounded-full motion-reduce:animate-none"
+              style={{
+                border: '2px solid var(--login-loading-ring-track)',
+                borderTopColor: LOGIN_COLORS.secondaryText,
+              }}
+            />
+            {title !== null && (
+              <span className="text-13 leading-snug text-[var(--login-secondary-text)]">
+                {title}
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
       <div
         data-testid="splash-stage"
         className="absolute left-1/2 top-1/2"
@@ -455,10 +540,6 @@ export function SplashScreen() {
           transformOrigin: '50% 50%',
         }}
       >
-        {/* 统一白面板:登录同款(680×440 r36 @570,1229,wave4 五帧同位)。
-            no-drag 盒高度取 SPLASH_PANEL.height 而非 LOGIN_GROUP.height:登录组高
-            (620,含圆钮行)与 Splash 无关,跟着它会把面板底下的空白也划成不可拖拽区。
-            盒 = 面板本体,语义即「只有面板内容不参与窗口拖拽」。 */}
         <div
           className="absolute"
           style={
@@ -471,33 +552,29 @@ export function SplashScreen() {
             } as React.CSSProperties
           }
         >
-          {/* height 显式取 SPLASH_PANEL.height(440):登录面板 2026-07-27 增高到 500 是为
-              承载面板内「跳过登录」入口,Splash 五帧无该入口、设计稿未改版,故不跟随 */}
           <LoginPanel testId="splash-panel" height={SPLASH_PANEL.height}>
             {title !== null && (
               <LoginTitleBlock
                 title={title}
-                // 故障说明(spawnFailed 等)比登录副标题长,3 行下界 y=144,
-                // 距 spinner(y=188)/主按钮(y=300)均有余量。
                 subtitleMaxLines={3}
                 subtitle={
                   workspaceMigrationProgress
                     ? `${t(workspaceMigrationPhaseTranslationKey(workspaceMigrationProgress.phase))} · ${workspaceMigrationPercent}%`
                     : dbCleanupProgress
                       ? `${t(dbCleanupPhaseTranslationKey(dbCleanupProgress.phase))} · ${dbCleanupPercent}%`
-                      : dialogKind === 'manifest'
-                        ? t('splash.manifestFailed.description')
-                        : dialogKind === 'download'
-                          ? t('splash.downloadFailed.description')
-                          : dialogKind === 'spawn'
-                            ? t('splash.spawnFailed.description')
-                            : undefined
+                      : activeDbMigrationProgress
+                        ? `${t(dbMigrationPhaseTranslationKey(activeDbMigrationProgress.phase))} · ${dbMigrationPercent}%`
+                        : dialogKind === 'manifest'
+                          ? t('splash.manifestFailed.description')
+                          : dialogKind === 'download'
+                            ? t('splash.downloadFailed.description')
+                            : dialogKind === 'spawn'
+                              ? t('splash.spawnFailed.description')
+                              : undefined
                 }
               />
             )}
 
-            {/* spinner 64×64 @面板内(308,188),内弧走次要档;动画挂 HTML wrapper
-                (compositor-only,规则 7),reduced-motion 直落静止 */}
             {showSpinner && (
               <span
                 role="status"
@@ -509,15 +586,12 @@ export function SplashScreen() {
                   top: SPLASH_PANEL.spinner.y,
                   width: SPLASH_PANEL.spinner.size,
                   height: SPLASH_PANEL.spinner.size,
-                  // 轨道走 --login-loading-ring-track(与登录页 LoginLoadingRing 同构,
-                  // 墨水弱档 黑 10% / 白 13%;内弧走 --login-secondary-text 次要档)
                   border: '6px solid var(--login-loading-ring-track)',
                   borderTopColor: LOGIN_COLORS.secondaryText,
                 }}
               />
             )}
 
-            {/* 更新下载态:进度条 轨 501×16 r12 @(90,346) + 填充 + 明细行 20px */}
             {isDownloading && (
               <>
                 <div
@@ -655,8 +729,8 @@ export function SplashScreen() {
                   {t('splash.workspaceMigration.safetyHint')}
                 </div>
               </>
-            )}
-
+            )}
+
             {!workspaceMigrationProgress && dbCleanupProgress && (
               <>
                 <div
@@ -742,16 +816,98 @@ export function SplashScreen() {
               </>
             )}
 
-            {/* failed(379:655):主按钮「重试」540×80@70,300 → checkEnvironment
-                (useSplash onTipsClick 现网动作,零删改) */}
+            {!workspaceMigrationProgress && !dbCleanupProgress && activeDbMigrationProgress && (
+              <>
+                <div
+                  role="progressbar"
+                  aria-label={t('splash.databaseMigration.progressLabel')}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={dbMigrationPercent}
+                  data-testid="database-migration-progress-track"
+                  className="absolute overflow-hidden"
+                  style={{
+                    left: SPLASH_PANEL.progress.x,
+                    top: SPLASH_PANEL.databaseCleanup.progressY + 14,
+                    width: SPLASH_PANEL.progress.width,
+                    height: SPLASH_PANEL.progress.height,
+                    borderRadius: SPLASH_PANEL.progress.radius,
+                    background: LOGIN_COLORS.splashProgressTrack,
+                  }}
+                >
+                  <div
+                    data-testid="database-migration-progress-fill"
+                    className="h-full transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-out)] motion-reduce:transition-none"
+                    style={{
+                      width: `${dbMigrationPercent}%`,
+                      borderRadius: SPLASH_PANEL.progress.radius,
+                      background: LOGIN_COLORS.splashProgressFill,
+                    }}
+                  />
+                </div>
+                {activeDbMigrationProgress.phase === 'backing-up' && activeDbMigrationProgress.totalBytes > 0 ? (
+                  <div
+                    data-testid="database-migration-stats"
+                    className="absolute flex items-center justify-center tabular-nums"
+                    style={{
+                      left: SPLASH_PANEL.stats.x,
+                      top: SPLASH_PANEL.databaseCleanup.statsY + 20,
+                      width: SPLASH_PANEL.stats.width,
+                      height: SPLASH_PANEL.stats.height,
+                      fontSize: SPLASH_PANEL.stats.fontSize,
+                      color: LOGIN_COLORS.secondaryText,
+                    }}
+                  >
+                    {formatBytes(activeDbMigrationProgress.copiedBytes)} /{' '}
+                    {formatBytes(activeDbMigrationProgress.totalBytes)}
+                  </div>
+                ) : activeDbMigrationProgress.phase === 'migrating' &&
+                  activeDbMigrationProgress.totalMigrations > 0 ? (
+                  <div
+                    data-testid="database-migration-stats"
+                    className="absolute flex items-center justify-center tabular-nums"
+                    style={{
+                      left: SPLASH_PANEL.stats.x,
+                      top: SPLASH_PANEL.databaseCleanup.statsY + 20,
+                      width: SPLASH_PANEL.stats.width,
+                      height: SPLASH_PANEL.stats.height,
+                      fontSize: SPLASH_PANEL.stats.fontSize,
+                      color: LOGIN_COLORS.secondaryText,
+                    }}
+                  >
+                    {t('splash.databaseMigration.stepCount', {
+                      current: Math.min(
+                        activeDbMigrationProgress.totalMigrations,
+                        activeDbMigrationProgress.completedMigrations + 1,
+                      ),
+                      total: activeDbMigrationProgress.totalMigrations,
+                    })}
+                  </div>
+                ) : null}
+                <div
+                  data-testid="database-migration-safety-hint"
+                  className="absolute flex items-center justify-center text-center [text-wrap:pretty]"
+                  style={{
+                    left: SPLASH_PANEL.databaseCleanup.hint.x,
+                    top: 274,
+                    width: SPLASH_PANEL.databaseCleanup.hint.width,
+                    height: 104,
+                    fontSize: SPLASH_PANEL.stats.fontSize,
+                    lineHeight: 1.45,
+                    color: LOGIN_COLORS.secondaryText,
+                  }}
+                >
+                  {t('splash.databaseMigration.safetyHint')}
+                </div>
+              </>
+            )}
+
             {isEnvFailed && (
               <LoginPrimaryButton testId="splash-retry-button" onClick={onTipsClick}>
                 {t('splash.envFailed.retry')}
               </LoginPrimaryButton>
             )}
 
-            {/* 三失败弹窗统一面板化:CTA 文案/action 语义沿现网(v6.12/v6.14)。
-                manifest/download = 重试类动作;spawn =「前往下载」,禁 retry。 */}
             {dialogKind === 'manifest' && (
               <LoginPrimaryButton testId="splash-manifest-failed-cta" onClick={onRetryManifest}>
                 {t('splash.manifestFailed.confirm')}
@@ -770,11 +926,11 @@ export function SplashScreen() {
           </LoginPanel>
         </div>
       </div>
+      )}
     </div>
   );
 }
 
-/** Status words for a phase in which bytes are not moving; null while transferring. */
 function splashDownloadStatus(
   download: DownloadProgress | undefined,
   t: TFunction,

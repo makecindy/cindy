@@ -2,7 +2,6 @@ import type { AgentKind, PreRunHookConfig, PreRunPluginConfig, Schedule } from "
 import { normalizePreRunPlugin } from "./types.js";
 import { nextRun } from "./engine/cron.js";
 
-/** The host supplies source identity; publishers cannot choose a target Bot or prompt. */
 export interface RoutineEvent {
   id: string;
   type: string;
@@ -28,10 +27,8 @@ export type RoutineTrigger =
       }>;
     };
 
-/** Host-owned rules: per-teammate follow-up and nightly learning. */
 export type RoutineBuiltin = "follow-up" | "nightly-learning";
 
-/** A routine's explicit choice; null/absence follows its companion's choice. */
 export interface RoutineModel {
   agentKind: AgentKind;
   agentDeviceId?: string | null;
@@ -41,18 +38,14 @@ export interface RoutineModel {
   fastMode?: Schedule['fastMode'];
 }
 
-/** How a routine carries context from one trigger to the next. */
 export type RoutineSessionMode = "persistent" | "fresh";
 
-/** Delivery is separate from execution: no second model call unless explicitly selected. */
 export type RoutineDelivery =
   | { kind: 'companion'; mode: 'direct' | 'process' }
   | { kind: 'im'; targetId: string }
   | { kind: 'none' };
 
-/** A single standing instruction, with OR-combined time and event triggers. */
 export interface Routine {
-  /** Derived by the engine, never accepted as configuration. */
   activity?: "queued" | "running";
   id: string;
   botId: string;
@@ -60,28 +53,13 @@ export interface Routine {
   prompt: string;
   enabled: boolean;
   triggers: RoutineTrigger[];
-  /** Omitted on legacy rules: preserve their existing silent behavior; new omissions persist false. */
   silentWhenIdle?: boolean;
-  /** null explicitly removes the check; omission preserves it on older clients. */
   preRunHook?: PreRunHookConfig | null;
-  /** Plugin pre-run check; null removes it, omission preserves it on older clients. */
   preRunPlugin?: PreRunPluginConfig | null;
-  /** Omission preserves saved settings when an older client edits a rule. */
   modelOverride?: RoutineModel | null;
-  /** Omission keeps the legacy persistent routine lane. */
   sessionMode?: RoutineSessionMode;
-  /** Omission preserves saved choices; ordinary routines default to their initiating companion. */
   delivery?: RoutineDelivery;
-  /**
-   * 宿主内置规则（每个伙伴一条的「跟进」与「夜间学习」）。由宿主模板生成，不接受用户/模型
-   * 改写指令与触发条件、不能删除；可暂停（enabled），普通 Agent 规则可单独选模型。可选字段：旧数据与旧客户端缺省即普通规则，
-   * state 版本不变。
-   */
   builtin?: RoutineBuiltin;
-  /**
-   * 内置规则的宿主模板版本（可选，只由 ensureBuiltin 写）。版本变化时 ensure 一定重写规则；
-   * 旧数据缺省视为与任何显式版本不同，下次 ensure 补写。
-   */
   builtinVersion?: number;
   revision: number;
   createdAt: number;
@@ -94,10 +72,6 @@ export type RoutineInput = Pick<
   | "sessionMode" | "delivery"
 >;
 
-/**
- * One run of a routine in the retired V1 engine's state file. Kept only so the
- * migration can read that file; nothing creates runs any more.
- */
 export interface RoutineRun {
   id: string;
   routineId: string;
@@ -115,7 +89,6 @@ export interface RoutineRun {
   delivery?: { status: 'delivered' | 'failed' | 'suppressed'; error?: string };
 }
 
-/** The retired V1 engine's per-account state file, read only by the migration. */
 export interface RoutineState {
   version: 1;
   routines: Routine[];
@@ -138,7 +111,6 @@ function string(value: unknown, max: number): string {
   return value;
 }
 
-/** Validate on the host boundary as well as when restoring persisted definitions. */
 export function parseRoutineInput(value: unknown): RoutineInput {
   const input = record(value);
   if (typeof input.enabled !== "boolean")
@@ -265,7 +237,6 @@ export function parseRoutineInput(value: unknown): RoutineInput {
   };
 }
 
-/** Event payloads are bounded data, never an alternate instruction or tool call. */
 export function parseRoutineEvent(value: unknown): RoutineEvent {
   const event = record(value);
   const rawData = record(event.data);

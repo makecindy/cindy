@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-/** 设置页布局缓存:仅保留高度,迁移时移除历史画面,保持 owner/版本隔离。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {

@@ -1,14 +1,12 @@
-/** Programmatic entry for the per-task durable Subagent workspace. */
-
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
+import { requestRevealSessionTab } from '../globalTabs';
 import { ensureSingletonTab, getBucket, patchTabState, setActiveTab } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
 export async function openSubagentsTab(
   sessionId: string,
-  /** focusRunId accepts a Cindy run id or any stable harness/tool-call alias. */
   opts?: {
     focusRunId?: string;
     focusProvider?: SubagentProvider;
@@ -57,10 +55,6 @@ export async function openSubagentsTab(
     selectedProvider: null,
   });
 
-  // Host ownership may change while hydrate/SQLite work is in flight. Ask
-  // main again before mutating this renderer's active tab or selection; if a
-  // detached host won, the same command is delivered there against the one
-  // canonical DB row.
   if (await rerouteIfOwnershipMoved()) return;
 
   let bucket = getBucket(sessionId);
@@ -79,10 +73,11 @@ export async function openSubagentsTab(
     }));
     if (await rerouteIfOwnershipMoved()) return;
   }
-  if ((focusTab || bucket.activeTabId === null) && bucket.activeTabId !== tab.id) {
+  if (focusTab && bucket.activeTabId !== tab.id) {
     await setActiveTab(sessionId, tab.id);
     if (await rerouteIfOwnershipMoved()) return;
   }
+  if (focusTab) requestRevealSessionTab(sessionId, tab.id);
   if (revealSidebar) {
     requestRightSidebarVisibility('open', {
       sessionId,

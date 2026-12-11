@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-/** 账号区读到之后默认收成一行(每个账号的余量写在这一行)；这里检查的是账号列表本身，先点开。 */
 async function expandAccounts(page) {
   await page.locator('[data-testid="subscription-accounts-summary"], [data-testid="subscription-accounts-body"]:not(.hidden)').first().waitFor({ state: 'attached' });
   const summary = page.getByTestId('subscription-accounts-summary');
@@ -14,6 +13,9 @@ export default {
   notCovered:
     'Real browser sign-in, credentials, native CLI processes or transport; fixture supplies account metadata only',
   cases: {
+    'plugin-engine-quota-timeout': { about: 'Cached quota, an inline timeout and a pending retry on the affected account' },
+    'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
+    'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
     'existing-login-narrow': { about: 'Review an existing login at phone width', viewport: { width: 320, height: 650 } },
     'official-plan-name': { about: 'The account row displays official Ultra while its machine plan remains pro' },
@@ -24,6 +26,7 @@ export default {
     'long-lived-token-narrow': { about: 'Long-lived token rows at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'identity-unknown': { about: 'A stale account row explains how to reconnect when the executor cannot confirm the original identity' },
     default: { about: 'Three Claude accounts: independent 18-day, 3-day and unknown login expiry, per-account renewal and aligned usage' },
+    reorder: { about: 'Three Claude accounts open by default; the second is dragged above the first by its handle' },
     'expiry-past': { about: 'A past CLI estimate warns but does not mark the account signed out' },
     narrow: { about: '320-pixel content width without clipped account controls' },
     'narrow-weight': { about: '320-pixel content width with task limit, weight, assignment and account menu controls' },
@@ -37,7 +40,10 @@ export default {
     loading: { about: 'First read still pending: a static placeholder in the collapsed summary line instead of a spinner' },
     'plugin-engine': { about: 'A plugin engine provider: identity, plan and usage the plugin reports, with the same account controls' },
     'plugin-engine-narrow': { about: 'Plugin engine accounts at 320-pixel content width', viewport: { width: 320, height: 850 } },
+    'plugin-engine-verification': { about: 'An added plugin engine account the provider wants verified in a browser: the step and its button' },
+    'plugin-engine-verification-narrow': { about: 'The verification step at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'plugin-engine-sign-in': { about: 'Adding a plugin engine account: choose the sign-in method and type the key in Cindy' },
+    'plugin-engine-invalid-key': { about: 'Adding a plugin account with a rejected test key' },
   },
   async check(page, ui) {
     if (ui.case.startsWith('existing-login')) {
@@ -58,19 +64,82 @@ export default {
       return;
     }
     await page.getByTestId('subscription-accounts').waitFor();
-    // 第一次读取还没回来时没有可点开的：占位在收起的摘要那一行。
+    if (ui.case === 'plugin-engine-quota-timeout') {
+      await expandAccounts(page);
+      const row = page.getByTestId('subscription-account').nth(1);
+      await row.getByText(await ui.t('subscriptionAccounts.usageTimedOut')).waitFor();
+      await row.getByTestId('subscription-account-usage').waitFor();
+      await ui.capture('timeout');
+      await row.getByRole('button', { name: await ui.t('commonUi.retry'), exact: true }).click();
+      await row.getByText(await ui.t('subscriptionAccounts.readingUsage')).waitFor();
+      await row.getByTestId('subscription-account-usage').waitFor();
+      await ui.capture('reading');
+      return;
+    }
+    if (ui.case === 'plugin-engine-read-only') {
+      const row = page.getByTestId('subscription-account');
+      await row.getByText(await ui.t('subscriptionAccounts.statusUnconfirmed'), { exact: true }).waitFor();
+      assert.equal(await row.getByRole('button', { name: await ui.t('commonUi.retry') }).count(), 0);
+      return;
+    }
+    if (ui.case === 'reorder') {
+      await page.getByTestId('subscription-account').first().waitFor();
+      assert.equal(await page.getByTestId('subscription-accounts-summary').count(), 0);
+      const rows = page.getByTestId('subscription-account');
+      const names = () => rows.evaluateAll((items) => items.map((item) => item.querySelector('[title]')?.getAttribute('title')));
+      const before = await names();
+      assert.equal(await page.locator('[data-row-drag-handle]').count(), 3);
+      await ui.capture('open');
+      const from = await rows.nth(1).locator('[data-row-drag-handle]').boundingBox();
+      const to = await rows.nth(0).boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2 - 8, { steps: 4 });
+      await ui.capture('dragging');
+      await page.mouse.move(from.x + from.width / 2, to.y + 6, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForFunction((second) => document.querySelector('[data-testid="subscription-account"] [title]')?.getAttribute('title') === second, before[1]);
+      assert.deepEqual(await names(), [before[1], before[0], before[2]]);
+      assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+      return;
+    }
+    if (ui.case === 'plugin-engine-retry') {
+      const retry = page.getByRole('button', { name: await ui.t('commonUi.retry') });
+      await retry.click();
+      const message = await ui.t('subscriptionAccounts.unavailable');
+      await page.getByText(message, { exact: true }).nth(1).waitFor();
+      await ui.capture('still-unavailable');
+      await retry.click();
+      await retry.waitFor({ state: 'hidden' });
+      await page.getByText(message, { exact: true }).waitFor({ state: 'hidden' });
+      await ui.capture('recovered');
+      return;
+    }
     if (ui.case !== 'loading') await expandAccounts(page);
     assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
     if (ui.case.startsWith('plugin-engine')) {
       const rows = page.getByTestId('subscription-account');
       await rows.nth(0).getByText('me@z.ai', { exact: true }).waitFor();
+      if (ui.case.startsWith('plugin-engine-verification')) {
+        await rows.nth(1).getByText(await ui.t('subscriptionAccounts.verificationRequiredStatus'), { exact: true }).waitFor();
+        await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.verifyAccountAria', { name: 'new.account@example.com' }) }).waitFor();
+        await ui.capture('accounts');
+        return;
+      }
       await rows.nth(1).getByText('BigModel API Key ····a1b2', { exact: true }).waitFor();
       await rows.nth(0).getByText('GLM Coding Plan Pro', { exact: true }).waitFor();
       assert.equal(await page.getByRole('switch').count(), 2);
-      if (ui.case === 'plugin-engine-sign-in') {
+      if (ui.case === 'plugin-engine-sign-in' || ui.case === 'plugin-engine-invalid-key') {
         await page.getByRole('button', { name: await ui.t('subscriptionAccounts.add'), exact: true }).click();
         await page.getByTestId('plugin-engine-sign-in').waitFor();
         await page.getByRole('textbox', { name: 'Z.ai Coding Plan API Key' }).waitFor();
+        if (ui.case === 'plugin-engine-invalid-key') {
+          await page.getByRole('textbox', { name: 'Z.ai Coding Plan API Key' }).fill('fixture-key');
+          await page.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true }).click();
+          await page.getByText(await ui.t('subscriptionAccounts.pluginLoginInvalidSecret'), { exact: true }).waitFor();
+          await ui.capture('rejected-key');
+          return;
+        }
         await ui.capture('sign-in');
         return;
       }
@@ -97,7 +166,6 @@ export default {
     }
     if (ui.case === 'loading') {
       await page.getByTestId('subscription-accounts-loading').waitFor();
-      // Revealed after the short delay that keeps a quick read from flashing it.
       await page.waitForFunction(() => {
         const shapes = document.querySelector('[data-testid="subscription-accounts-loading"] > [aria-hidden="true"]');
         return !!shapes && getComputedStyle(shapes).visibility === 'visible';
@@ -135,11 +203,8 @@ export default {
       await ui.capture('account-resets');
     }
     assert.equal(await page.getByRole('switch').count(), codex ? 6 : 3);
-    // The accounts are one automatic route: this section states how tasks are assigned; the strategy itself is set under Smart routing.
-    await page.getByTestId('route-strategy-note').waitFor();
-    assert.equal(await page.getByRole('radiogroup').count(), 0);
-    // Every account's bars share one column, whatever each account's own labels and numbers are.
-    const bars = await page.getByRole('progressbar').evaluateAll(elements =>
+    await page.getByTestId('route-strategy-control').getByRole('combobox', { name: await ui.t('modelGroups.settings.pick'), exact: true }).waitFor();
+    const bars = await page.locator('[data-testid="subscription-account"] [role="progressbar"]').evaluateAll(elements =>
       elements.map(element => {
         const box = element.getBoundingClientRect();
         return `${Math.round(box.left)}-${Math.round(box.right)}`;
@@ -152,7 +217,6 @@ export default {
       await rows.nth(0).getByText(await ui.t('subscriptionAccounts.longLivedToken.tag'), { exact: true }).waitFor();
       await rows.nth(0).getByText(await ui.t('subscriptionAccounts.longLivedToken.expiresInDays', { days: 300 }), { exact: true }).waitFor();
       await rows.nth(1).getByText(await ui.t('subscriptionAccounts.longLivedToken.expiresInDays', { days: 20 }), { exact: true }).waitFor();
-      // The ordinary sign-in is no longer what keeps these rows running: no renewal button.
       assert.equal(await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.loginAccountAria', { name: 'long.work.account@research.example.com' }), exact: true }).count(), 0);
       await ui.capture('token');
       await page.getByRole('button', { name: await ui.t('providerGroup.member.moreAria', { name: 'alex@example.com' }) }).click();

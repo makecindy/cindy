@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 import type { ChildProcess } from 'node:child_process';
@@ -23,8 +25,21 @@ export type SystemFrontmostInputRunner = {
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 4_000;
 const HOLD_SCROLL_TICK_MS = 16;
-/** Windows wheel events are counted in 120-unit notches. */
 export const WINDOWS_WHEEL_DELTA = 120;
+const LINUX_XDOTOOL_PATHS = ['/usr/bin/xdotool', '/bin/xdotool'] as const;
+
+export async function resolveLinuxXdotoolBin(): Promise<string> {
+  for (const candidate of LINUX_XDOTOOL_PATHS) {
+    try {
+      await access(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+    }
+  }
+  throw new Error(
+    `System xdotool is unavailable (not executable at ${LINUX_XDOTOOL_PATHS.join(' or ')}).`,
+  );
+}
 
 export function accumulateScrollNotches(
   remainder: number,
@@ -82,9 +97,11 @@ async function postKeyFallback(key: 'return'): Promise<void> {
         { timeout: DEFAULT_COMMAND_TIMEOUT_MS, windowsHide: true },
       );
       return;
-    case 'linux':
-      await execFilePromise('xdotool', ['key', 'Return'], { timeout: DEFAULT_COMMAND_TIMEOUT_MS });
+    case 'linux': {
+      const xdotool = await resolveLinuxXdotoolBin();
+      await execFilePromise(xdotool, ['key', 'Return'], { timeout: DEFAULT_COMMAND_TIMEOUT_MS });
       return;
+    }
     default:
       throw new Error(`System frontmost ${key} is not supported on ${process.platform}.`);
   }
@@ -107,13 +124,15 @@ async function postScrollFallback(deltaY: number): Promise<void> {
       );
       return;
     }
-    case 'linux':
+    case 'linux': {
+      const xdotool = await resolveLinuxXdotoolBin();
       await execFilePromise(
-        'xdotool',
+        xdotool,
         ['click', '--repeat', String(Math.max(1, Math.abs(Math.round(deltaY / 40)))), deltaY > 0 ? '4' : '5'],
         { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
       );
       return;
+    }
     default:
       throw new Error(`System frontmost scroll is not supported on ${process.platform}.`);
   }
@@ -190,7 +209,6 @@ function writeHoldScrollLine(child: HoldScrollChild, line: string): void {
   try {
     stdin.write(line, () => undefined);
   } catch {
-    // The helper may already have closed stdin.
   }
 }
 
@@ -200,7 +218,6 @@ function discardHoldScrollChild(next: HoldScrollChild): void {
   try {
     next.stdin?.end();
   } catch {
-    // The helper may already have exited after the last wheel event.
   }
   next.kill();
 }
@@ -294,14 +311,6 @@ export function createWorkLouderCodexSystemFrontmostInput(deps?: {
       ? createMacHoldScrollPump(fallbackPump, deps?.spawnHoldScroll)
       : fallbackPump);
   let scrolling = false;
-  // Outside Cindy the microphone key must feel like the system shortcut: a short
-  // tap leaves the overlay recording (a second tap submits), and only a real
-  // hold submits on release. Sending `end` on every release made the key look
-  // broken unless it was held.
-  //
-  // No separate suspend/wake reset here: unlike the native shortcut listeners,
-  // the keypad owner forces a `release` when the layout stops owning the key or
-  // its task slots are suspended (`releaseHeldHardwareGestures`).
   const voicePhases = new ShortcutHoldPhaseController({
     holdDelayMs: deps?.holdDelayMs,
     onTrigger: triggerVoice,

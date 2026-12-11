@@ -8,6 +8,8 @@ import { selectPluginRecommendationBatch } from './lib/PluginRecommendationSlots
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   parseRemoteResourceChangedPayload,
 } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -18,11 +20,14 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
-import { extractIpcError } from '@/utils/ipcError';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
+import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 import {
+  GHOST_INSTALL_CONSENT_TEXT_CLASS,
   GhostInstallConsentContent,
   ghostInstallConsentSourceLabel,
+  validRunningEngineTurnCount,
 } from '@/cindy-brain/GhostInstallConsentHost';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -33,7 +38,7 @@ import type {
   PluginManagementProjectState,
   RemotePluginPublicationStatus,
 } from '../../../shared/pluginManagement';
-import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/pluginMarket';
+import type { PluginMarketDetail, PluginMarketInstallEntry, PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginCard, MarketPluginCard } from './GhostPluginPage';
 import { PLUGIN_PAGE_SIZE } from './PluginCatalogBrowser';
 import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestoration';
@@ -68,7 +73,12 @@ import {
   type LegacyManagedPluginDetail,
 } from './remotePluginManagementClient';
 
-/** Every async closure belongs to this mounted owner + selected computer. Never uses local Ghost IPC. */
+function remoteInstalledApprovalToken(ghost: InstalledGhost, kind: string): string {
+  return kind === 'uninstall' && ghost.approval.state === 'invalid' && ghost.approval.fingerprint
+    ? `invalid:${ghost.approval.fingerprint}`
+    : ghostInstallApprovalToken(ghost.approval);
+}
+
 export function RemotePluginCatalogSource({
   device,
   online,
@@ -84,10 +94,6 @@ export function RemotePluginCatalogSource({
   embedded?: boolean;
   deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
-  /**
-   * Leaves the notice out while it only says which computer is managed, for a page fixed to that
-   * computer that already names it (cloud settings). Offline, loading and failures still show.
-   */
   hideManagingNotice?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -95,6 +101,7 @@ export function RemotePluginCatalogSource({
   const catalogOwnerKey = pluginCatalogPartitionKey(JSON.stringify([device.deviceId, getDataOwnerGeneration()]), i18n.language);
   const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, device.deviceId);
   const [snapshot, setSnapshot] = usePluginCatalogState(catalogMemory, 'remoteSnapshot');
+  const supportsFileInstall = snapshot?.installFile !== false;
   const [project, setProject] = useState<PluginManagementProject | null>(null);
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -108,8 +115,10 @@ export function RemotePluginCatalogSource({
   const [selected, setSelected] = useState<string | null>(null);
   const ghost = snapshot?.ghosts.find((g) => installedGhostStoragePart(g) === selected);
   const [marketDetail, setMarketDetail] = useState<PluginMarketDetail | null>(null);
-  const relatedMarketTrail = useRef<PluginMarketDetail[]>([]);
+  const marketEntry = useRef<PluginMarketInstallEntry>('market_detail');
+  const relatedMarketTrail = useRef<Array<{ detail: PluginMarketDetail; source: PluginMarketInstallEntry }>>([]);
   const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
+  const catalogEntry = query.trim() ? 'market_search' : 'market_list';
   const [catalogTab, setCatalogTab] = usePluginCatalogState(catalogMemory, 'catalogTab');
   const [catalogPaging, setCatalogPaging] = usePluginCatalogState(catalogMemory, 'catalogPaging');
   const [todayPool, setTodayPool] = usePluginCatalogState(catalogMemory, 'todayPool');
@@ -126,7 +135,7 @@ export function RemotePluginCatalogSource({
   const [originFilter, setOriginFilter] = usePluginCatalogState(catalogMemory, 'originFilter');
   const [searchScope, setSearchScope] = usePluginCatalogState(catalogMemory, 'searchScope');
   const [status, setStatus] = useState<
-    'readFailed' | 'unknown' | 'changed' | 'actionFailed' | null
+    'readFailed' | 'updateRequired' | 'unknown' | 'changed' | 'actionFailed' | null
   >(null);
   const [unsupported, setUnsupported] = useState(false);
   const [legacy, setLegacy] = useState<LegacyManagedPlugin[] | null>(null);
@@ -180,8 +189,6 @@ export function RemotePluginCatalogSource({
       const paging = await hasPluginCatalogPaging(device.deviceId);
       if (!writable() || revision !== readRevision.current) return;
       if (!paging) {
-        // False is initially unknown. Only the completed capability probe may
-        // end the slots reserved for a newer Host's recommendations.
         setTodayPool([]);
         setTodayLoaded(true);
       }
@@ -201,8 +208,12 @@ export function RemotePluginCatalogSource({
           force: revalidateCatalog && !samePluginValue(previousMarket, catalogMemory.remoteSnapshot?.market),
         });
       }
-    } catch {
-      if (writable() && revision === readRevision.current) setStatus('readFailed');
+    } catch (error) {
+      if (writable() && revision === readRevision.current) setStatus(
+        extractRemoteOptionalReadMiss(error, REMOTE_RESOURCE_MANIFEST_CHANNEL)
+          || extractRemoteOptionalReadMiss(error, REMOTE_RESOURCE_LIST_CHANNEL)
+          ? 'updateRequired' : 'readFailed',
+      );
     }
   }, [device.deviceId, i18n.language, invoke, writable, catalogMemory, browserCache, setSnapshot, setCatalogPaging, setTodayPool, setTodayLoaded]);
   usePluginMarketForegroundRefresh(() => { if (active) return refresh(false); }, refreshAt);
@@ -210,7 +221,7 @@ export function RemotePluginCatalogSource({
     if (!active || !online || !writable() || !catalogPaging) return;
     let alive = true;
     if (catalogMemory.todayLoaded && Date.now() - catalogMemory.recommendationsAt < PLUGIN_CATALOG_REFRESH_MS) return;
-    void invoke('snapshot', { read: 'recommendations' }).then(value => {
+    void invoke('snapshot', { read: 'recommendations', query: { publishers: 'public' } }).then(value => {
       if (alive && writable()) {
         const items = parsePluginManagementRecommendations(value);
         setTodayPool(previous => samePluginValue(previous, items) ? previous : items);
@@ -240,8 +251,6 @@ export function RemotePluginCatalogSource({
       const { sort, sorts, ...page } = parsePluginManagementMarketPage(value);
       return { ...page, ...parsePluginMarketSortFields({ sort, sorts }) };
     }
-    // Explicit legacy Host path: its existing v1 snapshot cannot paginate over the wire.
-    // Reconnect can refresh the retained browser before React commits this snapshot.
     const market = catalogMemory.remoteSnapshot?.market;
     const items = (market?.items ?? []).filter(item =>
       `${item.name} ${item.description ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes((input.query ?? '').toLocaleLowerCase())
@@ -317,7 +326,6 @@ export function RemotePluginCatalogSource({
       scope.current.alive = false;
       ++projectPickerRevision.current;
       dialog.current?.abort();
-      // Cancel only this page's pending request at the original Host, never another target.
       if (operation.current && isDataOwnerGenerationCurrent(scope.current.owner))
         void invoke('cancel', { operationId: operation.current }).catch(() => {});
     };
@@ -328,8 +336,6 @@ export function RemotePluginCatalogSource({
       setProjectPickerOpen(false);
     }
   }, [online, active]);
-  // A remount may have missed Host pushes while unsubscribed. Reuse the first
-  // activation refresh even when its retained snapshot is younger than the TTL.
   const previousVisibility = useRef({ online: false, active: false });
   useEffect(() => {
     const previous = previousVisibility.current;
@@ -371,7 +377,8 @@ export function RemotePluginCatalogSource({
         installingRecommendation.current = null;
         operation.current = null;
         setStatus(null);
-        const message = t('settings.ghosts.remote.' + (
+        const recovery = next.phase === 'failed' ? ghostReinstallCleanupErrorKey(next.errorCode) : undefined;
+        const message = t(recovery ?? 'settings.ghosts.remote.' + (
           next.phase === 'succeeded' ? 'success' : next.phase === 'cancelled' ? 'cancelled' :
           next.errorCode === 'GHOST_ASLEEP' ? 'enableBeforeConfigure' : next.errorCode === 'NOT_FOUND' ? 'changed' : 'actionFailed'
         ));
@@ -386,6 +393,7 @@ export function RemotePluginCatalogSource({
         dialog.current = abort;
         try {
           const consent = next.consent;
+          const interruptEngineTurns = validRunningEngineTurnCount(consent.runningEngineTurnCount) > 0;
           const confirmed = await confirm(
             {
               title: t('settings.ghosts.remote.confirmOn', {
@@ -398,15 +406,18 @@ export function RemotePluginCatalogSource({
                   {t(pluginSourceWarningKey(consent.installationSource)!)}
                 </p>}
                 <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
-                  capabilityOnly={consent.purpose === 'ui-capability'} />
+                  capabilityOnly={consent.purpose === 'ui-capability'} originSourceChanged={consent.originSourceChanged === true}
+                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount} />
               </>,
               confirmText: t(
-                consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : consent.facts.kind === 'install'
+                consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : interruptEngineTurns
+                  ? 'settings.ghosts.installConsent.confirmUpdateRunningEngine' : consent.facts.kind === 'install'
                   ? 'settings.ghosts.installConsent.confirmInstall'
                   : 'settings.ghosts.installConsent.confirmUpdate',
               ),
               cancelText: t('settings.ghosts.installConsent.cancel'),
               maxWidth: 460,
+              textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,
               contentSelectable: true,
             },
             abort.signal,
@@ -417,6 +428,7 @@ export function RemotePluginCatalogSource({
               operationId: next.operationId,
               requestId: consent.requestId,
               confirmed,
+              ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}),
             });
           }
         } catch {
@@ -441,7 +453,6 @@ export function RemotePluginCatalogSource({
   }, [acceptReceipt, invoke, writable]);
   useEffect(() => {
     if (!online || !receipt || !operation.current) return;
-    // A failure leaves the receipt id intact. Reconnect/retry only reads this id.
     let alive = true,
       timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -456,20 +467,21 @@ export function RemotePluginCatalogSource({
   }, [online, poll, receipt?.operationId]);
   useEffect(() => {
     if (!status || !active || !current()) return;
-    const message = t('settings.ghosts.remote.' + status);
-    const options = { action: {
+    const message = t('settings.ghosts.remote.' + status, { device: device.name });
+    const options = { action: status === 'updateRequired' ? undefined : {
       label: t('settings.ghosts.remote.refresh'),
       onClick: () => { if (writable()) { if (operation.current) void poll(); else void refresh(); } },
     } };
     const id = status === 'unknown' ? toast.warning(message, options) : toast.error(message, options);
     return () => toast.dismiss(id);
-  }, [status, active, current, writable, poll, refresh, t]);
+  }, [status, active, current, writable, poll, refresh, t, device.name]);
   const begin = useCallback(
     async (
       kind: string,
       ghost?: InstalledGhost,
       item?: PluginMarketDetail,
       attachment?: string,
+      installSource?: PluginMarketInstallEntry,
     ) => {
       if (!writable() || operation.current || unsupported) return;
       if (['approve-ui', 'defer-ui'].includes(kind) && snapshot?.uiCapabilityApproval !== true) return;
@@ -493,7 +505,7 @@ export function RemotePluginCatalogSource({
           kind,
           ...(snapshot?.uiCapabilityApproval === true ? { uiConsentVersion: 1 } : {}),
           ...(ghost
-            ? { expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) }
+            ? { expectedInstalledApproval: remoteInstalledApprovalToken(ghost, kind) }
             : {}),
           ...(item
             ? {
@@ -503,6 +515,7 @@ export function RemotePluginCatalogSource({
               }
             : {}),
           ...(attachment ? { attachment } : {}),
+          ...(kind === 'install' && snapshot?.installSource === true && installSource ? { installSource } : {}),
           ...(scopedToggle
             ? { projectId: project.id, expectedProjectRevision: projectState!.revision }
             : {}),
@@ -542,9 +555,10 @@ export function RemotePluginCatalogSource({
       projectState,
       projectReadStatus,
       snapshot?.uiCapabilityApproval,
+      snapshot?.installSource,
     ],
   );
-  const selectMarket = async (item: PluginMarketItem, previous?: PluginMarketDetail) => {
+  const selectMarket = async (item: PluginMarketItem, source: PluginMarketInstallEntry, previous?: PluginMarketDetail) => {
     if (!previous) {
       relatedMarketTrail.current.length = 0;
       captureCatalogScroll();
@@ -555,7 +569,8 @@ export function RemotePluginCatalogSource({
         await invoke('market-detail', { pluginId: item.pluginId }),
       );
       if (writable() && revision === detailRevision.current) {
-        if (previous) relatedMarketTrail.current.push(previous);
+        if (previous) relatedMarketTrail.current.push({ detail: previous, source: marketEntry.current });
+        marketEntry.current = source;
         setSelected(null);
         setMarketDetail(detail);
       }
@@ -563,7 +578,7 @@ export function RemotePluginCatalogSource({
       if (writable() && revision === detailRevision.current) setStatus('readFailed');
     }
   };
-  const install = async (item: PluginMarketItem) => {
+  const install = async (item: PluginMarketItem, installSource?: PluginMarketInstallEntry) => {
     if (!writable() || operation.current || preparing.current) return;
     preparing.current = true;
     setPreparingUi(true);
@@ -576,7 +591,7 @@ export function RemotePluginCatalogSource({
         return;
       }
       const ghost = snapshot?.ghosts.find((g) => marketItemMatchesInstalledGhost(detail, g));
-      await begin('install', ghost, detail);
+      await begin('install', ghost, detail, undefined, installSource);
     } catch {
       if (current()) setStatus('readFailed');
     } finally {
@@ -585,7 +600,7 @@ export function RemotePluginCatalogSource({
     }
   };
   const installFile = async (target?: InstalledGhost) => {
-    if (!writable() || operation.current || preparing.current) return;
+    if (!snapshot || !supportsFileInstall || !writable() || operation.current || preparing.current) return;
     preparing.current = true;
     setPreparingUi(true);
     try {
@@ -593,7 +608,7 @@ export function RemotePluginCatalogSource({
       if (attachment && writable())
         await begin('install-file', target, undefined, attachment.attachment);
     } catch {
-      if (current()) setStatus('readFailed');
+      if (current()) setStatus('actionFailed');
     } finally {
       preparing.current = false;
       if (current()) setPreparingUi(false);
@@ -838,7 +853,6 @@ export function RemotePluginCatalogSource({
       } else finishPublication(result);
       return result.stage !== 'failed';
     } catch {
-      // A lost response does not tell us whether B started this submission.
       if (!current()) return false;
       setPublicationDialog(null);
       setPublicationReceipt(prepared.preparedId);
@@ -852,6 +866,11 @@ export function RemotePluginCatalogSource({
   const publicationUnavailable = !publicationSupported && (snapshot || unsupported) ? (
     <p className="mb-3 text-13 text-[var(--text-secondary)]">
       {t('settings.ghosts.remote.publishOnTarget', { device: device.name })}
+    </p>
+  ) : null;
+  const fileInstallUnavailable = snapshot?.installFile === false ? (
+    <p className="mb-3 text-13 text-[var(--text-secondary)]">
+      {t('settings.ghosts.remote.fileInstallUnavailable', { device: device.name })}
     </p>
   ) : null;
   const publicationProgress = publicationReceipt ? (
@@ -895,7 +914,6 @@ export function RemotePluginCatalogSource({
         const revision = ++projectPickerRevision.current;
         const next = parsePluginManagementProject(await invoke('project-select', { path: target.path }));
         if (!projectPickerCurrent.current || !writable() || revision !== projectPickerRevision.current) return;
-        // Re-read the Host catalogue so a previous transient browse does not remain selectable.
         await refresh();
         if (!projectPickerCurrent.current || !writable() || revision !== projectPickerRevision.current) return;
         applyProject(next);
@@ -944,7 +962,7 @@ export function RemotePluginCatalogSource({
         updateVersion: update?.version,
         onUpdate: () => { if (update) void install(update); },
         onUpdateFromFile: () => void installFile(ghost),
-        remoteFileUpdate: (ghost.namespace === null || ghost.namespace === 'local') && !ghost.builtin,
+        remoteFileUpdate: supportsFileInstall && (ghost.namespace === null || ghost.namespace === 'local') && !ghost.builtin,
         onUninstall: () => void uninstall(ghost),
         onContribute: publicationSupported && publishableGhosts.includes(ghost)
           ? () => setPublicationDialog({ instanceId: installedGhostStoragePart(ghost) }) : undefined,
@@ -957,18 +975,20 @@ export function RemotePluginCatalogSource({
   if (marketDetail) return (
     <PluginCatalogView overlay={overlay} notice={detailNotice} detail={{ market: {
       detail: marketDetail,
+      remote: true,
       busy,
       backLabel: relatedMarketTrail.current.length ? t('settings.back') : undefined,
       onBack: () => {
         ++detailRevision.current;
         const previous = relatedMarketTrail.current.pop();
         if (!previous) restoreCatalogScroll();
-        setMarketDetail(previous ?? null);
+        marketEntry.current = previous?.source ?? 'market_detail';
+        setMarketDetail(previous?.detail ?? null);
       },
       relatedCatalog: { cache: browserCache, ownerKey: catalogOwnerKey, catalogKey: i18n.language,
         loadPage: readMarketPage, liveItems: snapshot?.market.items, installedGhosts: snapshot?.ghosts, online },
-      onOpenRelated: item => { if (!busy) void selectMarket(item, marketDetail); },
-      onInstall: marketDetail.installState === 'conflict' ? undefined : () => void install(marketDetail),
+      onOpenRelated: item => { if (!busy) void selectMarket(item, 'market_detail_related', marketDetail); },
+      onInstall: marketDetail.installState === 'conflict' ? undefined : () => void install(marketDetail, marketEntry.current),
       onIconLoadError: () => {},
     } }} />
   );
@@ -1011,9 +1031,12 @@ export function RemotePluginCatalogSource({
           onClick: () => setPublicationDialog({}),
           disabled: !online || publicationPending,
         } : undefined,
-        notice: publicationUnavailable || publicationProgress ? <>{publicationUnavailable}{publicationProgress}</> : undefined,
+        notice: fileInstallUnavailable || publicationUnavailable || publicationProgress
+          ? <>{fileInstallUnavailable}{publicationUnavailable}{publicationProgress}</> : undefined,
         headerActions: unsupported ? undefined : (
-          <GhostPluginActions disabled={busy} installTarget={device.name} onInstall={() => void installFile()} />
+          <span className={supportsFileInstall ? undefined : 'invisible'} aria-hidden={!supportsFileInstall}>
+            <GhostPluginActions disabled={busy || !snapshot || !supportsFileInstall} installTarget={device.name} onInstall={() => void installFile()} />
+          </span>
         ),
         installedTotal: snapshot?.ghosts.length ?? 0,
         installedCount: unsupported ? (legacy ? filteredLegacy.length : undefined) : filteredGhosts?.length,
@@ -1079,8 +1102,8 @@ export function RemotePluginCatalogSource({
           active,
           busy,
           renderItem: (item, featured, deck) => <MarketPluginCard compact featured={featured} item={item}
-            recommendationDeck={deck} busy={busy} onSelect={() => void selectMarket(item)}
-            onInstall={() => void install(item)} onIconLoadError={() => {}} />,
+            recommendationDeck={deck} busy={busy} onSelect={() => void selectMarket(item, 'market_home_recommendation')}
+            onInstall={() => void install(item, 'market_home_recommendation')} onIconLoadError={() => {}} />,
         } : undefined,
         market: unsupported ? undefined : {
           cacheRef: browserCache,
@@ -1099,11 +1122,11 @@ export function RemotePluginCatalogSource({
           loadPage: readMarketPage,
           online,
           onCounts: counts => { if (!query.trim()) setMarketTotal(counts?.all ?? null); },
-          renderRevision: busy,
+          renderRevision: JSON.stringify([busy, catalogEntry, snapshot?.installSource]),
           total: marketTotal,
           renderItem: (item, metric) => <MarketPluginCard key={item.pluginId} item={item} metric={metric} busy={busy}
-            onSelect={() => void selectMarket(item)}
-            onInstall={item.installState === 'installed' || item.installState === 'update-available' ? undefined : () => void install(item)}
+            onSelect={() => void selectMarket(item, catalogEntry)}
+            onInstall={item.installState === 'installed' || item.installState === 'update-available' ? undefined : () => void install(item, catalogEntry)}
             onIconLoadError={() => {}} />,
         },
       }}

@@ -1,8 +1,3 @@
-/**
- * 手机上更换伙伴的主力电脑（docs/product-rules/cloud-companions.md §3.1）：主力电脑在线时，经 device-link
- * 读那台电脑视角下可接手的电脑，选中后请它交出（与桌面同一条路径，交出前同步对话与资料）。伙伴还在回复时
- * 可以等这一轮结束或停止后再换。主力电脑版本较旧或连不上时只说明原因；离线时由离线页面「换一台电脑继续」。
- */
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -12,13 +7,15 @@ import {
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION,
   COMPANION_CLOUD_TARGETS_CHANNEL,
   companionCloudCapsVersion,
+  isCloudDeviceId,
   parseCompanionCloudRemoteActionResult,
   parseCompanionCloudRemoteTargets,
   type CompanionCloudRemoteActionResult,
   type CompanionCloudRemoteTarget,
 } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
@@ -38,15 +35,13 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
   name: string;
   homeDeviceId: string;
   homeName: string;
-  /** This phone (never a target). */
   selfDeviceId?: string | null;
   onMoved: (target: CompanionCloudRemoteTarget) => void;
-  /** The companion's main computer as the server has it now. */
   readHome: () => Promise<string | null>;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
 
@@ -80,9 +75,6 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
       result = parseCompanionCloudRemoteActionResult(await invoke(homeDeviceId, COMPANION_CLOUD_HAND_OVER_CHANNEL,
         whenBusy ? [botId, target.deviceId, { whenBusy }] : [botId, target.deviceId]));
     } catch {
-      // The hand-over can take minutes (the phone often goes to the background meanwhile): a lost
-      // answer may still have moved it, so show where the server says it runs now (cloud-companions.md).
-      // Only a read naming the target is a success; a failed read keeps the failure.
       const now = await readHome().catch(() => undefined);
       result = now === target.deviceId ? { ok: true as const }
         : typeof now === 'string' && now !== homeDeviceId ? { ok: false as const, code: 'HOME_CONFLICT' }
@@ -98,31 +90,42 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
       ]);
       return;
     }
-    setError(t(result.code === 'BUSY' ? 'devices.cloudCompanion.transferBusy'
-      : result.code === 'SKILL_TARGET_OUTDATED' ? 'devices.cloudCompanion.skillTargetOutdated'
-      : result.code === 'HOME_CONFLICT' ? 'devices.cloudCompanion.switchConflict' : 'devices.cloudCompanion.switchFailed', {
+    const cloud = isCloudDeviceId(target.deviceId);
+    const errorKey = result.code === 'BUSY' ? 'transferBusy'
+      : result.code === 'SKILL_TARGET_OUTDATED' ? (cloud ? 'skillTargetOutdated' : 'desktopSkillTargetOutdated')
+      : result.code === 'TARGET_OUTDATED' ? (cloud ? 'projectMoveRefused' : 'targetOutdated')
+      : result.code === 'HOME_CONFLICT' ? 'switchConflict' : 'switchFailed';
+    setError(t(`devices.cloudCompanion.${errorKey}`, {
       name, device: target.name, context: result.oversizedSkill ? 'skill' : undefined, ...result.oversizedSkill,
     }));
   };
 
   const confirm = (target: CompanionCloudRemoteTarget) => {
     const description = t('devices.cloudCompanion.moveDescription', { name, device: target.name });
+    const limitedNote = isCloudDeviceId(target.deviceId) ? 'devices.cloudCompanion.projectUnavailableNote' : 'devices.cloudCompanion.olderTargetNote';
     Alert.alert(t('devices.cloudCompanion.moveTitle', { name, device: target.name }), target.outdated
-      ? `${description}\n\n${t('devices.cloudCompanion.olderTargetNote', { name, device: target.name })}` : description, [
+      ? `${description}\n\n${t(limitedNote, { device: target.name })}` : description, [
       { text: t('devices.common.cancel'), style: 'cancel' },
       { text: t('devices.cloudCompanion.moveAction', { device: target.name }), onPress: () => void move(target) },
     ]);
   };
 
+  const knownHomeName = knownMobileDeviceName(homeDeviceId, homeName);
+  const homeDisplayName = knownHomeName ?? deviceDisplayName(homeDeviceId);
+
   return <CompanionSheet visible={visible} onClose={onClose} title={t('devices.cloudCompanion.homeTitle')} preventDismiss={phase.kind === 'moving'} testID="cloudHome.sheet">
     <View style={styles.content}>
-      <Text style={styles.note}>{t('devices.cloudCompanion.runsOn', { device: homeName })}</Text>
+      {knownHomeName ? <Text style={styles.note}>{t('devices.cloudCompanion.runsOn', { device: knownHomeName })}</Text> : null}
       {phase.kind === 'loading' || phase.kind === 'moving' ? <ActivityIndicator style={styles.spinner} /> : null}
       {phase.kind === 'moving' ? <Text style={styles.note}>{t('devices.cloudCompanion.moving', { name, device: phase.target.name })}</Text> : null}
-      {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeName })}</Text> : null}
-      {phase.kind === 'ready' ? phase.targets.map(target => <CompanionSettingsRow key={target.deviceId} icon={null} trailing="chevron"
-        label={`${t('devices.cloudCompanion.moveTo', { device: target.name || t('devices.cloudCompanion.unknownDevice') })}${target.outdated ? ` · ${t('devices.cloudCompanion.olderTarget')}` : ''}`}
-        onPress={() => confirm(target)} testID={`cloudHome.target.${target.deviceId}`} />) : null}
+      {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeDisplayName })}</Text> : null}
+      {phase.kind === 'ready' ? phase.targets.map(target => {
+        const moveLabel = t('devices.cloudCompanion.moveTo', { device: deviceDisplayName(target.deviceId, target.name) });
+        const limitedLabel = isCloudDeviceId(target.deviceId) ? 'devices.cloudCompanion.projectUnavailable' : 'devices.cloudCompanion.olderTarget';
+        return <CompanionSettingsRow key={target.deviceId} icon={null} trailing="chevron"
+          label={target.outdated ? `${moveLabel} · ${t(limitedLabel)}` : moveLabel}
+          onPress={() => confirm(target)} testID={`cloudHome.target.${target.deviceId}`} />;
+      }) : null}
       {error ? <Text style={styles.note} accessibilityRole="alert">{error}</Text> : null}
     </View>
   </CompanionSheet>;

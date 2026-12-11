@@ -78,7 +78,6 @@ export default {
       await percent.waitFor();
       assert.equal(await percent.inputValue(), '30');
       const recommended = page.getByRole('combobox', { name: await ui.t('providerShare.memberBudget.recommended'), exact: true });
-      // Shared Selects (DESIGN §4): pick by the model's visible name, read the trigger text.
       const names = { 'claude-sonnet': 'Sonnet', 'claude-haiku': 'Haiku', 'claude-fable': 'Fable', 'gpt-sol': 'Sol', 'gpt-terra': 'Terra', 'gpt-astra': 'Astra', 'catalog-new-model-42': 'New model 42' };
       const pick = async (select, id) => {
         await select.click();

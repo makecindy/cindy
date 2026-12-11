@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:设置页用户卡片 ID 行的 ContactChangeAction;用户看到入口、分步弹窗与错误提示,
- *   main 收到的验证码与新联系方式。
- * - 规则依据:换绑必须先验当前联系方式再验新联系方式;票据失效要回到第一步。
- * - 现有覆盖缺口:新组件,无相邻测试。
- * - 最小失败输入:确认时 main 返回 CONTACT_CHANGE_TICKET_INVALID;发码返回带 retryAt 的
- *   RATE_LIMITED;发码返回 CREDENTIAL_STORE_UNAVAILABLE。
- * - tier:unit(jsdom,IPC 以内存 stub 代替)。
- * - 实测耗时:单独运行约 2 秒。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -169,7 +158,6 @@ describe('ContactChangeAction', () => {
     await enterCode('654321');
     fireEvent.click(await screen.findByText('settings.contactChange.confirm'));
 
-    // 已被占用：回到输入新手机号，保留刚才的输入并提示原因，不必重新验证当前手机号。
     expect(await screen.findByText('settings.contactChange.errors.CONTACT_TAKEN')).toBeTruthy();
     const input = screen.getByLabelText('settings.contactChange.phone.inputLabel') as HTMLInputElement;
     expect(input.value).toBe('13700006666');
@@ -217,7 +205,6 @@ describe('ContactChangeAction', () => {
       const send = () => screen.getByText('settings.contactChange.sendCode') as HTMLButtonElement;
       expect(send().disabled).toBe(true);
       fireEvent.click(send());
-      // 重新点入口(草稿与错误提示被重置)后冷却仍在,并说明原因
       fireEvent.click(screen.getByText('settings.contactChange.phone.change'));
       expect(send().disabled).toBe(true);
       expect(screen.getByText('settings.contactChange.errors.RATE_LIMITED_UNTIL')).toBeTruthy();

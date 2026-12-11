@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
 
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
+import { isOverloadErrorMessage } from '../shared/overload-error.js';
 import { PiRpcProcess, createPiStdioTransport } from './rpc-client.js';
 
 function makeStream() {
@@ -112,9 +114,7 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
       textChars: 'hello world'.length,
       thinkingChars: '思考中'.length,
     });
-    // 事件仍照常透传,诊断不改变协议行为。
     expect(onEvent).toHaveBeenCalledTimes(1);
-    // 隐私:任何日志载荷里不得出现消息正文。
     const serializedLogs = JSON.stringify([
       logger.info.mock.calls,
       logger.warn.mock.calls,
@@ -126,16 +126,13 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
 
   it('flushes an unsettled turn histogram at the next agent_start (no cross-turn bleed)', () => {
     const { logger, feed } = createProcessWithMocks();
-    // 第一轮:abort 类结束,收不到 agent_settled。
     feed({ type: 'agent_start' });
     feed({ type: 'message_update', assistantMessageEvent: { type: 'text_delta' } });
-    // 第二轮开始:先冲刷上一轮直方图并清零。
     feed({ type: 'agent_start' });
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
       frames: { agent_start: 1, message_update: 1 },
     });
     feed({ type: 'agent_settled' });
-    // 第二轮直方图不含第一轮的 message_update 计数。
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { agent_start: 1, agent_settled: 1 },
     });
@@ -165,10 +162,39 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     });
     const serializedLogs = JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls]);
     expect(serializedLogs).not.toContain(smuggled);
-    // 直方图键同样被归一化。
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { '(other)': 1, message_end: 1, agent_settled: 1 },
     });
+  });
+
+  it('does not claim a later tool receipt preceded the assistant message', () => {
+    const { feed, child, onExit } = createProcessWithMocks();
+    feed({ type: 'agent_start' });
+    feed({ type: 'tool_execution_start' });
+    feed({ type: 'message_start', message: { role: 'assistant' } });
+    feed({ type: 'tool_execution_end' });
+    child.emit('close', 23, null);
+    const diagnostic = onExit.mock.calls[0][0].turnDiagnostic;
+    expect(diagnostic).toContain('Exit cause unknown');
+    expect(diagnostic).not.toContain('following assistant reply');
+  });
+
+  it.each([502, 503, 504, 529])('keeps a count of %i out of retry classification', count => {
+    const { feed, child, onExit, logger } = createProcessWithMocks();
+    feed({ type: 'agent_start' });
+    for (let i = 0; i < count; i++) {
+      feed({ type: 'tool_execution_start' });
+      feed({ type: 'tool_execution_end' });
+    }
+    feed({ type: 'message_start', message: { role: 'assistant' } });
+    child.emit('close', 23, null);
+    const diagnostic = onExit.mock.calls[0][0].turnDiagnostic;
+    expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+      frames: { agent_start: 1, tool_execution_start: count, tool_execution_end: count, message_start: 1 },
+    });
+    expect(diagnostic).toContain('following assistant reply was interrupted');
+    expect(isNetworkishErrorMessage(diagnostic)).toBe(false);
+    expect(isOverloadErrorMessage(diagnostic)).toBe(false);
   });
 
   it('rejects pending RPC and flushes metadata at EOF without claiming executor exit', async () => {
@@ -215,7 +241,6 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     logger.info.mockClear();
     feed({ type: 'agent_start' });
     feed({ type: 'agent_settled' });
-    // 第二轮直方图不包含第一轮计数(settled 后已清零)。
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { agent_start: 1, agent_settled: 1 },
     });
@@ -248,6 +273,47 @@ describe('PiRpcProcess process observer', () => {
 });
 
 describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
+  const bridgeConflict = 'Error: Failed to load extension "/pi-home/pi-foldable-tools/index.ts": Tool "bash" conflicts with /pi-home/cindy-bridge.ts';
+  const toolConflictHint = 'Disable the conflicting extension in Pi Extensions settings, or turn off its tool override if supported, then retry.';
+
+  it.each([
+    [bridgeConflict, '"<path:index.ts>": Tool "bash" conflicts with <path:cindy-bridge.ts>'],
+    [String.raw`Error: Failed to load extension "C:\Pi Home\cindy-bridge.ts": Tool "grep" conflicts with C:\Pi Home\pi-foldable-tools\index.ts`,
+      '"<path:cindy-bridge.ts>": Tool "grep" conflicts with <path:index.ts>'],
+  ])('adds recovery steps for a confirmed bridge tool conflict (%s)', async (stderr, sanitizedConflict) => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    const nativeHint = 'Hint: Start without extensions using "pi -ne".';
+    child.stderr.emit('data', Buffer.from(`${stderr}\n${stderr}\n${nativeHint}\n`));
+    child.emit('close', 1, null);
+    const { message } = await error as Error;
+    expect(message).toMatch(/^pi process exited \(code=1, signal=null\)\n/);
+    expect(message.split(toolConflictHint)).toHaveLength(2);
+    expect(message).toContain(`Pi startup stderr:\nError: Failed to load extension ${sanitizedConflict}`);
+    expect(message).toContain(nativeHint);
+    expect(message).not.toContain('pi-foldable-tools');
+    await expect(proc.request({ type: 'get_state' })).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['unrelated tool conflict', bridgeConflict.replace('cindy-bridge.ts', 'another.ts'), 1, null],
+    ['non-tool conflict', bridgeConflict.replace('Tool "bash"', 'Command "bash"'), 1, null],
+    ['signal exit', bridgeConflict, null, 'SIGTERM'],
+    ['successful exit', bridgeConflict, 0, null],
+  ])('does not add bridge recovery guidance for %s', async (_scenario, stderr, code, signal) => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from(`${stderr}\n`));
+    child.emit('close', code, signal);
+    const { message } = await error as Error;
+    expect(message).toContain(`pi process exited (code=${code}, signal=${signal})\nPi startup stderr:`);
+    expect(message).not.toContain(toolConflictHint);
+  });
+
   it('preserves extension failure and native recovery hint when startup exits', async () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);
@@ -281,7 +347,6 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     child.stderr.emit('data', Buffer.from('obsolete warning\n'));
     child.stderr.emit('data', Buffer.from(`sessionToken=${'a'.repeat(4000)}\n`));
     child.stderr.emit('data', Buffer.from(`${'x'.repeat(4000)}\n`));
-    // Split a synthetic credential across byte chunks, not logical stderr lines.
     child.stderr.emit('data', Buffer.from('Error: Failed to load extension; api_key=sk-ant-'));
     child.stderr.emit('data', Buffer.from('FAKEONLY0123456789\n'));
     child.emit('close', 1, null);
@@ -298,7 +363,7 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);
     const proc = createProcess();
-    child.stderr.emit('data', Buffer.from('startup warning\n'));
+    child.stderr.emit('data', Buffer.from(`${bridgeConflict}\n`));
     const ready = proc.request({ type: 'get_state' });
     child.stdout.emit('data', Buffer.from(JSON.stringify({
       type: 'response', id: 'c1', command: 'get_state', success: true, data: {},
@@ -307,7 +372,7 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     const rejected = expect(proc.request({ type: 'get_state' })).rejects.toThrow(
       /^pi process exited \(code=1, signal=null\)$/,
     );
-    child.stderr.emit('data', Buffer.from('running warning with unrelated content\n'));
+    child.stderr.emit('data', Buffer.from(`${bridgeConflict}\n`));
     child.emit('close', 1, null);
     await rejected;
   });

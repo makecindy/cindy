@@ -379,8 +379,6 @@ describe('namespace downgrade matrix', () => {
     manager = createManager({
       captureLegacyFirstPartyEligibility: (ghostId) => ghostId === 'cindy-helper',
     });
-    // #10296: the builtin migration requires an actual old seed's official
-    // directory-hash receipt; a manual/archive receipt cannot establish root.
     await plant('cindy-helper', true);
     expect(manager.ensureNamespaceMigrationCensus()?.pendingRelIds).toContain('cindy-helper');
     expect(manager.readLegacyFirstPartyEligible('cindy-helper')).toBe(true);

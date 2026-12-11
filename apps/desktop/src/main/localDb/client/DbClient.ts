@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { MessageChannel } from 'node:worker_threads';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { createLogger } from '../../logger.js';
@@ -11,25 +13,60 @@ import { createDrizzleProxy } from './drizzleProxy.js';
 import type { DbTxArgsByName, DbTxName, DbTxResultByName } from './tx/types.js';
 import type { LocalWorktreeReference } from '../worker/worktreeReferences.js';
 import { createDbClientForHandle } from './createDbClientForHandle.js';
+import { invalidateAgentSwitchAttributionCache } from '../agentSwitchRows.js';
+import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
+
+async function sendGuardedGoalEdit(
+  transport: DbTransport, args: DbTxArgsByName['goal.edit'], assertCurrent: () => void,
+) {
+  const { port1, port2 } = new MessageChannel();
+  const decision = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  let refusal: unknown;
+  port1.once('message', () => {
+    let allowed = false;
+    try {
+      assertCurrent();
+      allowed = true;
+    } catch (error) {
+      refusal = error;
+    }
+    Atomics.compareExchange(decision, 0, 0, allowed ? 1 : -1);
+    Atomics.notify(decision, 0);
+  });
+  try {
+    return await transport.send('tx', {
+      name: 'goal.edit', args: { ...args, admission: { port: port2, decision } },
+    }, [port2], assertCurrent);
+  } catch (error) {
+    throw refusal ?? error;
+  } finally {
+    Atomics.compareExchange(decision, 0, 0, -1);
+    Atomics.notify(decision, 0);
+    port1.close();
+    port2.close();
+  }
+}
 
 export interface DbClient {
-  /** Optional only for legacy transports; callers must preserve on absence. */
+  withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
   queryOne<T = unknown>(sql: string, params?: unknown[]): Promise<T | undefined>;
   exec(
     sql: string,
     params?: unknown[],
+    preSend?: () => void,
   ): Promise<{ changes: number; lastInsertRowid: number | bigint }>;
   tx<N extends DbTxName>(
     name: N,
     args: DbTxArgsByName[N],
     transferList?: unknown[],
+    preSend?: () => void,
   ): Promise<DbTxResultByName[N]>;
-  tx<R = unknown>(name: string, args: unknown, transferList?: unknown[]): Promise<R>;
+  tx<R = unknown>(name: string, args: unknown, transferList?: unknown[], preSend?: () => void): Promise<R>;
   drizzle: BetterSQLite3Database<typeof schema>;
+  drizzleWithPreSend?(preSend: () => void): BetterSQLite3Database<typeof schema>;
   readonly vecAvailable: boolean;
-  /** Present after this instance has observed reliable SQLite corruption. */
   readonly corruptionError?: Error | null;
   dispose(): Promise<void>;
 }
@@ -69,6 +106,7 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   };
   bindTransportEvents();
 
+  let clientRef: DbClient | undefined;
   const rebindTerminationHandler = (): void => {
     if (kind === 'utility-process') return;
     const observedTransport = transport;
@@ -76,6 +114,8 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
       if (disposed || transport !== observedTransport) return;
       const { shouldRestart } = boundary.onWorkerTerminated(info);
       if (shouldRestart && kind === 'worker-thread') {
+        invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
+        invalidateSessionGetFlight();
         transport = createTransport(kind, transportOptions);
         bindTransportEvents();
         rebindTerminationHandler();
@@ -87,17 +127,44 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    withMemberDatabase: operation => {
+      if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
+      boundary.assertAvailable();
+      const db = new Database(opts.dbPath, { fileMustExist: true, timeout: 0, nativeBinding: opts.nativeBinding });
+      try { return operation(db); } finally { db.close(); }
+    },
     readLocalWorktreeReferences: () =>
       withTransport('worktreeReferences', () => transport.send('worktreeReferences')),
     query: (sql, params) =>
       withTransport('query', () => transport.send('query', { sql, params: params ?? [] })),
     queryOne: (sql, params) =>
       withTransport('queryOne', () => transport.send('queryOne', { sql, params: params ?? [] })),
-    exec: (sql, params) =>
-      withTransport('exec', () => transport.send('exec', { sql, params: params ?? [] })),
-    tx: (name: string, args: unknown, transferList?: unknown[]) =>
-      withTransport('tx', () => transport.send('tx', { name, args }, transferList)),
+    exec: async (sql, params, preSend) => {
+      const affectsSessionGet = sqlMayAffectSessionGet(sql);
+      if (affectsSessionGet) invalidateSessionGetFlight();
+      try {
+        return await withTransport('exec', () => transport.send('exec', { sql, params: params ?? [] }, undefined, preSend));
+      } finally {
+        if (affectsSessionGet) invalidateSessionGetFlight();
+      }
+    },
+    tx: (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      invalidateSessionGetFlight();
+      try {
+        if (name === 'goal.edit' && preSend) {
+          return await withTransport('tx', () => sendGuardedGoalEdit(transport, args as DbTxArgsByName['goal.edit'], preSend));
+        }
+        return await withTransport('tx', () => transport.send('tx', { name, args }, transferList, preSend));
+      } finally {
+        invalidateSessionGetFlight();
+      }
+    }) as DbClient['tx'],
     drizzle: createDrizzleProxy(() => transport) as BetterSQLite3Database<typeof schema>,
+    drizzleWithPreSend: (preSend) =>
+      createDrizzleProxy({
+        send: <R>(op: string, args?: unknown, transferList?: unknown[]) =>
+          withTransport(op, () => transport.send<R>(op, args, transferList, preSend)),
+      }),
     get corruptionError() { return boundary.failure; },
     get vecAvailable() {
       return (transport as DbTransport & { isVecAvailable?: boolean }).isVecAvailable ?? false;
@@ -105,9 +172,12 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
     dispose: async () => {
       if (disposed) return;
       disposed = true;
+      invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
+      invalidateSessionGetFlight();
       await boundary.wrap('dispose', () => transport.close());
     },
   };
+  clientRef = client;
 
   async function withTransport<T>(opName: string, fn: () => Promise<T>): Promise<T> {
     if (disposed) throw new Error('DbClient is disposed');
@@ -119,11 +189,6 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   return client;
 }
 
-/**
- * Wrap the already-open Desktop connection. A Node host uses its own
- * connection with `createDbClientForHandle` and never reaches into this
- * module's singleton.
- */
 export function createInprocDbClientAfterReady(
   opts: Pick<CreateDbClientOptions, 'nativeBinding' | 'onCorruption'> = {},
 ): DbClient {
@@ -144,8 +209,6 @@ export async function createInprocDbClient(opts: CreateDbClientOptions = {}): Pr
 function createInprocClient(
   opts: Pick<CreateDbClientOptions, 'nativeBinding' | 'onCorruption'>,
 ): DbClient {
-  // Lazy getters keep the legacy handle resolution (and its readiness error)
-  // identical to the previous inline implementation.
   return createDbClientForHandle({
     get db() {
       return getRawDb();

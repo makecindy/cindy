@@ -1,11 +1,10 @@
-/**
- * Explicit user push operation for git-review.
- *
- * Pushes use normal Git credential helpers and pre-push hooks. The caller must
- * hold gitRepoWriteQueue for the repo root before invoking this module.
- */
-
-import { GitRunError, runGit } from './gitRunner.js';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import path from 'node:path';
+import { GitRunError, gitChildEnv, runGit } from './gitRunner.js';
+import { parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
+import { isSafeAutomaticRebase } from '../worktree/rebaseSafety.js';
 import type { ReviewPushConfirmForce, ReviewScope, ReviewStatus } from './types.js';
 
 const GIT_WRITE_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
@@ -26,6 +25,7 @@ export type GitReviewPushOperation =
       remoteRef: string;
       stdout: string;
       stderr: string;
+      syncedBeforePush?: boolean;
     }
   | {
       kind: 'needs-force';
@@ -36,6 +36,10 @@ export type GitReviewPushOperation =
       behind: number;
       upstream: string | null;
       stderr: string;
+      branch?: string;
+      canSyncCleanly?: boolean;
+      conflictFiles?: string[];
+      dirty?: boolean;
     };
 
 export type GitReviewPushErrorKind = 'lease-expired' | 'no-remote' | 'generic';
@@ -191,6 +195,43 @@ async function readTrackingOid(
   }
 }
 
+function rebaseEntries(gitDir: string) {
+  return (['merge', 'apply'] as const).flatMap(backend => {
+    const dir = path.join(gitDir, 'rebase-' + backend);
+    const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    return stat ? [{ backend, dir, stat }] : [];
+  });
+}
+
+export function interruptedRebaseState(error: unknown, gitDir: string) {
+  if (!(error instanceof GitRunError) || error.exitCode !== 1 || error.signal) return;
+  const entries = rebaseEntries(gitDir);
+  if (entries.length === 1 && entries[0]?.stat.isDirectory() && entries[0].stat.ino) return entries[0];
+}
+
+export const REBASE_REFLOG_ARGS = ['log', '-g', '-1', '--no-show-signature', '--format=%gs', 'HEAD', '--'] as const;
+
+export function matchesRebaseReflogAction(subject: string, action: string): boolean {
+  return subject.startsWith(action + ' (') || subject.startsWith(action + ': ');
+}
+
+export function hasRebaseReflogAction(repoRoot: string, action: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', ...REBASE_REFLOG_ARGS], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, (error, stdout) => resolve(!error && matchesRebaseReflogAction(stdout, action)));
+  });
+}
+
+function hasUnmergedIndex(repoRoot: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false',
+      'diff-files', '--no-ext-diff', '--quiet', '--diff-filter=U', '--'], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, error => resolve(error?.code === 1 && !error.signal && !error.killed));
+  });
+}
+
 function isNonFastForwardRejection(err: GitRunError): boolean {
   const output = `${err.stdout}\n${err.stderr}`;
   return /non-fast-forward|fetch first|rejected.*\(fetch first\)|rejected.*\(non-fast-forward\)/i.test(output);
@@ -201,22 +242,106 @@ function isForceLeaseRejection(err: GitRunError): boolean {
   return /stale info|rejected.*\(stale info\)/i.test(output);
 }
 
+async function preflightMergeTreeForPush(
+  repoRoot: string,
+  localRef: string,
+  trackingRef: string,
+): Promise<{ conflict: boolean; conflictFiles: string[] }> {
+  try {
+    await runGit(
+      ['merge-tree', '--write-tree', '--name-only', '--no-messages', localRef, trackingRef],
+      { cwd: repoRoot, timeoutMs: 10_000 },
+    );
+    return { conflict: false, conflictFiles: [] };
+  } catch (err) {
+    if (err instanceof GitRunError && err.exitCode === 1) {
+      return { conflict: true, conflictFiles: parseMergeTreeConflictFiles(err.stdout) };
+    }
+    return { conflict: true, conflictFiles: [] };
+  }
+}
+
+async function safeRebaseForPush(repoRoot: string, localRef: string, trackingRef: string): Promise<boolean> {
+  return isSafeAutomaticRebase(repoRoot, localRef, trackingRef, async (...args) =>
+    (await runGit(args, { cwd: repoRoot, timeoutMs: 10_000 })).stdout,
+  );
+}
+
+async function fetchTrackingBranchForPush(
+  repoRoot: string,
+  target: PushTarget,
+): Promise<boolean> {
+  try {
+    await runGit(
+      [
+        'fetch',
+        '--no-tags',
+        '--recurse-submodules=no',
+        '--',
+        target.remote,
+        `+refs/heads/${target.remoteBranch}:${target.trackingRef}`,
+      ],
+      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readAheadBehindForPush(
+  repoRoot: string,
+  localRef: string,
+  trackingRef: string,
+  fallback: { ahead: number; behind: number },
+): Promise<{ ahead: number; behind: number }> {
+  try {
+    const { stdout } = await runGit(
+      ['rev-list', '--left-right', '--count', `${localRef}...${trackingRef}`],
+      { cwd: repoRoot, timeoutMs: 5_000 },
+    );
+    const [aheadRaw, behindRaw] = stdout.trim().split(/\s+/).map(Number);
+    if (Number.isFinite(aheadRaw) && Number.isFinite(behindRaw)) {
+      return { ahead: aheadRaw, behind: behindRaw };
+    }
+  } catch {
+  }
+  return fallback;
+}
+
 async function needsForceResult(
   repoRoot: string,
+  branch: string,
   status: ReviewStatus,
   target: PushTarget,
   stderr = '',
+  opts?: { refreshRemote?: boolean },
 ): Promise<GitReviewPushOperation> {
+  if (opts?.refreshRemote) {
+    await fetchTrackingBranchForPush(repoRoot, target);
+  }
   const remoteOid = await readTrackingOid(repoRoot, target);
+  const localRef = `refs/heads/${branch}`;
+  const [counts, preflight, safeRebase] = await Promise.all([
+    readAheadBehindForPush(repoRoot, localRef, target.trackingRef, status.scope.aheadBehind),
+    preflightMergeTreeForPush(repoRoot, localRef, target.trackingRef),
+    safeRebaseForPush(repoRoot, localRef, target.trackingRef),
+  ]);
+  const dirty = status.dirty;
+  const canSyncCleanly = !dirty && status.inProgress.length === 0 && !preflight.conflict && safeRebase;
   return {
     kind: 'needs-force',
     remote: target.remote,
     remoteRef: target.remoteRef,
     remoteOid,
-    ahead: status.scope.aheadBehind.ahead,
-    behind: Math.max(status.scope.aheadBehind.behind, 1),
+    ahead: counts.ahead,
+    behind: Math.max(counts.behind, 1),
     upstream: target.upstream,
     stderr,
+    branch,
+    canSyncCleanly,
+    dirty,
+    ...(preflight.conflictFiles.length > 0 ? { conflictFiles: preflight.conflictFiles } : {}),
   };
 }
 
@@ -225,12 +350,13 @@ async function pushNormally(
   branch: string,
   status: ReviewStatus,
   target: PushTarget,
+  syncedBeforePush = false,
 ): Promise<GitReviewPushOperation> {
   const localRef = `refs/heads/${branch}`;
   const refspec = `${localRef}:${target.remoteRef}`;
   const args = target.hasUpstream
-    ? ['push', '--porcelain', target.remote, refspec]
-    : ['push', '--porcelain', '--set-upstream', target.remote, refspec];
+    ? ['push', '--porcelain', '--no-follow-tags', target.remote, refspec]
+    : ['push', '--porcelain', '--no-follow-tags', '--set-upstream', target.remote, refspec];
   try {
     const result = await runGit(args, { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES });
     return {
@@ -239,14 +365,71 @@ async function pushNormally(
       remoteRef: target.remoteRef,
       stdout: result.stdout,
       stderr: result.stderr,
+      ...(syncedBeforePush ? { syncedBeforePush: true } : {}),
     };
   } catch (err) {
     if (err instanceof GitRunError && isNonFastForwardRejection(err)) {
-      return needsForceResult(repoRoot, status, target, err.stderr || err.stdout);
+      return needsForceResult(repoRoot, branch, status, target, err.stderr || err.stdout, {
+        refreshRemote: true,
+      });
     }
     if (err instanceof GitRunError) throw new GitReviewPushError(err.stderr || err.message, err.stderr);
     throw err;
   }
+}
+
+async function syncAndPush(
+  repoRoot: string,
+  branch: string,
+  status: ReviewStatus,
+  target: PushTarget,
+): Promise<GitReviewPushOperation> {
+  if (status.dirty || status.inProgress.length > 0) {
+    return needsForceResult(repoRoot, branch, status, target);
+  }
+  const fetched = await fetchTrackingBranchForPush(repoRoot, target);
+  if (!fetched) {
+    throw new GitReviewPushError(`failed to fetch ${target.remote}/${target.remoteBranch} before push`);
+  }
+  const localRef = `refs/heads/${branch}`;
+  const counts = await readAheadBehindForPush(
+    repoRoot,
+    localRef,
+    target.trackingRef,
+    status.scope.aheadBehind,
+  );
+  if (counts.behind > 0) {
+    const preflight = await preflightMergeTreeForPush(repoRoot, localRef, target.trackingRef);
+    if (preflight.conflict || !(await safeRebaseForPush(repoRoot, localRef, target.trackingRef))) {
+      return needsForceResult(repoRoot, branch, status, target);
+    }
+    const gitDir = (await runGit(['rev-parse', '--absolute-git-dir'], { cwd: repoRoot })).stdout.replace(/\r?\n$/, '');
+    if (rebaseEntries(gitDir).length) return needsForceResult(repoRoot, branch, status, target);
+    const reflogAction = 'cindy-push-rebase-' + randomUUID();
+    try {
+      await runGit(['rebase', '--no-autostash', target.trackingRef], {
+        cwd: repoRoot,
+        timeoutMs: 120_000,
+        maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES,
+        extraEnv: { GIT_REFLOG_ACTION: reflogAction },
+      });
+    } catch (error) {
+      const state = interruptedRebaseState(error, gitDir);
+      if (state && (await hasUnmergedIndex(repoRoot) || await hasRebaseReflogAction(repoRoot, reflogAction))) {
+        const current = interruptedRebaseState(error, gitDir);
+        if (current?.dir === state.dir && current.stat.ino === state.stat.ino && current.stat.dev === state.stat.dev
+          && current.stat.ctimeNs === state.stat.ctimeNs) {
+          await runGit(['rebase', '--abort'], { cwd: repoRoot, timeoutMs: 15_000 }).catch(() => {});
+        }
+      }
+      const fallback = await needsForceResult(repoRoot, branch, status, target);
+      if (fallback.kind === 'needs-force') {
+        return { ...fallback, canSyncCleanly: false };
+      }
+      return fallback;
+    }
+  }
+  return pushNormally(repoRoot, branch, status, target, true);
 }
 
 async function pushWithLease(
@@ -268,6 +451,7 @@ async function pushWithLease(
     const result = await runGit([
       'push',
       '--porcelain',
+      '--no-follow-tags',
       `--force-with-lease=${target.remoteRef}:${confirmForce.expectedOid}`,
       target.remote,
       `${localRef}:${target.remoteRef}`,
@@ -294,6 +478,7 @@ export async function pushBranch(
   scope: ReviewScope,
   status: ReviewStatus,
   confirmForce?: ReviewPushConfirmForce,
+  options?: { syncBeforePush?: boolean },
 ): Promise<GitReviewPushOperation> {
   const { repoRoot, branch } = assertCanPush(scope, status);
   const target = await resolvePushTarget(repoRoot, branch, status.scope.aheadBehind.upstream);
@@ -304,12 +489,17 @@ export async function pushBranch(
     }
     return pushWithLease(repoRoot, branch, target, confirmForce);
   }
-  if (status.scope.aheadBehind.behind > 0) {
-    // 纯落后(本地无新提交)不给 needs-force:强推只会把远端回退。分叉(ahead>0)才进入确认流程。
+  if (options?.syncBeforePush) {
     if (status.scope.aheadBehind.ahead === 0) {
       throw new GitReviewPushError('local branch has no new commits to push; pushing would rewind the remote');
     }
-    return needsForceResult(repoRoot, status, target);
+    return syncAndPush(repoRoot, branch, status, target);
+  }
+  if (status.scope.aheadBehind.behind > 0) {
+    if (status.scope.aheadBehind.ahead === 0) {
+      throw new GitReviewPushError('local branch has no new commits to push; pushing would rewind the remote');
+    }
+    return needsForceResult(repoRoot, branch, status, target);
   }
   return pushNormally(repoRoot, branch, status, target);
 }

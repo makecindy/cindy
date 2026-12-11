@@ -1,8 +1,19 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
+  connectionKeys: {
+    id: 'providers.connectionKeys',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.custom.editAria',
+    descriptionKey: 'settings.providers.custom.keySync.help',
+    keywordKeys: [
+      'settings.providers.custom.fields.apiKey',
+      'settings.providers.custom.keySync.title',
+    ],
+    sectionKey: 'settings.tabs.providers',
+  },
   localImport: {
     id: 'providers.localImport',
     tab: 'providers',
@@ -32,9 +43,10 @@ export const providersSettings = defineSettings({
       'subscriptionAccounts.add',
       'subscriptionAccounts.existing.connect',
       'subscriptionAccounts.existing.choose',
-      'modelGroups.auto.adjust',
+      'modelGroups.auto.viewInRouting',
       'settings.providers.detail.sameAccountConnections',
       'settings.providers.detail.sameAccountConnectionsHint',
+      'settings.providers.order.hint',
     ],
     aliases: [
       '多账号',
@@ -88,6 +100,24 @@ export const providersSettings = defineSettings({
     ],
     aliases: ['供应商分享', '电脑组', '供应商组', 'computer group', 'provider group', 'provider sharing', '运行于', '借用', 'run on', 'borrow'],
   },
+  modelEngines: {
+    id: 'providers.modelEngines',
+    tab: 'providers',
+    targetId: 'settings-model-engines',
+    fallbackTargetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.models.advanced.engines',
+    descriptionKey: 'settings.providers.models.advanced.enginesHint',
+    sectionKey: 'settings.tabs.providers',
+  },
+  modelContextLimit: {
+    id: 'providers.modelContextLimit',
+    tab: 'providers',
+    targetId: 'settings-model-context-limit',
+    fallbackTargetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.models.advanced.contextLimit',
+    sectionKey: 'settings.tabs.providers',
+    keywordKeys: ['settings.providers.models.advanced.contextWindow'],
+  },
   modelCompaction: {
     id: 'model-compaction',
     tab: 'providers',
@@ -103,7 +133,8 @@ export const providersSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['providers'],
     sectionKey: 'settings.sections.providers',
     keywordKeys: ['settings.providers.remote.modelsTitle', 'settings.providers.menu.appearance',
-      'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel'],
+      'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
+      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint'],
   },
   pluginProviders: {
     id: 'providers.pluginProviders',
@@ -112,7 +143,6 @@ export const providersSettings = defineSettings({
     titleKey: 'settings.providers.plugin.title',
     descriptionKey: 'settings.providers.plugin.note',
     sectionKey: 'settings.tabs.providers',
-    // 其他电脑开放的插件引擎也列在这一页(OwnRemotePluginEngines)，行的悬停提示是「引擎 · 电脑名」。
     keywordKeys: [
       'settings.providers.remote.rowLabel',
       'settings.providers.models.advanced.defaultEffort',
@@ -150,7 +180,34 @@ export const providersSettings = defineSettings({
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
       'settings.providers.wizard.officialModelPlugins',
+      'settings.providers.detail.googleAiPlan.title',
+      'settings.providers.detail.googleAiPlan.description',
+      'settings.providers.detail.googleAiPlan.viewBilling',
+      'settings.providers.wizard.googleGeminiSubscription.planSubtitle',
+      'settings.providers.wizard.googleGeminiSubscription.pathGroupLabel',
+      'settings.providers.wizard.googleGeminiSubscription.subtitle',
+      'settings.providers.wizard.googleGeminiSubscription.pathAntigravity.title',
+      'settings.providers.wizard.googleGeminiSubscription.pathApiCredits.title',
+      'settings.providers.wizard.googleGeminiSubscription.creditsSteps.claimTitle',
+      'settings.providers.wizard.googleGeminiSubscription.creditsSteps.keyTitle',
+      'settings.providers.wizard.googleGeminiSubscription.creditsSteps.connectTitle',
+      'settings.providers.wizard.googleGeminiSubscription.claimCreditsAction',
+      'settings.providers.wizard.googleGeminiSubscription.signingInHint',
+      'settings.providers.wizard.googleGeminiSubscription.cliSetupHint',
+      'settings.providers.wizard.googleGeminiApi.planHintTitle',
+      'settings.providers.wizard.googleGeminiApi.planHintDesc',
+      'settings.providers.wizard.copilot.hostLabel',
+      'settings.providers.wizard.copilot.enterpriseDomain',
+      'settings.providers.wizard.copilot.enterpriseDomainHint',
       'settings.ghosts.detail.settingsTitle',
+    ],
+    aliases: [
+      'Google AI Ultra',
+      'Google AI Pro',
+      'Google Cloud Billing',
+      'API credits',
+      '月度 API credits',
+      'Antigravity',
     ],
     sectionKey: 'settings.tabs.providers',
   },

@@ -7,14 +7,22 @@ import { getDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../dev
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  isPluginEngineProviderIdShape,
+  pluginLoginErrorKeys,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
 } from '../../shared/subscriptionAccounts.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
 import {
   parseSubscriptionAccountCommand,
   parseSubscriptionSessionAccountQuery,
 } from './commands.js';
-import { onPluginEngineAccountsChanged } from '../plugin-engine-accounts/runtime.js';
+import {
+  onPluginEngineAccountsChanged,
+  readPluginEngineSessionAccount,
+} from '../plugin-engine-accounts/runtime.js';
+import { isPluginEngineModelTurnedOff, isPluginEngineOfferedRemotely } from '../maker-host/pluginEngineRemoteUse.js';
+import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 export { parseSubscriptionAccountCommand } from './commands.js';
 import { executeSubscriptionAccountCommand } from './service.js';
 import {
@@ -25,6 +33,7 @@ import {
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionAccount,
   readSubscriptionSessionUsage,
+  readSubscriptionUsage,
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
@@ -34,17 +43,15 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 
 const log = desktopMakerLogger.child('subscription-accounts');
 
-// Reasons the runtime raises on purpose. Anything else is logged by error type only: some read
-// paths parse credential files, whose parse errors may quote file contents.
 const KNOWN_FAILURE_REASONS = new Set([
+  ...pluginLoginErrorKeys.keys(),
   'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
-  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown',
+  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown', 'account_signed_in_elsewhere',
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
 ]);
 
-/** 远程调用来自同账号的其他电脑：不是分享受邀者，也不是共享任务访客。 */
 function isOwnComputerContext(context: DeviceLinkInvokeContext | null): boolean {
   return !!context && !context.sharedTask && !isProviderSharePeer(context.controllerDeviceId);
 }
@@ -57,7 +64,6 @@ export function registerSubscriptionAccountsIpc(): void {
     broadcast('subscription-accounts:changed', { providerId, ...(resetAccountId ? { resetAccountId } : {}),
       ...(change ? { change } : {}) }),
   );
-  // Plugin engine accounts use the same push (older views ignore provider ids they do not show).
   onPluginEngineAccountsChanged((providerId, change) =>
     broadcast('subscription-accounts:changed', { providerId, ...(change ? { change } : {}) }),
   );
@@ -100,13 +106,45 @@ export function registerSubscriptionAccountsIpc(): void {
     if (!context) assertTrustedAppRendererEvent(event);
     const session = parseSubscriptionSessionAccountQuery(raw);
     if (session) {
+      if (isPluginEngineProviderIdShape(session.providerId)) {
+        if (context && !isOwnComputerContext(context))
+          throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
+        try {
+          return await readPluginEngineSessionAccount(session.providerId, session, {
+            remote: !!context,
+            ownComputer: isOwnComputerContext(context),
+            isRemoteOffered: (providerId, model) =>
+              !isPluginEngineModelTurnedOff(providerId, model)
+              && isPluginEngineOfferedRemotely(providerId)
+              && remoteModelAccess.allows(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL),
+          });
+        } catch {
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
+        }
+      }
       try {
-        return await readSubscriptionSessionAccount(session.providerId, session, {
+        return await readSubscriptionSessionAccount(session.providerId as 'anthropic' | 'openai', session, {
           remote: !!context, ownComputer: isOwnComputerContext(context),
         });
       } catch {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
+      if (context && !isOwnComputerContext(context))
+        throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
+      const value = raw as Record<string, unknown>;
+      const providerId = value.providerId;
+      if (
+        !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
+        || (providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(providerId)))
+      ) {
+        throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
+      }
+      const owner = activeOwnerScopeKey();
+      const result = await readSubscriptionUsage(providerId);
+      if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+      return result;
     }
     if (raw && typeof raw === 'object' && 'action' in raw
       && (raw.action === 'discover-logins' || raw.action === 'attach-login' || raw.action === 'pick-login')) {
@@ -138,9 +176,7 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not verify the selected subscription login');
       }
     }
-    const command = parseSubscriptionAccountCommand(raw);
-    // A secret (a plugin engine's API key) is typed into this computer's own window only: it never
-    // travels between computers (plugin-security-and-authoring.md 内联凭证只走本机).
+    const command = parseSubscriptionAccountCommand(raw, !context);
     if (context && 'secret' in command && command.secret !== undefined)
       throwIpcError('PERMISSION_DENIED', 'Enter the key on the computer that has the plugin');
     try {
@@ -148,7 +184,6 @@ export function registerSubscriptionAccountsIpc(): void {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error);
-      // Without this line every failure reads as "check the CLI login" (2026-11-18 diagnosis).
       if (reason !== 'login_cancelled')
         log.warn('subscription account command failed', {
           action: command.action,
@@ -158,6 +193,9 @@ export function registerSubscriptionAccountsIpc(): void {
               : error instanceof Error ? error.name : typeof error,
         });
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
+      if (!context && isPluginEngineProviderIdShape(command.providerId)
+        && (command.action === 'login' || command.action === 'add' || command.action === 'create') && pluginLoginErrorKeys.has(reason))
+        throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
       if (unreachable)
         throwIpcError(
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
@@ -172,6 +210,11 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError(
           'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
           'Sign in again with the selected Claude account',
+        );
+      if (reason === 'account_signed_in_elsewhere')
+        throwIpcError(
+          'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
+          'The CLI is still signed in as another account; sign it out before signing in again',
         );
       if (reason === 'account_identity_unknown')
         throwIpcError(

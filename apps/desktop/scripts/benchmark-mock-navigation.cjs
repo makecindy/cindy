@@ -1,7 +1,3 @@
-/** Run against an already running, isolated --mock Desktop (never a signed-in instance).
- * node apps/desktop/scripts/benchmark-mock-navigation.cjs <label> <output-directory> [cdp-port]
- * Use the same script and fixture on both revisions; do not run builds/tests concurrently.
- */
 const { createRequire } = require('node:module');
 const fs = require('node:fs');
 const path = require('node:path');

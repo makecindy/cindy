@@ -1,5 +1,3 @@
-// Cross-platform tests use the Node host environment; importing Desktop main
-// from Mobile tests pulls Node-only APIs into the React Native type environment.
 import { describe, expect, it } from "vitest";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
@@ -85,7 +83,6 @@ describe("mobile native plugin authorization cryptography", () => {
     expect(
       await mobile.open(desktop.publicKey, "transaction", "offer", offer),
     ).toEqual({ picture: data });
-    // The answer direction keeps its small limit both ways.
     await expect(
       mobile.seal(desktop.publicKey, "transaction", "callback", {
         value: "x".repeat(PLUGIN_OAUTH_SEALED_MAX_BYTES.callback),

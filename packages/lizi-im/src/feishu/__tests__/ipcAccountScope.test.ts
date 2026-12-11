@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   writeCredentials: vi.fn(() => true),
   writeLifecycleAnnouncement: vi.fn(),
   setLifecycleAnnouncement: vi.fn(),
+  emitRendererStatus: vi.fn(),
   writeOwnerOpenId: vi.fn(() => true),
   clearAll: vi.fn(),
   clearOwner: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../wsClient.js', () => ({
   clearOrphanRetriesForCredentialClear: vi.fn(),
   stop: mocks.stop,
   start: mocks.start,
+  emitRendererStatus: mocks.emitRendererStatus,
 }));
 
 vi.mock('../storage.js', () => ({
@@ -149,8 +151,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit regression: opening settings after a failure must retain its cause.
-// Existing tests cover account boundaries, not the get-state error snapshot.
 it('returns the connection failure reason when settings opens after the status event', async () => {
   mocks.getCurrentStatus.mockReturnValue('error');
   mocks.getCurrentError.mockReturnValue('connect ETIMEDOUT');
@@ -161,8 +161,6 @@ it('returns the connection failure reason when settings opens after the status e
 });
 
 describe('Feishu IPC account scope', () => {
-  // Unit: real settings IPC, with a refused storage result. The transport
-  // preference is allowed to change only after the new value is committed.
   it('leaves Feishu lifecycle behavior unchanged when the preference cannot be saved', async () => {
     const handle = handlers.get('feishuBot:set-lifecycle-announcement')!;
     mocks.writeLifecycleAnnouncement.mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -182,12 +180,37 @@ describe('Feishu IPC account scope', () => {
     });
     const begin = handlers.get('feishuBot:registration-begin');
 
-    await expect(Promise.resolve(begin?.({ service: 'lark' }))).resolves.toMatchObject({
-      ok: true,
-    });
+    const result = await Promise.resolve(begin?.({ service: 'lark' }));
+    expect(result).toMatchObject({ ok: true, runId: expect.any(Number) });
 
     expect(mocks.requestRegistration).toHaveBeenCalledWith(host.httpPostForm, 'lark');
     cancelAppRegistration();
+  });
+
+  it('ignores a stale cancel from a superseded window', async () => {
+    vi.useFakeTimers();
+    mocks.requestRegistration.mockResolvedValue({
+      deviceCode: 'device-code',
+      userCode: 'user-code',
+      verificationUrl: 'https://example.test',
+      interval: 60,
+      expiresIn: 60,
+    });
+    const begin = handlers.get('feishuBot:registration-begin');
+    const cancel = handlers.get('feishuBot:registration-cancel');
+    const first = (await begin?.({ service: 'feishu' })) as { runId: number };
+    const second = (await begin?.({ service: 'feishu' })) as { runId: number };
+    broadcasts.mockClear();
+
+    await cancel?.({ runId: first.runId });
+    const cancelled = () =>
+      broadcasts.mock.calls
+        .filter(([channel]) => channel === 'feishuBot:registration-status')
+        .map(([, payload]) => (payload as { status: string }).status);
+    expect(cancelled()).not.toContain('cancelled');
+
+    await cancel?.({ runId: second.runId });
+    expect(cancelled()).toContain('cancelled');
   });
 
   it('switches to Lark immediately when Feishu reports the tenant while pending', async () => {
@@ -391,7 +414,204 @@ describe('Feishu IPC account scope', () => {
     expect(mocks.writeCredentials).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
+
+  it('does not save a registration cancelled while the credential save is queued', async () => {
+    vi.useFakeTimers();
+    const gate = deferred<void>();
+    operationGate = gate.promise;
+    mocks.requestRegistration.mockResolvedValue({
+      deviceCode: 'device-code',
+      userCode: 'user-code',
+      verificationUrl: 'https://example.test',
+      interval: 1,
+      expiresIn: 600,
+    });
+    mocks.pollRegistration.mockResolvedValueOnce({
+      status: 'success',
+      result: {
+        clientId: 'cli_queued',
+        clientSecret: 'queued-secret',
+        tenantBrand: 'feishu',
+        ownerOpenId: 'ou_queued',
+      },
+    });
+
+    const begin = handlers.get('feishuBot:registration-begin');
+    await expect(Promise.resolve(begin?.({ service: 'feishu' }))).resolves.toMatchObject({
+      ok: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(accountRun).toHaveBeenCalled());
+
+    cancelAppRegistration();
+    gate.resolve();
+    await vi.runAllTimersAsync();
+
+    expect(mocks.writeCredentials).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+    const statuses = broadcasts.mock.calls
+      .filter(([channel]) => channel === 'feishuBot:registration-status')
+      .map(([, payload]) => (payload as { status: string }).status);
+    expect(statuses).not.toContain('success');
+  });
+
+  it('reports a credential persistence failure instead of success', async () => {
+    vi.useFakeTimers();
+    mocks.writeCredentials.mockReturnValue(false);
+    mocks.requestRegistration.mockResolvedValue({
+      deviceCode: 'device-code',
+      userCode: 'user-code',
+      verificationUrl: 'https://example.test',
+      interval: 1,
+      expiresIn: 600,
+    });
+    mocks.pollRegistration.mockResolvedValueOnce({
+      status: 'success',
+      result: {
+        clientId: 'cli_save_failed',
+        clientSecret: 'save-failed-secret',
+        tenantBrand: 'feishu',
+        ownerOpenId: 'ou_save_failed',
+      },
+    });
+
+    const begin = handlers.get('feishuBot:registration-begin');
+    await expect(Promise.resolve(begin?.({ service: 'feishu' }))).resolves.toMatchObject({
+      ok: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.runAllTimersAsync();
+
+    expect(mocks.start).not.toHaveBeenCalled();
+    const terminal = broadcasts.mock.calls
+      .filter(([channel]) => channel === 'feishuBot:registration-status')
+      .map(([, payload]) => payload as { status: string; error?: string })
+      .find((payload) => payload.status !== 'pending');
+    expect(terminal).toMatchObject({
+      status: 'error',
+      error: 'CREDENTIAL_SAVE_FAILED',
+    });
+  });
 });
+
+  it('does not leave a bot bound when the round is cancelled during the handshake', async () => {
+    vi.useFakeTimers();
+    const connecting = deferred<'connected'>();
+    mocks.start.mockReturnValueOnce(connecting.promise as never);
+    mocks.writeCredentials.mockImplementation((((creds: {
+      appId: string;
+      appSecret: string;
+      service: 'feishu' | 'lark';
+    }) => {
+      mocks.readCredentials.mockReturnValue(creds as never);
+      return true;
+    }) as never));
+    mocks.requestRegistration.mockResolvedValue({
+      deviceCode: 'device-code',
+      userCode: 'user-code',
+      verificationUrl: 'https://example.test',
+      interval: 1,
+      expiresIn: 600,
+    });
+    mocks.pollRegistration.mockResolvedValueOnce({
+      status: 'success',
+      result: {
+        clientId: 'cli_cancelled',
+        clientSecret: 'cancelled-secret',
+        tenantBrand: 'feishu',
+        ownerOpenId: 'ou_cancelled',
+      },
+    });
+
+    const begin = handlers.get('feishuBot:registration-begin');
+    await expect(Promise.resolve(begin?.({ service: 'feishu' }))).resolves.toMatchObject({
+      ok: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+
+    cancelAppRegistration();
+    connecting.resolve('connected');
+    await vi.runAllTimersAsync();
+
+    expect(mocks.stop).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'registration-cancelled' }),
+    );
+    expect(mocks.clearAll).toHaveBeenCalled();
+    const statuses = broadcasts.mock.calls
+      .filter(([channel]) => channel === 'feishuBot:registration-status')
+      .map(([, payload]) => (payload as { status: string }).status);
+    expect(statuses).not.toContain('success');
+  });
+
+  it('keeps a fresh binding when the cancelled round finishes its handshake later', async () => {
+    vi.useFakeTimers();
+    const firstConnecting = deferred<'connected'>();
+    mocks.start
+      .mockReturnValueOnce(firstConnecting.promise as never)
+      .mockResolvedValue('connected');
+    mocks.writeCredentials.mockImplementation((((creds: {
+      appId: string;
+      appSecret: string;
+      service: 'feishu' | 'lark';
+    }) => {
+      mocks.readCredentials.mockReturnValue(creds as never);
+      return true;
+    }) as never));
+    mocks.requestRegistration.mockResolvedValue({
+      deviceCode: 'device-code',
+      userCode: 'user-code',
+      verificationUrl: 'https://example.test',
+      interval: 1,
+      expiresIn: 600,
+    });
+    mocks.pollRegistration
+      .mockResolvedValueOnce({
+        status: 'success',
+        result: {
+          clientId: 'cli_old',
+          clientSecret: 'old-secret',
+          tenantBrand: 'feishu',
+          ownerOpenId: 'ou_old',
+        },
+      })
+      .mockResolvedValueOnce({
+        status: 'success',
+        result: {
+          clientId: 'cli_new',
+          clientSecret: 'new-secret',
+          tenantBrand: 'feishu',
+          ownerOpenId: 'ou_new',
+        },
+      });
+
+    const begin = handlers.get('feishuBot:registration-begin');
+    await expect(Promise.resolve(begin?.({ service: 'feishu' }))).resolves.toMatchObject({
+      ok: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
+
+    cancelAppRegistration();
+    await expect(Promise.resolve(begin?.({ service: 'feishu' }))).resolves.toMatchObject({
+      ok: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.writeCredentials).toHaveBeenLastCalledWith({
+      appId: 'cli_new',
+      appSecret: 'new-secret',
+      service: 'feishu',
+    });
+    const stopsAfterNewBinding = mocks.stop.mock.calls.length;
+
+    firstConnecting.resolve('connected');
+    await vi.runAllTimersAsync();
+
+    expect(accountRun).toHaveBeenCalledTimes(3);
+    expect(mocks.readCredentials()).toMatchObject({ appId: 'cli_new' });
+    expect(mocks.clearAll).not.toHaveBeenCalled();
+    expect(mocks.stop.mock.calls.length).toBe(stopsAfterNewBinding);
+  });
 
 describe('Feishu credential connection semantics', () => {
   const credentials = {
@@ -437,6 +657,7 @@ describe('Feishu credential connection semantics', () => {
 
     expect(mocks.writeOwnerOpenId).toHaveBeenCalledWith('ou_registered_owner');
     expect(mocks.loadOwner).toHaveBeenCalledOnce();
+    expect(mocks.emitRendererStatus).toHaveBeenCalledOnce();
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
@@ -453,6 +674,7 @@ describe('Feishu credential connection semantics', () => {
     ).rejects.toThrow('[OWNER_PERSIST_FAILED]');
 
     expect(mocks.loadOwner).not.toHaveBeenCalled();
+    expect(mocks.emitRendererStatus).not.toHaveBeenCalled();
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });

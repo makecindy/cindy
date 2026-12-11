@@ -3,14 +3,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { RECOMMENDED_PAGE_CONTROL_EXTENSION_STORE_URL } from '../../../../shared/browserBackend.js';
 import { RealProfileError } from '../../browser-real-profile/types.js';
 import {
+  classifyChromiumProcessEntries,
   classifyChromiumProcesses,
+  inspectUserBrowserProcesses,
   isUserBrowserRunning,
   openExtensionStoreInUserBrowser,
   startUserBrowser,
 } from '../open-extension-store.js';
 
-// Settings installs the My browser extension from the store page opened in the user's own
-// browser, instead of sending them to the plugin page first.
 describe('openExtensionStoreInUserBrowser', () => {
   it('opens the store page in the running macOS browser app', async () => {
     const launch = vi.fn(async () => undefined);
@@ -45,10 +45,6 @@ describe('openExtensionStoreInUserBrowser', () => {
   });
 });
 
-// Regression (P0-1): macOS previously passed `-n --args --start-minimized` unconditionally,
-// colliding with an already-running normal Chrome profile (ProcessSingleton crash / Dock flash)
-// and sending a Windows-only flag on macOS.
-// Production entries: classifyChromiumProcesses / isUserBrowserRunning / startUserBrowser (unit tier).
 describe('classifyChromiumProcesses', () => {
   it('distinguishes normal macOS Chrome from Cindy dedicated-profile Chrome and helpers', () => {
     const browser = {
@@ -56,7 +52,6 @@ describe('classifyChromiumProcesses', () => {
       executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
     };
-    // Only Cindy's dedicated external browser + helper processes running: normal profile is NOT running.
     expect(
       classifyChromiumProcesses(
         [
@@ -68,7 +63,6 @@ describe('classifyChromiumProcesses', () => {
       ),
     ).toEqual({ normalRunning: false, customProfileRunning: true });
 
-    // Normal Chrome without --user-data-dir (or explicitly pointing to default dir) is detected.
     expect(
       classifyChromiumProcesses(
         ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag-switches-begin'],
@@ -170,19 +164,103 @@ describe('startUserBrowser', () => {
     ]);
   });
 
-  it('skips launching when the normal-profile browser is already running', async () => {
+  it('skips launching when the normal-profile browser is already running with a window or unknown window state', async () => {
     const launch = vi.fn(async () => undefined);
+    const resolveBrowser = () => ({
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    });
+    for (const hasWindow of [undefined, true] as const) {
+      await startUserBrowser({
+        platform: 'darwin',
+        launch,
+        inspectProcesses: async () => ({ normalRunning: true, customProfileRunning: false, hasWindow }),
+        resolveBrowser,
+      });
+    }
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('wakes a macOS 0-window normal browser with open -g -a and never passes -n', async () => {
+    const launch = vi.fn(async () => undefined);
+    const resolveBrowser = () => ({
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    });
     await startUserBrowser({
       platform: 'darwin',
       launch,
-      inspectProcesses: async () => ({ normalRunning: true, customProfileRunning: false }),
+      inspectProcesses: async () => ({
+        normalRunning: true,
+        customProfileRunning: true,
+        normalPids: [1672],
+        hasWindow: false,
+      }),
+      resolveBrowser,
+    });
+    expect(launch).toHaveBeenCalledWith('/usr/bin/open', [
+      '-g',
+      '-a',
+      '/Applications/Google Chrome.app',
+    ]);
+  });
+
+  it('extracts normal browser PIDs and probes macOS window state via inspectUserBrowserProcesses', async () => {
+    const browser = {
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    };
+    expect(
+      classifyChromiumProcessEntries(
+        [
+          { pid: 1672, commandLine: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+          { pid: 1673, commandLine: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --type=renderer' },
+          {
+            pid: 2001,
+            commandLine:
+              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/alice/Library/Application Support/Cindy/browser-runtime/Cindy',
+          },
+        ],
+        browser,
+        'darwin',
+      ),
+    ).toEqual({ normalRunning: true, customProfileRunning: true, normalPids: [1672] });
+
+    const hasBrowserWindow = vi.fn(async () => false);
+    const macState = await inspectUserBrowserProcesses({
+      platform: 'darwin',
+      resolveBrowser: () => browser,
+      listProcesses: async () => [
+        { pid: 1672, commandLine: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+      ],
+      hasBrowserWindow,
+    });
+    expect(hasBrowserWindow).toHaveBeenCalledWith([1672], browser, 'darwin');
+    expect(macState).toEqual({
+      normalRunning: true,
+      customProfileRunning: false,
+      normalPids: [1672],
+      hasWindow: false,
+    });
+
+    const winProbe = vi.fn(async () => false);
+    const winState = await inspectUserBrowserProcesses({
+      platform: 'win32',
       resolveBrowser: () => ({
         kind: 'chrome',
-        executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+        executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        userDataDir: 'C:\\Users\\Alice\\AppData\\Local\\Google\\Chrome\\User Data',
       }),
+      listProcesses: async () => [
+        { pid: 4000, commandLine: '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"' },
+      ],
+      hasBrowserWindow: winProbe,
     });
-    expect(launch).not.toHaveBeenCalled();
+    expect(winProbe).not.toHaveBeenCalled();
+    expect(winState.hasWindow).toBeUndefined();
   });
 
   it('reports running state via isUserBrowserRunning without throwing when no browser is installed', async () => {

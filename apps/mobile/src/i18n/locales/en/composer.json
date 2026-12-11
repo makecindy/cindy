@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Couldn't finish receiving the shared files. Free up storage, then reopen this screen to retry.",
+    "shareReceiveFailed": "Couldn't finish receiving the shared content. Reopen this screen to try again.",
     "emptyFile": "This file is empty and can't be sent as an attachment.",
     "fileTooLarge": "The file exceeds {{limit}}, so it can only be sent over a direct connection to the computer, which isn't available right now. Make sure the computer's Cindy is up to date, keep this app open, and try again.",
     "cancelled": "Attachment upload cancelled.",
@@ -107,7 +107,8 @@
     "recognitionStalled": "Voice recognition stopped returning results. Try again.",
     "transcriptKept": "{{message}} The text recognized so far was kept — you can edit it directly.",
     "micPermission": "Microphone access is turned off. Allow {{appName}} to use the microphone in system settings.",
-    "realtimeAudioUnavailable": "This build does not support realtime voice input. Install a test build that includes the native recording module."
+    "realtimeAudioUnavailable": "This build does not support realtime voice input. Install a test build that includes the native recording module.",
+    "retryRecognition": "Retry recognition"
   },
   "incomingShare": {
     "title": "Send to Cindy",
@@ -115,16 +116,36 @@
     "file": "File",
     "fileCount": "{{count}} files",
     "hint": "Choose a destination, then add instructions and send.",
-    "search": "Search tasks and companions",
-    "newTask": "New task",
-    "companions": "Companions",
-    "tasks": "Tasks",
+    "search": "Search sessions and buddies",
+    "newTask": "New session",
+    "companions": "Buddies",
+    "tasks": "Sessions",
     "unavailable": "Cannot receive shares yet",
-    "noCompanions": "No companions yet",
-    "noTasks": "No tasks yet",
+    "noCompanions": "No buddies yet",
+    "noTasks": "No sessions yet",
     "retry": "Could not load everything. Tap to retry.",
     "noMatches": "No matching destinations",
     "clearSearch": "Clear search",
     "loadingDevices": "Loading computers…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Release to send",
+    "releaseToCancel": "Release to cancel",
+    "releaseToEdit": "Release to edit",
+    "secondsLeft": "{{seconds}}s left",
+    "tapToSend": "Tap Send when you’re done",
+    "tapLimitReached": "{{seconds}}s limit reached. Tap Send",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "send": "Send",
+    "listening": "Listening",
+    "preparing": "Preparing speech recognition…",
+    "accessibilityAction": "Hold to talk",
+    "notice": {
+      "notHeard": "Didn’t catch that. Try again",
+      "micDenied": "Allow microphone access first",
+      "unsupported": "On-device speech recognition isn’t available on this device",
+      "failed": "Couldn’t start listening. Hold to try again"
+    }
   }
 }

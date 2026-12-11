@@ -1,23 +1,10 @@
-/**
- * 启动「继续上次中断的任务」弹窗的数据源。
- *
- * 中断判定完全复用 listInterruptedPendingRows(startedAt > endedAt 且早于本进程启动),
- * 并额外纳入可继续的伙伴任务(主对话、委派、例行与渠道专线;来源是 bot,不在桌面来源白名单里),
- * 这里只为每个中断会话补两项展示素材:
- *  - interruptedAt:中断那一轮最后一条落库消息的时间(崩溃时刻无从得知,最后一次
- *    落库是最接近的可观察值);该轮没有任何落库消息时回退到 turn 开始时间;
- *  - lastToolUse:中断那一轮最后一次工具调用的原始 toolName / input,由 IPC 层格式化成
- *    与灵动岛同源的「正在做什么」文案。没有工具调用时为 null,界面只显示项目与时间。
- *
- * 必须走 `.select().from()` builder:生产 worker 模式的 drizzleProxy 只路由带 toSQL 的
- * builder(同 sessionActiveTurn.ts 的说明)。
- */
-
-import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current';
+import type { DbClient } from './client/DbClient';
 import { listInterruptedPendingRows, type InterruptedBotTaskLink } from './sessionActiveTurn';
 import { messages } from './schema';
+import { interruptedAskCardState, isBlockingAskUserToolName, type InterruptedAwaitingAnswer } from '../../shared/interruptedTurn';
 
 export interface InterruptedTurnToolUse {
   toolName: string;
@@ -30,7 +17,6 @@ export interface InterruptedResumeCandidateRow {
   lastToolUse: InterruptedTurnToolUse | null;
 }
 
-/** 同毫秒批量落库时以 rowid 保持写入顺序(与 messages:list 口径一致)。 */
 const messageRowid = sql<number>`rowid`;
 
 function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
@@ -45,16 +31,95 @@ function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
   }
 }
 
-/**
- * `canResumeBotTask` 必须复用「继续」发送路径同一套守卫(伙伴启用、未降级到别的电脑等),
- * 候选不再自己复刻判据 —— 弹窗默认勾选候选,列出点了必失败的任务只会留下一条失败提示。
- */
+function parseJsonRecord(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readAskResolvedAt(agentMeta: string | null): number | null {
+  const review = parseJsonRecord(agentMeta).autoReviewUserText;
+  const acceptedAt = review && typeof review === 'object' ? (review as Record<string, unknown>).acceptedAt : null;
+  return typeof acceptedAt === 'number' ? acceptedAt : null;
+}
+
+async function hasAgentWorkAfter(db: DbClient['drizzle'], sessionId: string, after: number): Promise<boolean> {
+  const rows = await db
+    .select({ role: messages.role, content: messages.content })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        isNull(messages.rewindAt),
+        gt(messages.createdAt, after),
+        inArray(messages.role, ['assistant', 'thinking', 'tool_use', 'ask_user', 'plan_review']),
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(4);
+  return rows.some((row) => row.role !== 'tool_use'
+    || !isBlockingAskUserToolName(parseJsonRecord(row.content).toolName));
+}
+
+export async function findInterruptedAwaitingAnswerCards(
+  rows: readonly { sessionId: string; startedAt: number }[],
+  client?: DbClient,
+): Promise<Map<string, string>> {
+  if (rows.length === 0) return new Map();
+  const db = (client ?? getDbClient()).drizzle;
+  const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
+    COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
+    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
+    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
+    ELSE 0 END`;
+  const matches = await Promise.all(
+    rows.map(async ({ sessionId, startedAt }) => {
+      const [card] = await db
+        .select({ clientId: messages.clientId, content: messages.content, agentMeta: messages.agentMeta })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            isNull(messages.rewindAt),
+            gte(messages.createdAt, startedAt),
+            eq(messages.role, 'ask_user'),
+            isBlockingAskCard,
+          ),
+        )
+        .orderBy(desc(messages.createdAt), desc(messageRowid))
+        .limit(1);
+      if (!card) return null;
+      const state = interruptedAskCardState(parseJsonRecord(card.content));
+      if (state === 'settled') return null;
+      if (state === 'open') return [sessionId, card.clientId] as const;
+      const resolvedAt = readAskResolvedAt(card.agentMeta);
+      if (resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt))) return null;
+      return [sessionId, card.clientId] as const;
+    }),
+  );
+  return new Map(matches.filter((match) => match !== null));
+}
+
+export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<InterruptedAwaitingAnswer[]> {
+  const rows = await listInterruptedPendingRows({ client, includeBotTasks: true });
+  const cards = await findInterruptedAwaitingAnswerCards(rows, client);
+  return Array.from(cards, ([sessionId, askClientId]) => ({ sessionId, askClientId }));
+}
+
 export async function listInterruptedResumeCandidateRows(
   canResumeBotTask: (task: InterruptedBotTaskLink) => boolean,
+  includeNonBotTasks = true,
 ): Promise<InterruptedResumeCandidateRow[]> {
-  const pending = (await listInterruptedPendingRows({ includeBotTasks: true })).filter(
-    (row) => !row.botTask || canResumeBotTask(row.botTask),
+  const interrupted = (await listInterruptedPendingRows({ includeBotTasks: true })).filter(
+    (row) => row.botTask ? canResumeBotTask(row.botTask) : includeNonBotTasks,
   );
+  if (interrupted.length === 0) return [];
+  const awaitingAnswer = await findInterruptedAwaitingAnswerCards(interrupted);
+  const pending = interrupted.filter((row) => !awaitingAnswer.has(row.sessionId));
   if (pending.length === 0) return [];
   const db = getDbClient().drizzle;
   return Promise.all(

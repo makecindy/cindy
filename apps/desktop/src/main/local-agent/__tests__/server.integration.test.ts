@@ -1,9 +1,3 @@
-/**
- * 测试价值：createLocalAgentServer 的真实 loopback 授权、MCP、恢复与撤销协议。
- * 依据：本机接入必须独立授权、不重放副作用、不跨授权恢复；既有 device-link 测试不经过此接口。
- * 最小失败输入：无凭据 models、同 id 不同 payload、另一 grant 的 resume、超过批次大小的单事件。
- * tier: integration（真实临时文件与 socket）；单文件实测 1.43s（含 750ms 握手超时边界）。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -126,9 +120,6 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
 }
 
 describe('local application authorization and lifecycle', () => {
-  // #7631: only the owner setting may publish app sessions. RPC parameters
-  // cannot enable it; the preference survives an API restart without allowing
-  // the caller to select an existing Cindy task.
   it('defaults to private sessions and persists visibility independently for each authorized app', async () => {
     const f = await fixture();
     const first = await f.connect({ id: 'org.example.first', name: 'First' });
@@ -190,7 +181,6 @@ describe('local application authorization and lifecycle', () => {
       } else if (mode === 'malformed') {
         response.end('{');
       }
-      // A stalled non-Cindy endpoint must hit the client's handshake timeout.
     });
     cleanups.push(async () => {
       endpoint.closeAllConnections();
@@ -215,7 +205,6 @@ describe('local application authorization and lifecycle', () => {
     }
     expect(requests).toBe(4);
   });
-  // Connection codes replace public registration: test independent parsing against a real endpoint.
   it('accepts only bounded versioned loopback codes without creating a mapping or scanning profiles', async () => {
     const f = await fixture({ instanceInfo: { kind: 'development', region: 'cn' } });
     const code = formatLocalAgentConnectionCode(f.server().rpc);
@@ -318,8 +307,6 @@ describe('local application authorization and lifecycle', () => {
       await legacy.disconnect();
     }
   });
-  // Revoking the token is immediate; unconfirmed native shutdown must be reported
-  // and retained for cleanup, rather than claiming that an executor has stopped.
   it('reports an unconfirmed close and retries cleanup without restoring revoked authority', async () => {
     const f = await fixture(),
       secret = await f.connect();
@@ -614,8 +601,6 @@ describe('local application authorization and lifecycle', () => {
     });
   });
 
-  // 通用 API 契约：任意应用独立授权、相同会话/请求编号不串线，名称不是认证身份。
-  // 原覆盖只有 HHH 且会话名不同，无法发现全局 sessionId 冲突；最小输入为两个应用的 run。
   it('authorizes unrelated clients and namespaces identical session and request IDs by grant', async () => {
     const approve = vi.fn(async () => true);
     const f = await fixture({ approve });
@@ -853,7 +838,6 @@ describe('local application authorization and lifecycle', () => {
     try {
       const interrupt = (nonce: string) =>
         f.rpc('interrupt', { sessionId: 'run' }, secret, `${nonce}:1`);
-      // session/open above already holds one of the grant's 32 process slots.
       for (let i = 0; i < 31; i++) await interrupt(`process${String(i).padStart(3, '0')}`);
       expect((await interrupt('restarted')).error.code).toBe('CLIENT_LIMIT');
       vi.setSystemTime(Date.now() + 10 * 60_000);

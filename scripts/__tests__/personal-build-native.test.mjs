@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {sdkSupported,nativeIdentity,detachRuntime,personalBundleId,preparePersonalInput} from '../personal-build/native-capabilities.mjs';
+import {sdkSupported,nativeIdentity,detachRuntime,personalBundleId,preparePersonalInput,preparePersonalCredentials} from '../personal-build/native-capabilities.mjs';
 test('Live Activity SDK gate rejects old/invalid SDKs and accepts newer SDKs',()=>{
  for(const v of ['27.0','27.2','26.9','','invalid']) assert.equal(sdkSupported(v),false,v);
  for(const v of ['27.3','27.3.1','28.0']) assert.equal(sdkSupported(v),true,v);
@@ -52,9 +52,6 @@ test('personal bundle identity is stable across releases and separates named pro
  assert.match(personalBundleId('a b/复杂','global'),/^app\.cindy\.personal\.[a-f0-9]{16}$/);
 });
 
-// Value: production prepare/select must reuse a signed shell for distinct business releases,
-// retain the previous shell and refuse tampering/live replacement. Existing tests only covered
-// per-checkout copies. Minimal fixture: two runtime keys, one active shell. Tier: filesystem integration.
 test('runtime reuse, failure isolation, live selection guard and previous-version retention',async()=>{
  const {prepareRuntime,selectRuntime,verifyRuntime}=await import('../personal-build/runtime-store.mjs');
  const store=fs.mkdtempSync(path.join(os.tmpdir(),'personal-runtime-store-'));
@@ -78,22 +75,51 @@ test('runtime reuse, failure isolation, live selection guard and previous-versio
  }finally{fs.rmSync(store,{recursive:true,force:true});}
 });
 
-// Fixed installation must keep one physical app path, refuse replacement while running,
-// and resume an interrupted rename without deleting the old bundle or touching user data.
-// Existing cache tests only covered a symlink. Tier: filesystem integration, injected rename failure.
 test('fixed installation reuses its path and resumes a failed switch with old runtime retained',async()=>{
  const {prepareRuntime}=await import('../personal-build/runtime-store.mjs');
  const {installFixedRuntime,verifyInstalledRuntime,preflightFixedRuntime}=await import('../personal-build/fixed-install.mjs');
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'personal-fixed-install-'));
  try {
   const prepare=(v,identity='fixture')=>prepareRuntime({store:path.join(dir,'store'),inputs:{bundleId:'personal-test',version:v},signingIdentity:identity,
-   build:app=>{fs.mkdirSync(app);fs.writeFileSync(path.join(app,'binary'),v);},verifySignature:()=>{}});
+   build:app=>{
+    fs.mkdirSync(app);
+    const binary = path.join(app, 'binary');
+    fs.writeFileSync(binary, v);
+    fs.chmodSync(binary, 0o755);
+   },verifySignature:()=>{}});
   const first=prepare('one'), second=prepare('two');
   const app=path.join(fs.realpathSync(dir),'Applications','Cindy Personal.app');
   const options={isRunning:()=>false,verifySignature:()=>{}};
-  installFixedRuntime(first,app,options);
+  const previousMask = process.umask();
+  try {
+    if (process.platform === 'darwin') process.umask(0o077);
+    assert.deepEqual(preflightFixedRuntime(first,app,options), {installed:false});
+    assert.equal(fs.existsSync(app), false);
+    installFixedRuntime(first,app,options);
+    if (process.platform === 'darwin') assert.equal(process.umask(), 0o077);
+  } finally { if (process.platform === 'darwin') process.umask(previousMask); }
   assert.deepEqual(preflightFixedRuntime(second,app,{...options,requirement:()=> 'same designated requirement'}),{installed:true,sameRequirement:true});
-  // Same certificate/bundle ID is insufficient: reject changed designated requirements before quit.
+  const {restartWithSupervisorLock} = await import('../personal-build/automatic.mjs');
+  const receiptBefore = fs.readFileSync(app+'.personal-install.json');
+  const entriesBefore = fs.readdirSync(path.dirname(app)).sort();
+  const phases = [];
+  let stopped = false, activated = false;
+  await assert.rejects(restartWithSupervisorLock(path.join(dir,'supervisor.lock'),42,{
+    prepare: () => preflightFixedRuntime(second,app,{
+      requirement: () => 'same',
+      verifySignature: candidate => {
+        if (candidate !== app && candidate !== path.join(second.directory,'Cindy.app')) throw Error('candidate copy rejected');
+      },
+    }),
+    observe: () => ({ready:true, pid:42}), stop: () => {stopped=true;},
+    activate: () => {activated=true;}, record: state => phases.push(state.phase),
+  }), /candidate copy rejected/);
+  assert.equal(phases.at(-1),'blocked-before-stop');
+  assert.equal(stopped,false);
+  assert.equal(activated,false);
+  assert.equal(fs.readFileSync(path.join(app,'binary'),'utf8'),'one');
+  assert.deepEqual(fs.readFileSync(app+'.personal-install.json'),receiptBefore);
+  assert.deepEqual(fs.readdirSync(path.dirname(app)).sort(),entriesBefore);
   assert.throws(()=>preflightFixedRuntime(second,app,{...options,requirement:where=>where === app ? 'old' : 'new'}),/signing requirement changed/);
   assert.equal(fs.lstatSync(app).isSymbolicLink(),false);
   const before=fs.statSync(path.join(app,'binary')).mtimeMs;
@@ -113,15 +139,12 @@ test('fixed installation reuses its path and resumes a failed switch with old ru
   assert.equal(fs.readFileSync(path.join(app,'binary'),'utf8'),'two');
   assert.equal(fs.existsSync(app+'.personal-transition.json'),false);
   assert.equal(fs.readFileSync(path.join(pending.backup,'binary'),'utf8'),'one');
-  // A crash after publishing the new directory must only finish metadata on retry,
-  // even if that app has since started. Never move the running bundle again.
   const third=prepare('three');let moves=0;
   assert.throws(()=>installFixedRuntime(third,app,{...options,rename:(a,b)=>{fs.renameSync(a,b);if(++moves===2)throw Error('after promotion');}}),/after promotion/);
   const inode=fs.statSync(app).ino;
   installFixedRuntime(third,app,{...options,isRunning:()=>true});
   assert.equal(fs.statSync(app).ino,inode);
   verifyInstalledRuntime(third,app,()=>{});
-  // OS registration failures must never strand the installation or its recovery.
   const fourth=prepare('four');const registrations=[];
   installFixedRuntime(fourth,app,{...options,registry:{unregister:()=>{throw Error('registry unavailable');},register:fixed=>registrations.push(fixed)}});
   assert.equal(fs.existsSync(app+'.personal-transition.json'),false);
@@ -129,7 +152,6 @@ test('fixed installation reuses its path and resumes a failed switch with old ru
   const metadata=JSON.parse(fs.readFileSync(app+'.personal-install.json'));
   assert.deepEqual(metadata.registrationPending.errors,['registry unavailable']);
   verifyInstalledRuntime(fourth,app,()=>{});
-  // Recovery to the old runtime also completes even if indexing remains unavailable.
   installFixedRuntime(third,app,{...options,registry:{unregister:()=>{throw Error('registry unavailable');},register:()=>{throw Error('index offline');}}});
   verifyInstalledRuntime(third,app,()=>{});
   assert.equal(fs.existsSync(app+'.personal-transition.json'),false);
@@ -139,8 +161,6 @@ test('fixed installation reuses its path and resumes a failed switch with old ru
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-// Regression: a renamed Electron shell omitted Finder associations entirely.
-// These are optional handlers, not a takeover of the official app's default.
 test('personal shell accepts task URLs, folders and cartridges without claiming session-share files', async()=>{
  const {personalOpenTypes}=await import('../personal-build/native-capabilities.mjs');
  for(const region of ['global','cn']) {
@@ -156,10 +176,6 @@ test('personal shell accepts task URLs, folders and cartridges without claiming 
  assert.throws(()=>personalOpenTypes('unknown'),/Invalid/);
 });
 
-// Regression (2026-11): the personal shell kept Electron's plist without
-// NSLocalNetworkUsageDescription, so macOS silently denied LAN access to it and
-// every child process (SSH hosts, LAN health checks got EHOSTUNREACH even to the
-// gateway). The personal runtime must declare the same usage strings as Forge.
 test('personal shell declares the packaged privacy usage descriptions, including local network', async()=>{
  const {personalUsageDescriptions}=await import('../personal-build/native-capabilities.mjs');
  const root=path.resolve(path.dirname(new URL(import.meta.url).pathname),'../..');
@@ -174,9 +190,6 @@ test('personal shell declares the packaged privacy usage descriptions, including
  } finally { fs.rmSync(empty,{recursive:true,force:true}); }
 });
 
-// Regression: native preparation omitted the input executable, forcing a profile
-// cache build with an unrelated ad-hoc identity. Filesystem integration with a
-// fake compiler checks the production build entry and cleanup on compiler failure.
 test('personal preparation embeds the input helper and propagates build failure',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'personal-input-build-'));
  try {
@@ -188,7 +201,6 @@ test('personal preparation embeds the input helper and propagates build failure'
   preparePersonalInput(root,app,(cmd,args)=>{
    assert.equal(cmd,'xcrun');assert.deepEqual(args.slice(0,4),['swiftc','-D','DESKTOP_INPUT_PERSONAL','-O']);
    temporary=path.dirname(args[4]);assert.equal(fs.readFileSync(args[4],'utf8'),'caller fixture\ninput fixture');
-   // The owner-verification prompt must name Cindy (docs/product-rules/privacy-screen.md).
    assert.ok(args.at(-1).endsWith('apps/desktop/native/remote-desktop/macos-input-Info.plist'));
    fs.writeFileSync(args[args.indexOf('-o')+1],'compiled fixture');
   });
@@ -201,8 +213,27 @@ test('personal preparation embeds the input helper and propagates build failure'
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-// Registration is not filesystem retention: even a renamed .bundle can remain registered.
-// Exercise exact bundle-ID selection and the production unregister/register order without system writes.
+test('stages the Personal credential helper together with its localized resources', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-credentials-build-'));
+  try {
+    const app = path.join(root, 'Cindy.app');
+    const binary = 'cindy-macos-remote-credentials';
+    const label = 'CindyRemoteCredentials_CindyRemoteCredentials.bundle/Contents/Resources/labels.json';
+    preparePersonalCredentials(root, app, (cmd, args) => {
+      assert.equal(cmd, 'xcrun');
+      assert.ok(args.includes('-DDESKTOP_INPUT_PERSONAL'));
+      assert.equal(args[args.indexOf('--product') + 1], binary);
+      const output = path.join(args[args.indexOf('--scratch-path') + 1], 'release');
+      fs.mkdirSync(path.dirname(path.join(output, label)), { recursive: true });
+      fs.writeFileSync(path.join(output, binary), 'compiled fixture', { mode: 0o755 });
+      fs.writeFileSync(path.join(output, label), 'labels fixture');
+    });
+    const staged = path.join(app, 'Contents/Resources/tools/remote-desktop');
+    fs.accessSync(path.join(staged, binary), fs.constants.X_OK);
+    assert.equal(fs.readFileSync(path.join(staged, label), 'utf8'), 'labels fixture');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('LaunchServices retirement removes the old path then re-registers the stable installation',async()=>{
  const {parseRegisteredApps,appRegistry}=await import('../personal-build/app-registry.mjs');
  const dump='--------------------\npath: /tmp/old.bundle (0x123)\nidentifier: app.cindy.personal.fixture\n--------------------\npath: /tmp/official.app (0x456)\nidentifier: com.xd.cindy\n';
@@ -250,8 +281,6 @@ test('registry repair retires managed ad-hoc copies and missing entries without 
  assert.equal(result.ok,false);
 });
 
-// Regression (2026-11): identical CFBundleVersion across personal builds let PlugInKit keep
-// a retired legacy backup's CindyAgentActivity.appex active over the updated fixed app.
 test('PlugInKit registration parses duplicates, unregisters retired extensions and stops stale widget processes',async()=>{
  const {parseRegisteredExtensions,appRegistry,reconcileRegistrations,stopExtensionProcesses}=await import('../personal-build/app-registry.mjs');
  const extId='app.cindy.personal.fixture.agent-activity';
@@ -285,7 +314,6 @@ test('PlugInKit registration parses duplicates, unregisters retired extensions a
   '/tmp/Personal.app/Contents/PlugIns/CindyAgentActivity.appex',
  ]);
  assert.doesNotThrow(()=>reg.unregisterExtension('/tmp/already-gone.bundle/Contents/PlugIns/CindyAgentActivity.appex'));
- // Failure in one OS registration subsystem must not skip the other (unregister, register, retire).
  const partialLs=[], partialPk=[], partialStopped=[];
  const partial=appRegistry(args=>{
   partialLs.push(args);

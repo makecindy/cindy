@@ -1,4 +1,3 @@
-// Package real Electron capturePage screenshots into a portable, offline report.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 const root = path.resolve(process.argv[2]);

@@ -6,7 +6,11 @@
     "updateRequired": "Installez la dernière version de l’application pour utiliser Agent-Net.",
     "notConfigured": "Ce relais ne propose pas encore Agent-Net. Mettez-le à jour ou rejoignez un relais V2.",
     "failed": "Impossible de modifier les réglages Agent-Net. Vérifiez la connexion au relais et réessayez.",
-    "removedOff": "Ce téléphone a été retiré de votre compte, Agent-Net a donc été désactivé. Réactivez-le pour le réintégrer."
+    "removedOff": "Ce téléphone a été retiré de votre compte, Agent-Net a donc été désactivé. Réactivez-le pour le réintégrer.",
+    "refused": "Agent-Net a refusé ce téléphone : il se connecte sans Agent-Net pour le moment. Rejoignez Agent-Net pour vous y reconnecter.",
+    "rejoin": "Rejoindre Agent-Net",
+    "rejoining": "Réintégration à Agent-Net en cours…",
+    "rejoinFailed": "Impossible de rejoindre Agent-Net. Vérifiez votre réseau et réessayez."
   },
   "settings": {
     "sectionTitle": "Service de relais",

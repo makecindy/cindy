@@ -1,6 +1,44 @@
 import type { BotGroupErrorCode, BotGroupFailure } from '../../shared/botGroupChat.js';
 
-/** Keep diagnostic codes and HTTP status, never exception text, URLs, paths or response bodies. */
+export class ChatResponseError extends Error {
+  constructor(code: string, readonly status: number, readonly retryAt?: number, readonly details?: unknown,
+    readonly serviceRetryAt?: number) { super(code); }
+}
+
+export function rateLimitDeadline(error: unknown, fallbackMs: number, now = Date.now()): number | undefined {
+  if (!(error instanceof ChatResponseError) || error.status !== 429) return undefined;
+  return Math.max(now + 1_000, error.retryAt ?? now + fallbackMs);
+}
+
+export const CHAT_AUTH_RETRY_MS = 60_000;
+export const CHAT_REFRESHABLE_ERROR_CODES = new Set(['TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED']);
+export const recoverableAuth = (error: ChatResponseError) => error.status === 401
+  && (CHAT_REFRESHABLE_ERROR_CODES.has(error.message) || error.message === 'INVALID_CHAT_RESPONSE');
+export const retryableResponse = (error: ChatResponseError) => recoverableAuth(error)
+  || error.status >= 500 || [408, 429].includes(error.status);
+export const LOCAL_FILE_REFUSALS = new Set(['ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE']);
+const TRANSIENT_FS_CODES = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'EMFILE', 'ENFILE', 'ENOMEM', 'EIO']);
+export function fileRefusedHere(error: unknown): boolean {
+  if (!(error instanceof Error) || error instanceof ChatResponseError) return false;
+  if (LOCAL_FILE_REFUSALS.has(error.message)) return true;
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  return typeof syscall === 'string' && typeof code === 'string' && !TRANSIENT_FS_CODES.has(code);
+}
+
+export function isPermanentAttachmentUploadError(error: unknown): boolean {
+  if (fileRefusedHere(error)) return true;
+  const { code, status } = chatErrorDiagnostic(error);
+  if (['INVALID_MEDIA_URL', 'ERR_INVALID_URL'].includes(code)) return true;
+  if (error instanceof ChatResponseError) {
+    if (retryableResponse(error)) return false;
+    if (['AUTH_REQUIRED', 'PERMISSION_DENIED', 'NOT_FOUND', 'GROUP_DISSOLVED', 'GROUP_ARCHIVED']
+      .includes(chatGroupFailure(error).errorCode)) return false;
+    return !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED', 'OPERATION_CONFLICT'].includes(code);
+  }
+  return code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
+    && status >= 400 && status < 500 && ![408, 429].includes(status);
+}
+
 export function chatErrorDiagnostic(error: unknown): { code: string; status?: number } {
   const value = error as { code?: unknown; message?: unknown; status?: unknown; name?: unknown } | null;
   const candidate = typeof value?.code === 'string' ? value.code : value?.message;
@@ -9,19 +47,10 @@ export function chatErrorDiagnostic(error: unknown): { code: string; status?: nu
   return { code, ...(typeof value?.status === 'number' && Number.isInteger(value.status) ? { status: value.status } : {}) };
 }
 
-/**
- * A room reached through a bot-group entry point that is not a group (a 1:1 companion chat,
- * a channel) answers exactly like a missing room. The internal code stays in diagnostics only.
- */
 export function missingGroupCode(code: string): string {
   return code === 'NOT_A_GROUP' ? 'CONVERSATION_NOT_FOUND' : code;
 }
 
-/**
- * The shape of one message's blocks, for a log line: block type, plus a card's namespace and
- * revision. Text, captions, card data and media IDs/URLs never leave the process — a request the
- * server refused has to be diagnosable without turning the log into chat history.
- */
 export function contentShapes(content: unknown): Array<{ type: string; namespace?: string; schemaRevision?: number }> | undefined {
   if (!Array.isArray(content)) return undefined;
   return content.map(block => {
@@ -33,21 +62,11 @@ export function contentShapes(content: unknown): Array<{ type: string; namespace
   });
 }
 
-/** Field-like keys whose value a validator can state safely; every other value is unreviewed input. */
 const DETAIL_KEY_ALLOWLIST = new Set(['field', 'fields', 'path', 'paths', 'code', 'reason', 'type', 'namespace', 'index', 'expected', 'allowed']);
-/** A key a log line may carry. */
 const DETAIL_KEY = /^[A-Za-z_$][\w$]{0,63}$/;
-/** A JSON path such as `content[1].fallback`; a bare word does not qualify. */
 const DETAIL_PATH = /^[A-Za-z_$][\w$]*(?:\[\d+\])?(?:\.[A-Za-z_$][\w$]*(?:\[\d+\])?)+$/;
-/** A stable error code such as `INVALID_INPUT`. */
 const DETAIL_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
-/**
- * A server's `error.details`, narrowed to what a validator can safely state: field paths and error
- * codes under field-like keys, plus numbers and booleans. Everything else — including a whole
- * echoed message, a bare word or a token — becomes its length, because the server may put the
- * rejected user input in any key it likes. Depth and entry count are bounded.
- */
 export function detailsDiagnostic(details: unknown): unknown {
   const narrow = (value: unknown, depth: number, key: string | null): unknown => {
     if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
@@ -72,17 +91,9 @@ export function detailsDiagnostic(details: unknown): unknown {
   return narrow(details, 0, null);
 }
 
-/** Request plumbing frames; the first other frames are the code that asked. */
 const REQUEST_FRAMES = new Set(['request', 'api', 'workApi', 'foregroundApi', 'backgroundApi']);
 const STACK_FRAME = /^\s*at (?:async )?(?:(?:new )?([\w$.<>]+) \()?(.+?):(\d+):\d+\)?$/;
 
-/**
- * Who issued a refused Chat request, read from a call-site `Error` captured before the request
- * started (V8 formats the stack only when read, so capture is cheap). Callers are mostly
- * anonymous closures, so each frame is `name@file:line` with the file's base name only: a code
- * location of this build, never a directory, argument or ID. Node's own frames are skipped.
- * Two frames tell a shared reader from its caller.
- */
 export function chatRequestCaller(stack: string | undefined): string | undefined {
   if (!stack) return undefined;
   const frames: string[] = [];
@@ -101,11 +112,6 @@ export function chatRequestCaller(stack: string | undefined): string | undefined
 const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROOM_ID_COLLECTIONS = new Set(['messages', 'media', 'plans', 'executions']);
 
-/**
- * Inspect ID positions in Desktop's Chat routes, independently of the words kept in log templates.
- * For example, /executions/claim and /conversations/:roomId/import/plan-source have no execution
- * or import ID. Only fixed slot labels leave this helper, never the segment values.
- */
 export function chatRouteNonIds(route: string): string[] {
   const [, root, rootId, collection, itemId, maskExecutionId] = route.split('?')[0]!.split('/');
   const nonIds: string[] = [];
@@ -120,7 +126,6 @@ export function chatRouteNonIds(route: string): string[] {
   return nonIds;
 }
 
-/** Stable localized categories for desktop and remote controllers; raw errors stay private. */
 export function chatGroupFailure(error: unknown): BotGroupFailure {
   const { code: raw, status } = chatErrorDiagnostic(error);
   const code = missingGroupCode(raw);
@@ -128,11 +133,12 @@ export function chatGroupFailure(error: unknown): BotGroupFailure {
   if (['PLAN_OPEN', 'PLAN_CLOSED', 'TURN_ALREADY_STARTED', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'MEMBER_LIMIT', 'MEMBER_UNAVAILABLE', 'HOST_NOT_READY',
     'INVALID_ATTACHMENT', 'ATTACHMENT_UNAVAILABLE', 'ATTACHMENT_TOO_LARGE', 'MEDIA_UPLOAD_FAILED',
     'LIFECYCLE_UNAVAILABLE', 'LAST_OWNER', 'AUTH_REQUIRED', 'IMPORT_PENDING', 'REQUEST_TIMEOUT', 'REVISION_CONFLICT', 'QUOTE_UNAVAILABLE',
+    'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
     'STOP_OWNERSHIP_UNKNOWN', 'NOTHING_TO_STOP'].includes(code)) errorCode = code as BotGroupErrorCode;
   else if (code === 'CONVERSATION_NOT_FOUND' || code === 'OWNER_CHANGED') errorCode = 'NOT_FOUND';
   else if (['ROLE_REQUIRED', 'ACTOR_NOT_OWNED', 'OWNER_REQUIRED'].includes(code) || status === 403) errorCode = 'PERMISSION_DENIED';
   else if (status === 401) errorCode = 'AUTH_REQUIRED';
-  else if (code === 'CHAT_ENDPOINT_UNAVAILABLE' || code === 'INVALID_CHAT_ENDPOINT' || ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)) errorCode = 'CHAT_UNAVAILABLE';
+  else if (code === 'CHAT_UNAVAILABLE' || code === 'CHAT_ENDPOINT_UNAVAILABLE' || code === 'INVALID_CHAT_ENDPOINT' || ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)) errorCode = 'CHAT_UNAVAILABLE';
   else if (code === 'ETIMEDOUT' || code === 'ECONNRESET') errorCode = 'REQUEST_TIMEOUT';
   else if (code.startsWith('FILE_PEER_') || code.startsWith('DEVICE_LINK_')) errorCode = 'ATTACHMENT_UNAVAILABLE';
   else if (['INVALID_MEDIA_URL', 'MEDIA_STORAGE_UNAVAILABLE', 'UPLOAD_QUOTA', 'UPLOAD_MISMATCH', 'MEDIA_NOT_FOUND', 'UPLOAD_EXPIRED'].includes(code)) errorCode = 'MEDIA_UPLOAD_FAILED';
@@ -145,8 +151,6 @@ export function chatGroupFailure(error: unknown): BotGroupFailure {
 }
 
 
-// A media batch reports its first failure unchanged, with its longest cooldown
-// available to the migration scheduler for as long as that error is retained.
 const uploadRetryDeadlines = new WeakMap<Error, number>();
 export function rememberUploadRetryDeadline(error: Error, deadline: number): void {
   uploadRetryDeadlines.set(error, deadline);

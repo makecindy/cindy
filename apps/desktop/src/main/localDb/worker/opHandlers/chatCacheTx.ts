@@ -7,7 +7,6 @@ export type ChatCacheTransaction = { namespace: string; room: string } & (
 );
 export interface ChatCacheResult { version: number | null; state?: ChatHistoryState; conflict?: boolean }
 
-/** Cursor/page coverage and every message change share one SQLite transaction. */
 export function runChatCacheTransaction(db: Database.Database, input: ChatCacheTransaction): ChatCacheResult {
   return db.transaction(() => {
     const args = [input.namespace, input.room];

@@ -1,15 +1,9 @@
 import { Button } from '@/components/ui/button';
-/**
- * Telegram 个人 bot「回应与引用」设置节(设计 v3 §五点四/五点五)。
- *
- * 三组分段选择: emoji 回应等级 / 群回复引用 / DM 回复引用。
- * 改动即写 main 侧 store(transport 每次使用现读), 无需重启 bot。
- */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 import { useSettingsTarget, type SettingsTargetApi } from './settingsTarget';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -42,7 +36,6 @@ function SegmentedRow<T extends string>(props: {
   optionLabel: (option: T) => string;
   onChange: (option: T) => void;
 }) {
-  // Personal rows belong to the personal Telegram card; official rows to the Cindy Telegram card.
   const setting = props.source === 'official' ? imBotSettings.cindyTelegram : imBotSettings.telegram;
   return (
     <div className="flex flex-col gap-1.5">
@@ -84,9 +77,11 @@ function SettingsRequestError(props: { message: string; retryLabel: string; onRe
 export function TelegramBehaviorSettings({
   source = 'personal',
   bindingId,
+  hideTitle = false,
 }: {
   source?: SettingsSource;
   bindingId?: string;
+  hideTitle?: boolean;
 }) {
   const { t } = useTranslation();
   const { api } = useSettingsTarget();
@@ -222,7 +217,6 @@ export function TelegramBehaviorSettings({
                 : await api.telegramBot.getBehavior();
             confirmedRef.current = authoritative;
           } catch {
-            // Keep the last confirmed snapshot; the inline retry remains available.
           }
           if (
             mounted.current &&
@@ -246,6 +240,7 @@ export function TelegramBehaviorSettings({
       source={source}
       behavior={behavior}
       patch={patch}
+      hideTitle={hideTitle}
       notice={
         error !== null && (
           <SettingsRequestError
@@ -263,19 +258,23 @@ export function TelegramBehaviorSettingsView({
   behavior,
   patch,
   notice,
+  hideTitle = false,
 }: {
   source?: SettingsSource;
   behavior: Behavior;
   patch(change: Partial<Behavior>): void;
   notice?: ReactNode;
+  hideTitle?: boolean;
 }) {
   const { t } = useTranslation();
   const root = i18nRoot(source);
   return (
     <div className="flex flex-col gap-4">
-      <div className="text-13 font-medium text-[var(--settings-section-title)]">
-        {t(`${root}.behavior.title`)}
-      </div>
+      {hideTitle ? null : (
+        <div className="text-13 font-medium text-[var(--settings-section-title)]">
+          {t(`${root}.behavior.title`)}
+        </div>
+      )}
       {notice}
       <SegmentedRow
         source={source}
@@ -308,8 +307,6 @@ export function TelegramBehaviorSettingsView({
   );
 }
 
-/** 「人格」节: bot 名字 + soul 文本(soul.md 语义), 可一键同步名字到 Telegram 资料页。 */
-/** Keep debounced and close-time saves on the same failure path. */
 async function persistTelegramPersona(
   api: SettingsTargetApi,
   next: { botName: string; soul: string },
@@ -324,26 +321,32 @@ async function persistTelegramPersona(
   }
 }
 
-export function TelegramPersonaSettings() {
+export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boolean } = {}) {
   const { t } = useTranslation();
   const { api } = useSettingsTarget();
-  // The close-time save runs in an unmount cleanup; read the current translator there.
   const translate = useRef(t);
   translate.current = t;
   const [persona, setPersona] = useState<{ botName: string; soul: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'failed'>('idle');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 去抖窗口内未落盘的最新编辑 — 卸载时 flush, 600ms 内关面板不丢内容。
   const pendingSave = useRef<{ botName: string; soul: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setPersona(null);
+    setLoadError(null);
     void api.telegramBot
       .getPersona()
       .then((value) => {
         if (!cancelled) setPersona(value);
       })
-      .catch(() => {});
+      .catch(error => {
+        if (cancelled) return;
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+          setLoadError('logic.errors.remoteCapabilityUnavailable');
+        }
+      });
     return () => {
       cancelled = true;
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -355,13 +358,14 @@ export function TelegramPersonaSettings() {
     };
   }, [api]);
 
-  if (!persona) return null;
+  if (!persona) return loadError
+    ? <p role="status" className="text-12 text-[var(--settings-section-desc)]">{t(loadError)}</p>
+    : null;
 
   const save = (next: { botName: string; soul: string }) => {
     setPersona(next);
     pendingSave.current = { botName: next.botName, soul: next.soul };
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    // 600ms 去抖自动保存 — 无显式保存按钮(设置卡即改即存的通用手感)。
     saveTimer.current = setTimeout(() => {
       pendingSave.current = null;
       void persistTelegramPersona(api, next, t).then(async saved => {
@@ -369,14 +373,13 @@ export function TelegramPersonaSettings() {
         try {
           const stored = await api.telegramBot.getPersona();
           setPersona(current => current === next ? stored : current);
-        } catch { /* The save error was shown and newer edits stay in the editor. */ }
+        } catch { }
       });
     }, 600);
   };
 
   const syncProfile = async () => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    // 本次调用带的就是最新值, 去抖窗口的待存内容随之落盘。
     pendingSave.current = null;
     setSyncState('syncing');
     const synced = await api.telegramBot
@@ -389,9 +392,9 @@ export function TelegramPersonaSettings() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="text-13 font-medium text-[var(--settings-section-title)]">
+      {hideTitle ? null : <div className="text-13 font-medium text-[var(--settings-section-title)]">
         {t('settings.telegramBot.persona.title')}
-      </div>
+      </div>}
       <label
         className="text-12 font-medium text-[var(--settings-section-desc)]"
         style={{ letterSpacing: '0.12px' }}
@@ -457,8 +460,11 @@ export function TelegramPersonaSettings() {
   );
 }
 
-/** 「群聊」节: bot 进过的群逐行切换参与模式(仅@ / 全响应·自主判断)。 */
-export function TelegramGroupActivationSettings() {
+export function TelegramGroupActivationSettings({
+  hideTitle = false,
+}: {
+  hideTitle?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const { api } = useSettingsTarget();
   const [groups, setGroups] = useState<TelegramHookKnownGroup[] | null>(null);
@@ -552,7 +558,6 @@ export function TelegramGroupActivationSettings() {
             if (activeApi.current !== api) return;
             confirmedRef.current = authoritative;
           } catch {
-            // Keep the last confirmed snapshot; the inline retry remains available.
           }
           if (
             mounted.current &&
@@ -575,6 +580,7 @@ export function TelegramGroupActivationSettings() {
     <TelegramGroupActivationSettingsView
       groups={groups}
       setMode={setMode}
+      hideTitle={hideTitle}
       notice={
         error !== null && (
           <SettingsRequestError
@@ -592,19 +598,21 @@ export function TelegramGroupActivationSettingsView({
   setMode,
   notice,
   contactsHint,
+  hideTitle = false,
 }: {
   groups: readonly TelegramHookKnownGroup[];
   setMode(id: string, mode: TelegramHookGroupActivationMode): void;
   notice?: ReactNode;
   contactsHint?: ReactNode;
+  hideTitle?: boolean;
 }) {
   const { t } = useTranslation();
   const root = i18nRoot('personal');
   return (
     <div className="flex flex-col gap-3">
-      <div className="text-13 font-medium text-[var(--settings-section-title)]">
+      {hideTitle ? null : <div className="text-13 font-medium text-[var(--settings-section-title)]">
         {t(`${root}.groups.title`)}
-      </div>
+      </div>}
       <div className="text-11 leading-[1.5] text-[var(--text-secondary)]">
         {t(`${root}.groups.hint`)}
       </div>

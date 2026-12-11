@@ -10,6 +10,7 @@ const fake = vi.hoisted(() => ({
   windows: [] as any[],
   sessions: [] as any[],
   loadFailure: false,
+  loadStalled: false,
   info: vi.fn(),
   warn: vi.fn(),
 }));
@@ -59,6 +60,8 @@ vi.mock('electron', () => ({
     loadURL = vi.fn(async (url: string) => {
       this.webContents.mainFrame.url = url;
       if (fake.loadFailure) throw new Error('load failed');
+      if (fake.loadStalled) return new Promise<void>(() => {});
+      this.webContents.emit('did-finish-load');
     });
     isDestroyed() {
       return this.destroyed;
@@ -83,6 +86,7 @@ const event = (window: any) =>
 beforeEach(() => {
   fake.windows.length = fake.sessions.length = 0;
   fake.loadFailure = false;
+  fake.loadStalled = false;
   fake.info.mockReset();
   fake.warn.mockReset();
   vi.stubGlobal('DESKTOP_CAPTURE_VITE_DEV_SERVER_URL', 'http://localhost:9988/');
@@ -93,9 +97,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// #9437 / unit: real host startup and visibility methods. Existing capture tests
-// covered transport/security but could not distinguish JS activation from native
-// show events. A hidden host being shown is the minimum diagnostic input.
 it('records sanitized JS callers separately from native events without changing visibility', async () => {
   const owner = new DesktopCaptureWindow(vi.fn(), 'direct');
   const ready = owner.start(), win = fake.windows[0];
@@ -103,7 +104,7 @@ it('records sanitized JS callers separately from native events without changing 
   expect(win.visible).toBe(false);
   expect(fake.warn).not.toHaveBeenCalled();
   expect(fake.info.mock.calls[0][1]).toMatchObject({ mode: 'direct', nativeHandle: '00120406' });
-  win.emit('show'); // Native event without a JS method call is not a caller stack.
+  win.emit('show');
   expect(fake.warn.mock.calls[0][1]).toMatchObject({ action: 'show', origin: 'native-event' });
   expect(fake.warn.mock.calls[0][1]).not.toHaveProperty('stack');
   win.show();
@@ -165,8 +166,6 @@ it('only admits the registered top frame and kills the whole process on stop', a
   expect(win.webContents.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
   expect(isCaptureWindowWebContents(win.webContents)).toBe(true);
   owner.dispose();
-  // Unit regression: native gone may reach app after local destroyed cleanup.
-  // Keep this factory's identity so a capture crash cannot tear down device-link.
   expect(isCaptureWindowWebContents(win.webContents)).toBe(true);
   expect(win.destroyed).toBe(true);
   expect(owner.contents).toBeNull();
@@ -190,13 +189,10 @@ it('cancels pending readiness and rejects late old events without touching the r
   expect(failed).not.toHaveBeenCalled();
   owner.registered(event(next));
   await second;
-  expect(fake.sessions).toHaveLength(1); // bounded in-memory session, never persistent profiles
+  expect(fake.sessions).toHaveLength(1);
   owner.dispose();
 });
 
-// Unit, Electron security §3/§5: local recording adds physical audio only to
-// its isolated process. Existing remote desktop tests never enable microphones.
-// Minimal failure: audio-enabled host receives camera or foreign-frame request.
 it.each([
   { system: true, microphone: false },
   { system: false, microphone: true },
@@ -219,8 +215,6 @@ it.each([
   expect(check(win.webContents, ['audio'])).toBe(false);
 });
 
-// Unit regression from the packaged Electron smoke: a second recording shares
-// the partition and must neither register its protocol twice nor keep old grants.
 it('reuses recording assets while granting media only to the new owner', async () => {
   vi.stubGlobal('DESKTOP_CAPTURE_VITE_DEV_SERVER_URL', undefined);
   const first = new DesktopCaptureWindow(vi.fn(), 'recording', { system: true, microphone: false });
@@ -273,6 +267,39 @@ it.each(['timeout', 'load'])('bounds %s failure without recreating a process', a
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each([
+  { stage: 'load-page', loadStalled: true },
+  { stage: 'register-renderer', loadStalled: false },
+])('reports the file transfer window timeout at $stage', async ({ stage, loadStalled }) => {
+  vi.useFakeTimers();
+  fake.loadStalled = loadStalled;
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const outcome = owner.start().then(() => 'ready', (error: Error) => error.message);
+  if (!loadStalled) {
+    fake.windows[0].webContents.emit('preload-error', {}, '/fixture/private/preload.js',
+      new Error('Failed to read file:///fixture/private/transfer.cindy'));
+    expect(fake.warn).toHaveBeenCalledExactlyOnceWith('file transfer window preload failed', {
+      id: fake.windows[0].id, stage, elapsedMs: expect.any(Number),
+    });
+  }
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(owner.contents).toBe(fake.windows[0].webContents);
+  expect(failed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await outcome).toBe(`FILE_PEER_WINDOW_READY_TIMEOUT stage=${stage}`);
+  expect(fake.warn).toHaveBeenCalledWith('file transfer window startup failed', {
+    id: fake.windows[0].id,
+    stage,
+    reason: 'timeout',
+    elapsedMs: expect.any(Number),
+  });
+  expect(fake.windows).toHaveLength(1);
+  expect(fake.windows[0].destroyed).toBe(true);
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('denies app display/legacy capture while preserving physical microphone and camera', () => {
   const ses = {
     setDisplayMediaRequestHandler: vi.fn(),
@@ -299,9 +326,6 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(reply).toHaveBeenLastCalledWith(true);
   request(voice, 'media', reply, { ...details, mediaTypes: ['audio'] });
   expect(reply).toHaveBeenLastCalledWith(true);
-  // Regression: the capture filter also denied the native video Fullscreen API.
-  // Tier 1: real permission handlers must allow host playback but keep automatic
-  // entry, foreign frames, voice windows and desktop capture denied.
   expect(check(owner, 'fullscreen', '', details)).toBe(true);
   request(owner, 'fullscreen', reply, details);
   expect(reply).toHaveBeenLastCalledWith(true);
@@ -336,10 +360,6 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(reply).toHaveBeenLastCalledWith({});
 });
 
-// User regression: the recording preview's native fullscreen button did nothing.
-// Existing permission cases only cover app/voice owners, not playback-only windows.
-// Minimal input: registered preview top frame requests fullscreen; both production
-// handlers must allow it without granting capture or trusting a foreign frame. Tier: unit.
 it('grants registered playback windows only user-initiated fullscreen', () => {
   const ses = {
     setDisplayMediaRequestHandler: vi.fn(),
@@ -389,20 +409,20 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   const ready = owner.start();
   const win = fake.windows[0], ses = fake.sessions[0];
   expect(isCaptureWindowWebContents(win.webContents)).toBe(true);
-  // Unit regression: routed private networks cannot resolve Chromium's default
-  // mDNS candidates, and neither can a peer when either OS withholds multicast:
-  // two computers on one LAN then moved files over TURN (2026-11) while their
-  // control link was direct. Exercise the real window factory: both data windows
-  // opt in before navigation, without granting media; the desktop video window
-  // keeps Chromium's default (asserted above) because its capture permission
-  // already publishes real addresses. Actual ICE and byte transfer are covered
-  // by provider-share-direct-smoke.mjs and file-peer-smoke.mjs.
   expect(win.webContents.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith('default_public_and_private_interfaces');
   expect(win.webContents.setWebRTCIPHandlingPolicy.mock.invocationCallOrder[0])
     .toBeLessThan(win.loadURL.mock.invocationCallOrder[0]);
   expect(win.webContents.mainFrame.url).toBe(`http://localhost:9988/index.html?mode=${mode}`);
   owner.registered(event(win));
   await ready;
+  if (mode === 'files') {
+    expect(fake.info.mock.calls.filter(([message]) => message.startsWith('file transfer'))).toEqual([
+      ['file transfer window starting', { stage: 'create-window' }],
+      ['file transfer window loading', { id: win.id, stage: 'load-page', elapsedMs: expect.any(Number) }],
+      ['file transfer window page loaded', { id: win.id, stage: 'load-page', elapsedMs: expect.any(Number) }],
+      ['file transfer window ready', { id: win.id, stage: 'register-renderer', elapsedMs: expect.any(Number) }],
+    ]);
+  }
   const check = ses.setPermissionCheckHandler.mock.calls[0][0];
   expect(check(win.webContents, 'media', '', {})).toBe(false);
   expect(check(win.webContents, 'display-capture', '', {})).toBe(false);
@@ -410,4 +430,119 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   ses.setPermissionRequestHandler.mock.calls[0][0](win.webContents, 'media', result, {});
   expect(result).toHaveBeenCalledWith(false);
   owner.dispose();
+});
+
+it('returns null from contents and disposes safely when BrowserWindow is already destroyed externally', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  const valid = event(win);
+  owner.registered(valid);
+  await ready;
+
+  win.destroyed = true;
+  Object.defineProperty(win, 'webContents', {
+    configurable: true,
+    get() {
+      throw new TypeError('Object has been destroyed');
+    },
+  });
+
+  expect(() => owner.contents).not.toThrow();
+  expect(owner.contents).toBeNull();
+  expect(() => owner.assertSender(valid)).toThrow('PERMISSION_DENIED');
+
+  const finishDataTraffic = vi.fn();
+  expect(() => owner.dispose(finishDataTraffic)).not.toThrow();
+  expect(finishDataTraffic).not.toHaveBeenCalled();
+});
+
+it('handles a half-destroyed webContents getter during contents read and dispose, and detaches on closed', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  owner.registered(event(win));
+  await ready;
+
+  Object.defineProperty(win, 'webContents', {
+    configurable: true,
+    get() {
+      throw new TypeError('Object has been destroyed');
+    },
+  });
+  expect(owner.contents).toBeNull();
+
+  const finishDataTraffic = vi.fn();
+  const destroySpy = vi.spyOn(win, 'destroy').mockImplementation(() => {
+    win.destroyed = true;
+  });
+  expect(() => owner.dispose(finishDataTraffic)).not.toThrow();
+  expect(finishDataTraffic).not.toHaveBeenCalled();
+  expect(destroySpy).toHaveBeenCalledOnce();
+
+  const failedOnClose = vi.fn();
+  const next = new DesktopCaptureWindow(failedOnClose, 'files');
+  const nextReady = next.start();
+  const nextWin = fake.windows[1];
+  next.registered(event(nextWin));
+  await nextReady;
+
+  nextWin.destroyed = true;
+  nextWin.emit('closed');
+  nextWin.webContents.emit('destroyed');
+  expect(next.contents).toBeNull();
+  expect(failedOnClose).toHaveBeenCalledTimes(1);
+});
+
+it('runs beforeDestroy on registered desktop capture windows without blocking a replacement owner', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'desktop');
+
+  const earlyReady = owner.start();
+  const earlyWin = fake.windows[0];
+  const earlyHook = vi.fn();
+  owner.dispose(earlyHook);
+  await expect(earlyReady).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  expect(earlyHook).not.toHaveBeenCalled();
+  expect(earlyWin.destroyed).toBe(true);
+
+  const ready = owner.start();
+  const firstWin = fake.windows[1];
+  const firstEvent = event(firstWin);
+  owner.registered(firstEvent);
+  await ready;
+
+  let destroyFirst: (() => void) | undefined;
+  const beforeDestroy = vi.fn((contents, destroy) => {
+    expect(contents).toBe(firstWin.webContents);
+    destroyFirst = destroy;
+  });
+  owner.dispose(beforeDestroy);
+  expect(beforeDestroy).toHaveBeenCalledOnce();
+  expect(firstWin.destroyed).toBe(false);
+  expect(owner.contents).toBeNull();
+  expect(() => owner.assertSender(firstEvent)).toThrow('PERMISSION_DENIED');
+
+  const replacementReady = owner.start();
+  const secondWin = fake.windows[2];
+  owner.registered(event(secondWin));
+  await replacementReady;
+  destroyFirst?.();
+  expect(firstWin.destroyed).toBe(true);
+  expect(secondWin.destroyed).toBe(false);
+  expect(owner.contents).toBe(secondWin.webContents);
+  expect(failed).not.toHaveBeenCalled();
+  owner.dispose();
+
+  const recording = new DesktopCaptureWindow(vi.fn(), 'recording');
+  const recReady = recording.start();
+  const recWin = fake.windows[3];
+  recording.registered(event(recWin));
+  await recReady;
+  const recHook = vi.fn();
+  recording.dispose(recHook);
+  expect(recHook).not.toHaveBeenCalled();
+  expect(recWin.destroyed).toBe(true);
 });

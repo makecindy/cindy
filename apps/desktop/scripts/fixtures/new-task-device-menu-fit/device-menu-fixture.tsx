@@ -6,10 +6,6 @@ import type { SelectableDevice } from '../../../src/renderer/hooks/useControllab
 const DEVICES: SelectableDevice[] = ['工作室主机', '书房笔记本', '测试机 A', '测试机 B', '构建机', '会议室电脑']
   .map((name, i) => ({ deviceId: `fixture-${i}`, name, platform: 'win32', online: i !== 3 }));
 
-/**
- * The device pill sits where it does on the new-task page: below the 46px content
- * header plus max(96px, 28vh) top padding, 22px into the content column.
- */
 function DeviceMenuFixture() {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState<string | null>(null);

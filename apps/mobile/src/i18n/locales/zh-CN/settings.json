@@ -73,6 +73,8 @@
       "saveFailed": "未能保存壁纸设置。",
       "static": "静态",
       "dynamic": "动态",
+      "visibilityLabel": "壁纸可见度",
+      "blurLabel": "壁纸模糊",
       "motionLabel": "展示方式",
       "options": {
         "none": "无",
@@ -82,7 +84,10 @@
         "cindy-scarlet-stroll": "赤夜漫步",
         "cindy-neon": "霓光侧影",
         "cindy-prism": "棱镜碎光"
-      }
+      },
+      "followApp": "跟随应用",
+      "followAppHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；当前跟随应用壁纸：{{name}}。",
+      "companionHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；选择「跟随应用」可恢复应用壁纸。"
     },
     "userBubble": {
       "title": "我的消息气泡颜色",
@@ -117,6 +122,22 @@
         "wordmark": "Cindy 字标",
         "mark": "Cindy 符号"
       }
+    },
+    "readingScale": {
+      "title": "阅读字号",
+      "options": {
+        "xs": "特小",
+        "sm": "小",
+        "md": "默认",
+        "lg": "大",
+        "xl": "特大"
+      },
+      "preview": "我整理好了这次讨论的要点，方便你稍后阅读。",
+      "saveFailed": "无法保存此外观设置。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友好状态色",
+      "saveFailed": "无法保存此外观设置。"
     }
   },
   "language": {
@@ -134,6 +155,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {
@@ -169,7 +191,7 @@
     "checking": "检查中…",
     "checkingAccessibility": "正在检查更新",
     "testFlightCheckingAccessibility": "正在检查内容更新",
-    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装；可在 TestFlight 开启「自动更新」后台静默升级。",
     "testFlightNoContentUpdate": "当前没有可用的内容更新。",
     "testFlightContentUpdateUnavailable": "当前构建无法检查内容更新。",
     "googlePlayUpdateManaged": "新版本请在 Google Play 中更新。",
@@ -184,7 +206,10 @@
     "checkFailedDetail": "检查更新失败：{{detail}}",
     "checkFailed": "检查更新失败，请稍后重试",
     "currentLabel": "当前版本",
-    "pairedDesktopLabel": "配套桌面版本"
+    "pairedDesktopLabel": "配套桌面版本",
+    "tryBetaHint": "想提前体验新版本？前往官网查看 ›",
+    "tryBetaHintAccessibility": "在浏览器打开官网下载页查看抢先体验版",
+    "releaseNotesAction": "更新日志"
   },
   "betaChannel": {
     "title": "Beta 测试渠道",
@@ -213,7 +238,15 @@
     "actionReplyPlaceholder": "输入回复",
     "actionNotDelivered": "没有送到电脑，请打开 Cindy 处理。",
     "actionReplyNotDelivered": "回复没有发出，请打开 Cindy 重新发送：{{text}}",
-    "actionRequestEnded": "这条请求已被处理或已过期。"
+    "actionRequestEnded": "这条请求已被处理或已过期。",
+    "liveActivity": "灵动岛与实时活动",
+    "liveActivityHint": "在锁屏和灵动岛上显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveActivitySystemOff": "iOS 设置里关闭了 {{appName}} 的「实时活动」，需要在系统设置中开启后才会显示。",
+    "liveActivityOpenSystem": "打开系统设置",
+    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。",
+    "liveUpdates": "实时更新",
+    "liveUpdatesHint": "在锁屏和状态栏显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveUpdatesSystemOff": "Android 设置里关闭了 {{appName}} 的「实时更新」，需要在系统设置中开启后才会显示。"
   },
   "about": {
     "sectionTitle": "关于这台手机",
@@ -306,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "语音词典",
     "label": "查看词典",
-    "hint": "词典在电脑上编辑并自动同步，手机仅可查看。",
+    "hint": "在线时可直接增删词条，自动与电脑双向同步；离线时也可浏览缓存词典。",
     "openAccessibility": "查看语音词典",
     "screenTitle": "语音词典",
     "entryCount": "{{count}} 个词条",
@@ -317,14 +350,36 @@
     "refreshAccessibility": "刷新词典",
     "readOnlyHint": "手机仅供查看，增删词条请到电脑操作",
     "offlineHint": "电脑不在线，正在显示上次同步的词典",
-    "noDesktops": "在电脑上登录同一账号，即可同步词典"
+    "noDesktops": "在电脑上登录同一账号，即可同步词典",
+    "addEntry": "新增词条",
+    "addModalTitle": "新增词典词条",
+    "editModalTitle": "编辑词条",
+    "edit": "编辑",
+    "tapToEditHint": "点按编辑词条与别名",
+    "termLabel": "词条",
+    "termPlaceholder": "输入正确写法",
+    "termRequired": "请先输入词条内容。",
+    "aliasesLabel": "常被听成（别名）",
+    "aliasesPlaceholder": "每行一个误识别写法",
+    "aliasesHint": "每行填写一个别名，清空即可移除。",
+    "searchPlaceholder": "搜索词条或别名",
+    "noSearchResults": "没有匹配的词条。",
+    "save": "保存",
+    "saving": "保存中…",
+    "saveFailed": "未能保存词典修改。",
+    "cancel": "取消",
+    "delete": "删除",
+    "deleteConfirmTitle": "删除词条？",
+    "deleteConfirmMessage": "将从已同步的各设备词典中删除「{{term}}」。",
+    "editableHint": "修改会通过在线电脑写入词典并同步至全部设备；离线时仍可浏览和搜索本地缓存。",
+    "upgradeDesktopHint": "请升级电脑端 Cindy 后在手机上编辑词条；当前仍可浏览和搜索已缓存词典。"
   },
   "voiceSpeakerFilter": {
     "actionFailed": "操作未能保存，请重试。",
     "title": "识别我的声音",
     "sectionTitle": "声纹过滤",
     "label": "识别我的声音",
-    "entryHint": "语音输入时把旁人的声音静音。声纹只保存在这台手机上。",
+    "entryHint": "语音对话与语音输入时把旁人的声音静音。声纹只保存在这台手机上。",
     "openAccessibility": "打开识别我的声音设置",
     "on": "已开启",
     "off": "未开启",
@@ -509,7 +564,32 @@
     "keepEditing": "继续编辑",
     "discard": "放弃修改",
     "colors": {
-      "default": "默认色（跟随主题）"
+      "default": "默认色（跟随主题）",
+      "soft": "柔和",
+      "vivid": "鲜明",
+      "gradient": "渐变",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黄",
+      "lime": "青柠",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "长春花",
+      "lilac": "丁香",
+      "orchid": "兰花",
+      "sakura": "樱粉",
+      "rosy": "蔷薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青柠",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "极地",
+      "gradient-tropic": "热带"
     },
     "directories": "项目目录",
     "directoriesHint": "从下一轮起应用于此项目的所有任务。已有任务单独添加的目录会保留。",
@@ -540,12 +620,22 @@
     "sourceShort_blank": "空白项目",
     "sourceShort_existing": "已有文件夹",
     "sourceShort_repository": "仓库导入",
-    "automaticMain": "主目录 · 自动创建",
+    "folderExists": "已有同名文件夹",
+    "pathOccupied": "该名称已被占用",
+    "useExistingFolder": "使用已有文件夹",
+    "createNamedFolder": "新建 {{name}}",
+    "checkLocationFailed": "无法检查目标位置，请重试。",
+    "automaticMain": "预计位置。若文件夹已存在，Cindy 会在名称后依次加上 -2、-3 等编号。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "消息免打扰",
+    "unmuteNotifications": "允许消息通知",
+    "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
+    "muteFailed": "无法更新项目免打扰状态，请重试。",
+    "mutedBadge": "已免打扰"
   },
   "navigation": {
     "unavailable": "无法打开目标电脑的设置。请确认电脑在线并已允许远程控制；旧版本请先更新 Cindy。"
@@ -558,5 +648,90 @@
     "grantCamera": "允许使用相机",
     "openSettings": "打开系统设置",
     "wrongCode": "这不是 Cindy 的登录二维码"
+  },
+  "voice": {
+    "sectionTitle": "语音",
+    "label": "语音对话与识别",
+    "screenTitle": "语音",
+    "entryHint": "管理全局语音对话方式、模型与音色，以及个人语音词典与识别我的声音。",
+    "openAccessibility": "打开语音设置",
+    "hostSection": "同步电脑",
+    "hostHint": "语音对话配置保存在所选电脑上，手机与电脑同步生效。",
+    "hostOnline": "在线",
+    "hostOffline": "离线",
+    "noOnlineHost": "当前没有在线电脑，恢复连接后可配置语音对话模型与音色。",
+    "conversationModeTitle": "默认对话方式",
+    "conversationModeHint": "实时语音响应最快；语音合成使用当前任务的对话模型与 TTS 朗读。",
+    "realtimeModelTitle": "实时语音模型",
+    "speechModelTitle": "语音合成模型",
+    "speechModelHint": "用于语音合成对话与桌面消息朗读。",
+    "speedTitle": "语速",
+    "sentencePlayback": "按句朗读",
+    "sentencePlaybackHint": "开启后在回复生成完整句子时即开始朗读，降低等待感。",
+    "callPromptsTitle": "通话提示",
+    "callPromptsHint": "开始收音时播放短入场提示音，随后由 AI 说一句简短开场白提示可以开始说话。手机开启旁白或 TalkBack 时会自动静音开场白。",
+    "interactionSound": "交互提示音",
+    "openingGreeting": "开场白问候",
+    "secondaryModeHint": "按需配置另一种对话方式的备用模型与音色。",
+    "configureSpeechFallback": "配置备用语音合成模型与音色",
+    "configureRealtimeFallback": "配置备用实时语音模型与音色",
+    "restoreDefaults": "恢复默认语音设置",
+    "sharedSectionTitle": "共享识别能力",
+    "sharedSectionHint": "个人语音词典与声纹过滤同时作用于语音对话与语音输入。",
+    "realtimeTierStandard": "默认（标准档）",
+    "realtimeTierPro": "高质量（Pro 档）",
+    "realtimeTierCustom": "自定义",
+    "realtimeTierCustomHint": "选择 Cindy AI 或自配的兼容实时语音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 约 {{price}} / 分钟",
+    "realtimeCustomModelTitle": "自定义实时语音模型"
+  },
+  "connection": {
+    "title": "连接"
+  },
+  "aboutCindy": {
+    "title": "关于 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享与礼品卡"
+  },
+  "community": {
+    "sectionTitle": "社区",
+    "officialGroupLabel": "Cindy 反馈交流群",
+    "officialGroupHint": "在 Cindy 内加入官方群聊，与团队和其他用户交流体验、反馈问题。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问题反馈",
+    "toggle": "自动发送崩溃与异常诊断",
+    "footer": "正式版默认关闭，TestFlight、Beta、Canary 等内测版本默认开启，可随时关闭。只发送脱敏后的错误类型、错误码和计数，不会上传对话内容、附件或手机上的详细调试日志。",
+    "unconfigured": "当前版本未配置诊断上传。",
+    "status": {
+      "idle": "暂无待发送的诊断",
+      "uploading": "正在发送…",
+      "pending": "{{n}} 条待发送",
+      "lastUpload": "最近上传 {{time}}",
+      "lastUploadCode": "最近上传 {{time}} · #{{code}}",
+      "waitingNetwork": "等待联网后自动补发"
+    },
+    "snapshot": "发送当前状态快照",
+    "upload": "上传诊断记录",
+    "sending": "发送中…",
+    "enabledFeedback": "已开启，出现崩溃或异常时会自动发送诊断。",
+    "disabledFeedback": "已关闭，手机上待发送的诊断已清空。",
+    "saveFailed": "设置未能保存，重启后可能恢复原值。",
+    "result": {
+      "uploaded": "已发送，反馈编号 #{{code}}",
+      "uploadedCopied": "已发送，反馈编号 #{{code}} 已复制",
+      "uploadedNoCode": "已发送",
+      "queuedOffline": "网络不可用，联网后会自动补发。",
+      "queuedRetry": "暂未发送成功，稍后会自动重试。",
+      "offline": "网络不可用，请联网后重试。",
+      "unconfigured": "当前版本未配置诊断上传。",
+      "consentRequired": "需先同意隐私政策才能上传诊断。",
+      "consentUnknown": "暂时无法确认隐私授权状态，请稍后重试。",
+      "authPending": "正在确认登录状态，请稍后重试。",
+      "busy": "正在发送，请稍候。",
+      "disabled": "请先开启自动发送崩溃与异常诊断。",
+      "failed": "发送失败，请稍后重试。"
+    }
   }
 }

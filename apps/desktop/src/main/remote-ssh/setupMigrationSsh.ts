@@ -1,15 +1,3 @@
-/**
- * SSH part of new-computer setup (docs/product-rules/new-device-setup-migration.md).
- *
- * Other computer: lists the servers Cindy shows there (how to reach them and the host key it
- * already trusts) and, after a person allowed it there, appends the new computer's public key to
- * each server's `~/.ssh/authorized_keys` over the connection it already has.
- * This computer: adds those servers to Cindy's own SSH file with its new key, seeds the trusted
- * fingerprint for the first connection and checks that each one connects.
- *
- * Private keys never leave their computer; servers that cannot be reached this way stay on the
- * one-time checklist.
- */
 import { hostKeyId, type HostConfig } from '@cindy/maker-remote-ssh';
 import type { SetupSnapshotSshHost, SetupTransferSshResult } from '@cindy/device-link';
 
@@ -20,9 +8,11 @@ import {
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
   getRemoteSshPoolHydrated,
+  removeRemoteSshHost,
 } from './index.js';
 import { getSshHostDisplayName } from './ssh-host-prefs-store.js';
 import { AUTHORIZE_SCRIPT, isLoopbackSshHostname, shellQuote } from './setupMigrationSshScript.js';
+import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
 
 const log = createLogger('setup-migration-ssh');
 const AUTHORIZE_TIMEOUT_MS = 20_000;
@@ -30,17 +20,13 @@ const CONCURRENCY = 4;
 
 export async function listSetupSshHosts(): Promise<SetupSnapshotSshHost[]> {
   const pool = await getRemoteSshPoolHydrated();
-  const store = getRemoteSshHostKeyStore();
+  const trust = await getRemoteSshHostKeyStore().readSnapshot().catch(() => null);
   const out: SetupSnapshotSshHost[] = [];
   for (const snapshot of pool.list()) {
     const config = snapshot.config;
     if (isLoopbackSshHostname(config.hostname)) continue;
-    let hostKey: string | null = null;
-    try {
-      hostKey = await store.get(hostKeyId(config.hostname, config.port));
-    } catch {
-      hostKey = null;
-    }
+    if (config.managedByCindy && isDeviceHostKeyAlias(config.hostKeyAlias)) continue;
+    const hostKey = trust?.get(hostKeyId(config.hostname, config.port)) ?? null;
     out.push({
       id: config.id,
       displayName: getSshHostDisplayName(config.id),
@@ -74,7 +60,6 @@ function failureCode(error: unknown): string {
   return /^\[([A-Z][A-Z0-9_]{1,63})\]/.exec(message)?.[1] ?? 'SSH_AUTHORIZE_FAILED';
 }
 
-/** Other computer: runs only after its person allowed this request. */
 export async function authorizeSetupSshKey(
   hosts: readonly string[],
   publicKey: string,
@@ -105,12 +90,10 @@ export async function authorizeSetupSshKey(
   });
 }
 
-export type SetupSshAddOutcome = { outcome: 'done' } | { outcome: 'failed'; code: string };
+export type SetupSshAddOutcome =
+  | { outcome: 'done' }
+  | { outcome: 'failed'; code: string; addedUnverified?: true };
 
-/**
- * This computer: adds one server with the new key, trusts the fingerprint the other computer
- * already trusted (only when this computer has none for it), then checks it connects.
- */
 export async function addAndCheckSetupSshHost(
   host: SetupSnapshotSshHost,
   identityFile: string,
@@ -119,7 +102,7 @@ export async function addAndCheckSetupSshHost(
     if (host.hostKey) {
       const store = getRemoteSshHostKeyStore();
       const id = hostKeyId(host.hostname, host.port);
-      if ((await store.get(id)) === null) await store.set(id, host.hostKey);
+      if (!(await store.readSnapshot()).has(id)) await store.set(id, host.hostKey);
     }
     await addRemoteSshHost({
       id: host.id,
@@ -137,14 +120,25 @@ export async function addAndCheckSetupSshHost(
     await ensureRemoteHostReady(host.id);
     return { outcome: 'done' };
   } catch (error) {
-    return { outcome: 'failed', code: failureCode(error) };
+    const code = failureCode(error);
+    let addedUnverified: true | undefined;
+    try {
+      await getRemoteSshPool().disconnect(host.id).catch(() => {});
+      await removeRemoteSshHost({ id: host.id });
+    } catch (rollbackError) {
+      addedUnverified = true;
+      log.warn('setup ssh rollback failed after connectivity check error', {
+        host: host.id,
+        code,
+        rollbackCode: failureCode(rollbackError),
+      });
+    }
+    return { outcome: 'failed', code, ...(addedUnverified ? { addedUnverified } : {}) };
   } finally {
-    // Only a check: leave the connection to the user's own auto-connect choice.
     await getRemoteSshPool().disconnect(host.id).catch(() => {});
   }
 }
 
-/** Aliases already known here (Cindy's file and the user's own SSH config). */
 export async function localSshHostIds(): Promise<Set<string>> {
   const pool = await getRemoteSshPoolHydrated();
   return new Set(pool.list().map((snapshot) => snapshot.config.id));

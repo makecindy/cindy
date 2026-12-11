@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
-import { canConnectOutboxPeer, createOutboxSessionAccess } from '@/session/mobileOutboxSessionAdapter';
+import {
+  canConnectOutboxPeer,
+  clearOutboxSessionHandoffs,
+  createOutboxSessionAccess,
+  peekOutboxSessionClearBoundary,
+  seedOutboxSessionHandoff,
+  takeOutboxSessionHandoff,
+} from '@/session/mobileOutboxSessionAdapter';
+import type { RemoteSession } from '@/session/types';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import {
@@ -40,14 +48,13 @@ function harness(sessions: Array<{ id: string; source?: string; deviceLinkDevice
 }
 
 describe('Cindy Make outbox bridge guards', () => {
-  // Unit: leaving during a composer send used to block the final enqueue gate.
-  // A fresh message alone may continue until its acknowledgement or deadline.
-  it('continues only the tapped message in background and releases the connection on receipt or timeout', async () => {
+  it.each([undefined, { collectionId: 'teammates', kind: 'bot', id: 'writer' }])(
+    'continues only the tapped message in background and releases the connection on receipt or timeout (resource=%j)', async (resourceRef) => {
     vi.useFakeTimers();
     try {
-      const { record, callbacks, owner } = harness([]);
+      const { record: original, callbacks, owner } = harness([]);
+      const record = { ...original, resourceRef };
       const release = vi.fn();
-      // #11930: a typed path must reach the same handoff as ordinary text.
       expect(isPendingPlainText(record)).toBe(true);
       expect(isPendingPlainText({ ...record, item: {
         ...record.item, text: '/review', slashCommandRanges: [{ start: 0, end: 7 }],
@@ -57,6 +64,7 @@ describe('Cindy Make outbox bridge guards', () => {
       owner.foreground = false;
       expect(callbacks.canRun(record)).toBe(true);
       expect(callbacks.canRun({ ...record, accountId: 'other' })).toBe(false);
+      expect(callbacks.canRun({ ...record, item: { ...record.item, clientId: 'untapped' } })).toBe(false);
       expect(callbacks.canRun({ ...record, cancelRequested: true })).toBe(false);
       endOutboxBackgroundSend(record);
       expect(release).toHaveBeenCalledTimes(1);
@@ -71,10 +79,6 @@ describe('Cindy Make outbox bridge guards', () => {
       vi.useRealTimers();
     }
   });
-  // Unit, #11930: foreground sends already show progress and connection waits,
-  // so marking every pending text flashed "pending delivery" on ordinary sends.
-  // Only text left behind in background, including one saved just after Home,
-  // keeps that status until it settles; settled rows are forgotten.
   it('shows pending delivery only for text still on the way after leaving the app', () => {
     const { record } = harness([]);
     const savedAfterHome = { ...record, item: { ...record.item, clientId: 'after-home' } } as DurableOutboxRecord;
@@ -97,8 +101,6 @@ describe('Cindy Make outbox bridge guards', () => {
       syncOutboxLeftInBackground([], false);
     }
   });
-  // PR #8182: an unrelated same-account relay outage must not stall a queued
-  // shared-task send. Exercise the production delivery policy, not source text.
   it('admits a shared record on its official connection while the primary relay is offline', () => {
     const { record, callbacks, latest, owner, connections } = harness([]);
     const shared = { ...record, deviceId: sharedTaskHostPeer('shared', 'desktop') };
@@ -111,8 +113,6 @@ describe('Cindy Make outbox bridge guards', () => {
     expect(callbacks.canRun(shared)).toBe(false);
   });
 
-  // mobile-development: follow-ups wait for creation ownership, while policy and
-  // preparation reuse the same authoritative row. Replaces old bridge literals.
   it('waits for both draft handoff and task creation before allowing delivery', () => {
     const { record, callbacks, owner, hasCreationTask } = harness([]);
     owner.creationHeld = true;
@@ -142,8 +142,6 @@ describe('Cindy Make outbox bridge guards', () => {
     expect(invoke).toHaveBeenCalledOnce();
   });
 
-  // Unit: extracting the bridge must retain both ownership barriers around a
-  // delayed RPC. Source-visibility tests alone do not cover removal/account changes.
   it('does not send a record removed while the transport was waiting', async () => {
     const { record, callbacks, invoke, owner } = harness([]);
     const sent = vi.fn();
@@ -207,10 +205,102 @@ describe('Cindy Make outbox bridge guards', () => {
     latest.current.link.status = 'offline';
     expect(callbacks.hidden(record)).toBe(false);
     expect(callbacks.canRun(record)).toBe(false);
-    // Creation lookup can scan the ledger; offline records must short-circuit it.
     expect(hasCreationTask).not.toHaveBeenCalled();
     latest.current.link.status = 'online';
     record.suspended = true;
     expect(callbacks.canRun(record)).toBe(false);
+  });
+
+  it('reuses a fresh creation handoff session once on the same connection epoch and falls back when stale', async () => {
+    clearOutboxSessionHandoffs();
+    try {
+      const record = {
+        accountId: 'acct-1',
+        deviceId: 'desktop',
+        state: 'queued',
+        uploads: [],
+        item: { sessionId: 'session', clientId: 'client', text: 'hello', slashCommandRanges: [], attachmentSlots: [] },
+      } as unknown as DurableOutboxRecord;
+      const handedOffSession = {
+        id: 'session',
+        title: '',
+        workingDir: '/repo',
+        agentKind: 'claude-code',
+        permissionMode: 'ask',
+        status: 'idle',
+        source: null,
+        clearedAt: null,
+        createdAt: '2026-11-28T00:00:00.000Z',
+        updatedAt: '2026-11-28T00:00:00.000Z',
+      } as unknown as RemoteSession;
+      let currentEpoch = 7;
+      const invoke = vi.fn(async (_device: string, _channel: string, _args: unknown[] | undefined, options: { preSend(): void }) => {
+        options.preSend();
+        return { ...handedOffSession, workingDir: '/repo-fresh' };
+      });
+      const owner = { current: true, records: [record] };
+      const callbacks = createOutboxSessionAccess({
+        getSessions: () => [],
+        getRecords: () => owner.records,
+        guard: () => { if (!owner.current) throw new Error('OUTBOX_OWNER_CHANGED'); },
+        isCurrent: () => owner.current,
+        isForeground: () => true,
+        canConnect: () => true,
+        isCreationHeld: () => false,
+        hasCreationTask: () => false,
+        needsReconciliation: () => true,
+        invoke,
+        readSession: r => callbacks.invokeOwned(r)(r.deviceId, 'local-db:sessions:get', [r.item.sessionId]),
+        takeSeededSession: r => takeOutboxSessionHandoff({
+          accountKey: 'acct-1',
+          deviceId: r.deviceId,
+          sessionId: r.item.sessionId,
+          clientId: r.item.clientId,
+          connectionEpoch: currentEpoch,
+        }, 1_000),
+      });
+
+      seedOutboxSessionHandoff({
+        accountKey: 'acct-1',
+        deviceId: 'desktop',
+        sessionId: 'session',
+        clientId: 'client',
+        connectionEpoch: 7,
+        session: handedOffSession,
+      }, 1_000);
+      expect(peekOutboxSessionClearBoundary({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 7,
+      }, 1_000)).toBeNull();
+
+      const row = await callbacks.readSessionOnce(record);
+      expect(row).toEqual(handedOffSession);
+      expect(invoke).not.toHaveBeenCalled();
+
+      expect(takeOutboxSessionHandoff({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 7,
+      }, 1_000)).toBeUndefined();
+
+      seedOutboxSessionHandoff({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 7,
+        session: handedOffSession,
+      }, 1_000);
+      currentEpoch = 8;
+      expect(peekOutboxSessionClearBoundary({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 8,
+      }, 1_000)).toBeUndefined();
+
+      seedOutboxSessionHandoff({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 8,
+        session: { ...handedOffSession, clearedAt: '2026-11-28T00:01:00.000Z' },
+      }, 1_000);
+      expect(peekOutboxSessionClearBoundary({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 8,
+      }, 1_000)).toBeUndefined();
+      expect(takeOutboxSessionHandoff({
+        accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 8,
+      }, 20_000)).toBeUndefined();
+    } finally {
+      clearOutboxSessionHandoffs();
+    }
   });
 });

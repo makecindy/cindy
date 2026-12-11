@@ -5,7 +5,6 @@ import { remotePresentation } from '../../modules/cindy-remote-presentation/src'
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import { getChatInviteIntent, getChatInviteSequence, parseChatInviteLink, receiveChatInviteLink, subscribeChatInviteIntent } from './chatInviteIntent';
 
-/** Foreground-only discovery; clipboard contents never leave memory unless they are a valid invitation. */
 export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerGeneration): void {
   const lastVersion = useRef<string | undefined>(undefined);
   const handledLinks = useRef(new Set<string>());
@@ -48,7 +47,6 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
         if (!await Clipboard.hasStringAsync()) return;
         if (!current() || started !== background || sequence !== getChatInviteSequence()
           || AppState.currentState !== 'active') return;
-        // The change count avoids another iOS permission prompt for the same clipboard, including denial.
         lastVersion.current = before;
         const text = await Clipboard.getStringAsync();
         if (!current()) return;
@@ -61,7 +59,6 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
         if (link) pending = { link, sequence, background: started };
         present();
       } catch {
-        // Permission denial or unavailable clipboard leaves the existing manual entry usable.
       } finally {
         busy = false;
         if (current() && started !== background && AppState.currentState === 'active') void check();

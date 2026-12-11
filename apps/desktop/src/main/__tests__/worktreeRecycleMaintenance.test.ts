@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
+import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
+import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
 
 const state = vi.hoisted(() => ({
   rows: [] as Array<{ id: string; status: string; source: string; currentDatabase: boolean }>,
@@ -56,8 +60,9 @@ vi.mock('../worktree/resourceLock', async (original) => ({
 }));
 import {
   releaseObsoleteRecoverySnapshots, startWorktreeRecycleMaintenance,
-  stopWorktreeRecycleMaintenance, WorktreeRecycleMaintenance,
+  stopWorktreeRecycleMaintenance, WORKTREE_RECYCLE_STARTUP_DELAY_MS, WorktreeRecycleMaintenance,
 } from '../worktree/recycleMaintenance';
+import { isLowPriorityGitScope } from '../worktree/gitPriority';
 import { notifyWorktreeRecycleOpportunity, notifyWorktreeRecycleRecordChanged } from '../worktree/recycleEvents';
 import { worktreeResourceId } from '../worktree/resourceLock';
 
@@ -71,9 +76,6 @@ function record(sessionId = 'owner', nextAttemptAt = 0): WorktreeRecycleRecord {
   };
 }
 
-// PR #6898 startup responsiveness: existing real-Git tests cover which snapshots may be
-// deleted, but not large metadata batches or a slow Git process. Exercise the production
-// sweep and Git adapter with in-memory records/refs (unit tier), without timing thresholds.
 describe('startup recovery snapshot cleanup', () => {
   let refs: Map<string, string>;
   const saved = (id: string, phase: WorktreeRecycleRecord['phase'] = 'removed'): WorktreeRecycleRecord => ({
@@ -111,7 +113,7 @@ describe('startup recovery snapshot cleanup', () => {
     const rows = Array.from({ length: count }, (_, i) => {
       const id = `owner-${i}`;
       const item = saved(id);
-      state.records.push(item, { ...item }); // Current and historical copies of the same ref.
+      state.records.push(item, { ...item });
       refs.set(item.snapshot!.ref, item.snapshot!.commit);
       return { ...deleted(id), get id() { idReads++; return id; } };
     });
@@ -119,7 +121,7 @@ describe('startup recovery snapshot cleanup', () => {
     const released = await releaseObsoleteRecoverySnapshots(async () => {
       callback = setImmediate().then(() => { readsAtYield = idReads; });
       return rows;
-    });
+    }, () => true, async () => true);
     await callback;
     expect(readsAtYield).toBeGreaterThan(0);
     expect(readsAtYield).toBeLessThan(count);
@@ -136,7 +138,7 @@ describe('startup recovery snapshot cleanup', () => {
     refs.set(state.records[4].snapshot!.ref, 'newer-commit');
     const rows = ['deleted', 'archived', 'bot', 'changed', 'pending'].map(deleted);
     rows.push({ ...deleted('archived'), status: 'archived' }, { ...deleted('bot'), source: 'bot' });
-    expect(await releaseObsoleteRecoverySnapshots(async () => rows)).toBe(2);
+    expect(await releaseObsoleteRecoverySnapshots(async () => rows, () => true, async () => true)).toBe(2);
     expect([...refs.keys()]).toEqual(['archived', 'bot', 'unknown', 'changed', 'pending'].map((id) => `refs/cindy/worktree-recovery/${id}`));
   });
 
@@ -152,10 +154,10 @@ describe('startup recovery snapshot cleanup', () => {
       return result;
     });
     const readRows = vi.fn(async () => []);
-    expect(await releaseObsoleteRecoverySnapshots(readRows)).toBe(1);
+    expect(await releaseObsoleteRecoverySnapshots(readRows, () => true, async () => true)).toBe(1);
     expect(refs.has(state.records[1].snapshot!.ref)).toBe(true);
     expect(readRows).not.toHaveBeenCalled();
-    expect(await releaseObsoleteRecoverySnapshots(readRows)).toBe(1);
+    expect(await releaseObsoleteRecoverySnapshots(readRows, () => true, async () => true)).toBe(1);
     expect(refs.size).toBe(0);
   });
 
@@ -170,9 +172,8 @@ describe('startup recovery snapshot cleanup', () => {
       }
       return simulateGit(...args);
     });
-    expect(await releaseObsoleteRecoverySnapshots(async () => [])).toBe(1);
+    expect(await releaseObsoleteRecoverySnapshots(async () => [], () => true, async () => true)).toBe(1);
     expect([...refs.keys()]).toEqual([state.records[0].snapshot!.ref]);
-    // Assert outside the adapter's catch: a missing timeout must not masquerade as a Git error.
     for (const [, , options] of git.mock.calls) {
       expect(options?.timeoutMs).toBeGreaterThan(0);
       expect(options?.timeoutMs).toBeLessThanOrEqual(1_000);
@@ -186,8 +187,31 @@ describe('startup recovery snapshot cleanup', () => {
     let ready = true;
     const simulateGit = git.getMockImplementation()!;
     git.mockImplementation(async (...args) => { ready = false; return simulateGit(...args); });
-    expect(await releaseObsoleteRecoverySnapshots(async () => [], () => ready)).toBe(0);
+    expect(await releaseObsoleteRecoverySnapshots(async () => [], () => ready, async () => true)).toBe(0);
     expect(refs.size).toBe(1);
+  });
+
+  it('skips missing historical baseRepo directories without spawning git while still releasing live repos', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recycle-snap-dir-'));
+    try {
+      const liveRepo = path.join(tmpRoot, 'live-repo');
+      const missingRepo = path.join(tmpRoot, 'deleted-repo');
+      await fs.mkdir(liveRepo, { recursive: true });
+      const missingRec = saved('gone', 'restored');
+      missingRec.meta.baseRepo = missingRepo;
+      const liveRec = saved('live', 'restored');
+      liveRec.meta.baseRepo = liveRepo;
+      state.records = [missingRec, liveRec];
+      refs.set(missingRec.snapshot!.ref, missingRec.snapshot!.commit);
+      refs.set(liveRec.snapshot!.ref, liveRec.snapshot!.commit);
+
+      const released = await releaseObsoleteRecoverySnapshots(async () => []);
+      expect(released).toBe(1);
+      expect(git.mock.calls.some(([, cwd]) => cwd === missingRepo)).toBe(false);
+      expect(git.mock.calls.some(([, cwd]) => cwd === liveRepo)).toBe(true);
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it('retires legacy encrypted archives only when every referencing group is proven obsolete and keeps mixed/discardedSnapshot/reused-path/raced archives', async () => {
@@ -237,34 +261,26 @@ describe('startup recovery snapshot cleanup', () => {
     };
 
     state.records = [
-      // 1. Eligible: removed in history + current root, owner deleted in all DBs.
       withArchive('deleted', 'removed', 'deleted.tar.gz.enc'),
       withArchive('deleted', 'removed', 'deleted.tar.gz.enc'),
       withArchive('also-deleted', 'removed', 'also-deleted.tar.gz.enc'),
-      // 2. Eligible: history removed + current root restored for the exact same (id, generation, owner).
       withArchive('restored', 'removed', 'restored.tar.gz.enc'),
       withArchive('restored', 'restored', 'restored.tar.gz.enc'),
-      // 3. Ineligible (mixed owners sharing one archive): owner-a is restored, owner-b is archived.
       withArchive('mix-a', 'restored', 'shared-mixed.tar.gz.enc', 'gen-a', 'owner-a'),
       withArchive('mix-b', 'removed', 'shared-mixed.tar.gz.enc', 'gen-b', 'owner-b'),
-      // 4. Ineligible: discardedSnapshot does NOT authorize deleting archive of an archived owner.
       discardedSnapRecord,
-      // 5. Ineligible (path reused by newer generation): history has gen-1 (archived owner), root has gen-2 restored.
       withArchive('reused', 'removed', 'reused-path.tar.gz.enc', 'gen-1', 'archived-gen1-owner'),
       {
         ...withArchive('reused', 'restored', 'reused-path.tar.gz.enc', 'gen-2', 'other-gen2-owner'),
         archive: undefined,
       },
-      // 6. Ineligible (older generation explicitly kept in history): even if gen-1 owner is deleted and root is gen-2 restored.
       olderKeptHistoryRecord,
       {
         ...withArchive('kept-slot', 'restored', 'history-kept.tar.gz.enc', 'gen-2', 'other-gen2-owner'),
         archive: undefined,
       },
-      // 7. Ineligible: history removed + current root restoring.
       withArchive('restoring', 'removed', 'restoring.tar.gz.enc'),
       withArchive('restoring', 'restoring', 'restoring.tar.gz.enc'),
-      // 8. Ineligible (concurrent race): initially removed + deleted owner, transitions to restoring before lock acquired.
       withArchive('raced', 'removed', 'raced.tar.gz.enc'),
       withArchive('late-original', 'restored', 'late-path.tar.gz.enc'),
     ];
@@ -272,8 +288,6 @@ describe('startup recovery snapshot cleanup', () => {
     lockHook.mockImplementation((lockedPath) => {
       if (lockedPath.endsWith(`${path.sep}raced`)) {
         state.records.push(withArchive('raced', 'restoring', 'raced.tar.gz.enc'));
-        // A safely restored reference still cannot authorize deletion if its
-        // physical path appeared after the batch chose its lock set.
         state.records.push(withArchive('late-new-path', 'restored', 'late-path.tar.gz.enc'));
       }
     });
@@ -293,7 +307,6 @@ describe('startup recovery snapshot cleanup', () => {
 
     const readRows = vi.fn(async () => rows);
     expect(await releaseObsoleteRecoverySnapshots(readRows)).toBe(3);
-    // One prefilter and one lock-held recheck, including both deleted owners.
     expect(fullJournal).toHaveBeenCalledTimes(2);
     expect(readRows).toHaveBeenCalledTimes(2);
     expect([...presentArchives].sort()).toEqual([
@@ -334,15 +347,14 @@ describe('durable worktree maintenance', () => {
   });
   afterEach(() => { maintenance.stop(); stopWorktreeRecycleMaintenance(); vi.useRealTimers(); });
 
-  // Startup must settle before optional audit/cleanup even begins; events cannot shorten
-  // the grace. Fake time makes a slow/failing maintenance job deterministic in the unit tier.
   it('returns during the startup grace without scanning and coalesces repeated starts and events', async () => {
     const onReady = vi.fn(async () => {});
     maintenance.options.onReady = onReady;
+    expect(WORKTREE_RECYCLE_STARTUP_DELAY_MS).toBe(60_000);
     expect(startWorktreeRecycleMaintenance(maintenance.options)).toBeUndefined();
     notifyWorktreeRecycleOpportunity(state.records[0].meta.path);
     startWorktreeRecycleMaintenance(maintenance.options);
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(WORKTREE_RECYCLE_STARTUP_DELAY_MS - 1);
     expect(onReady).not.toHaveBeenCalled();
     expect(watch).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
@@ -399,8 +411,6 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
-  // Older clients paused every request in a ~1M-file repository on oversized Git listings, some
-  // after already spending the archive retry. Minimal input: that record, pending with no snapshot.
   it('retries a pre-snapshot generic failure once more after an older client spent the archive retry', async () => {
     const paused = { state: 'paused' as const, failures: 3, failedWorkMs: 2_000 };
     state.records = [{ ...record(), reason: 'recycle-failed', attempts: 3, retryPolicy: paused, legacyArchiveRetry: true }];
@@ -416,15 +426,356 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
+  it('grants one physical-removal retry for removing records paused by ASAR ENOTEMPTY', async () => {
+    state.records = [{
+      ...record(),
+      phase: 'removing',
+      reason: 'ENOTEMPTY',
+      attempts: 3,
+      snapshot: { head: 'h', tree: 't', indexTree: 'i', commit: 'c', ref: 'refs/cindy/worktree-recovery/id/1', indexHash: 'x', untracked: true },
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 500 },
+    }];
+    closeAndRecycle.mockImplementation(async () => {
+      const [current] = state.records;
+      state.records = [{ ...current, reason: 'ENOTEMPTY', retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 0 } }];
+    });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', 'archived');
+    expect(state.records[0].asarRmRetry).toBe(true);
+
+    maintenance.stop();
+    maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+  });
   it('keeps a pause the user chose or a newer client recorded', async () => {
     state.records = [
       { ...record('kept'), reason: 'user-kept', retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 } },
       { ...record('identity'), reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('conflict'), reason: 'unmerged-conflict', conflictSnapshotRetry: true, retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('submodule'), reason: 'submodule-unsupported', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('pending-enotempty'), phase: 'pending', reason: 'ENOTEMPTY', snapshot: { head: 'h', tree: 't', indexTree: 'i', commit: 'c', ref: 'refs/cindy/worktree-recovery/id/2', indexHash: 'x', untracked: true }, retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 0 } },
     ];
-    state.rows = ['kept', 'identity'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+    state.rows = ['kept', 'identity', 'conflict', 'submodule', 'pending-enotempty'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
     await maintenance.start();
     expect(write).not.toHaveBeenCalled();
     expect(closeAndRecycle).not.toHaveBeenCalled();
+  });
+  it('unpauses a historical unmerged-conflict pause once on startup and does not loop if it pauses again', async () => {
+    state.records = [{
+      ...record('legacy-conflict'),
+      reason: 'unmerged-conflict',
+      attempts: 1,
+      retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+    }];
+    state.rows = [{ id: 'legacy-conflict', status: 'archived', source: 'desktop', currentDatabase: true }];
+    closeAndRecycle.mockImplementation(async () => {
+      state.records = [{
+        ...state.records[0],
+        reason: 'unmerged-conflict',
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      }];
+    });
+
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('legacy-conflict', 'archived');
+    expect(state.records[0].conflictSnapshotRetry).toBe(true);
+
+    maintenance.stop();
+    maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+  });
+  it('unpauses a historical directory-replaced record once when only stat.dev drifted across reboot', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dev-drift-'));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const driftedPath = path.join(repoDir, '.cindy-worktrees', 'drifted');
+      const replacedPath = path.join(repoDir, '.cindy-worktrees', 'replaced');
+      await fs.mkdir(driftedPath, { recursive: true });
+      await fs.mkdir(replacedPath, { recursive: true });
+      const driftedStat = await fs.lstat(driftedPath, { bigint: true });
+      const replacedStat = await fs.lstat(replacedPath, { bigint: true });
+      const driftedRecord: WorktreeRecycleRecord = {
+        ...record('drifted'),
+        meta: { ...record('drifted').meta, baseRepo: repoDir, path: driftedPath },
+        directoryIdentity: formatDirectoryIdentity({ ...driftedStat, dev: driftedStat.dev + 99n }),
+        reason: 'directory-replaced',
+        attempts: 1,
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      };
+      const replacedRecord: WorktreeRecycleRecord = {
+        ...record('replaced'),
+        meta: { ...record('replaced').meta, baseRepo: repoDir, path: replacedPath },
+        directoryIdentity: formatDirectoryIdentity({ ...replacedStat, dev: replacedStat.dev + 99n, ino: replacedStat.ino + 1n }),
+        reason: 'directory-replaced',
+        attempts: 1,
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      };
+      state.records = [driftedRecord, replacedRecord];
+      state.rows = ['drifted', 'replaced'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+      closeAndRecycle.mockImplementation(async () => {
+        state.records[0] = { ...state.records[0], reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 } };
+      });
+
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('drifted', 'archived');
+      expect(state.records[0].deviceIdDriftRetry).toBe(true);
+      expect(state.records[0].directoryIdentity).toBe(formatDirectoryIdentity(driftedStat));
+      expect(state.records[1].deviceIdDriftRetry).toBeUndefined();
+      expect(state.records[1].retryPolicy?.state).toBe('paused');
+
+      maintenance.stop();
+      maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('unpauses historical recycle-failed pauses once for sparse-checkout or submodule worktrees only', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-sub-migrate-'));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const sparsePath = path.join(repoDir, '.cindy-worktrees', 'sparse-wt');
+      const submodulePath = path.join(repoDir, '.cindy-worktrees', 'submodule-wt');
+      const plainPath = path.join(repoDir, '.cindy-worktrees', 'plain-wt');
+      for (const wt of [sparsePath, submodulePath, plainPath]) {
+        await fs.mkdir(wt, { recursive: true });
+        await fs.writeFile(path.join(wt, '.git'), 'gitdir: ../../.git/worktrees/x\n');
+      }
+      const makePaused = (id: string, wtPath: string): WorktreeRecycleRecord => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason: 'recycle-failed',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+        legacyArchiveRetry: true,
+        largeListingRetry: true,
+        deviceIdDriftRetry: true,
+      });
+      state.records = [
+        makePaused('sparse-wt', sparsePath),
+        makePaused('submodule-wt', submodulePath),
+        makePaused('plain-wt', plainPath),
+      ];
+      state.rows = ['sparse-wt', 'submodule-wt', 'plain-wt'].map((id) => ({
+        id, status: 'archived', source: 'desktop', currentDatabase: true,
+      }));
+      git.mockImplementation(async (args: string[], cwd: string) => {
+        if (args[0] === 'config' && args.includes('core.sparseCheckout')) {
+          return { stdout: cwd === sparsePath ? 'true\n' : 'false\n' };
+        }
+        if (args[0] === 'ls-files' && args.includes('--stage')) {
+          return { stdout: cwd === submodulePath ? `160000 ${'a'.repeat(40)} 0\tXDial\0` : '' };
+        }
+        return { stdout: '' };
+      });
+      closeAndRecycle.mockImplementation(async (sessionId: string) => {
+        const idx = state.records.findIndex((item) => item.meta.sessionId === sessionId);
+        if (idx >= 0) {
+          state.records[idx] = {
+            ...state.records[idx],
+            reason: 'recycle-failed',
+            retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 10 },
+          };
+        }
+      });
+
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledTimes(2);
+      expect(closeAndRecycle).toHaveBeenCalledWith('sparse-wt', 'archived');
+      expect(closeAndRecycle).toHaveBeenCalledWith('submodule-wt', 'archived');
+      expect(state.records[0].sparseOrSubmoduleRetry).toBe(true);
+      expect(state.records[1].sparseOrSubmoduleRetry).toBe(true);
+      expect(state.records[2].sparseOrSubmoduleRetry).toBeUndefined();
+      expect(state.records[2].retryPolicy?.state).toBe('paused');
+
+      maintenance.stop();
+      maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledTimes(2);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('retries an emptied worktree once and relabels a missing-Git pause with a surviving file without retrying it', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-emptied-tree-migrate-'));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const emptiedPath = path.join(repoDir, '.cindy-worktrees', 'emptied-wt');
+      const filledPath = path.join(repoDir, '.cindy-worktrees', 'filled-wt');
+      await fs.mkdir(path.join(emptiedPath, 'src', 'nested'), { recursive: true });
+      await fs.mkdir(filledPath, { recursive: true });
+      await fs.writeFile(path.join(filledPath, 'draft.txt'), 'uncommitted');
+      const makePaused = async (id: string, wtPath: string): Promise<WorktreeRecycleRecord> => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason: 'ENOENT',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+        directoryIdentity: formatDirectoryIdentity(await fs.lstat(wtPath, { bigint: true })),
+        legacyArchiveRetry: true,
+        largeListingRetry: true,
+      });
+      state.records = [await makePaused('emptied-wt', emptiedPath), {
+        ...await makePaused('filled-wt', filledPath), emptiedTreeRetry: true,
+      }];
+      state.rows = ['emptied-wt', 'filled-wt'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+      closeAndRecycle.mockImplementation(async (sessionId: string) => {
+        const index = state.records.findIndex((item) => item.meta.sessionId === sessionId);
+        state.records[index] = { ...state.records[index], reason: 'git-metadata-missing', retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 10 } };
+      });
+
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('emptied-wt', 'archived');
+      expect(state.records[0].emptiedTreeRetry).toBe(true);
+      expect(state.records[1]).toMatchObject({
+        reason: 'git-metadata-missing', attempts: 3, emptiedTreeRetry: true,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      });
+      expect(await fs.readFile(path.join(filledPath, 'draft.txt'), 'utf8')).toBe('uncommitted');
+
+      maintenance.stop();
+      maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each([{ legacyFlagsUsed: true }, { legacyFlagsUsed: false }])('preserves Git-lock pauses before historical retries and ignores spoofed gitdirs (legacy flags used: $legacyFlagsUsed)', async ({ legacyFlagsUsed }) => {
+    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-git-lock-relabel-')));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const outsideDir = path.join(tmp, 'outside-repo');
+      const lockedPath = path.join(repoDir, '.cindy-worktrees', 'locked-wt');
+      const unlockedPath = path.join(repoDir, '.cindy-worktrees', 'unlocked-wt');
+      const spoofedPath = path.join(repoDir, '.cindy-worktrees', 'spoofed-wt');
+      const siblingSpoofPath = path.join(repoDir, '.cindy-worktrees', 'sibling-spoof-wt');
+      const freshLockedPath = path.join(repoDir, '.cindy-worktrees', 'fresh-locked-wt');
+      const outsideGitDir = path.join(outsideDir, '.git', 'worktrees', 'spoofed-wt');
+      await Promise.all([
+        fs.mkdir(lockedPath, { recursive: true }),
+        fs.mkdir(unlockedPath, { recursive: true }),
+        fs.mkdir(spoofedPath, { recursive: true }),
+        fs.mkdir(siblingSpoofPath, { recursive: true }),
+        fs.mkdir(freshLockedPath, { recursive: true }),
+        fs.mkdir(outsideGitDir, { recursive: true }),
+      ]);
+      const lockedSentinel = await createLinkedWorktreeMetadata(lockedPath);
+      const lockedGitDir = path.dirname(lockedSentinel);
+      await fs.writeFile(path.join(lockedGitDir, 'index.lock'), '');
+      await createLinkedWorktreeMetadata(unlockedPath);
+      const freshSentinel = await createLinkedWorktreeMetadata(freshLockedPath);
+      await fs.writeFile(path.join(path.dirname(freshSentinel), 'index.lock'), '');
+      await fs.writeFile(path.join(spoofedPath, '.git'), `gitdir: ${outsideGitDir}\n`);
+      await fs.writeFile(path.join(outsideGitDir, 'commondir'), '../..\n');
+      await fs.writeFile(path.join(outsideGitDir, 'gitdir'), `${path.join(spoofedPath, '.git')}\n`);
+      await fs.writeFile(path.join(outsideGitDir, 'index.lock'), '');
+      await fs.writeFile(path.join(siblingSpoofPath, '.git'), `gitdir: ${lockedGitDir}\n`);
+
+      const makePaused = async (
+        id: string,
+        wtPath: string,
+        reason: string,
+        withLegacyFlags: boolean,
+      ): Promise<WorktreeRecycleRecord> => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason,
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+        directoryIdentity: formatDirectoryIdentity(await fs.lstat(wtPath, { bigint: true })),
+        ...(withLegacyFlags ? { legacyArchiveRetry: true, largeListingRetry: true, emptiedTreeRetry: true } : {}),
+      });
+
+      state.records = [
+        await makePaused('locked-wt', lockedPath, 'recycle-failed', legacyFlagsUsed),
+        await makePaused('unlocked-wt', unlockedPath, 'recycle-failed', true),
+        await makePaused('spoofed-wt', spoofedPath, 'recycle-failed', true),
+        await makePaused('sibling-spoof-wt', siblingSpoofPath, 'recycle-failed', true),
+        await makePaused('fresh-locked-wt', freshLockedPath, 'git-locked', false),
+      ];
+      state.rows = ['locked-wt', 'unlocked-wt', 'spoofed-wt', 'sibling-spoof-wt', 'fresh-locked-wt'].map((id) => ({
+        id, status: 'archived', source: 'desktop', currentDatabase: true,
+      }));
+
+      await git.withImplementation(async (args: string[], cwd: string) => ({
+        stdout: cwd === lockedPath && args[0] === 'config' && args.includes('core.sparseCheckout') ? 'true\n' : '',
+      }), () => maintenance.start());
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+      expect(state.records[0]).toMatchObject({
+        reason: 'git-locked',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+      });
+      expect(state.records[0].sparseOrSubmoduleRetry).toBeUndefined();
+      expect(state.records[0].legacyArchiveRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[0].largeListingRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[1]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[2]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[3]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[4]).toMatchObject({
+        reason: 'git-locked',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+      });
+      expect(state.records[4].legacyArchiveRetry).toBeUndefined();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects rounded legacy identities for recycling and keeps exact equality without birthtime', async () => {
+    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-directory-identity-'));
+    try {
+      const ino = 2n ** 53n;
+      const birthtimeNs = 1_700_000_000_000_000_000n;
+      const legacy = `1:${Number(ino)}:1700000000000`;
+      const exact = formatDirectoryIdentity({ dev: 1n, ino, birthtimeNs });
+      const replacement = formatDirectoryIdentity({ dev: 1n, ino: ino + 1n, birthtimeNs });
+      expect(Number(ino)).toBe(Number(ino + 1n));
+      expect(await isSameDirectoryIdentity(legacy, legacy, repoDir)).toBe(false);
+      expect(await isSameDirectoryIdentity(legacy, exact, repoDir)).toBe(false);
+      expect(await isSameDirectoryIdentity(exact, replacement, repoDir)).toBe(false);
+      expect(await isSameDirectoryIdentity(exact, exact, repoDir)).toBe(true);
+      const safeLegacy = '1:42:1700000000000.125';
+      const safeCurrent = formatDirectoryIdentity({ dev: 1n, ino: 42n, birthtimeNs: birthtimeNs + 125_000n });
+      expect(await isSameDirectoryIdentity(safeLegacy, safeCurrent, repoDir)).toBe(true);
+      expect(await isSameDirectoryIdentity('1:42:0', '1:42:0', repoDir)).toBe(true);
+    } finally {
+      await fs.rm(repoDir, { recursive: true, force: true });
+    }
+  });
+  it('sweeps a clean record discardedSnapshot ref even when record.snapshot remains present for restore', async () => {
+    const cleanRef = 'refs/cindy/worktree-recovery/clean/1';
+    const commit = 'a'.repeat(40);
+    const head = 'b'.repeat(40);
+    const cleanRecord = record('clean-owner');
+    state.records = [{
+      ...cleanRecord,
+      phase: 'removed',
+      snapshot: { head, headRef: 'refs/heads/cindy/clean', tree: head, indexTree: head, commit: head, ref: '', indexHash: 'c'.repeat(64), untracked: true },
+      discardedSnapshot: { ref: cleanRef, commit },
+    }];
+    git.mockImplementation(async (args: string[]) => (
+      args[0] === 'for-each-ref' ? { stdout: `${cleanRef}\0${commit}\n` } : { stdout: '' }
+    ));
+    expect(await releaseObsoleteRecoverySnapshots(async () => [], () => true, async () => true)).toBe(1);
+    expect(git).toHaveBeenCalledWith(['update-ref', '-d', cleanRef, commit], cleanRecord.meta.baseRepo, expect.any(Object));
   });
   it('does not infer deletion from a row missing in the local view', async () => {
     state.rows = []; await maintenance.start();
@@ -604,5 +955,15 @@ describe('durable worktree maintenance', () => {
     state.records.push(record('second')); state.rows.push({ ...state.rows[0], id: 'second' });
     closeAndRecycle.mockImplementationOnce(async () => { ready = false; });
     await maintenance.start(); expect(closeAndRecycle).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('runs background recycle passes inside the low-priority Git scope', async () => {
+    let observedLowPriority = false;
+    closeAndRecycle.mockImplementation(async () => {
+      observedLowPriority = isLowPriorityGitScope();
+    });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+    expect(observedLowPriority).toBe(true);
   });
 });

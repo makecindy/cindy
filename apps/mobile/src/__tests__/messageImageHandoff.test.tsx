@@ -7,16 +7,31 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
-import { attachmentImageDisplaySize, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail } from '@/session/mediaThumbnail';
+import { attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail } from '@/session/mediaThumbnail';
 import { isDesktopLocalMediaUrl, mediaLoadFailureKey } from '@/session/remoteMedia';
+import { AttachmentImageFrame, AttachmentImageRow } from '@/session/AttachmentImageRow';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
+import { partitionMessageAttachments, svgAttachmentForDisplay } from '@/session/messageAttachments';
 import { spacing } from '@/theme/tokens';
 
-// Run the production components with real React effects; only native image decoding is controlled.
+vi.mock('react-native', () => ({
+  ScrollView: ({ horizontal, nestedScrollEnabled, directionalLockEnabled, children, style }: any) =>
+    <div data-horizontal={horizontal} data-nested-scroll={nestedScrollEnabled} data-directional-lock={directionalLockEnabled}
+      style={Object.assign({}, ...style)}>{children}</div>,
+  StyleSheet: { create: (styles: unknown) => styles },
+}));
+vi.mock('react-native-reanimated', () => ({ default: {
+  View: ({ children, style }: any) => <div data-tile="" style={Object.assign({}, ...style)}>{children}</div>,
+} }));
+vi.mock('@/theme', () => ({ motionDuration: { fast: 120 }, radius: { container: 12 },
+  useTheme: () => ({ colors: { surfaceChip: 'silver' } }) }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['PendingAttachmentImage', 'MediaPreview', 'rememberAttachmentIntrinsicSize']);
+const names = new Set(['PendingAttachmentImage', 'MediaPreview', 'rememberAttachmentIntrinsicSize', 'AttachmentStrip']);
 const pendingSource = ts.createSourceFile('pending.tsx', readFileSync(resolve(process.cwd(), 'src/session/PendingSendBubble.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const hookCode = pendingSource.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'useThumbCellUri')!.getText(pendingSource);
-const componentCode = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? '')).map((node) => node.getText(source)).join('\n') + '\n' + hookCode;
+const componentCode = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? '')).map((node) => node.getText(source).replace(/^export /, '')).join('\n') + '\n' + hookCode;
 const compiled = ts.transpileModule(componentCode, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
@@ -28,12 +43,14 @@ function fixture() {
   const durable = new Map<string, string>();
   const flatten = (style: unknown): React.CSSProperties => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
   const View = ({ children, style, testID, onPress }: any) => <div style={flatten(style)} data-testid={testID} onClick={onPress}>{children}</div>;
-  const ExpoImage = ({ source: imageSource, style, onLoad, onError }: any) => {
+  const ExpoImage = ({ source: imageSource, style, contentFit, contentPosition, onLoad, onError }: any) => {
     handlers.set(imageSource.uri, { onLoad, onError });
-    return <div data-image={imageSource.uri} data-decoder="expo" style={flatten(style)} />;
+    return <div data-image={imageSource.uri} data-decoder="expo" data-fit={contentFit} data-position={contentPosition} style={flatten(style)} />;
   };
   const Image = Object.assign(ExpoImage, { getSize: vi.fn() });
-  const bindings = { React, View, Text: View, ExpoImage, Image,
+  const bindings = { React, View, AttachmentImageFrame, AttachmentImageRow, userImageTileHeight,
+    partitionMessageAttachments, svgAttachmentForDisplay, useSentAttachmentThumbsVersion: () => 0,
+    ChatFilePathContext: React.createContext(null), Text: View, ExpoImage, Image,
     MessageLoadingImage: ExpoImage,
     MessageImagePlaceholder: ({ style }: any) => <View style={style} testID="message.mediaThumbLoading" />,
     useTranslation: () => ({ t: (key: string) => key }),
@@ -42,14 +59,14 @@ function fixture() {
     useEffect: React.useEffect, useRef: React.useRef, useCallback: React.useCallback,
     useContext: React.useContext, MessageHeavyContentVisibilityContext: React.createContext(true),
     attachmentIntrinsicSizeCache: cache, ATTACHMENT_INTRINSIC_CACHE_MAX: 500,
-    attachmentImageDisplaySize, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,
+    attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,
     getSentAttachmentThumbUri: (ref: string) => durable.get(ref) ?? null,
     MessageContentOpenButton: View,
     buildMediaPayload: (media: unknown) => media,
     summarizeMessagePayloadPreview: () => ({ actionLabel: 'Open', title: 'Image', meta: ['Image'], detail: 'Preview' }),
     payloadMediaKindLabel: () => 'Image',
   };
-  const components = new Function(...Object.keys(bindings), `${compiled}; return { PendingAttachmentImage, MediaPreview, useThumbCellUri };`)(...Object.values(bindings));
+  const components = new Function(...Object.keys(bindings), `${compiled}; return { AttachmentStrip, PendingAttachmentImage, MediaPreview, useThumbCellUri };`)(...Object.values(bindings));
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -64,6 +81,32 @@ function fixture() {
 }
 
 describe('image frame continuity', () => {
+  it.each([[1, 176], [2, 132], [3, 104], [5, 104]])('holds the row of %i uploads at %i through decode and failure', (count, height) => {
+    const f = fixture();
+    const uris = Array.from({ length: count }, (_, i) => `https://example.com/${i}.png`);
+    const attachments = uris.map((uri, index) => ({ kind: 'image', name: `photo-${index}`, uri, previewable: true }));
+    f.render(<f.AttachmentStrip align="right" imageRow attachments={attachments} messageKey="m1" layout={f.layout} />);
+    const row = f.host.querySelector('[data-horizontal="true"]') as HTMLElement;
+    expect(row.dataset.nestedScroll).toBe('true');
+    expect(row.dataset.directionalLock).toBe('true');
+    const tiles = Array.from(row.querySelectorAll<HTMLElement>('[data-tile]'));
+    expect(tiles).toHaveLength(count);
+    expect(row.style.alignSelf).toBe('flex-end');
+    expect(tiles.every(tile => tile.style.height === `${height}px`)).toBe(true);
+    act(() => f.handlers.get(uris[0]!)!.onLoad({ source: { width: 400, height: 2000 } }));
+    expect(tiles[0]!.style.width).toBe(`${Math.round(height * 0.7)}px`);
+    expect(tiles[0]!.querySelector('[data-image]')?.getAttribute('data-position')).toBe('top');
+    if (count > 1) {
+      act(() => f.handlers.get(uris[1]!)!.onLoad({ source: { width: 18, height: 12 } }));
+      const icon = tiles[1]!.querySelector('[data-image]') as HTMLElement;
+      expect([icon.style.width, icon.style.height]).toEqual(['18px', '12px']);
+    }
+    act(() => f.handlers.get(uris[0]!)!.onError());
+    expect(tiles[0]!.querySelector('[data-testid="message.mediaThumbFallback"]')).toBeTruthy();
+    expect(row.style.height).toBe(`${height}px`);
+    expect(tiles[0]!.style.height).toBe(row.style.height);
+  });
+
   it('fetches a managed thumbnail automatically, opens the viewer and refreshes a bad cached image only once', async () => {
     const f = fixture();
     const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -83,8 +126,6 @@ describe('image frame continuity', () => {
     expect(f.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
   });
 
-  // Reentry replaces route callbacks while the resident image is still mounted.
-  // A ready image must remain displayed; a real decode failure uses the new owner.
   it('keeps a resolved thumbnail when reentry replaces its resolver, and retries a real failure with the new owner', async () => {
     const f = fixture();
     const media = { kind: 'image', url: 'cindy-media://blobs/reentry.png', previewable: false };
@@ -133,7 +174,6 @@ describe('image frame continuity', () => {
     show(uri);
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 480, height: 270 } }));
     const frame = f.frame();
-    // An existing key at capacity must not clear everyone else's measurements.
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 480, height: 270 } }));
     expect(f.cache.size).toBe(500);
     show('https://example.com/new.png');
@@ -141,7 +181,7 @@ describe('image frame continuity', () => {
     expect(f.cache.size).toBe(500);
     expect(f.cache.has('older-0')).toBe(false);
     show(uri);
-    expect(f.frame()).toEqual(frame); // Before a second decode or any onLoad.
+    expect(f.frame()).toEqual(frame);
   });
 
   it('preserves the missing-source explanation from Host', async () => {
@@ -173,8 +213,6 @@ describe('image frame continuity', () => {
     const show = (url: string) => f.render(<f.MediaPreview layout={f.layout} label="Generated image"
       variant="attachment" media={{ kind: 'image', url, previewable: true }} />);
     show(uri);
-    // A 1024 × 576 WebP at 420 dpi alternated between these two decoded sizes
-    // in the real Android view. The second decode must not resize the frame again.
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 735, height: 413 } }));
     expect(f.frame()).toEqual(['280px', '157px']);
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 732, height: 412 } }));
@@ -215,23 +253,21 @@ describe('image frame continuity', () => {
   it.each([[900, 1600], [1600, 900]])('keeps the loaded %s x %s frame on the first formal render before any new decode', (width, height) => {
     const f = fixture();
     const localPreview = { uri: 'ph://photo', sourceRef: 'cindy-oss-attach://m/a' };
-    f.render(<f.PendingAttachmentImage uri={localPreview.uri} layout={f.layout} />);
+    f.render(<f.PendingAttachmentImage uri={localPreview.uri} layout={f.layout} tileHeight={176} />);
     act(() => f.handlers.get(localPreview.uri)!.onLoad({ source: { width, height } }));
     const pendingFrame = f.frame();
     const resolveRemote = vi.fn();
-    const formal = <f.MediaPreview layout={f.layout} label="photo" variant="attachment" localPreview={localPreview}
+    const formal = <f.MediaPreview layout={f.layout} label="photo" variant="attachment" tileHeight={176} localPreview={localPreview}
       media={{ kind: 'image', url: 'cindy-media://blobs/a.jpg', previewable: false }} onResolveRemoteMedia={resolveRemote} />;
     f.render(formal);
     expect(f.frame()).toEqual(pendingFrame);
     expect(f.host.querySelector('[data-testid="message.mediaThumbLoading"]')).toBeNull();
     expect(resolveRemote).not.toHaveBeenCalled();
     expect(f.Image.getSize).not.toHaveBeenCalled();
-    // Registration finishing later must not replace the already visible local source.
     f.durable.set(localPreview.sourceRef, 'file:///durable.jpg');
     f.render(React.cloneElement(formal));
     expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe(localPreview.uri);
     expect(f.frame()).toEqual(pendingFrame);
-    // A deleted paste source can switch to its durable copy, retaining the same geometry.
     act(() => f.handlers.get(localPreview.uri)!.onError());
     expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///durable.jpg');
     expect(f.frame()).toEqual(pendingFrame);

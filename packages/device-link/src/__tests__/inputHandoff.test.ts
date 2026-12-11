@@ -33,7 +33,6 @@ describe('代输入 holder', () => {
     expect(inputHandoffHeldElsewhere(onPhone, { deviceId: 'phone-1' })).toBe(false);
     expect(inputHandoffHeldElsewhere(onPhone, { deviceId: 'desk-2' })).toBe(true);
     expect(inputHandoffHeldElsewhere(onPhone, { local: true })).toBe(true);
-    // A device without a known id can never be mistaken for the holder.
     expect(inputHandoffHeldElsewhere(onPhone, { deviceId: null })).toBe(true);
 
     const onHost = { holder: { local: true as const } };
@@ -156,16 +155,13 @@ describe('代输入 screenshot step', () => {
     const form = { revision: 4, controls };
     const submit = { kind: 'submit' } as const;
     expect(validateInputHandoffSubmissionForStep(form, { expectedRevision: 4, values: { c0: 'a@example.test' }, action: submit })).toBe(true);
-    // The error note is not a field.
     expect(validateInputHandoffSubmissionForStep(form, { expectedRevision: 4, values: { c1: 'x' }, action: submit })).toBe(false);
-    // Typing without confirming is for screenshot steps only.
     expect(validateInputHandoffSubmissionForStep(form, { expectedRevision: 4, values: { c0: 'x' }, action: { kind: 'fill' } })).toBe(false);
     for (const bad of [
       { expectedRevision: 4, values: { c0: true }, action: submit },
       { expectedRevision: 4, values: {}, action: { kind: 'press', controlId: 'c1' } },
     ])
       expect(() => parseInputHandoffSubmission(bad)).toThrow();
-    // Page buttons and options never reach another device.
     expect(() => parseInputHandoffPresentation({
       requestId: 'req1', revision: 4, purpose: 'Sign in', source: { app: 'Chrome' }, command: null, picture: false, qr: false,
       controls: [{ id: 'b0', kind: 'button', label: 'Next' }],
@@ -206,7 +202,6 @@ describe('代输入 QR step', () => {
   it('carries what the code says inside the sealed picture, and nowhere else', () => {
     const presentation = inputHandoffPresentation(snapshot);
     expect(parseInputHandoffOffer({ kind: 'input-entry', state, presentation, picture }).picture?.qr).toEqual(picture.qr);
-    // A code step without its content, or a plain screenshot that claims one, is refused.
     const { qr: _qr, ...plain } = picture;
     expect(() => parseInputHandoffOffer({ kind: 'input-entry', state, presentation, picture: plain })).toThrow();
     expect(() => parseInputHandoffOffer({
@@ -216,7 +211,6 @@ describe('代输入 QR step', () => {
 
   it('opens what a phone camera would open: web links and app links, nothing that runs or reads locally', () => {
     expect(inputHandoffQrLink(picture.qr)).toEqual({ url: link, site: 'login.example.com', web: true });
-    // Some codes are a plain http page that hands over to an app; app links open the app directly.
     expect(inputHandoffQrContent(' http://192.168.1.2:8080/pair?t=1 ')).toEqual({ text: 'http://192.168.1.2:8080/pair?t=1', url: 'http://192.168.1.2:8080/pair?t=1' });
     expect(inputHandoffQrLink({ text: 'weixin://dl/login?t=1', url: 'weixin://dl/login?t=1' })).toEqual({ url: 'weixin://dl/login?t=1', site: 'weixin', web: false });
     expect(inputHandoffQrContent('alipays://platformapi/startapp?appId=1')?.url).toBe('alipays://platformapi/startapp?appId=1');

@@ -1,7 +1,3 @@
-/**
- * 设置 → 任务导入 的 IPC。扫描只读；只有用户勾选并确认后才写入。
- */
-
 import { ipcMain } from 'electron';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -9,20 +5,24 @@ import {
   cancelImport,
   importJob,
   latestImportJob,
-  recoverInterruptedImports,
+  beginImportRecovery, recoverInterruptedImports,
   relocateImportedSession,
   startImport,
 } from './executor.js';
 import { registerSessionImportRemoteResource } from './remoteResource.js';
 import { invalidateImportScan, scanImportSources } from './scan.js';
-import type { ImportJobView, ImportScanResult } from './types.js';
+import * as desktopRuntime from './sessionImportRuntime.desktop.js';
+import { captureImportRequest, installImportRuntime } from './sessionImportOwnership.js';
+import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportScanResult } from './types.js';
+
+installImportRuntime(desktopRuntime);
 
 const MAX_KEYS = 5000;
 
 function keysOf(request: unknown): string[] {
   const raw = (request as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(raw)) throwIpcError('INVALID_PARAMS', 'keys must be an array');
-  const keys = raw.filter((k): k is string => typeof k === 'string' && /^[a-z]+:[^\s]{1,512}$/.test(k));
+  const keys = raw.filter((k): k is string => typeof k === 'string' && SESSION_IMPORT_KEY_RE.test(k));
   if (keys.length === 0) throwIpcError('INVALID_PARAMS', 'no valid keys');
   if (keys.length > MAX_KEYS) throwIpcError('INVALID_PARAMS', 'too many keys');
   return keys;
@@ -33,7 +33,7 @@ export function registerSessionImportIpc(): void {
   registerSessionImportRemoteResource();
 
   ipcMain.handle('local-db:session-import:scan', async (_e, request?: { force?: unknown }): Promise<ImportScanResult> => {
-    void recoverInterruptedImports();
+    beginImportRecovery();
     return scanImportSources(request?.force === true);
   });
 
@@ -42,7 +42,9 @@ export function registerSessionImportIpc(): void {
   });
 
   ipcMain.handle('local-db:session-import:status', async (_e, request?: { requestId?: unknown }): Promise<ImportJobView | null> => {
+    const captured = captureImportRequest();
     await recoverInterruptedImports();
+    captured.preSend();
     const id = typeof request?.requestId === 'string' ? request.requestId : null;
     return id ? importJob(id) : latestImportJob();
   });

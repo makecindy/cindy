@@ -1,26 +1,51 @@
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
 import { describe, expect, it, vi } from "vitest";
-import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import {
+  classifyOutboxCreationFailure,
+  describeOutboxEnqueueRefusal,
+  formatRemoteError,
+  isAutoRecoveringRemoteError,
+  OutboxCreationError,
+} from '@/device-link/remoteStatus';
+import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
+import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
+import { buildAttachmentOssRef } from '@/session/attachmentOssRef';
 import { accountVaultKey } from '@cindy/auth-client';
-import { cancelledCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
+import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity, retryCreationPatch } from '../session/cancelledCreationDraft';
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
+  canDiscardUncreatedSession,
+  captureOutboxTimelineAnchor,
   createDurableOutbox,
+  hasUncreatedHostSession,
+  isDurableOutboxTimelineAnchor,
   isDurableOutboxUnsent,
+  isPendingHostCreation,
+  observeConfirmedCreationCancellation,
   observeDurableOutboxSending,
+  shouldDeferPrecreatedWorktreeRecovery,
+  type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type OutboxStorage,
 } from "../session/durableOutbox";
+import { canConnectOutboxPeer } from '../session/mobileOutboxSessionAdapter';
 import {
   bindOutboxProjection,
   createDurableOutboxDelivery,
   type DeliveryProjection,
 } from "../session/durableOutboxDelivery";
+import type { QueuedRemoteMessage, RemoteMessage, RemoteSession } from "../session/types";
 import { remoteSessionStore } from "../session/remoteSessionStore";
-import type { QueuedRemoteMessage, RemoteMessage } from "../session/types";
-import { appendOptimisticUserMessage, projectOptimisticUserMessages, type OptimisticUserMessage } from '../session/optimisticUserMessages';
+import { appendOptimisticUserMessage, confirmedHistoryUserClientIds, projectOptimisticUserMessages, repliedHistoryUserClientIds, type OptimisticUserMessage } from '../session/optimisticUserMessages';
+import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from '../session/inputProjection';
+import { hasActiveOutboxHandoff, outboxItemAttachments } from '../session/sessionOutbox';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -88,7 +113,6 @@ describe('cancelled worktree draft recovery across restarts', () => {
     await store.add(initial);
     const originalKey = [...storage.data.keys()][0];
     for (const newId of ['retry-1', 'retry-2']) {
-      // Cold start, host cancellation ACK, persist, another cold start, then user resubmits.
       store = createDurableOutbox(storage);
       await store.activate('alice');
       let row = store.getSnapshot()[0];
@@ -176,7 +200,7 @@ async function setup(storage = disk()) {
     })),
     enqueue: vi.fn(async (_r: DurableOutboxRecord) => projection()),
     cancel: vi.fn(async () => true),
-    history: vi.fn(async () => false),
+    history: vi.fn(async (): Promise<boolean | DurableHistoryAnchor> => false),
     bindProjection: () => () => {},
     cleanup: vi.fn(async () => {}),
     discardUploads: vi.fn(),
@@ -197,13 +221,182 @@ async function setup(storage = disk()) {
   };
 }
 
-// Unit coverage for the legacy decision at the production runner. An untyped
-// message and unrelated wire refusals must never open a second history route.
+it('hands a retained input to the host timeline without retrying delivery or checking history', async () => {
+  const { store, deps, runner } = await setup();
+  const record = message();
+  const prepared = await deps.prepare(record);
+  await store.add({ ...record, state: 'confirming', prepared, enqueueStarted: true });
+  deps.projection.mockResolvedValue({ ...EMPTY_INPUT_PROJECTION, ...projection(record.item.clientId, 'pending'),
+    sessionId: record.item.sessionId, unsentInputs: [{ item: prepared, generation: 'retained-generation' }] });
+  await runner.run();
+  expect(deps.history).not.toHaveBeenCalled();
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    item: record.item, cleanupOutcome: 'accepted',
+  }), false);
+  expect(store.getSnapshot()).toEqual([]);
+});
+
+it.each(['missing', 'confirmed-missing', 'existing', 'archived', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
+  const { store, storage, deps } = await setup();
+  const record = message();
+  record.creation = {
+    draft: { workspaceKind: 'dialogue' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+  };
+  await store.add(record);
+  const cold = createDurableOutbox(storage);
+  await cold.activate('alice');
+  const createMissingDialogue = vi.fn(async () => true);
+  const onHostSessionReady = vi.fn();
+  await createDurableOutboxDelivery({
+    ...deps, store: cold, createMissingDialogue, onHostSessionReady,
+    confirmMissingCreationSession: async (entry, error) =>
+      entry.item.sessionId === record.item.sessionId && error instanceof Error && error.message === 'session not found',
+    session: async () => {
+      if (state === 'confirmed-missing') throw new Error('session not found');
+      if (state === 'missing') throw Object.assign(new Error('Session absent'), { code: 'NOT_FOUND' });
+      return { id: record.item.sessionId, status: state === 'existing' ? 'active' : state };
+    },
+  }).run();
+  expect(createMissingDialogue).toHaveBeenCalledTimes(state === 'missing' || state === 'confirmed-missing' ? 1 : 0);
+  expect(onHostSessionReady).toHaveBeenCalledTimes(state === 'existing' || state === 'archived' ? 1 : 0);
+  if (state === 'deleted') {
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    const restarted = createDurableOutbox(storage);
+    await restarted.activate('alice');
+    const saved = restarted.getSnapshot()[0]!;
+    expect(saved).toMatchObject({
+      item: record.item, state: 'failed', suspended: true,
+      creation: { cancelled: true, editReady: true },
+    });
+    expect(outboxCreationRetryIdentity(saved, () => 'fresh-session')).toEqual({
+      sessionId: 'fresh-session', storageSessionId: record.item.sessionId,
+    });
+    expect(retryCreationPatch(saved)).toBeNull();
+    expect(retryCreationPatch(saved, { ...saved.creation!, draft: { ...saved.creation!.draft, model: 'new-model' } })).toBeNull();
+    expect(retryCreationPatch(saved, { ...saved.creation!, draft: { ...saved.creation!.draft, workingDir: '/base' } })).toBeNull();
+    expect(deletedSessionCreationDraft(saved)).toEqual(deletedSessionCreationDraft(record));
+  } else if (state === 'archived') {
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(cold.getSnapshot()[0]).toMatchObject({ state: 'failed', item: record.item, creation: { hostCreated: true } });
+  } else {
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: record.item,
+      creation: expect.objectContaining({ hostCreated: true }),
+    }));
+    expect(deps.enqueue.mock.calls[0]?.[0].creation?.needsHostCreation).toBeUndefined();
+  }
+});
+
+it('recovers an interrupted project creation as an editable draft after restart', async () => {
+  const { store, storage, deps } = await setup();
+  const record = message();
+  record.creation = {
+    draft: { workspaceKind: 'project', workingDir: '/repo', firstMessage: record.item.text } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', planModeArm: false, restorePermissionMode: null,
+  };
+  await store.add(record);
+  const cold = createDurableOutbox(storage);
+  await cold.activate('alice');
+  await createDurableOutboxDelivery({
+    ...deps, store: cold, sessionPolicy: async () => 'wait',
+    session: async () => { throw new Error('[NOT_FOUND] Session 不存在'); },
+  }).run();
+  expect(cold.getSnapshot()[0]).toMatchObject({
+    state: 'failed', suspended: true,
+    creation: { editReady: true, draft: { firstMessage: record.item.text } },
+  });
+  expect(deps.enqueue).not.toHaveBeenCalled();
+});
+
+it('keeps an unsent project draft when the tombstone is discovered during projection', async () => {
+  const { store, deps, runner } = await setup();
+  const record = message();
+  await store.add({ ...record, creation: {
+    draft: { workingDir: '/project' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', planModeArm: false, restorePermissionMode: null, originalWorkingDir: '/project',
+  } });
+  deps.projection.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
+  deps.session.mockResolvedValue({ id: record.item.sessionId, status: 'deleted' });
+  await runner.run();
+  expect(deps.projection).toHaveBeenCalled();
+  expect(store.getSnapshot()[0]).toMatchObject({ item: record.item, state: 'failed', suspended: true,
+    creation: { cancelled: true, editReady: true, draft: { workingDir: '/project' } } });
+  expect(deps.cleanup).not.toHaveBeenCalled();
+  expect(deps.enqueue).not.toHaveBeenCalled();
+});
+
+it('clears worktree and hostCreateStarted ownership and notifies ledger cleanup when a deleted session retires', async () => {
+  const { store, storage, deps } = await setup();
+  const record = message();
+  record.creation = {
+    draft: { workspaceKind: 'project', workingDir: '/repo/.cindy-worktrees/wt-1', firstMessage: record.item.text } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', needsHostCreation: true, hostCreateStarted: true, failureKind: 'worktree',
+    originalWorkingDir: '/repo', planModeArm: false, restorePermissionMode: null,
+    worktree: {
+      workingDir: '/repo', recoveryKey: 'rk-deleted-1', worktreeAccountId: 'alice',
+      createStarted: true, createdPath: '/repo/.cindy-worktrees/wt-1', createdAt: 42,
+    },
+  };
+  await store.add(record);
+  const onDeletedSessionRetired = vi.fn(async () => { throw new Error('ledger storage unavailable'); });
+  await createDurableOutboxDelivery({
+    ...deps, store, onDeletedSessionRetired,
+    session: async () => ({ id: record.item.sessionId, status: 'deleted' }),
+  }).run();
+  expect(onDeletedSessionRetired).toHaveBeenCalledTimes(1);
+  const restarted = createDurableOutbox(storage);
+  await restarted.activate('alice');
+  const saved = restarted.getSnapshot()[0]!;
+  expect(saved).toMatchObject({
+    state: 'failed', suspended: true,
+    creation: {
+      cancelled: true, editReady: true,
+      draft: { workingDir: '/repo' },
+      worktree: { workingDir: '/repo', recoveryKey: 'rk-deleted-1', worktreeAccountId: 'alice', createStarted: false, createdAt: 42 },
+    },
+  });
+  expect(saved.creation?.needsHostCreation).toBeUndefined();
+  expect(saved.creation?.hostCreateStarted).toBeUndefined();
+  expect(saved.creation?.failureKind).toBeUndefined();
+  expect(saved.creation?.worktree?.createdPath).toBeUndefined();
+  expect(canDiscardUncreatedSession(saved)).toBe(true);
+  expect(deletedSessionCreationDraft(saved)).toEqual(deletedSessionCreationDraft(record));
+});
+
+it('marks hostCreated after createMissingDialogue so a later pre-prepare failure stays on the existing task', async () => {
+  const { store, deps } = await setup();
+  const record = message();
+  record.creation = {
+    draft: { workspaceKind: 'dialogue' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+  };
+  await store.add(record);
+  deps.projection.mockRejectedValueOnce(new Error('ACCESS_REVOKED'));
+  await createDurableOutboxDelivery({
+    ...deps,
+    createMissingDialogue: vi.fn(async () => true),
+    session: async () => { throw Object.assign(new Error('Session absent'), { code: 'NOT_FOUND' }); },
+    retryable: () => false,
+  }).run();
+  const [failed] = store.getSnapshot();
+  expect(failed).toMatchObject({
+    state: 'failed',
+    creation: expect.objectContaining({ hostCreated: true }),
+  });
+  expect(failed?.creation?.needsHostCreation).toBeUndefined();
+  expect(failed?.prepared).toBeUndefined();
+  expect(failed?.template).toBeUndefined();
+  expect(hasUncreatedHostSession(failed!)).toBe(false);
+});
+
 it.each([
   new Error('CHANNEL_NOT_ALLOWED'),
   new DeviceLinkError('ACCESS_REVOKED', 'CHANNEL_NOT_ALLOWED'),
   new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'),
-])('leaves an unrelated history failure on the existing path (%s)', async (error) => {
+])('never uses the legacy read for an unrelated history failure (%s)', async (error) => {
   const { store, deps } = await setup();
   const record = message();
   await store.add({ ...record, state: 'confirming', enqueueStarted: true,
@@ -214,7 +407,118 @@ it.each([
   expect(legacyHistory).not.toHaveBeenCalled();
   expect(deps.enqueue).not.toHaveBeenCalled();
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
+  expect(store.getSnapshot()[0].historyConfirmation).toBe('unconfirmed');
+});
+
+it.each([false, true])('retains the maintenance-refused draft on disk and sends its edits only on manual retry (pasted=%s)', async pasted => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'maintenance-mobile-'));
+  const file = (key: string) => path.join(dir, encodeURIComponent(key));
+  const storage = {
+    ...disk(),
+    getAllKeys: async () => (await fs.readdir(dir)).map(decodeURIComponent),
+    getItem: async key => {
+      try { return await fs.readFile(file(key), 'utf8'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    },
+    setItem: (key, value) => fs.writeFile(file(key), value),
+    removeItem: key => fs.rm(file(key), { force: true }),
+  } satisfies OutboxStorage & { data: Map<string, string> };
+  try {
+    const { store, deps } = await setup(storage);
+    const original = message();
+    original.item.text = Array.from({ length: 24 }, (_, i) => `line-${i}`).join('\n');
+    if (pasted) original.item.pastedTextRanges = [{ start: 0, end: original.item.text.length, display: '24 lines' }];
+    const expected = original.item.text.replace('line-12', 'line-X2');
+    const attachment = { id: 'photo', name: 'photo.png', path: 'uploaded/photo', ext: 'png', size: 12,
+      mimeType: 'image/png', category: 'image' as const };
+    original.item.attachmentSlots = [attachment];
+    original.uploads = [{ slot: 0, fileName: 'slot-0.png', name: 'photo.png', kind: 'image', size: 12 }];
+    await store.add(original);
+    const refusal = new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later');
+    deps.enqueue.mockRejectedValueOnce(refusal);
+    const runner = createDurableOutboxDelivery({ ...deps, describe: formatRemoteError,
+      isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) });
+    await runner.run();
+    const reopened = await setup(storage);
+    await reopened.runner.run();
+    expect(reopened.deps.enqueue).not.toHaveBeenCalled();
+    const [draft] = reopened.store.getSnapshot();
+    expect(isMaintenanceDraft(draft)).toBe(true);
+    expect(isMaintenanceDraft({ ...draft, historyConfirmation: 'unconfirmed' })).toBe(false);
+    expect(maintenanceDraftText(draft)).toBe(original.item.text);
+    const updated = editedMaintenanceDraft(draft, expected, () => undefined);
+    expect(updated).toHaveProperty('prepared', undefined);
+    expect(updated).toHaveProperty('template', undefined);
+    await reopened.store.update(draft, updated);
+    const afterSave = await setup(storage);
+    const [saved] = afterSave.store.getSnapshot();
+    expect(saved).toMatchObject({ state: 'failed', item: { clientId: 'id-1', text: expected },
+      uploads: original.uploads });
+    expect(saved.item.attachmentSlots).toEqual([attachment]);
+    afterSave.deps.prepare.mockImplementation(async record => buildQueuedMessageForEngine(
+      { listAgentSkills: vi.fn() }, { id: record.item.sessionId, workingDir: '/project' } as RemoteSession,
+      record.item.text, new Date(record.createdAt), record.item.clientId, { attachments: outboxItemAttachments(record.item) },
+    ));
+    await afterSave.runner.run();
+    expect(afterSave.deps.enqueue).not.toHaveBeenCalled();
+    await afterSave.store.update(saved, { state: 'queued', error: undefined });
+    await afterSave.runner.run();
+    expect(afterSave.deps.enqueue.mock.calls[0]?.[0].prepared?.files).toEqual([attachment]);
+    expect(afterSave.deps.enqueue.mock.calls.map(([r]) => [r.item.clientId, r.prepared?.text])).toEqual([['id-1', expected]]);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+it('stops at a known refusal and does not dispatch the next message', async () => {
+  const { store, deps } = await setup();
+  await store.add(message());
+  await store.add({ ...message('id-2'), createdAt: 2 });
+  const error = new Error('session is not active');
+  const isEnqueueRefusal = vi.fn((err: unknown) => err === error);
+  deps.enqueue.mockRejectedValueOnce(error);
+  const runner = createDurableOutboxDelivery({ ...deps, isEnqueueRefusal, describe: (err) => (err as Error).message });
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: 'session is not active', enqueueStarted: false });
   expect(store.getSnapshot()[0].historyConfirmation).toBeUndefined();
+  expect(store.getSnapshot()[1].state).toBe('queued');
+  expect(deps.history).not.toHaveBeenCalled();
+  expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-1']);
+});
+
+it.each([false, true])('stops a delayed enqueue after archive (first request already written: %s)', async written => {
+  const { store, deps } = await setup();
+  const record = message();
+  record.creation = { draft: {} as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', planModeArm: false, restorePermissionMode: null, hostCreated: true };
+  await store.add(record);
+  let current = true;
+  const wire = vi.fn();
+  const runner = createDurableOutboxDelivery({
+    ...deps,
+    observeCreationStatus: () => () => current,
+    enqueue: async (_, preSend, onRequestWritten) => {
+      if (written) onRequestWritten?.();
+      current = false;
+      preSend?.();
+      wire();
+      return { ...EMPTY_INPUT_PROJECTION, sessionId: record.item.sessionId };
+    },
+  });
+  await runner.run();
+  expect(wire).not.toHaveBeenCalled();
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: written, item: record.item });
+  expect(store.getSnapshot()[0].historyConfirmation).toBe(written ? 'unconfirmed' : undefined);
+});
+
+it('keeps an earlier uncertain write even when the next attempt is refused', async () => {
+  const { store, deps } = await setup();
+  await store.add({ ...message(), state: 'confirming', enqueueStarted: true, retrySafe: true,
+    prepared: { clientId: 'id-1', durableDelivery: true } as QueuedRemoteMessage });
+  deps.enqueue.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] Account changed before input'));
+  await createDurableOutboxDelivery({ ...deps, isEnqueueRefusal: () => true }).run();
+  expect(deps.enqueue).toHaveBeenCalledOnce();
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed', enqueueStarted: true });
 });
 
 it('restores a waiting confirmation without replaying an interrupted recheck', async () => {
@@ -229,8 +533,6 @@ it('restores a waiting confirmation without replaying an interrupted recheck', a
   expect(deps.enqueue).not.toHaveBeenCalled();
 });
 
-// Unit regression: only a real missing message and a current projection can
-// authorize a resend. The existing legacy recheck only proves delivery.
 describe('resending a missing remote input after explicit confirmation', () => {
   const missing = () => new DeviceLinkError('NOT_FOUND', 'Message does not exist');
   const waiting = (): DurableOutboxRecord => ({
@@ -337,8 +639,6 @@ describe('resending a missing remote input after explicit confirmation', () => {
     await store.update(store.getSnapshot()[0]!, { state: 'queued' });
     const restarted = createDurableOutbox(storage);
     deps.enqueue.mockImplementationOnce(async () => {
-      // The sending fence is on disk before the external write. Simulate a
-      // process dying there and its delayed error arriving after a new launch.
       await restarted.activate('alice');
       throw new DeviceLinkError('INVOKE_TIMEOUT', 'retry reply lost');
     });
@@ -350,6 +650,127 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(restarted.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' });
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
   });
+});
+
+it('settles a late positive history row for an unconfirmed archived send without replaying it', async () => {
+  const { store, deps } = await setup();
+  await store.add({ ...message('a1'), state: 'failed', historyConfirmation: 'unconfirmed',
+    enqueueStarted: true, retrySafe: false, prepared: { clientId: 'a1' } as QueuedRemoteMessage });
+  await store.add({ ...message('a2'), createdAt: 2 });
+  await store.add({ ...message('a3'), createdAt: 3 });
+  let historicalA1 = false;
+  const cacheHistory = vi.fn(async () => historicalA1);
+  const runner = createDurableOutboxDelivery({ ...deps,
+    observedHistory: r => historicalA1 && r.item.clientId === 'a1', cacheHistory,
+    projection: vi.fn(async r => ({ ...projection(r.item.clientId), sessionId: r.item.sessionId })),
+  });
+  await runner.run();
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  expect(deps.history).not.toHaveBeenCalled();
+  expect(cacheHistory).not.toHaveBeenCalled();
+  historicalA1 = true;
+  runner.wake();
+  await runner.run();
+  expect(store.getSnapshot().some(r => r.item.clientId === 'a1')).toBe(false);
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['a2', 'a3']);
+  expect(deps.history).not.toHaveBeenCalled();
+});
+
+it('releases the unconfirmed FIFO head on positive history even while the disk view lags', async () => {
+  const { store, deps } = await setup();
+  await store.add({ ...message('a1'), state: 'failed', historyConfirmation: 'unconfirmed',
+    enqueueStarted: true, retrySafe: false, prepared: { clientId: 'a1' } as QueuedRemoteMessage });
+  await store.add({ ...message('a2'), createdAt: 2 });
+  let rowVisible = false;
+  const runner = createDurableOutboxDelivery({ ...deps,
+    observedHistory: r => rowVisible && r.item.clientId === 'a1',
+    cacheHistory: vi.fn(async () => false),
+  });
+  await runner.run();
+  rowVisible = true;
+  runner.wake();
+  await runner.run();
+  expect(store.getSnapshot().find(r => r.item.clientId === 'a1'))
+    .toMatchObject({ state: 'host-owned', historyConfirmed: true });
+  runner.wake();
+  await runner.run();
+  expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['a2']);
+  expect(deps.history).not.toHaveBeenCalled();
+});
+
+it('clears follow-up activity after its finished reply while keeping the ledger until history catches up', async () => {
+  const { store, deps } = await setup();
+  const target = { deviceId: 'mac-a', sessionId: 'session-a' };
+  const row = (clientId: string, role: RemoteMessage['role'], seconds: number): RemoteMessage => ({
+    id: clientId, clientId, sessionId: target.sessionId, role, content: clientId,
+    createdAt: new Date(seconds * 1_000).toISOString(), toolUseId: null, agentMeta: null,
+  });
+  const first = [
+    row('e1', 'user', 1),
+    { ...row('e1-reply', 'assistant', 2), agentMeta: { turnCompleted: true } },
+  ];
+  const followUp = row('e2', 'user', 3);
+  let page = first;
+  let raw = first;
+  const view = new HistoryViewController<RemoteMessage>({
+    page: async () => ({ version: 1, items: projectHistoryView(page, false), hasMore: false, nextCursor: null }),
+    details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => undefined,
+  });
+  await view.refresh();
+
+  const idle = { ...EMPTY_INPUT_PROJECTION, sessionId: target.sessionId };
+  const running: DeliveryProjection = { ...idle, queueSnapshot: { dispatchClientId: 'e1' } };
+  deps.projection.mockResolvedValueOnce(running).mockResolvedValue(idle);
+  deps.enqueue.mockResolvedValue({ ...running, pendingQueue: [{ clientId: 'e2' } as QueuedRemoteMessage] });
+  const runner = createDurableOutboxDelivery({
+    ...deps,
+    history: async record => raw.some(message => message.role === 'user'
+      && message.sessionId === record.item.sessionId && message.clientId === record.item.clientId),
+    cacheHistory: async record => confirmedHistoryUserClientIds(view.getSnapshot(), []).has(record.item.clientId),
+  });
+  const activity = () => {
+    const records = store.getSnapshot();
+    const clientIds = new Set(records.filter(record => record.historyConfirmed).map(record => record.item.clientId));
+    const replied = repliedHistoryUserClientIds(view.getSnapshot(), raw, { sessionId: target.sessionId, clientIds });
+    return hasActiveOutboxHandoff(records, target, {
+      relayOnline: true, targetAvailable: true, deviceUnresponsive: false, autoRecoveringError: false, syncInProgress: false,
+    }, replied);
+  };
+  await store.add(message('e2'));
+  await runner.run();
+  expect(store.getSnapshot()[0]?.state).toBe('confirming');
+  raw = [...first, followUp];
+  runner.wake();
+  await runner.run();
+  expect(store.getSnapshot()).toMatchObject([{ state: 'host-owned', historyConfirmed: true }]);
+  expect(activity()).toBe(true);
+
+  const reply = row('e2-reply', 'assistant', 4);
+  raw = [...raw, { ...reply, agentMeta: { isStreaming: true } }];
+  expect(activity()).toBe(true);
+  const completedReply = { ...reply, agentMeta: { turnCompleted: true } };
+  raw = [...first, followUp, { ...completedReply, sessionId: 'other-task' }];
+  expect(activity()).toBe(true);
+  raw = [...first, followUp, row('other-input', 'user', 4), completedReply];
+  expect(activity()).toBe(true);
+  raw = [...first, followUp, completedReply];
+  expect(activity()).toBe(false);
+  expect(store.getSnapshot()).toHaveLength(1);
+  expect(deps.cleanup).not.toHaveBeenCalled();
+
+  page = raw;
+  await view.refresh();
+  runner.wake();
+  await runner.run();
+  expect(store.getSnapshot()).toEqual([]);
+  expect(deps.cleanup).toHaveBeenCalledOnce();
+  expect(deps.enqueue.mock.calls.map(([record]) => record.item.clientId)).toEqual(['e2']);
 });
 
 describe('disabled Cindy Make outbox recovery', () => {
@@ -396,7 +817,8 @@ describe('disabled Cindy Make outbox recovery', () => {
 
   it.each(['offline', 'missing', 'mismatch'])('retains an unknown record on %s and resumes ordinary delivery after recovery', async (failure) => {
     const { store, storage, deps } = await setup();
-    await store.add(message());
+    const original = message();
+    await store.add(original);
     const readSession = vi.fn<() => Promise<{ id: string; source?: string } | null>>()
       .mockResolvedValue({ id: 'session-a', source: 'cc' });
     if (failure === 'offline') readSession.mockRejectedValueOnce(new Error('offline'));
@@ -407,12 +829,12 @@ describe('disabled Cindy Make outbox recovery', () => {
       }),
     });
     await delivery.run();
-    expect(store.getSnapshot()).toEqual([message()]);
+    expect(store.getSnapshot()).toEqual([original]);
     expect(deps.projection).not.toHaveBeenCalled();
     expect(deps.cleanup).not.toHaveBeenCalled();
     const coldStart = createDurableOutbox(storage);
     await coldStart.activate('alice');
-    expect(coldStart.getSnapshot()).toEqual([message()]);
+    expect(coldStart.getSnapshot()).toEqual([original]);
     delivery.wake();
     await delivery.run();
     expect(deps.enqueue).toHaveBeenCalledOnce();
@@ -449,7 +871,8 @@ describe('disabled Cindy Make outbox recovery', () => {
 
   it('does not consume a record after the owner changes during metadata lookup', async () => {
     const { store, deps, deactivate } = await setup();
-    await store.add(message());
+    const original = message();
+    await store.add(original);
     await createDurableOutboxDelivery({ ...deps,
       sessionPolicy: (record) => cindyMakeOutboxPolicy(record, {
         knownSession: () => undefined,
@@ -457,7 +880,7 @@ describe('disabled Cindy Make outbox recovery', () => {
         isCurrent: deps.isCurrent,
       }),
     }).run();
-    expect(store.getSnapshot()).toEqual([message()]);
+    expect(store.getSnapshot()).toEqual([original]);
     expect(deps.cleanup).not.toHaveBeenCalled();
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
@@ -478,8 +901,6 @@ describe("durable mobile outbox ownership", () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(deps.cleanup).not.toHaveBeenCalled();
 
-    // Withdrawal can overtake the history lookup. Only the next host receipt
-    // proves removal; missing history alone must never delete or resend the row.
     deps.projection.mockResolvedValue(projection('id-1', 'removed'));
     runner.wake();
     await runner.run();
@@ -495,7 +916,7 @@ describe("durable mobile outbox ownership", () => {
     deps.projection.mockResolvedValue({ ...projection(), inputDeliveryVersion: undefined });
     deps.history.mockRejectedValue(new Error('[NOT_FOUND] Message 不存在'));
     await runner.run();
-    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: 'check receipt' });
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' });
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(deps.cleanup).not.toHaveBeenCalled();
   });
@@ -541,7 +962,6 @@ describe("durable mobile outbox ownership", () => {
     await store.update(store.getSnapshot()[0]!, isDurableOutboxUnsent(record)
       ? { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true }
       : { state: 'confirming', cancelRequested: true });
-    // Cold restart, with the same offline gate used by the bridge.
     const { deps, store: restarted } = await setup(storage);
     deps.projection.mockRejectedValue(new Error('offline'));
     await createDurableOutboxDelivery({ ...deps, canRun: (r) => r.cleanupOutcome !== undefined }).run();
@@ -597,6 +1017,56 @@ describe("durable mobile outbox ownership", () => {
     expect(deps.enqueue).toHaveBeenCalledOnce();
     expect(deps.enqueue.mock.calls[0]?.[0].item.clientId).toBe('other');
     expect(store.getSnapshot().find((r) => r.item.clientId === 'id-1')?.draftHandoff).toBeDefined();
+  });
+  it.each(['writing-send-marker', 'awaiting-receipt'] as const)('recovers a follow-up interrupted while %s', async phase => {
+    const first = await setup();
+    const id = 'follow-up';
+    await first.store.add(message(id));
+    const reached = deferred<void>();
+    const resume = deferred<void>();
+    const delivered: string[] = [];
+    if (phase === 'writing-send-marker') {
+      const write = first.storage.setItem;
+      first.storage.setItem = async (key, value) => {
+        if (JSON.parse(value).state === 'sending') {
+          reached.resolve();
+          await resume.promise;
+          throw new Error('process stopped before the send marker was committed');
+        }
+        await write(key, value);
+      };
+    }
+    first.deps.enqueue.mockImplementation(async r => {
+      delivered.push(r.item.clientId);
+      reached.resolve();
+      await resume.promise;
+      return projection(id, 'accepted');
+    });
+    const attempt = first.runner.run();
+    await reached.promise;
+    first.runner.stop();
+    resume.resolve();
+    await attempt;
+    const recovered = await setup(first.storage);
+    const [row] = recovered.store.getSnapshot();
+    expect(isDurableOutboxUnsent(row!)).toBe(phase === 'writing-send-marker');
+    if (phase === 'writing-send-marker') {
+      await recovered.store.update(row!, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true });
+    } else {
+      recovered.deps.projection.mockImplementation(async r =>
+        projection(r.item.clientId, delivered.includes(r.item.clientId) ? 'accepted' : 'unknown'));
+    }
+    await recovered.runner.run();
+    if (phase === 'awaiting-receipt') {
+      expect(recovered.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', item: { clientId: id } });
+      recovered.deps.history.mockResolvedValue(true);
+      recovered.runner.wake();
+      await recovered.runner.run();
+    }
+    expect(delivered).toEqual(phase === 'writing-send-marker' ? [] : [id]);
+    expect(recovered.deps.enqueue).not.toHaveBeenCalled();
+    expect(recovered.store.getSnapshot()).toEqual([]);
+    expect(recovered.deps.cleanup).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ clientId: id }) }), phase === 'writing-send-marker');
   });
   it('keeps preparation explicitly unsent if the sending write fails before a crash', async () => {
     const { store, runner, deps, storage } = await setup();
@@ -846,6 +1316,17 @@ describe("durable mobile outbox ownership", () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(deps.cleanup).not.toHaveBeenCalled();
   });
+  it('settles a Host-removed input at its original ID without replay or history confirmation', async () => {
+    const { store, runner, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', retrySafe: true,
+      prepared: { clientId: 'id-1', durableDelivery: true } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue(projection('id-1', 'removed'));
+    await runner.run();
+    expect(deps.projection).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }));
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.history).not.toHaveBeenCalled();
+  });
   it.each(['removed', 'history'] as const)('does not authorize remote attachment deletion from %s evidence', async (evidence) => {
     const { store, runner, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true,
@@ -881,7 +1362,6 @@ describe("durable mobile outbox ownership", () => {
     await runner.run();
     expect(projectOptimisticUserMessages(source, slots).map((r) => r.clientId)).toEqual(['id-1', 'reply']);
     expect(settled).toHaveBeenCalledWith('id-1');
-    // A retry and a newly mounted page cannot infer another historical boundary.
     const current = store.getSnapshot()[0]!;
     const retry = await store.update(current, { state: 'queued' });
     await store.update(retry, { state: 'sending' });
@@ -978,11 +1458,56 @@ describe("durable mobile outbox ownership", () => {
     await store.add({ ...message("c", "c"), deviceId: "a.b" });
     expect(storage.data.size).toBe(2);
   });
+
+  it("persists and validates timelineAnchor across restart and captures idle vs busy boundaries", async () => {
+    expect(captureOutboxTimelineAnchor({
+      busy: true,
+      observedMessages: [{ id: 'm1', clientId: 'c1', createdAt: '2026-09-12T00:00:01.000Z', agentMeta: null }],
+    })).toBeUndefined();
+    expect(captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: [],
+      historySnapshot: { ready: false, hasMore: false, items: [] },
+    })).toBeUndefined();
+    expect(captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: [],
+      historySnapshot: { ready: true, hasMore: false, items: [] },
+    })).toEqual({ firstInSession: true });
+    expect(captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: [
+        { id: 'm1', clientId: 'c1', createdAt: '2026-09-12T00:00:01.000Z', agentMeta: null },
+        { id: 'mobile-system-1', clientId: 'mobile-system-1', createdAt: '2030-01-01T00:00:00.000Z', agentMeta: null },
+        { id: 'm2', clientId: 'c2', createdAt: '2030-01-01T00:00:02.000Z', agentMeta: { isStreaming: true } },
+      ],
+    })).toEqual({
+      precedingClientIds: ['c1'],
+      afterCreatedAt: '2026-09-12T00:00:01.000Z',
+    });
+    expect(isDurableOutboxTimelineAnchor({})).toBe(false);
+    expect(isDurableOutboxTimelineAnchor({ afterCreatedAt: 'not-a-date' })).toBe(false);
+    expect(isDurableOutboxTimelineAnchor({ firstInSession: true, afterRowid: 9 })).toBe(false);
+
+    const storage = disk();
+    const store = createDurableOutbox(storage);
+    await store.activate("alice");
+    const anchored: DurableOutboxRecord = {
+      ...message("id-anchored"),
+      timelineAnchor: {
+        precedingClientIds: ['u0', 'a0'],
+        afterCreatedAt: '2026-09-12T00:00:01.000Z',
+        afterRowid: 9,
+      },
+    };
+    await store.add(anchored);
+    const restarted = createDurableOutbox(storage);
+    await restarted.activate("alice");
+    expect(restarted.getSnapshot()).toEqual([anchored]);
+  });
 });
 
 describe("app-owned delivery and reconciliation", () => {
-  // #4841 (unit): unlike the generic retry fixtures, use the Mobile API error
-  // from a DNS failure during attachment presign and see whether the same item can send.
   it('keeps an unsent item queued when Android DNS blocks attachment presign', async () => {
     const { store, deps } = await setup();
     const offline = new Error('fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname');
@@ -1034,16 +1559,16 @@ describe("app-owned delivery and reconciliation", () => {
     await first.store.add(host === 'legacy' ? message() : { ...message(), retrySafe: false,
       prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
     await first.runner.run();
-    expect(first.store.getSnapshot()[0]).toMatchObject({ state: 'confirming', error: 'check receipt' });
+    expect(first.store.getSnapshot()[0]).toMatchObject({ state: 'confirming', error: undefined });
     first.runner.stop();
     const second = await setup(first.storage);
     second.deps.projection.mockResolvedValue(legacy);
     await second.runner.run();
-    expect(second.store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: 'check receipt' });
+    expect(second.store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' });
     expect(second.deps.enqueue).not.toHaveBeenCalled();
     expect(second.deps.cleanup).not.toHaveBeenCalled();
     second.deps.history.mockResolvedValue(true);
-    second.runner.wake();
+    await second.store.update(second.store.getSnapshot()[0]!, { historyConfirmation: 'requested' });
     await second.runner.run();
     expect(second.store.getSnapshot()).toEqual([]);
     expect(second.deps.cleanup).toHaveBeenCalledOnce();
@@ -1055,7 +1580,7 @@ describe("app-owned delivery and reconciliation", () => {
     await store.add({ ...message('id-2'), createdAt: 2 });
     deps.projection.mockResolvedValue({ pendingQueue: [{ clientId: 'id-1' }], clearBoundaryMs: null } as unknown as DeliveryProjection);
     await runner.run();
-    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', error: 'check receipt' });
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', error: undefined });
     deps.projection.mockResolvedValue({ pendingQueue: [], clearBoundaryMs: 123 } as unknown as DeliveryProjection);
     runner.wake();
     await runner.run();
@@ -1121,9 +1646,6 @@ describe("app-owned delivery and reconciliation", () => {
     expect(restarted.deps.enqueue).not.toHaveBeenCalled();
     expect(restarted.deps.cleanup).toHaveBeenCalledOnce();
   });
-  // Unit regression: a recovered host-owned record plus confirmed local history
-  // must retire its pending bubble even when projection/history RPCs are unavailable.
-  // Existing restart cases returned those RPCs before checking the local cache.
   it('releases an already cached host-owned send before contacting the host', async () => {
     const { store, deps } = await setup();
     await store.add({ ...message(), state: 'host-owned', retrySafe: true });
@@ -1158,6 +1680,84 @@ describe("app-owned delivery and reconciliation", () => {
     expect(deps.enqueue.mock.calls.map(([record]) => record.item.clientId)).toEqual(['id-2']);
     expect(store.getSnapshot().find(record => record.item.clientId === 'id-1')?.historyConfirmed).toBe(true);
   });
+  it.each([true, false])('persists historyAnchor on caching lag and settles after restart without remote reads (durable=%s)', async (durable) => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const first = await setup();
+    await first.store.add({ ...message(), state: durable ? 'host-owned' : 'confirming',
+      retrySafe: durable, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deps.history.mockResolvedValue(anchor);
+    first.deps.projection.mockResolvedValue(durable ? projection('id-1', 'accepted')
+      : { pendingQueue: [] } as unknown as DeliveryProjection);
+    await createDurableOutboxDelivery({ ...first.deps, cacheHistory: async () => false }).run();
+    expect(first.store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', historyConfirmed: true, historyAnchor: anchor,
+    });
+
+    const restarted = await setup(first.storage);
+    restarted.deps.projection.mockRejectedValue(new Error('offline'));
+    restarted.deps.history.mockRejectedValue(new Error('offline'));
+    const cacheRestored = vi.fn(async (record, passedAnchor) => {
+      expect(restarted.store.getSnapshot().includes(record)).toBe(true);
+      return (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid;
+    });
+    await createDurableOutboxDelivery({ ...restarted.deps, cacheHistory: cacheRestored }).run();
+    expect(restarted.store.getSnapshot()).toEqual([]);
+    expect(restarted.deps.projection).not.toHaveBeenCalled();
+    expect(restarted.deps.history).not.toHaveBeenCalled();
+    expect(restarted.deps.cleanup).toHaveBeenCalledOnce();
+  });
+  it('self-heals pre-fix historyConfirmed durable rows without historyAnchor on age-out, bridging, removal, and read errors', async () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const agedOut = await setup();
+    await agedOut.store.add({ ...message('aged'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    agedOut.deps.projection.mockResolvedValue(projection('aged', 'accepted'));
+    agedOut.deps.history.mockResolvedValue(anchor);
+    const cacheWithAnchor = vi.fn(async (record, passedAnchor) => {
+      expect(agedOut.store.getSnapshot().includes(record)).toBe(true);
+      return (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid;
+    });
+    await createDurableOutboxDelivery({ ...agedOut.deps, cacheHistory: cacheWithAnchor }).run();
+    expect(agedOut.store.getSnapshot()).toEqual([]);
+    expect(agedOut.deps.history).toHaveBeenCalledOnce();
+    expect(agedOut.deps.cleanup).toHaveBeenCalledOnce();
+
+    const bridging = await setup();
+    await bridging.store.add({ ...message('bridge'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    bridging.deps.projection.mockResolvedValue(projection('bridge', 'accepted'));
+    bridging.deps.history.mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({ ...bridging.deps, cacheHistory: async () => false });
+    await runner.run();
+    expect(bridging.store.getSnapshot()[0]?.historyAnchor).toEqual(anchor);
+    expect(bridging.deps.history).toHaveBeenCalledOnce();
+    runner.wake();
+    await runner.run();
+    expect(bridging.deps.history).toHaveBeenCalledOnce();
+
+    const removed = await setup();
+    await removed.store.add({ ...message('gone'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    removed.deps.projection.mockResolvedValue(projection('gone', 'removed'));
+    await createDurableOutboxDelivery({ ...removed.deps, cacheHistory: async () => false }).run();
+    expect(removed.store.getSnapshot()).toEqual([]);
+    expect(removed.deps.history).not.toHaveBeenCalled();
+    expect(removed.deps.cleanup).toHaveBeenCalledOnce();
+
+    const downgraded = await setup();
+    await downgraded.store.add({ ...message('keep'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    downgraded.deps.projection.mockRejectedValue(Object.assign(new Error('denied'), { code: 'CHANNEL_NOT_ALLOWED' }));
+    await createDurableOutboxDelivery({
+      ...downgraded.deps, cacheHistory: async () => false, retryable: () => false,
+    }).run();
+    expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
+  });
+  it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
+    const first = await setup();
+    await first.store.add({
+      ...message(), state: 'host-owned', historyConfirmed: true,
+      historyAnchor: { createdAt: 'not-a-date', rowid: 1 },
+    });
+    const reloaded = await setup(first.storage);
+    expect(reloaded.store.getSnapshot()).toEqual([]);
+  });
   it('does not release a send if its owner changes while history is being cached', async () => {
     const { store, deps, deactivate } = await setup();
     await store.add({ ...message(), state: 'host-owned', retrySafe: true });
@@ -1166,8 +1766,6 @@ describe("app-owned delivery and reconciliation", () => {
     expect(store.getSnapshot()[0]?.cleanupOutcome).toBeUndefined();
     expect(deps.cleanup).not.toHaveBeenCalled();
   });
-  // Unit, #11930: restart coverage misses losing the enqueue reply while still
-  // in background. The same send should show as pending and reconcile on backoff.
   it('reconciles a lost reply in the original background window without resending', async () => {
     vi.useFakeTimers();
     try {
@@ -1186,8 +1784,6 @@ describe("app-owned delivery and reconciliation", () => {
         expect.soft(isPendingPlainText(uncertain)).toBe(true);
 
         deps.projection.mockResolvedValue(projection(record.item.clientId, 'accepted'));
-        // Releasing the last background hold stops the connection. The receipt
-        // must settle this send even when the remote history is unavailable.
         deps.history.mockRejectedValue(new Error('background connection stopped'));
         await vi.advanceTimersByTimeAsync(2_000);
         await runner.run();
@@ -1246,7 +1842,7 @@ describe("app-owned delivery and reconciliation", () => {
     } as unknown as DeliveryProjection);
     await second.runner.run();
     expect(second.deps.enqueue).not.toHaveBeenCalled();
-    expect(second.store.getSnapshot()[0]?.error).toBe("check receipt");
+    expect(second.store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' });
   });
   it("does not replay a message after the desktop clear boundary changes", async () => {
     const { store, runner, deps } = await setup();
@@ -1468,12 +2064,40 @@ it('persists companion identity across restart and refuses a changed resource be
   await store.add({ ...message(), resourceRef });
   const restarted = createDurableOutbox(storage); await restarted.activate('alice');
   expect(restarted.getSnapshot()[0].resourceRef).toEqual(resourceRef);
-  const beforeEnqueue = vi.fn(async () => { throw new Error('ACCESS_REVOKED'); });
-  const guarded = createDurableOutboxDelivery({ ...deps, store: restarted, beforeEnqueue, retryable: () => false });
+  const validateResource = vi.fn(async () => { throw new Error('ACCESS_REVOKED'); });
+  const guarded = createDurableOutboxDelivery({ ...deps, store: restarted, validateResource, retryable: () => false });
   await guarded.run();
-  expect(beforeEnqueue).toHaveBeenCalledTimes(1); expect(deps.enqueue).not.toHaveBeenCalled();
+  expect(validateResource).toHaveBeenCalledTimes(1); expect(deps.enqueue).not.toHaveBeenCalled();
   expect(restarted.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, resourceRef });
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
+});
+
+it.each([true, false])('revalidates a tapped companion message in the background before enqueue (valid=%s)', async (valid) => {
+  const { store, deps } = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  const record = { ...message(), resourceRef };
+  const release = vi.fn();
+  const validateResource = vi.fn(async () => {
+    if (!valid) throw new Error('ACCESS_REVOKED');
+  });
+  const end = beginOutboxBackgroundSend(record, () => release, async () => ({ budgetMs: 8_000, end() {} }));
+  try {
+    await store.add(record);
+    const runner = createDurableOutboxDelivery({
+      ...deps, canRun: hasOutboxBackgroundSend, validateResource, retryable: () => false,
+    });
+    await runner.run();
+    expect(validateResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }), resourceRef);
+    if (valid) {
+      await runner.run();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(validateResource.mock.invocationCallOrder[0]).toBeLessThan(deps.enqueue.mock.invocationCallOrder[0]);
+    } else {
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+    }
+  } finally { end(); }
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('does not drop the resource gate when its persisted identity is corrupt', async () => {
@@ -1488,13 +2112,14 @@ it('does not drop the resource gate when its persisted identity is corrupt', asy
 });
 
 it('cancels an enqueue if its page-independent resource check spans an account or foreground change', async () => {
-  const { store, deps, deactivate } = await setup(); await store.add(message());
+  const { store, deps, deactivate } = await setup();
+  await store.add({ ...message(), resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' } });
   const check = deferred<void>();
-  const beforeEnqueue = vi.fn(() => check.promise);
-  const guarded = createDurableOutboxDelivery({ ...deps, beforeEnqueue });
+  const validateResource = vi.fn(() => check.promise);
+  const guarded = createDurableOutboxDelivery({ ...deps, validateResource });
   const run = guarded.run();
-  for (let n = 0; n < 40 && !beforeEnqueue.mock.calls.length; n++) await Promise.resolve();
-  expect(beforeEnqueue).toHaveBeenCalledTimes(1);
+  for (let n = 0; n < 40 && !validateResource.mock.calls.length; n++) await Promise.resolve();
+  expect(validateResource).toHaveBeenCalledTimes(1);
   deactivate(); check.resolve(); await run;
   expect(deps.enqueue).not.toHaveBeenCalled(); expect(store.getSnapshot()[0].enqueueStarted).toBe(false);
 });
@@ -1506,7 +2131,17 @@ describe('known projection first send', () => {
   it('makes the enqueue the only round trip for a never-sent message', async () => {
     const { store, deps } = await setup();
     await store.add(message());
-    await createDurableOutboxDelivery({ ...deps, knownProjection: known }).run();
+    const update = vi.spyOn(store, 'update');
+    const events: string[] = [];
+    await createDurableOutboxDelivery({
+      ...deps, knownProjection: known,
+      trace: event => events.push(event),
+      onHandedOff: record => events.push(record.state),
+    }).run();
+    expect(events.slice(-2)).toEqual(['send accepted', 'host-owned']);
+    expect(update.mock.calls.find(([, patch]) => patch.prepared)?.[1]).toMatchObject({
+      state: 'sending', enqueueStarted: true,
+    });
     expect(deps.projection).not.toHaveBeenCalled();
     expect(deps.enqueue).toHaveBeenCalledOnce();
     expect(store.getSnapshot()[0]).toMatchObject({
@@ -1572,9 +2207,35 @@ describe('known projection first send', () => {
   });
 });
 
+it.each([false, true])('overlaps first-send reads and respects owner loss (owner lost: %s)', async (ownerLost) => {
+  const { store, deps, deactivate } = await setup();
+  await store.add(message());
+  const pendingProjection = deferred<DeliveryProjection>();
+  deps.projection.mockReturnValueOnce(pendingProjection.promise);
+  const session = { id: 'session', workingDir: '/dialogue' } as RemoteSession;
+  const read = vi.fn(async () => session);
+  const run = createDurableOutboxDelivery({ ...deps, readSessionForPreparation: read }).run();
+  for (let n = 0; n < 40 && !deps.projection.mock.calls.length; n++) await Promise.resolve();
+  try {
+    expect(deps.projection).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  } finally {
+    if (ownerLost) deactivate();
+    pendingProjection.resolve({ ...projection('id-1'), clearBoundaryMs: 9 });
+    await run;
+  }
+  if (ownerLost) {
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  } else {
+    expect(deps.prepare).toHaveBeenCalledWith(expect.anything(), session);
+    expect(deps.enqueue).toHaveBeenCalledWith(expect.objectContaining({ clearBoundaryMs: 9, enqueueStarted: true }));
+  }
+});
+
 describe('outbox projection authority', () => {
   const bindProjection = (record: DurableOutboxRecord) =>
-    bindOutboxProjection(remoteSessionStore, record.item.sessionId, () => 0);
+    bindOutboxProjection(remoteSessionStore, record.item.sessionId, record.deviceId, () => 0);
 
   it('applies the enqueue response after the preflight projection advances authority', async () => {
     const { store, deps } = await setup();
@@ -1605,7 +2266,7 @@ describe('outbox projection authority', () => {
       await createDurableOutboxDelivery({
         ...deps,
         bindProjection(record) {
-          const apply = bindOutboxProjection(remoteSessionStore, record.item.sessionId, () => epoch);
+          const apply = bindOutboxProjection(remoteSessionStore, record.item.sessionId, record.deviceId, () => epoch);
           return (snapshot) => {
             const appliedEpoch = apply(snapshot);
             if (appliedEpoch !== undefined) appliedEpochs.push(appliedEpoch);
@@ -1701,4 +2362,497 @@ it('frees each delivery slot as soon as that delivery settles, not when its whol
     expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toContain('third'));
   slow.resolve(projection('slow'));
   await batch;
+});
+
+describe('offline durable creation, monotonic ordering, and peer wake gating', () => {
+  it('preserves FIFO after a clock correction and restart without inflating timestamps', async () => {
+    const storage = disk();
+    const first = await setup(storage);
+    await first.store.add({ ...message('m1', 'session-order'), createdAt: 30_000, sendAtMs: 30_000 });
+    const { store, runner } = await setup(storage);
+    await store.add({ ...message('m2', 'session-order'), createdAt: 4_000 });
+    expect(store.getSnapshot().map(({ item, createdAt, localSeq }) => [item.clientId, createdAt, localSeq]))
+      .toEqual([['m1', 30_000, 1], ['m2', 4_000, 2]]);
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(5_000);
+    try {
+      await runner.run();
+      await runner.run();
+      expect(store.getSnapshot().map(({ sendAtMs }) => sendAtMs)).toEqual([30_000, 5_000]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('creates missing project+worktree sessions via createMissingSession, runs afterHostSessionReady, and flushes FIFO follow-ups', async () => {
+    const { store, deps } = await setup();
+    const steps: string[] = [];
+    let sessionCreated = false;
+    const first: DurableOutboxRecord = {
+      ...message('first', 'session-wt'),
+      createdAt: 100,
+      creation: {
+        deviceName: 'Mac Studio',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'high',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'first',
+        },
+        worktree: {
+          workingDir: '/repo',
+          recoveryKey: 'rk-1',
+          worktreeAccountId: 'acct-1',
+        },
+      },
+    };
+    const followUp: DurableOutboxRecord = { ...message('second', 'session-wt'), createdAt: 101 };
+    await store.add(first);
+    await store.add(followUp);
+    expect(isPendingHostCreation(first)).toBe(true);
+
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      session: async () => (sessionCreated ? ({ id: 'session-wt', workingDir: '/repo/.worktrees/wt-1', status: 'active' } as RemoteSession) : null),
+      createMissingSession: async (record, updateRecord) => {
+        steps.push(`create:${record.item.clientId}`);
+        sessionCreated = true;
+        await updateRecord({
+          creation: {
+            ...record.creation!,
+            worktree: { ...record.creation!.worktree!, createdPath: '/repo/.worktrees/wt-1' },
+          },
+        });
+        return true;
+      },
+      afterHostSessionReady: async (record) => {
+        steps.push(`ready:${record.item.clientId}`);
+      },
+      enqueue: vi.fn(async (record) => {
+        steps.push(`enqueue:${record.item.clientId}`);
+        return projection(record.item.clientId);
+      }),
+    });
+
+    await delivery.run();
+    await delivery.run();
+    expect(steps).toEqual([
+      'create:first',
+      'ready:first',
+      'enqueue:first',
+      'enqueue:second',
+    ]);
+    expect(store.getSnapshot().every((r) => r.state === 'host-owned')).toBe(true);
+  });
+
+  it('persists failureKind on terminal worktree/model creation failure and recovers in place when updated', async () => {
+    const { store, deps } = await setup();
+    let sessionCreated = false;
+    const record: DurableOutboxRecord = {
+      ...message('first', 'session-recover'),
+      createdAt: 200,
+      creation: {
+        deviceName: 'Mac Studio',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'bad-model',
+          providerId: 'openai',
+          effort: 'high',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+        worktree: {
+          workingDir: '/repo',
+          recoveryKey: 'rk-2',
+          worktreeAccountId: 'acct-1',
+        },
+      },
+    };
+    await store.add(record);
+
+    const createdDirs: string[] = [];
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      session: async () => (sessionCreated ? ({ id: 'session-recover', workingDir: '/repo', status: 'active' } as RemoteSession) : null),
+      classifyCreationFailure: classifyOutboxCreationFailure,
+      createMissingSession: async (current) => {
+        if (!current.creation?.worktree?.fallbackToBaseDir) {
+          throw new OutboxCreationError('worktree', 'Branch conflict');
+        }
+        sessionCreated = true;
+        createdDirs.push(current.creation.draft.workingDir);
+        return true;
+      },
+    });
+
+    await delivery.run();
+    const failed = store.getSnapshot()[0]!;
+    expect(failed.state).toBe('failed');
+    expect(failed.creation?.failureKind).toBe('worktree');
+    expect(hasUncreatedHostSession(failed)).toBe(true);
+
+    await store.update(failed, {
+      state: 'queued',
+      suspended: false,
+      error: undefined,
+      creation: {
+        ...failed.creation!,
+        needsHostCreation: true,
+        failureKind: undefined,
+        draft: { ...failed.creation!.draft, workingDir: '/repo' },
+        worktree: { ...failed.creation!.worktree!, fallbackToBaseDir: true },
+      },
+    });
+    await delivery.run();
+    expect(createdDirs).toEqual(['/repo']);
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('keeps retryable upload failures queued without marking failedUploadSlot', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('img-msg', 'session-upload'),
+      item: {
+        ...message('img-msg', 'session-upload').item,
+        attachmentSlots: [null],
+        slotMeta: [{ kind: 'image', previewUri: 'file:///photo.jpg', name: 'photo.jpg' }],
+        slotByLocalId: { local1: 0 },
+        waitingIds: ['local1'],
+      },
+      uploads: [{
+        slot: 0,
+        fileName: 'slot-0.jpg',
+        name: 'photo.jpg',
+        size: 100,
+        mimeType: 'image/jpeg',
+        kind: 'image',
+      }],
+    };
+    await store.add(record);
+    const retryableErr = Object.assign(new Error('附件上传超时'), { retryable: true });
+    let attempts = 0;
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      upload: async () => {
+        attempts += 1;
+        if (attempts === 1) throw retryableErr;
+        return {
+          id: 'att-1',
+          name: 'photo.jpg',
+          path: 'cindy-oss-attach://key-1',
+          url: 'cindy-oss-attach://key-1',
+          category: 'image',
+          mimeType: 'image/jpeg',
+          ext: '.jpg',
+          size: 100,
+        };
+      },
+    });
+
+    await delivery.run();
+    const afterFirst = store.getSnapshot()[0]!;
+    expect(afterFirst.state).toBe('queued');
+    expect(afterFirst.failedUploadSlot).toBeUndefined();
+
+    delivery.wake();
+    await delivery.run();
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('retains the OSS receipt and object across a failed slot write and acknowledges after retry commits', async () => {
+    const storage = disk();
+    const { store, deps } = await setup(storage);
+    const record = message();
+    const pendingTransfer = { kind: 'oss' as const, transferId: 'receipt-1', key: 'uploads/key-1',
+      sha256: 'a'.repeat(64), mimeType: 'image/jpeg' };
+    record.item.attachmentSlots = [null];
+    record.uploads = [{ slot: 0, fileName: 'slot-0.jpg', name: 'photo.jpg', kind: 'image', size: 100, pendingTransfer }];
+    await store.add(record);
+    const attachment = { id: 'photo', name: 'photo.jpg', ext: '.jpg', size: 100, category: 'image' as const,
+      mimeType: 'image/jpeg', path: buildAttachmentOssRef({ ossKey: pendingTransfer.key }) };
+    const acknowledgeUpload = vi.fn(async () => {
+      const row = JSON.parse([...storage.data.values()][0]!) as DurableOutboxRecord;
+      expect(row.item.attachmentSlots).toEqual([attachment]);
+      expect(row.uploads[0]?.pendingTransfer).toBeUndefined();
+    });
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload: vi.fn(), acknowledgeUpload } });
+    const write = storage.setItem;
+    let failSlotWrite = true;
+    storage.setItem = async (key, value) => {
+      if (failSlotWrite && JSON.parse(value).item.attachmentSlots[0]) throw new Error('disk full');
+      await write(key, value);
+    };
+    const discardUploads = vi.fn();
+    const upload = vi.fn(async (_row, source) => {
+      expect(source.pendingTransfer).toEqual(pendingTransfer);
+      return attachment;
+    });
+    const delivery = createDurableOutboxDelivery({ ...deps, upload, discardUploads, onUploadCommitted: finishDurableUploadTransfer, retryable: () => true });
+    try {
+      await delivery.run();
+      expect(store.getSnapshot()[0]?.uploads[0]?.pendingTransfer).toEqual(pendingTransfer);
+      expect(acknowledgeUpload).not.toHaveBeenCalled();
+      expect(discardUploads).not.toHaveBeenCalled();
+      failSlotWrite = false;
+      delivery.wake();
+      await delivery.run();
+      expect(acknowledgeUpload).toHaveBeenCalledExactlyOnceWith(pendingTransfer.transferId);
+      await expect(acknowledgeUpload.mock.results[0]?.value).resolves.toBeUndefined();
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
+  });
+
+  it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
+    const link = { status: 'online', getPresenceAvailability: () => true };
+    expect(canConnectOutboxPeer(link, 'mac-1', {
+      localNetworkStatus: 'available',
+      isDeviceUnresponsive: () => false,
+    })).toBe(true);
+    expect(canConnectOutboxPeer(link, 'mac-1', {
+      localNetworkStatus: 'unavailable',
+      isDeviceUnresponsive: () => false,
+    })).toBe(false);
+    expect(canConnectOutboxPeer(link, 'mac-1', {
+      localNetworkStatus: 'available',
+      isDeviceUnresponsive: (id) => id === 'mac-1',
+    })).toBe(false);
+  });
+
+  it('re-enters afterHostSessionReady after a transient failure before enqueuing the first message', async () => {
+    const { store, deps } = await setup();
+    let sessionCreated = false;
+    let createCalls = 0;
+    let postCreateCalls = 0;
+    const record: DurableOutboxRecord = {
+      ...message('first', 'session-post-create'),
+      createdAt: 300,
+      creation: {
+        deviceName: 'Mac Studio',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+        orcaEnable: { workerAgent: 'codex', workerRole: 'reviewer' } as never,
+      },
+    };
+    await store.add(record);
+
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      session: async () => (sessionCreated ? ({ id: 'session-post-create', workingDir: '/repo', status: 'active' } as RemoteSession) : null),
+      createMissingSession: async () => {
+        createCalls += 1;
+        sessionCreated = true;
+        return true;
+      },
+      afterHostSessionReady: async (current, updateRecord) => {
+        postCreateCalls += 1;
+        if (postCreateCalls === 1) {
+          throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+        }
+        await updateRecord({
+          creation: {
+            ...current.creation!,
+            collabApplied: true,
+          },
+        });
+      },
+    });
+
+    await delivery.run();
+    const afterFirst = store.getSnapshot()[0]!;
+    expect(createCalls).toBe(1);
+    expect(postCreateCalls).toBe(1);
+    expect(afterFirst.state).toBe('queued');
+    expect(afterFirst.creation?.hostCreated).toBe(true);
+    expect(afterFirst.creation?.collabApplied).toBeUndefined();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    delivery.wake(record.deviceId);
+    await delivery.run();
+    expect(createCalls).toBe(1);
+    expect(postCreateCalls).toBe(2);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0]?.creation?.collabApplied).toBe(true);
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('preserves queued follow-ups until remote cancellation succeeds and stops on a cleanup refusal', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('cancel-first', 'session-cancel-reconcile'),
+      createdAt: 400,
+      state: 'confirming',
+      cancelRequested: true,
+      creation: {
+        deviceName: 'Mac Studio',
+        hostCreateStarted: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+      },
+    };
+    await store.add(record);
+    await store.add(message('follow-up', record.item.sessionId));
+
+    let cancelCalls = 0;
+    const leave = vi.fn();
+    const other = vi.fn();
+    const unsubscribe = observeConfirmedCreationCancellation(store, record.accountId, record.deviceId, record.item.sessionId, leave);
+    const unsubscribeOther = observeConfirmedCreationCancellation(store, record.accountId, 'other-device', record.item.sessionId, other);
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      cancelUncreatedSession: async () => {
+        cancelCalls += 1;
+        if (cancelCalls === 1) throw new DeviceLinkError('INVOKE_TIMEOUT', 'timeout');
+        if (cancelCalls === 2) throw Object.assign(new Error('dirty worktree'), { code: 'PRECONDITION_FAILED' });
+        return true;
+      },
+    });
+
+    await delivery.run();
+    expect(cancelCalls).toBe(1);
+    expect(store.getSnapshot()).toHaveLength(2);
+    expect(store.getSnapshot()[0]?.state).toBe('confirming');
+    expect(deps.cleanup).not.toHaveBeenCalled();
+
+    delivery.wake(record.deviceId);
+    await delivery.run();
+    expect(cancelCalls).toBe(2);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', cancelRequested: true });
+    expect(store.getSnapshot()[1]).toMatchObject({ state: 'queued' });
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    delivery.wake(record.deviceId);
+    await delivery.run();
+    expect(cancelCalls).toBe(2);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+
+    await store.update(store.getSnapshot()[0]!, { state: 'confirming', error: undefined });
+    await delivery.run();
+    expect(cancelCalls).toBe(3);
+    expect(deps.cleanup).toHaveBeenCalledWith(expect.objectContaining({ cancelRequested: true }), true);
+    expect(store.getSnapshot()[0]).toMatchObject({ cleanupOutcome: 'cancelled', item: { clientId: 'follow-up' } });
+    await delivery.run();
+    expect(store.getSnapshot()).toHaveLength(0);
+    expect(leave).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
+    unsubscribe();
+    unsubscribeOther();
+  });
+
+  it('device-scoped wake(deviceId) clears backoff only for the recovered device', async () => {
+    const { store, deps } = await setup();
+    const recA = { ...message('m-a', 'sess-a'), deviceId: 'dev-a' };
+    const recB = { ...message('m-b', 'sess-b'), deviceId: 'dev-b' };
+    await store.add(recA);
+    await store.add(recB);
+
+    const calls: string[] = [];
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: () => true,
+      projection: async (r) => {
+        calls.push(r.deviceId);
+        throw new Error('offline');
+      },
+    });
+
+    await delivery.run();
+    expect(calls).toEqual(['dev-a', 'dev-b']);
+    calls.length = 0;
+
+    delivery.wake('dev-a');
+    await delivery.run();
+    expect(calls).toEqual(['dev-a']);
+  });
+
+  it('defers precreated worktree recovery while project-folder fallback or cancel reconciliation is pending', () => {
+    const baseCreation = {
+      deviceName: 'Mac Studio',
+      needsHostCreation: true as const,
+      planModeArm: false,
+      restorePermissionMode: null,
+      draft: {
+        agentKind: 'codex' as const,
+        workspaceKind: 'project' as const,
+        workingDir: '/repo',
+        model: 'gpt-5',
+        providerId: 'openai',
+        effort: 'medium',
+        permissionMode: 'ask',
+        fastMode: false,
+        firstMessage: 'hello',
+      },
+      worktree: {
+        workingDir: '/repo',
+        recoveryKey: 'rk-fallback',
+        worktreeAccountId: 'acct-1',
+        createStarted: true,
+        fallbackToBaseDir: true,
+      },
+    };
+    const fallbackRecord: DurableOutboxRecord = {
+      ...message('m-fallback', 'sess-fallback'),
+      deviceId: 'pc-1',
+      creation: baseCreation,
+    };
+    expect(shouldDeferPrecreatedWorktreeRecovery([fallbackRecord], { deviceId: 'pc-1', sessionId: 'sess-fallback' })).toBe(true);
+    expect(shouldDeferPrecreatedWorktreeRecovery([fallbackRecord], { deviceId: 'pc-2', sessionId: 'sess-fallback' })).toBe(false);
+
+    const cancellingRecord: DurableOutboxRecord = {
+      ...message('m-cancel', 'sess-cancel'),
+      deviceId: 'pc-1',
+      state: 'confirming',
+      cancelRequested: true,
+      creation: { ...baseCreation, needsHostCreation: undefined },
+    };
+    expect(shouldDeferPrecreatedWorktreeRecovery([cancellingRecord], { deviceId: 'pc-1', sessionId: 'sess-cancel' })).toBe(true);
+
+    const settledRecord: DurableOutboxRecord = {
+      ...cancellingRecord,
+      state: 'host-owned',
+      cleanupOutcome: 'cancelled',
+    };
+    expect(shouldDeferPrecreatedWorktreeRecovery([settledRecord], { deviceId: 'pc-1', sessionId: 'sess-cancel' })).toBe(false);
+  });
 });

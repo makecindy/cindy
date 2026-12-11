@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "From “",
+    "metaSuffix": "” · Redacted",
+    "recordingInfo": "Connection/audio diagnostics only, no chats. Up to {{mb}} MB, {{days}} days.",
+    "recordingStatus": "Recording · {{size}}",
+    "reproduceHint": "Reproduce the issue, then tap “Reproduced, upload” here",
+    "estimateSize": "About {{size}} KB",
+    "recent": "Last 30 min",
+    "all": "All ({{days}} days)",
+    "reproducedUpload": "Reproduced, upload",
+    "autoClose": "Automatically stop recording after 24 hours",
+    "noUpload": "Don’t upload",
+    "noThanks": "Not now",
+    "enable": "Enable recording",
+    "upload": "Upload",
+    "working": "Preparing…",
+    "uploading": "Uploading…",
+    "sending": "Sending to session…",
+    "failed": "Couldn't finish. Try again.",
+    "retry": "Retry",
+    "messageRecent": "Mobile diagnostic logs (last 30 minutes)",
+    "messageAll": "Mobile diagnostic logs (all records)",
+    "messageSinceEnabled": "Mobile diagnostic logs (since recording started)",
+    "fileName": "Mobile diagnostic logs {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Install",
+    "installSourceUnverified": "This computer didn’t share the repository for this custom marketplace, so it can’t be installed from your phone. You can update Cindy on that computer, refresh this marketplace and have the Agent try again; here you can only deny it. To install, confirm on the computer.",
     "mcpComplete": "Done",
     "mcpCancel": "Cancel",
     "mode": {
@@ -37,13 +63,21 @@
       "auto": "An AI model approves actions, which may take extra time; you confirm when needed.",
       "bypass": "Routine actions are allowed directly, including files outside the workspace and network commands.",
       "plan": "Analyzes and plans without changing files."
-    }
+    },
+    "trustShareTitle": "Trust {{name}}",
+    "trustShareTitleWithProvider": "Trust {{name}} ({{provider}})",
+    "trustShareScope": "Applies to this share on the computer running this session so future prompts are skipped.",
+    "trustShareAction": "Trust & allow",
+    "trustShareConfirm": "Tap again to trust & allow",
+    "trustShareAccessibility": "Trust this share from {{name}} and allow"
   },
   "planMode": {
     "label": "Plan mode",
     "exit": "Exit plan mode"
   },
   "panel": {
+    "recommended": "Recommended",
+    "recommendedOption": "{{label}} (Recommended)",
     "questionUnanswered": "Unanswered",
     "questionWithdrawn": "No longer needs an answer",
     "withdrawnDraft": "This question no longer needs an answer.\n{{reason}}\nYour draft is kept; you can send it as additional information.",
@@ -119,7 +153,22 @@
       "tooShort": "Enter at least {{count}} characters.",
       "tooLong": "Enter no more than {{count}} characters."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Skipped",
+    "answeredByCollaborator": "Answered by another member",
+    "answeredByCollaboratorNamed": "Answered by {{name}}",
+    "partiallyAnswered": "Partially answered ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Answer as follow-up",
+    "cancelFollowUp": "Cancel",
+    "sendFollowUp": "Send follow-up",
+    "followUpDisclaimer": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies.",
+    "answeredByOwner": "Answered by owner",
+    "closeAllAsync": "Close all",
+    "jumpToSourceImages": "View related images",
+    "jumpToSourceContext": "Jump to original question",
+    "followedUpBelow": "Followed up below",
+    "followUpSending": "Sending follow-up…",
+    "addFollowUp": "Add follow-up"
   },
   "kinds": {
     "permission": {
@@ -154,6 +203,10 @@
       "title": "Remote Request Needs Attention",
       "label": "Request"
     },
+    "phone_diagnostics": {
+      "title": "Phone diagnostic logs",
+      "label": "Diagnostics"
+    },
     "input_handoff": {
       "title": "Input Handoff Needed",
       "label": "Input Handoff"
@@ -163,6 +216,7 @@
     "readError": "Couldn't read the rewind preview. Sync again and retry.",
     "noFilesNote": "No project file changes were detected after this message. Continuing will remove the later chat.",
     "conversationOnlyNote": "Project files cannot be restored because no Git savepoint is available. Continuing will remove the chat after this message; files will not return to their earlier state.",
+    "queuedBatchMessages": "Messages from this turn that will be withdrawn together:",
     "gitSafetyDisabledNote": "Git safety savepoints are disabled, so project files cannot be restored. Enable them in Settings on your computer; continuing will remove the chat after this message.",
     "moreFiles": "{{count}} more files",
     "stats": "{{count}} files · +{{insertions}} / -{{deletions}} lines",
@@ -195,6 +249,17 @@
     "fromWorkerNamed": "Message from Worker “{{role}}”",
     "fromWorker": "Message from Worker",
     "fromWorkerBatch": "System report: {{count}} Worker results",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker reports",
+      "task": "Another session",
+      "autoDone": "Sent back automatically when the Worker finished",
+      "autoFailed": "Worker stopped with an error · sent back automatically",
+      "openTask": "Open session",
+      "expand": "Show full message",
+      "collapse": "Collapse"
+    },
     "emptyMessageBody": "(Empty message)"
   },
   "contextSheet": {
@@ -206,7 +271,8 @@
       "complete": "Completed",
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
-      "capacityLimited": "Model service busy"
+      "capacityLimited": "Model service busy",
+      "networkWaiting": "Waiting for network"
     },
     "goalLabel": "Goal",
     "goalObjectiveAccessibility": "Goal content",
@@ -231,7 +297,8 @@
     "enablePhotoPermission": "Turn on photo access",
     "enable": "Turn on",
     "icloudTimeout": "The photo is still downloading from iCloud and timed out. Check your network and retry.",
-    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later."
+    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later.",
+    "goalNetworkHint": "Network or proxy is temporarily unavailable — the goal will resume automatically once connected"
   },
   "pluginSetup": {
     "remoteDesktop": "Open Desktop",
@@ -341,14 +408,14 @@
     "codeField": "Verification code",
     "filledHint": "Already has content. Leave empty to keep it.",
     "record": {
-      "doneOn_one": "Owner finished {{count}} input step on {{device}}",
-      "doneOn_other": "Owner finished {{count}} input steps on {{device}}",
-      "doneHost_one": "Owner finished {{count}} input step on the host computer",
-      "doneHost_other": "Owner finished {{count}} input steps on the host computer",
-      "donePhone_one": "Owner finished {{count}} input step on a phone",
-      "donePhone_other": "Owner finished {{count}} input steps on a phone",
-      "doneElsewhere_one": "Owner finished {{count}} input step on another device",
-      "doneElsewhere_other": "Owner finished {{count}} input steps on another device",
+      "doneOn_one": "Finished {{count}} input step on {{device}}",
+      "doneOn_other": "Finished {{count}} input steps on {{device}}",
+      "doneHost_one": "Finished {{count}} input step on the host computer",
+      "doneHost_other": "Finished {{count}} input steps on the host computer",
+      "donePhone_one": "Finished {{count}} input step on a phone",
+      "donePhone_other": "Finished {{count}} input steps on a phone",
+      "doneElsewhere_one": "Finished {{count}} input step on another device",
+      "doneElsewhere_other": "Finished {{count}} input steps on another device",
       "done": "Input handoff finished",
       "nothingToFill": "Nothing to type; handed back to the agent",
       "cancelled": "Input handoff cancelled",
@@ -412,11 +479,11 @@
       "titleMcpUrl": "Complete the request from {{server}}",
       "highRiskTitle": "High-risk permission needs confirmation",
       "highRiskDetail": "Review the command, then confirm again to allow it. Deny it if you're unsure.",
-      "sessionAllowTitle": "Allow once or always allow for this task",
+      "sessionAllowTitle": "Allow once or always allow for this session",
       "allowTitle": "The computer will continue after you allow this",
       "tool": "Tool: {{tool}}",
       "title": "Allow {{tool}}?",
-      "risk": "This command may change the system, repository, or an external service. Before allowing it, confirm that you trust the current task and command.",
+      "risk": "This command may change the system, repository, or an external service. Before allowing it, confirm that you trust the current session and command.",
       "titleCommand": "Allow this command to run?",
       "titleFileRead": "Allow reading files?",
       "titleFileWrite": "Allow changing files?",
@@ -444,7 +511,7 @@
       "empty": "No pending requests",
       "hint": {
         "plan_review": "Review the plan and request changes if needed. The computer continues only after approval.",
-        "permission": "Only this decision is sent back to the current task on the computer.",
+        "permission": "Only this decision is sent back to the current session on the computer.",
         "ask_user_question": "Answers are saved as a draft; the computer continues after submission.",
         "issue_confirm": "Confirm the title and body before submitting.",
         "plugin_setup": "Setup must be completed on the computer; you can cancel this request here.",

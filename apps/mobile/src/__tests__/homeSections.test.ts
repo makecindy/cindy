@@ -13,7 +13,6 @@ import {
   homeRowBefore,
   mergeAutomationItems,
   withMergedAutomationPriority,
-  type InboxTeammateEntry,
 } from '@/session/homeSections';
 import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
 import type { RemoteSessionListItem } from '@/session/sessionList';
@@ -21,13 +20,10 @@ import { collectHomePriorityContext, collectInboxHomePriorityContext } from '@/s
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
 import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-// 最小 fixture:buildHomeSections / rows 只读取下面这几个字段,其余字段对本测试无关,
-// 用 cast 避免构造完整 RemoteSessionListItem / MobileHomeProjectGroup。
 function listItem(id: string, lastActivityAt: string): RemoteSessionListItem {
   return { session: { id }, lastActivityAt, pendingInteractionCount: 0 } as unknown as RemoteSessionListItem;
 }
@@ -80,9 +76,6 @@ describe('buildHomeSections', () => {
     expect(rows([a, pin('b', '2026-06-03')])).toEqual(['pinned:b', 'pinned:a']);
   });
 
-  // Unit: reorderPinnedItemByDropIndex drives long-press drag reorder of pinned tasks.
-  // Existing movePinnedItem tests only cover adjacent +-1 steps, not arbitrary drop indices
-  // or cross-device slot retention when a visible subset is dragged.
   it('reorders pinned tasks by drop index while preserving hidden-device slots and dropping stale generations', () => {
     const pin = (id: string, date: string) => {
       const item = listItem(id, date);
@@ -96,10 +89,8 @@ describe('buildHomeSections', () => {
     const staleA = key('a', '2026-05-01');
     const initial = [staleA, key('a', '2026-06-03'), hiddenOtherDevice, key('b', '2026-06-02'), key('c', '2026-06-01')];
 
-    // Dropping onto the same slot produces no change.
     expect(reorderPinnedItemByDropIndex(initial, [a, b, c], 'a', 0)).toBeNull();
 
-    // Drag first pinned item past the last item; hidden other-device slot stays intact and staleA is pruned.
     const movedDown = reorderPinnedItemByDropIndex(initial, [a, b, c], 'a', 2)!;
     expect(movedDown).toEqual([key('b', '2026-06-02'), hiddenOtherDevice, key('c', '2026-06-01'), key('a', '2026-06-03')]);
     const [pins] = buildHomeSections(presentation({ pinned: [a, b, c] }), false, false, {
@@ -123,8 +114,8 @@ describe('buildHomeSections', () => {
     const collapsed = buildHomeSections(home, false, true);
     const pinnedCollapsed = collapsed.find((s) => s.key === 'pinned');
     expect(pinnedCollapsed).toBeDefined();
-    expect(pinnedCollapsed?.title).toBe('置顶'); // 表头仍在
-    expect(pinnedCollapsed?.data).toHaveLength(0); // 只清空下属会话
+    expect(pinnedCollapsed?.title).toBe('置顶');
+    expect(pinnedCollapsed?.data).toHaveLength(0);
   });
 
   it('仅置顶且收起时,只有一个空 data 的置顶分区(对应 Home 的空态守卫)', () => {
@@ -255,7 +246,6 @@ describe('自动化归组', () => {
       lastActivityAt: at,
       pendingInteractionCount: 0,
     }) as unknown as RemoteSessionListItem;
-    // 上游(buildMobileHomePresentation)按项目分别折叠。
     const perProject = (dir: string, runs: RemoteSessionListItem[]) =>
       groupAutomationListItems(runs, Date.parse('2026-11-17T00:00:00Z'), true, () => dir);
     const home = presentation({
@@ -354,7 +344,6 @@ describe('自动化归组', () => {
       nightly('r4', '/new', '2026-11-16T00:00:00Z'),
     ], now, true, () => 'new');
     const before = [...oldGroup, ...newGroup];
-    // 合并前的上下文:只有旧目录组的代表在等待档。
     const ctx = {
       runningSessionIds: new Set<string>(),
       unreadSessionIds: new Set<string>(),
@@ -389,7 +378,6 @@ describe('自动化归组', () => {
 });
 
 describe('homeRowBefore(跨 section 邻接:分割线唯一化的 prevIsBlock 依据)', () => {
-  // 分组模式:置顶区 + 按活动时间混排的主列表(首行是自动化组会话 —— 首页里以块呈现,自画顶线)。
   const automationChat = {
     session: { id: 'auto-1' },
     lastActivityAt: '2026-06-06T00:00:00Z',
@@ -565,7 +553,6 @@ describe('buildMixedHomeRows / buildGroupedHomeRows', () => {
   });
 });
 
-// Unit: real home projection must retain pins/Make tasks and split active runs from waiting work.
 it('builds inbox sections and recomputes snooze expiry without losing collapsed counts', () => {
   const now = Date.parse('2026-11-12T08:00:00Z');
   const idle = listItem('idle', new Date(now).toISOString());
@@ -592,10 +579,6 @@ it('builds inbox sections and recomputes snooze expiry without losing collapsed 
   expect(buildInboxHomeSections(home, new Set(), signals, now + 3600000).find(s => s.key === 'inbox-inbox')?.count).toBe(4);
 });
 
-// 2026-11-25 user decision (task-inbox.md「分区与动作」): rows inside a section follow time alone.
-// Before, the inbox reused the priority sort, so week-old unread archives sat above a task archived
-// a minute ago. Unit: real inbox projection; minimal input is an older unread and a newer read task
-// in both Pending and Done.
 it('orders each inbox section by latest activity, whether or not a task is unread', () => {
   const at = (daysAgo: number) => new Date(Date.parse('2026-11-25T08:00:00Z') - daysAgo * 86_400_000).toISOString();
   const items = ['old-unread', 'new-read', 'old-unread-done', 'new-read-done']
@@ -611,8 +594,6 @@ it('orders each inbox section by latest activity, whether or not a task is unrea
   expect(ids('inbox-archived')).toEqual(['new-read-done', 'old-unread-done']);
 });
 
-// 2026-11-27 user decision (task-inbox.md「分区与动作」): Done rows sort and display by archivedAt
-// (falling back to regular activity for legacy rows), while the regular list keeps lastActivityAt.
 it('sorts and displays inbox-archived rows by archivedAt with fallback for legacy rows', () => {
   const archivedItem = (id: string, lastActivityAt: string, archivedAt: string | null) => ({
     ...listItem(id, lastActivityAt),
@@ -631,63 +612,33 @@ it('sorts and displays inbox-archived rows by archivedAt with fallback for legac
     ['legacy-done', '2026-11-27T09:45:00.000Z'],
     ['recent-earlier-done', '2026-11-27T09:30:00.000Z'],
   ]);
-  // Regular home list retains the original activity timestamp unchanged.
   const regularRows = buildHomeSections(home, false, false)[0].data
     .flatMap(row => row.kind === 'session' ? [[row.item.session.id, row.item.lastActivityAt]] : []);
   expect(regularRows.find(([id]) => id === 'old-just-done')?.[1]).toBe('2026-11-20T00:00:00.000Z');
 });
 
-// 2026-11-18 user decision: teammates' routine results filled the phone's inbox. Teammate tasks
-// (by the teammate filter's test) are listed only while they need the user or run.
 it('leaves idle teammate conversations out of the inbox until they need the user or run', () => {
   const routine = listItem('routine', '2026-11-18T08:00:00Z');
   (routine.session as { source?: string; companion?: object }).source = 'bot';
   (routine.session as { companion?: object }).companion = { id: 'bot-1', role: 'routine' };
   const opened = listItem('opened', '2026-11-18T08:00:00Z');
-  (opened.session as { taskTeammate?: object }).taskTeammate = { id: 'bot-1', name: 'Mate' };
+  Object.assign(opened.session, {
+    taskTeammate: { id: 'bot-1', name: 'Mate' },
+    projectDir: '/Users/dev/owners/u1/bots/bot-1/workspace',
+    source: 'desktop',
+  });
   const mine = listItem('mine', '2026-11-18T08:00:00Z');
   const home = presentation({ chats: [routine, opened, mine] });
   const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(),
-    unreadSessionIds: new Set(['routine', 'opened', 'mine']) };
+    unreadSessionIds: new Set(['routine', 'mine']) };
   const ids = (key: string) => buildInboxHomeSections(home, new Set(), signals, Date.now())
     .find(s => s.key === key)!.data.flatMap(row => row.kind === 'session' ? [row.item.session.id] : []);
-  // 2026-11-22: a task the teammate opened in the owner's project comes back with its result like
-  // the owner's own; only the teammate's own conversations stay out until they need the user.
   expect(ids('inbox-inbox').sort()).toEqual(['mine', 'opened']);
   expect(ids('inbox-working')).toEqual([]);
   routine.pendingInteractionCount = 1;
   signals.runningSessionIds.add('opened');
   expect(ids('inbox-inbox').sort()).toEqual(['mine', 'routine']);
   expect(ids('inbox-working')).toEqual(['opened']);
-});
-
-// 2026-11-20 user decision: a teammate's main conversation is one inbox row placed by whose turn
-// it is. Unit, through the real section builder; existing cases only cover teammate *tasks*.
-// Smallest failing input: an idle read teammate listed at all, or a snooze outliving new input.
-it('places teammate conversations by whose turn it is, ahead of tasks, and leaves idle ones out', () => {
-  const now = Date.parse('2026-11-20T08:00:00Z');
-  const iso = (ms: number) => new Date(ms).toISOString();
-  const home = presentation({ chats: [listItem('task', iso(now))] });
-  const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
-  const snooze = { snoozedUntil: iso(now + 3_600_000), snoozedAt: iso(now), userSendAt: null };
-  const teammates: InboxTeammateEntry[] = [
-    { key: 'idle', status: 'idle', snooze: null, activityAt: 9 },
-    { key: 'asks', status: 'awaiting', snooze: null, activityAt: 1 },
-    { key: 'replied', status: 'unread', snooze: null, activityAt: 2 },
-    { key: 'busy', status: 'running', snooze: null, activityAt: 3 },
-    { key: 'later', status: 'awaiting', snooze, activityAt: 4 },
-  ];
-  const rows = (at: number, list = teammates) => Object.fromEntries(buildInboxHomeSections(home, new Set(['inbox-working']), signals, at, list)
-    .map(section => [section.key, { count: section.count, keys: section.data.map(row => row.kind === 'teammate' ? row.teammate.key : row.key),
-      labels: section.data.flatMap(row => row.kind === 'teammate' && row.sourceLabel ? [row.sourceLabel] : []) }]));
-  const listed = rows(now);
-  expect(listed['inbox-inbox']).toMatchObject({ count: 3, keys: ['replied', 'asks', 'inbox::task'] });
-  // A collapsed section still counts its teammate.
-  expect(listed['inbox-working']).toMatchObject({ count: 1, keys: [] });
-  expect(listed['inbox-snoozed']).toMatchObject({ count: 1, keys: ['later'], labels: [new Date(now + 3_600_000).toLocaleString('zh-CN')] });
-  // The wake time passes, or the teammate's conversation receives new input first.
-  expect(rows(now + 3_600_000)['inbox-inbox'].keys).toContain('later');
-  expect(rows(now + 1, [{ ...teammates[4], snooze: { ...snooze, userSendAt: iso(now + 1) } }])['inbox-inbox'].keys).toContain('later');
 });
 
 it('puts a quiet followed task in working and returns it to inbox for results, waiting or pause', () => {
@@ -701,12 +652,10 @@ it('puts a quiet followed task in working and returns it to inbox for results, w
   item.pendingInteractionCount = 1;
   expect(workingCount()).toBe(0);
   item.pendingInteractionCount = 0;
-  // A finished round with a result for the user goes back to inbox even while followed.
   item.scheduleInfo.unreadRunIds = ['run-1'];
   item.scheduleInfo.unreadCount = 1;
   signals.unreadSessionIds.add('followed');
   expect(workingCount()).toBe(0);
-  // Opening it clears unread, but the viewed task keeps its section until the user leaves.
   signals.unreadSessionIds.clear();
   item.scheduleInfo.unreadRunIds = [];
   item.scheduleInfo.unreadCount = 0;
@@ -717,8 +666,6 @@ it('puts a quiet followed task in working and returns it to inbox for results, w
   expect(workingCount()).toBe(0);
 });
 
-// Bug 2026-11-18: a task that finished while open kept its held running rank and stayed in
-// working until another task was opened.
 it('moves a task that finished while open to inbox right away, keeping held unread in place', () => {
   const item = listItem('open', '2026-11-18T08:00:00Z');
   const home = presentation({ chats: [item] });
@@ -729,14 +676,10 @@ it('moves a task that finished while open to inbox right away, keeping held unre
   expect(section({ ...idle, heldPriorityRanks: new Map([['open', 2]]) })).toBe('inbox-inbox');
 });
 
-// PR #10685, unit: production collector and inbox builder must unpack automation
-// members before deciding each run's section. Earlier tests never mixed a waiting
-// old run with an idle/running/followed representative, so group signals leaked.
 it.each(['chat', 'project'] as const)('keeps each %s automation run independent of aggregate signals', source => {
   const now = Date.parse('2026-11-18T09:00:00Z');
   const make = (id: string, at: string) => ({
     ...listItem(id, at),
-    // A teammate's routine run lives in its project, as on a real host.
     session: { id, source: 'scheduler', status: 'active', updatedAt: at,
       workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/mate/workspace',
       taskTeammate: { id: 'mate', name: 'Mate' } },
@@ -763,7 +706,6 @@ it.each(['chat', 'project'] as const)('keeps each %s automation run independent 
       : presentation({ projects: [projectGroup('p', latest.lastActivityAt, grouped)] });
     const running = new Set(mode === 'running' ? ['latest'] : []);
     const hold = { heldPriorityRanks: new Map<string, number>(), recentlyViewedAtMs: new Map<string, number>() };
-    // Pass the ordinary list's aggregate context too: inbox must not trust its sets.
     const aggregate = collectHomePriorityContext(grouped, running, hold);
     const own = collectInboxHomePriorityContext(grouped, running, hold);
     expect(own.waitingSessionIds.has('latest')).toBe(false);
@@ -776,8 +718,6 @@ it.each(['chat', 'project'] as const)('keeps each %s automation run independent 
   }
 });
 
-// Rule: task-inbox.md — an Orca Lead whose active Worker holds an active automation must be
-// classified as Working when quiet/read and return to Pending when unread.
 it('places a quiet Orca Lead in working when its Worker holds an active automation', () => {
   const lead = listItem('lead-1', '2026-11-26T08:00:00Z');
   (lead.session as { deviceLinkDeviceId?: string; orcaRole?: string }).deviceLinkDeviceId = 'mac-mini';
@@ -786,12 +726,87 @@ it('places a quiet Orca Lead in working when its Worker holds an active automati
   const idle = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
   const followingKeys = new Set([orcaLeadSessionKey('lead-1', 'mac-mini')]);
 
-  const quietSections = buildInboxHomeSections(home, new Set(), idle, Date.now(), [], followingKeys);
+  const quietSections = buildInboxHomeSections(home, new Set(), idle, Date.now(), followingKeys);
   expect(quietSections.find(s => s.key === 'inbox-working')?.count).toBe(1);
   expect(quietSections.find(s => s.key === 'inbox-inbox')?.count).toBe(0);
 
   lead.liveActivity = { attention: true, phase: 'completed' } as RemoteSessionListItem['liveActivity'];
-  const unreadSections = buildInboxHomeSections(home, new Set(), idle, Date.now(), [], followingKeys);
+  const unreadSections = buildInboxHomeSections(home, new Set(), idle, Date.now(), followingKeys);
   expect(unreadSections.find(s => s.key === 'inbox-inbox')?.count).toBe(1);
   expect(unreadSections.find(s => s.key === 'inbox-working')?.count).toBe(0);
+});
+
+it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or errored', () => {
+  const makeProjectTask = (id: string, workingDir: string, extra: Partial<RemoteSessionListItem> = {}) => ({
+    ...listItem(id, '2026-12-04T08:00:00Z'),
+    ...extra,
+    session: {
+      id,
+      status: 'active',
+      workingDir,
+      deviceLinkDeviceId: 'mac-1',
+    },
+  }) as unknown as RemoteSessionListItem;
+
+  const quietDone = makeProjectTask('quiet-done', '/repos/quiet', {
+    liveActivity: { phase: 'completed', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+  const quietRunning = makeProjectTask('quiet-running', '/repos/quiet');
+  const quietWaiting = makeProjectTask('quiet-waiting', '/repos/quiet', { pendingInteractionCount: 1 });
+  const quietError = makeProjectTask('quiet-error', '/repos/quiet', {
+    liveActivity: { phase: 'error', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+  const normalTask = makeProjectTask('normal-task', '/repos/normal', {
+    liveActivity: { phase: 'completed', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+
+  const home = presentation({
+    projects: [
+      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError]),
+      projectGroup('normal', '2026-12-04T08:00:00Z', [normalTask]),
+    ],
+  });
+  const aliases = new Map([
+    ['mac-1', { aliases: [], platform: 'darwin', settingsVersion: 9, mutedProjects: ['local:/repos/quiet'] }],
+  ]);
+  const ctx = {
+    runningSessionIds: new Set(['quiet-running']),
+    waitingSessionIds: new Set(['quiet-waiting', 'quiet-error']),
+    unreadSessionIds: new Set(['quiet-done', 'normal-task']),
+  };
+
+  const sections = buildInboxHomeSections(home, new Set(), ctx, Date.parse('2026-12-04T09:00:00Z'), undefined, aliases);
+  const ids = (key: string) =>
+    sections.find((s) => s.key === key)!.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : []));
+
+  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-waiting']);
+  expect(ids('inbox-working')).toEqual(['quiet-running']);
+});
+
+it('groups IM tasks into an im folder row when groupIm is enabled', () => {
+  const pluginIm = listItem('im-plugin', '2026-11-26T10:00:00Z');
+  pluginIm.session.source = 'plugin';
+  pluginIm.session.imChannel = 'wechat';
+  const officialX = listItem('im-x', '2026-11-26T09:00:00Z');
+  officialX.session.source = 'x';
+  const ordinary = listItem('desktop-1', '2026-11-26T08:00:00Z');
+
+  const bound = listItem('wecom-project', '2026-11-26T07:00:00Z');
+  bound.session.source = 'wecom';
+  bound.session.workspaceKind = 'project';
+
+  const home = presentation({
+    projects: [
+      projectGroup('p-im-only', '2026-11-26T10:00:00Z', [pluginIm]),
+      projectGroup('p-mixed', '2026-11-26T08:00:00Z', [ordinary, bound]),
+    ],
+    chats: [officialX],
+  });
+
+  const sections = buildHomeSections(home, true, false, { groupIm: true, imTitle: 'IM' });
+  const rows = sections[0]?.data ?? [];
+  expect(rows.map((row) => [row.kind, row.kind === 'session' ? row.item.session.id : row.project.sessions.map((s) => s.session.id)])).toEqual([
+    ['im', ['im-plugin', 'im-x']],
+    ['project', ['desktop-1', 'wecom-project']],
+  ]);
 });

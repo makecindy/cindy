@@ -4,7 +4,7 @@ import { escapeWecomMarkdown, type IMMessageEvent, type WecomIM } from '@cindy/i
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
 import { isStopCommand } from '../shared/controlCommands';
-import { imText } from '../shared/imText';
+import { imText } from '../shared/imText.desktop';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import type { SharedPermission } from '../../maker-ipc/sharedPermission';
 import { interactionChoiceReceivedText, permissionOutcomeText } from '../shared/permissionPresentation';
@@ -71,8 +71,6 @@ export class WecomTextInteractions {
         clearTimeout(current.timer);
         this.pending.delete(userId);
       }
-      // Denial reasons are classified by exact/prefix match. Raw Error.message
-      // is not a system code and would be presented as a user rejection.
       return shared ? shared.result : defaultDecision(request, 'wecom_interaction_send_failed');
     }
     return result;
@@ -89,6 +87,7 @@ export class WecomTextInteractions {
   private consume(event: IMMessageEvent): boolean {
     const answer = findImQuestionReply(this.im, event);
     if (answer) { void answer().catch(() => undefined); return true; }
+    if (event.speaker && event.speaker.isOwner !== true) return false;
     const pending = this.pending.get(event.senderId);
     if (!pending) return false;
     if (isStopCommand(event.text)) {

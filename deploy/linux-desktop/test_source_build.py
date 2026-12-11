@@ -142,8 +142,6 @@ class PrepareTest(unittest.TestCase):
             self.assertFalse(output.exists())
 
 class SourceLfsTest(unittest.TestCase):
-    # An exported LFS pointer would break native modules at run time: it must
-    # hydrate to the exact oid/size or abort before packaging.
     def test_export_hydrates_pointer_and_rejects_missing_or_corrupt_objects(self):
         payload = b'\x7fELF fixture'
         sha = hashlib.sha256(payload).hexdigest()
@@ -177,8 +175,6 @@ class SourceLfsTest(unittest.TestCase):
                         self.assertEqual((root/'README').read_bytes(), b'ordinary source')
 
 class BuildTransportTest(unittest.TestCase):
-    # A single metadata transport failure followed by success must resume;
-    # deterministic failures and repeated resets stop. Failure logs are kept.
     def test_source_transport_retry_preserves_failure_and_is_bounded(self):
         transient = 'ERROR: failed to solve: failed to resolve source metadata for registry.example.com/tool@sha256:abc: read: connection reset by peer\n'
         for outputs, succeeds in [(['build complete\n'], True),
@@ -208,8 +204,6 @@ class BuildTransportTest(unittest.TestCase):
                 self.assertEqual([a['exitCode'] for a in attempts], [int(s.startswith('ERROR:')) for s in outputs])
 
 class TimestampTest(unittest.TestCase):
-    # New/old mtimes and an external symlink: bytes, permissions and targets
-    # must survive, and a second pass must change nothing.
     def test_clamp_preserves_payload_permissions_links_and_older_times(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / 'layer'; root.mkdir()
@@ -285,8 +279,6 @@ class AgentStagingTest(unittest.TestCase):
 
 class BuildGraphTest(unittest.TestCase):
     def test_local_copy_inputs_are_allowed_through_dockerignore(self):
-        # COPY inputs may exist on disk yet disappear from BuildKit's context.
-        # Check the real Dockerfile's input roots, including parent directories.
         rules = (HERE / 'Dockerfile.dockerignore').read_text().splitlines()
         self.assertEqual(rules[0], '*')
         roots = set()
@@ -300,7 +292,6 @@ class BuildGraphTest(unittest.TestCase):
             with self.subTest(root=root):
                 self.assertIn('!' + root + '/', rules)
                 self.assertIn('!' + root + '/**', rules)
-        # Dependency caches and Git metadata remain excluded after the allowlist.
         for excluded in ['**/node_modules', '**/.git', '**/__pycache__']:
             self.assertGreater(rules.index(excluded), max(i for i, r in enumerate(rules) if r.startswith('!')))
 
@@ -323,13 +314,9 @@ class BuildGraphTest(unittest.TestCase):
         self.assertNotIn('cache-to', targets['runtime'])
         self.assertEqual(targets['records']['cache-from'], targets['runtime']['cache-from'])
         self.assertNotIn('cache-to', targets['records'])
-        # An exported probe could become a metadata-only hit on fresh builders.
-        # Force physical restoration through a separate, unexported target.
         self.assertNotIn('cache-to', targets['materialize'])
         self.assertEqual(targets['materialize']['target'], 'prepared-materialized')
         self.assertEqual(targets['materialize']['cache-from'], targets['prepared']['cache-from'])
-        # No target may merge the overlapping max/min parent histories. After
-        # hydration, downstream targets use the local snapshot, not new imports.
         self.assertEqual(len(targets['prepared']['cache-from']), 1)
         self.assertTrue(targets['prepared']['cache-from'][0].endswith(':cindy-cloud-cn-amd64-prepared'))
         self.assertEqual(len(targets['base']['cache-from']), 1)
@@ -400,9 +387,18 @@ class BuildGraphTest(unittest.TestCase):
     def test_only_https_mirrors_of_known_downloads_can_be_overridden(self):
         self.assertEqual(build.source_args(['DEBIAN_SNAPSHOT_URL=https://mirror.example.com/a?b=c']),
                          {'DEBIAN_SNAPSHOT_URL': 'https://mirror.example.com/a?b=c'})
-        declared = {line.split()[1].split('=')[0] for name in ('Dockerfile', 'runtime-base/Dockerfile')
-                    for line in (HERE / name).read_text().splitlines() if line.startswith('ARG ')}
+        recipes = [(HERE / name).read_text() for name in ('Dockerfile', 'runtime-base/Dockerfile')]
+        declared = {line.split()[1].split('=')[0] for text in recipes
+                    for line in text.splitlines() if line.startswith('ARG ')}
         self.assertLessEqual(set(build.SOURCE_ARGS), declared)
+        downloads = [line for text in recipes for line in text.replace('\\\n', ' ').splitlines()
+                     if line.startswith('ADD ')]
+        self.assertGreaterEqual(len(downloads), 11)
+        for line in downloads:
+            with self.subTest(download=line):
+                match = re.fullmatch(r'ADD --checksum=sha256:[0-9a-f]{64} +\$\{([A-Z_]+)\} \S+', line)
+                self.assertIsNotNone(match)
+                self.assertIn(match.group(1), build.SOURCE_ARGS)
         for bad in ['DEBIAN_SNAPSHOT_URL', 'DEBIAN_SNAPSHOT_URL=http://mirror.example.com',
                     'NODE_IMAGE=https://mirror.example.com', 'CHROME_DEB_URL=https://a b']:
             with self.subTest(value=bad), self.assertRaisesRegex(ValueError, 'INVALID_SOURCE_ARG'):
@@ -455,10 +451,21 @@ class RuntimeLayerTest(unittest.TestCase):
                          (HERE / 'runtime-support/chromium-compat').read_bytes())
         self.assertEqual((self.layer / 'etc/xdg/xfce4/helpers.rc').read_bytes(),
                          (HERE / 'runtime-desktop-xfce/helpers.rc').read_bytes())
+        self.assertEqual((self.layer / 'etc/profile.d/cindy-user-tools.sh').read_bytes(),
+                         (HERE / 'runtime-desktop-xfce/cindy-user-tools.sh').read_bytes())
         self.assertIn(b'X-XFCE-Binaries=cindy-dock-chrome;',
                       (self.layer / 'usr/share/xfce4/helpers/cindy-cloud-chrome.desktop').read_bytes())
         self.assertEqual((self.layer / 'usr/local/bin/codex').readlink(),
                          Path('/opt/cindy/resources/cloud-runtimes/codex/bin/codex'))
+        home = self.root / 'home'
+        home.mkdir()
+        subprocess.run([sys.executable, '-I', str(self.layer / 'usr/local/share/cindy/agent-skills/apply-agent-skills.py')],
+                       check=True, env={'HOME': str(home)})
+        skills = sorted((HERE / 'runtime-skills').glob('*/SKILL.md'))
+        self.assertTrue(skills)
+        for skill in skills:
+            copy = home / '.agents/skills' / skill.parent.name / 'SKILL.md'
+            self.assertEqual(copy.read_bytes(), skill.read_bytes())
 
     def test_installed_programs(self):
         installed = {p.relative_to(self.layer / 'usr/local').as_posix()
@@ -468,14 +475,39 @@ class RuntimeLayerTest(unittest.TestCase):
             'bin/cindy-dock-terminal', 'bin/cindy-dock-chrome', 'bin/claude', 'bin/codex',
             'lib/cindy/xfce-session', 'lib/cindy/keyring-check.mjs', 'lib/cindy/seccomp.json',
             'lib/cindy/github-device-login.py'})
-        # Everything the wrapper starts from this layer is installed.
         wrapper = (self.layer / 'usr/local/bin/cindy-linux-desktop').read_text()
-        for name in re.findall(r'/usr/local/(lib/cindy/[a-z.-]+|bin/[a-z.-]+)', wrapper):
+        for name in set(re.findall(r'/usr/local/(lib/cindy/[a-z.-]+|bin/[a-z.-]+)', wrapper)) - {'bin/node'}:
             self.assertIn(name, installed)
+        session = (self.layer / 'usr/local/lib/cindy/xfce-session').read_text()
+        helpers = re.findall(r'/usr/local/share/cindy/[\w./-]+', session)
+        self.assertIn('/usr/local/share/cindy/agent-skills/apply-agent-skills.py', helpers)
+        for helper in helpers:
+            self.assertTrue((self.layer / helper.lstrip('/')).is_file(), helper)
+
+    def test_startup_ignores_interpreters_installed_by_the_user(self):
+        for name in ['usr/local/bin/cindy-linux-desktop', 'usr/local/lib/cindy/xfce-session']:
+            with self.subTest(script=name):
+                script = (self.layer / name).read_text()
+                self.assertNotRegex(script, r'(?m)(^|[\s;&|(])(node|python3?)\s')
+                self.assertRegex(script, r'(/usr/local/bin/node|/usr/bin/python3) ')
+        probe = (self.layer / 'usr/local/bin/cindy-cloud-healthcheck.mjs').read_text()
+        self.assertEqual(probe.splitlines()[0], '#!/usr/local/bin/node')
+
+    def test_login_shells_keep_the_home_tool_directories_first(self):
+        profile = self.layer / 'etc/profile.d/cindy-user-tools.sh'
+        tools, system = '/home/u/.local/bin:/home/u/.local/share/mise/shims', '/usr/local/bin:/usr/bin:/bin'
+        def login_path(path, times=1):
+            command = '. "$0"; ' * times + 'printf %s "$PATH"'
+            return subprocess.run(['/bin/sh', '-c', command, str(profile)], env={'HOME': '/home/u', 'PATH': path},
+                                  capture_output=True, text=True, check=True).stdout
+        self.assertEqual(login_path(system), f'{tools}:{system}')
+        self.assertEqual(login_path(system, times=2), f'{tools}:{system}')
+        self.assertEqual(login_path(f'{tools}:{system}'), f'{tools}:{system}')
 
     def test_shell_scripts_parse(self):
         desktop = HERE / 'runtime-desktop-xfce'
-        for script in [desktop / 'cindy-linux-desktop', desktop / 'xfce-session', desktop / 'plank/build.sh',
+        for script in [desktop / 'cindy-linux-desktop', desktop / 'xfce-session', desktop / 'cindy-user-tools.sh',
+                       desktop / 'plank/build.sh',
                        HERE / 'build-runtime.sh', HERE / 'prepare-linux.sh']:
             subprocess.run(['bash', '-n', str(script)], check=True)
 

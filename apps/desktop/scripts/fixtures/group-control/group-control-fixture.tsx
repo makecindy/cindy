@@ -4,6 +4,7 @@ import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?u
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { useEffect, useRef } from 'react';
 import { Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { BotGroupSummary } from '../../../src/shared/botGroupChat';
 import { BotGroupSidebarRow } from '../../../src/renderer/features/bots/BotGroupSidebarRow';
@@ -16,8 +17,6 @@ import { ControlledBanner } from '../../../src/renderer/features/remote-device/C
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { applyRemoteSessionActivity } from '../../../src/renderer/features/device-link/remoteSessionActivityStore';
 
-// The fixture's custom origin lacks secure-context randomUUID. Only correlation
-// IDs in this isolated renderer use these tokens; production crypto is unchanged.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -25,14 +24,13 @@ if (!crypto.randomUUID) {
 
 interface GroupData {
   topicPreview?: boolean;
-  /** #9398: message-only push, then an explicitly released full plan read. */
+  noAssistantComputers?: boolean;
   planRead?: 'talk' | 'work' | 'missing';
   processRecord?: boolean;
   processVariant?: 'empty' | 'late';
   processEmpty?: boolean;
   processUnavailable?: boolean;
   processOtherOwner?: boolean;
-  /** Controlled receipts for the real renderer send/settle layout regression. */
   sendStatus?: boolean;
   sharePending?: boolean;
   workState?: 'thinking' | 'reading-file' | 'testing' | 'waiting' | 'stopping' | 'unknown' | 'queued';
@@ -47,37 +45,32 @@ interface GroupData {
   workNoStart?: boolean;
   bodyAnswer?: boolean;
   remoteLimits?: boolean;
+  modelFailures?: boolean;
   name: string;
   members: Array<{ botId: string; name: string }>;
   messages: number;
+  entryReadSequence?: string;
+  unreadBacklog?: boolean;
   sidebar: boolean;
-  /** A server group with teammates' bubbles: quote, reactions, thread entry and a task card. */
   bubbles?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
+  reactionRecents?: boolean;
   replyComposer?: boolean;
-  /** A single-speaker server group: nobody was named, so everyone answers in turn (bot-group-chat.md §4.0/§7.0). */
   arrangement?: Queue;
-  /** A preserved work plan whose ordinary messages must stay quiet. */
   workMentioned?: boolean;
-  /** A 分工 you started (bot-group-chat.md §7.4): stopped after step 1 waiting for 继续, or going on by itself. */
   division?: Division;
-  /** Open the group settings drawer as its owner. */
   settings?: boolean;
-  /** Server read state: unread thread entries and the in-chat 话题 hint. */
   threadUnread?: boolean;
-  /** The Thread panel answers reads and keeps the reader's follow switch. */
   threadPanel?: boolean;
+  threadRowHit?: boolean;
   threadWork?: boolean;
   threadWorkTall?: boolean;
-  /** A server group that reports who has read a message: own messages with one or two checks and the read list. */
   readReceipts?: boolean;
-  /** Many one-paragraph messages of growing length, to catch a last line that is just full. */
   readReceiptsFill?: boolean;
-  /** My messages sent in 面具模式 (a teammate replied in my name): still mine, with the mask avatar beside the bubble. */
   readReceiptsMask?: boolean;
-  /** A group of me and two teammates: a teammate reads a message when its computer takes the execution up. */
   readReceiptsTeammates?: boolean;
+  topicMode?: 'open' | 'managers-only';
 }
 
 const T0 = 1700000000000;
@@ -95,7 +88,6 @@ const message = (fields: Record<string, unknown>) => ({
   ...fields,
 });
 
-/** One of each piece a teammate's bubble carries, in a conversation order. */
 function bodyMessages() {
   const component = '```cindy-ui\n' + [
     { seq: 1, version: 1, op: 'create', id: 'title', kind: 'heading', props: { text: '发布前检查' } },
@@ -114,11 +106,9 @@ function bodyMessages() {
   ];
 }
 
-/** My messages in a group of people: sent, read, one line, many lines, quote, attachment, reaction (bot-group-chat.md「消息已读」). */
 function readReceiptMessages(fill = false) {
   const mine = (id: string, sequence: number, content: string, readByOthers: boolean, extra: Record<string, unknown> = {}) =>
     message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE, ...extra });
-  // One message per length: whichever lands with its last line just full wraps the check onto a row of its own.
   if (fill) return Array.from({ length: 30 }, (_, index) => mine(`rr-fill-${index}`, index + 1, '一二三四五六七八九十'.repeat(9).slice(0, 50 + index * 2) + '。', index % 2 === 0));
   return [
     message({ id: 'rr-peer', sequence: 1, authorKind: 'user', isSelf: false, authorBotId: 'g', authorName: 'Ada', content: '周四的发版说明谁来写？', serverSequence: '1', createdAt: T0 }),
@@ -141,7 +131,6 @@ function readReceiptMessages(fill = false) {
   ];
 }
 
-/** 面具模式: a teammate answers in my name. The server stores them as mine (my author id, human), plus the attribution. */
 function maskReceiptMessages() {
   const attribution = { self: { id: 'me', name: 'You', avatarUrl: null }, companion: { id: 'a', name: 'Aster', avatarUrl: null }, sourceMessageId: 'mk-peer' };
   const mask = (id: string, sequence: number, content: string, readByOthers: boolean) =>
@@ -155,7 +144,6 @@ function maskReceiptMessages() {
   ];
 }
 
-/** My messages in a group of only teammates: the first has been taken up by both of them, the second by none yet. */
 function teammateReadMessages() {
   const mine = (id: string, sequence: number, content: string, readByOthers: boolean) =>
     message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE });
@@ -246,13 +234,10 @@ const QUEUE_ANSWERS = [
   '队列卡别太长，折起来就行。',
   '我没什么补充，按这个做。',
 ];
-/** Who a queue lines up: the two-teammate group, or seven teammates for a long queue. */
 const QUEUE_CROWD = ['Aster', 'Nova', 'Mira', 'Orin', 'Pax', 'Quill', 'Rhea'].map((name, i) => ({ botId: 'abcdefg'[i]!, name }));
 const queueMembers = (state: Queue) => QUEUE_CROWD.slice(0, state === 'long' ? 7 : 2);
-/** How many turns have answered: Nova still speaking, everyone, or the five that run by themselves. */
 const queueAnswered = (state: Queue) => (state === 'running' ? 1 : state === 'done' ? 2 : 5);
 
-/** Nobody named: the queue card, then each teammate's own answer in turn. */
 function arrangementMessages(state: Queue) {
   const ask = '群聊改成每条只有一位回答，大家讨论下？';
   return [
@@ -269,7 +254,6 @@ function arrangementPlan(state: Queue) {
   return {
     id: 'p1', status: state === 'done' ? 'done' : state === 'long' ? 'waiting' : 'running', organizerBotId: 'a', organizerName: 'Aster',
     currentStep: state === 'long' ? answered - 1 : state === 'done' ? 1 : answered,
-    // A running turn is timed from the plan's last change: keep it recent so the clock reads sensibly.
     kind: 'talk', canManage: true, canStop: true, workDir: null, branch: null, createdAt: T0, updatedAt: state === 'running' ? Date.now() - 30_000 : T0 + answered * MINUTE,
     steps: members.map((member, position) => ({ canStop: true,
       position, botId: member.botId, botName: member.name, task: '',
@@ -280,7 +264,6 @@ function arrangementPlan(state: Queue) {
 }
 type Division = 'waiting' | 'auto';
 const DIVISION_ASK = '把发版说明整理好：先列出这周合进去的改动，再写成给用户看的说明';
-/** Your request, the organizer's card and Aster's finished first step. */
 function divisionMessages() {
   return [
     message({ id: 'q1', sequence: 1, isSelf: true, content: DIVISION_ASK, createdAt: T0 }),
@@ -302,10 +285,6 @@ function divisionPlan(state: Division) {
   };
 }
 
-/**
- * Two Threads name the reader, one they follow is unread without naming them, one is read
- * (bot-group-chat.md §10「话题未读与提示」).
- */
 const UNREAD = { a1: { count: 2, mentioned: true }, q3: { count: 1, mentioned: true }, q2: { count: 1, mentioned: false } } as Record<string, { count: number; mentioned: boolean }>;
 const FOLLOWED = new Set(['q2']);
 function threadSummaries() {
@@ -331,6 +310,10 @@ function groupFrom(data: GroupData) {
     replyMode: data.workMentioned ? 'mentioned' : 'all',
     speakingMode: 'auto',
     members: [...(data.settings ? [{ botId: '', actorId: 'me', actorKind: 'user', name: 'You', isSelf: true, isOwned: true, role: 'owner', avatar: '', avatarColor: 'gray', status: 'active' }] : []),
+      ...(data.topicMode ? [
+        { botId: 'self-human', actorId: 'self-human', actorKind: 'human', name: 'Nana', isSelf: true, isOwned: true, role: data.topicMode === 'managers-only' ? 'member' : 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
+        { botId: 'peer-human', actorId: 'peer-human', actorKind: 'human', name: 'Ada', isSelf: false, isOwned: false, role: 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
+      ] : []),
       ...data.members.map((member) => ({
       isOwned: !data.planningForeign && !(data.workReadonly && member.botId === 'b'), ...member,
       ...(data.settings ? { actorId: `bot-${member.botId}`, actorKind: 'bot', isOwned: true, role: 'member' } : {}),
@@ -342,8 +325,8 @@ function groupFrom(data: GroupData) {
     organizerBotId: data.members[0]?.botId ?? null,
     projectDir: null,
     lastMessage: data.topicPreview ? { messageId: '40000000-0000-4000-8000-000000000002',
-      threadRootId: '40000000-0000-4000-8000-000000000001', authorKind: 'bot', authorName: 'Cindy',
-      preview: '已经补充了测试结果，详细说明放在这个话题里。', createdAt: Date.now() } : null,
+      threadRootId: null, authorKind: 'bot', authorName: 'Cindy', task: true,
+      preview: '核对登录页跳转并补充测试结果，详细说明放在任务话题里', createdAt: Date.now() } : null,
     speakingBotIds: data.workState ? data.workParallel ? ['a', 'b'] : ['a'] : [],
     planningBotId: data.planningForeign ? 'a' : null,
     openPlan: data.workQueuedStep ? { id: 'queued-plan', kind: 'work', status: 'running', currentStep: 0, stepCount: 2, currentBotName: 'Aster', currentStepStatus: 'running' } : null,
@@ -357,7 +340,20 @@ function groupFrom(data: GroupData) {
       ? { id: 'p1', status: 'waiting', currentStep: 4, stepCount: 7, currentBotName: 'Pax', currentStepStatus: 'done', kind: planKind }
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
-    ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
+    ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign || data.topicMode ? { serverBacked: true } : {}),
+    ...(data.topicMode ? {
+      supportsTopicMode: true,
+      supportsMessageDelete: true,
+      chatMode: 'topic' as const,
+      topicPostPermission: data.topicMode === 'managers-only' ? ('managers' as const) : ('all' as const),
+      replyMode: 'mentioned' as const,
+      selfActorId: 'self-human',
+    } : {}),
+    ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
+    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null, assistantSelfDeviceId: 'mac',
+      assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
+      assistantDeviceWaits: Array.from({ length: data.assistantDeviceWaits }, (_, i) => ({ executionId: `wait-${i}`, sourceMessageId: `m${i}`,
+        requestText: '@Cindy 帮我把这周的周报整理一下，按项目分组，再列出下周的风险' })) } : {}),
     ...(data.readReceipts ? { supportsMessageReaders: true } : {}),
     ...(data.settings ? { autoContinue: false } : {}),
     ...(data.threadUnread ? { threads: threadSummaries() } : {}),
@@ -366,9 +362,67 @@ function groupFrom(data: GroupData) {
         authorBotId: data.members[i].botId, authorName: data.members[i].name, content: '',
         noticeCode: 'member-unavailable', runtimeFailureCode, createdAt: T0 + i * MINUTE })) : data.bodyAnswer ? bodyMessages() : data.arrangement ? arrangementMessages(data.arrangement) : data.division ? divisionMessages()
       : receipts ? receipts
-      : bubbles ? bubbles.map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
+      : data.topicMode ? [
+          message({
+            id: 't1',
+            sequence: 1,
+            authorKind: 'user',
+            authorBotId: 'peer-human',
+            authorName: 'Ada',
+            isSelf: false,
+            title: 'Cindy 云主机已开放：让任务在云端继续跑',
+            content: [
+              '各位同学好：',
+              '',
+              'Cindy 云主机现已面向内部开放。跑脚本、批量处理文件、生成报表，或临时搭个测试环境，都可以交给云主机——合上工作电脑后，云端任务也能继续运行。',
+              '',
+              '**可以用来做什么**',
+              '',
+              '- **跑耗时任务**：批量处理文件、汇总数据、生成报表',
+              '- **搭建临时测试环境**：验证脚本、调试工具、演示原型',
+              '- **执行日常自动化**：定期生成内部报表，运行经授权的数据处理任务',
+              '- **跨端随时续接**：电脑端发起任务，手机端实时跟进进展并审阅结果',
+              '',
+              '有使用问题或建议可以直接回复这个话题，我们统一在这个话题里集中答疑与记录迭代计划。',
+            ].join('\n'),
+            reactions: [
+              { emoji: '👏', count: 12, me: true },
+              { emoji: '👍', count: 5, me: false },
+            ],
+            replyCount: 2,
+            canDelete: true,
+            threadPreview: {
+              replies: [
+                { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '已核对 Desktop 端打包与自动更新链路，全部通过。', attachments: [], createdAt: T0 + 2 * MINUTE },
+                { id: 'tr2', authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: '收到，移动端我这边补完最后两条单测就贴过来。', attachments: [], createdAt: T0 + 4 * MINUTE },
+              ],
+              responders: [
+                { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '', attachments: [], createdAt: T0 + 2 * MINUTE },
+                { id: 'tr2', authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: '', attachments: [], createdAt: T0 + 4 * MINUTE },
+              ],
+            },
+            createdAt: T0,
+          }),
+          message({
+            id: 't2',
+            sequence: 2,
+            authorKind: 'user',
+            authorBotId: 'self-human',
+            authorName: 'Nana',
+            isSelf: true,
+            title: '周五设计评审议题收集',
+            content: '大群话题模式的卡片流、长文折叠和深浅色对比度已经更新，欢迎直接点进话题提意见。',
+            replyCount: 0,
+            canDelete: true,
+            createdAt: T0 + 10 * MINUTE,
+          }),
+        ]
+      : bubbles ? bubbles
+        .filter(m => !data.threadRowHit || m.id === 'a1' || m.id === 'q2')
+        .map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
       : Array.from({ length: data.messages }, (_, i) => ({
       id: `m${i}`,
+      ...(data.entryReadSequence ? { isSelf: false } : {}),
       sequence: i + 1,
       kind: 'message',
       authorKind: 'user',
@@ -394,7 +448,20 @@ void mountPage({
   route: '/bots/groups/fixture-group' + (ctx.data.direct ? '?conversationKind=direct' : ''),
   host: (ctx) => {
     const data = ctx.data as unknown as GroupData;
+    if (data.reactionRecents) setDataOwnerGeneration('fixture-account');
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.modelFailures) {
+      Object.assign(group, {
+        serverBacked: true,
+        messages: [
+          message({ id: 'ask', sequence: 1, isSelf: true, content: '@Cindy', createdAt: T0 }),
+          message({ id: 'legacy', sequence: 2, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '',
+            runtimeFailureCode: 'MODEL_UNAVAILABLE', noticeCode: 'member-failed', createdAt: T0 + MINUTE }),
+        ],
+        executionFailures: data.members.map(({ botId, name }) => ({ executionId: botId, epoch: 1, sourceMessageId: 'ask',
+          botId, botName: name, code: 'MODEL_UNAVAILABLE', planId: null, updatedAt: T0 + MINUTE })),
+      });
+    }
     if (data.threadWork) {
       group.round = { status: 'running', canContinue: false, speakers: [
         { botId: 'a', executionId: 'thread-a', sourceMessageId: 'reply-a', threadRootId: 'a1', timelineAt: T0 + 3.5 * MINUTE, sessionId: null, activity: 'reply', executionStatus: 'needs_input' },
@@ -444,7 +511,6 @@ void mountPage({
         id: reply.id, sequence: 100 + index, threadRootId: input.rootId, authorKind: reply.authorKind, authorBotId: reply.authorBotId,
         authorName: reply.authorName, isSelf: reply.isSelf, content: reply.text, createdAt: reply.createdAt,
       }));
-      // Reading is per Thread: the first reply has been read by another member, the second not yet.
       const receipts = (data as GroupData).readReceipts;
       const marked = receipts ? replies.map((reply, index) => ({ ...reply, readByOthers: index === 0, serverSequence: String(100 + index) })) : replies;
       return { ok: true, root: receipts ? { ...root, readByOthers: true } : root, replies: marked, hasMore: false, following };
@@ -460,7 +526,6 @@ void mountPage({
         start: forbid('voiceInput.start'),
       },
       agentIsland: { onSessionActivity: subscription('sessionActivity') },
-      // The missing-card scenario follows the real history/interaction hydration path.
       localDb: {
         sessions: { get: async (id: string) => ({ id, agentKind: 'claude', sdkSessionId: null }) },
         messages: { list: async () => [] },
@@ -471,12 +536,19 @@ void mountPage({
         onCompanionCloudChanged: subscription('companionCloudChanged'),
         polishWorkingStatus: async () => null,
         listBotGroups: async () => ({ ok: true, groups: (ctx.data as unknown as GroupData).settings ? [group] : [] }),
-        getBotGroup: async () => {
+        getBotGroup: async (_id, options = {}) => {
+          if (data.unreadBacklog) {
+            const messages = options.afterSequence === undefined ? group.messages.slice(-100)
+              : group.messages.filter(row => BigInt(row.sequence) > BigInt(options.afterSequence!)).slice(0, options.limit);
+            return { ok: true, group: { ...group, messages, hasMoreBefore: true,
+              forwardCursor: messages.length === options.limit ? String(messages.at(-1)!.sequence) : null,
+              serverUnread: { count: 1000, mentioned: false } } };
+          }
           if (planReadHeld) return new Promise(resolve => { planReads.push(() => resolve({ ok: true, group })); });
           return { ok: true, group };
         },
         onBotGroupChanged: subscription('botGroupChanged'),
-        sendBotGroupMessage: data.sendStatus ? (input: { text: string; clientId: string }) => new Promise((resolve) => {
+        sendBotGroupMessage: data.sendStatus ? (input: { text: string; title?: string; clientId: string }) => new Promise((resolve) => {
           window.addEventListener('fixture-send-receipt', (event) => {
             if ((event as CustomEvent).detail === 'failed') {
               resolve({ ok: false, errorCode: 'SEND_FAILED', message: 'Fixture send failed' });
@@ -484,10 +556,17 @@ void mountPage({
             }
             const id = `sent-${input.clientId}`;
             group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
+              ...(input.title ? { title: input.title } : {}),
               content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
             resolve({ ok: true, messageId: id });
           }, { once: true });
-        }) : forbid('maker.sendBotGroupMessage'),
+        }) : data.topicMode === 'open' ? async (input: { text: string; title?: string; clientId: string }) => {
+          const id = `sent-${input.clientId}`;
+          group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
+            ...(input.title ? { title: input.title } : {}),
+            content: input.text, createdAt: Date.now(), isSelf: true, canDelete: true }) as (typeof group.messages)[number]];
+          return { ok: true, messageId: id };
+        } : forbid('maker.sendBotGroupMessage'),
         stopBotGroupRound: data.threadWork ? async (_groupId: string, scope?: string) => {
           document.body.dataset.fixtureStopScope = scope ?? 'mine';
           return { ok: true };
@@ -495,11 +574,8 @@ void mountPage({
         chatServer: {
           reactors: async () => ({ ok: true, reactors: [{ actorId: 'me', isSelf: true, name: 'You', formerMember: false }] }),
           readers: async (input: { messageId: string }) => {
-            // A very large group: the server gives only the counts.
-            // Teammates read with no time (the server knows only that its computer took the execution up).
             if (input.messageId === 'tr-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 2, listed: true,
               readers: [{ actorId: 'a', name: 'Aster', readAt: null, formerMember: false }, { actorId: 'b', name: 'Nova', readAt: null, formerMember: false }] } };
-            // A person and a teammate in one list, in the server's order.
             if (input.messageId === 'tr-mixed') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 3, readCount: 2, listed: true,
               readers: [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }, { actorId: 'a', name: 'Aster', readAt: null, formerMember: false }] } };
             if (input.messageId === 'tr-sent') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 0, listed: true, readers: [] } };
@@ -509,20 +585,26 @@ void mountPage({
               : input.messageId.endsWith('short-sent') ? [] : [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }];
             return { ok: true, readers: { messageId: input.messageId, eligibleCount: 6, readCount: readers.length, listed: true, readers } };
           },
-          react: data.reactionMotion ? async () => ({ ok: false, errorCode: 'SERVICE_ERROR' }) : forbid('maker.chatServer.react'),
+          react: data.reactionRecents ? async () => ({ ok: true })
+            : data.reactionMotion ? async () => ({ ok: false, errorCode: 'SERVICE_ERROR' }) : forbid('maker.chatServer.react'),
           ownedBots: async () => ({ ok: true, bots: [] }),
-          manage: forbid('maker.chatServer.manage'),
-          ...(data.threadPanel || data.readReceipts || data.topicPreview ? { thread, followThread } : {}),
+          manage: data.unreadBacklog ? async input => {
+            if (input.action.type !== 'read') return forbid('maker.chatServer.manage')();
+            return { ok: true };
+          } : forbid('maker.chatServer.manage'),
+          ...(data.threadPanel || data.readReceipts || data.topicPreview || data.topicMode ? { thread, followThread } : {}),
           ...(data.sharePending ? { shareToMain: () => new Promise(() => {}) } : {}),
         },
         updateBotGroup: forbid('maker.updateBotGroup'),
       },
       deviceLink: {
+        listDevices: async () => ({ devices: [] }),
         subscribe: async () => undefined,
         unsubscribe: async () => undefined,
         onStatusChanged: subscription('deviceLinkStatus'),
         onPresenceChanged: subscription('deviceLinkPresence'),
         onResponsivenessChanged: subscription('deviceLinkResponsiveness'),
+        onControlTargetChanged: subscription('deviceLinkControlTarget'),
         invoke: async (_device: string, _channel: string, args: Array<{ ref?: { collectionId?: string } }>) => _channel === 'local-db:messages:around-client-id' ? data.processUnavailable ? Promise.reject(new Error('Process unavailable')) : (data.processEmpty || data.processVariant ? [
           { clientId: 'fixture-source', role: 'user', content: 'Request' },
           { clientId: 'fixture-end', role: 'assistant', content: 'Result', agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },
@@ -572,11 +654,8 @@ void mountPage({
   },
 });
 
-/** The drawer is route-owned: open it the way the header button does. */
 function OpenSettings() {
   const [, setSearchParams] = useSearchParams();
-  // The drawer reads the shared group list, which the sidebar normally loads. Open it once:
-  // setSearchParams changes with every page the drawer opens.
   const opened = useRef(false);
   useEffect(() => {
     if (opened.current) return;
@@ -587,10 +666,8 @@ function OpenSettings() {
   return <BotGroupSettingsDrawer />;
 }
 
-// Input events only; the real store and process renderer produce the journal.
 function SeedProcessNotes() {
   useEffect(() => {
-    // The HTTP-only screenshot harness lacks secure-context randomUUID.
     let id = 0;
     if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { configurable: true,
       value: () => `00000000-0000-4000-8000-${String(++id).padStart(12, '0')}` });

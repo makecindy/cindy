@@ -69,6 +69,35 @@ describe('RewindPreviewDialog running-session flow', () => {
     mocks.rewindCommit.mockResolvedValue({ id: 'session-1' });
   });
 
+  it('lists every withdrawn batch message and acknowledges their identities', async () => {
+    mocks.rewindPreview.mockResolvedValue({ canRewind: true, filesChanged: [],
+      queuedBatchMessages: [{ clientId: 'head', content: 'first prompt' }, { clientId: 'tail', content: 'second prompt' }] });
+    render(<RewindPreviewDialog open sessionId="session-1" clientId="tail" sessionRunning={false}
+      queuedBatch onCommitted={vi.fn()} onOpenChange={vi.fn()} />);
+    expect(await screen.findByText('first prompt')).toBeTruthy();
+    expect(screen.getByText('second prompt')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.rewind.dialog.confirm' }));
+    await waitFor(() => expect(mocks.rewindCommit).toHaveBeenCalledWith('session-1', 'tail', {
+      stopIfRunning: true, allowFileRestore: false, confirmedBatchClientIds: ['head', 'tail'],
+    }));
+  });
+
+  it.each(['renderer-running', 'authoritative-running'] as const)('explains why a running batch cannot be rewound (%s)', async path => {
+    const running = path === 'renderer-running';
+    if (!running) mocks.rewindPreview.mockRejectedValueOnce(new ApiError('SESSION_RUNNING', 0, 'session running'));
+    const props = { open: true, sessionId: 'session-1', clientId: 'tail', queuedBatch: true,
+      onCommitted: vi.fn(), onOpenChange: vi.fn() };
+    render(<RewindPreviewDialog {...props} sessionRunning={running} />);
+    expect(await screen.findByText('chat.rewind.dialog.batchRunningNotice')).toBeTruthy();
+    expect(screen.queryByText('chat.rewind.errors.sessionRunning')).toBeNull();
+    expect(screen.queryByText('chat.rewind.dialog.errorDescription')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.rewind.dialog.confirm' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.rewind.dialog.confirmRunning' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'chat.rewind.dialog.acknowledge' })).toBeTruthy();
+    expect(mocks.rewindCommit).not.toHaveBeenCalled();
+    expect(mocks.rewindPreview).toHaveBeenCalledTimes(running ? 0 : 1);
+  });
+
   it('confirms stop-then-rewind without requesting a stale running preview', async () => {
     const onCommitted = vi.fn();
     const onOpenChange = vi.fn();

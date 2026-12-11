@@ -13,7 +13,6 @@ export interface DoctorProbeResult {
   source?: 'system' | 'managed';
 }
 
-/** Injection boundary shared by doctor and the future personal-build workflow. */
 export interface MakeDoctorEnvironment {
   platform: string;
   arch: string;
@@ -86,7 +85,6 @@ function versionCheck(
   };
 }
 
-/** Shared compatibility decision for system tools, cached tools, and staged installs. */
 export function makePythonProbeCandidates(platform: string): [string, string[]][] {
   return [
     ['python3', ['--version']],
@@ -129,7 +127,6 @@ export function checkMakeToolVersion(
   }
 }
 
-/** Executes fixed, bounded, read-only probes. Progress and final output are full snapshots. */
 export async function checkCindyMakeEnvironment(
   runId: string,
   env: MakeDoctorEnvironment,
@@ -178,7 +175,6 @@ export async function checkCindyMakeEnvironment(
           check = checkMakeToolVersion(id, await probe('pnpm', ['--version']), env.platform);
           break;
         case 'python': {
-          // A working but old python3 must not hide a compatible python/Windows launcher.
           const candidates = makePythonProbeCandidates(env.platform);
           check = { id, status: 'missing', reason: 'notFound' };
           for (const [command, args] of candidates) {
@@ -188,7 +184,6 @@ export async function checkCindyMakeEnvironment(
               check = candidate;
               break;
             }
-            // Keep an informative version/error if later aliases are absent.
             if (check.status === 'missing' || (!check.version && candidate.version))
               check = candidate;
           }

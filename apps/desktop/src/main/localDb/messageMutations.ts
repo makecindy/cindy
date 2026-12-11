@@ -2,18 +2,56 @@ import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm
 import type { DbClient } from './client/DbClient.js';
 import { messages, sessions } from './schema.js';
 import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
+import { drizzleForWrite } from './client/drizzleProxy.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
-/** Owner is captured by the caller. Do not reacquire a database after an await. */
+export async function writeWindowMessageAgentMeta(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  agentMeta: unknown,
+  assertCommit?: () => void,
+): Promise<void> {
+  if (agentMeta !== null && (typeof agentMeta !== 'object' || Array.isArray(agentMeta))) {
+    throwIpcError('INVALID_PARAMS', 'agentMeta 必须是对象或 null');
+  }
+  const metadata = agentMeta ? { ...(agentMeta as Record<string, unknown>) } : null;
+  if (metadata) {
+    delete metadata.autoReviewUserText;
+    delete metadata.botOpening;
+  }
+  const serialized = metadata ? JSON.stringify(metadata) : null;
+  const update = drizzleForWrite(client, assertCommit).update(messages).set({ agentMeta: sql`CASE
+    WHEN CASE WHEN json_valid(${messages.agentMeta}) THEN json_type(${messages.agentMeta}, '$.autoReviewUserText') END IN ('text', 'object')
+    THEN json_set(${serialized ?? '{}'}, '$.autoReviewUserText', json_extract(${messages.agentMeta}, '$.autoReviewUserText'))
+    ELSE ${serialized} END` }).where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
+  if (!client.drizzleWithPreSend) assertCommit?.();
+  await update.run();
+}
+
 export async function writeMessageContentRow(
   client: DbClient,
   sessionId: string,
   clientId: string,
   content: unknown,
-  autoReviewAnswer?: { text: string; acceptedAt: number },
+  autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
+  assertCommit?: () => void,
+  remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
   const serialized = safeStringify(content);
-  if (autoReviewAnswer !== undefined) {
+  if (remoteReadCursor !== undefined) {
+    const update = drizzleForWrite(client, assertCommit).update(messages)
+      .set({
+        content: serialized,
+        agentMeta: sql`json_set(CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END,
+          '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`,
+      })
+      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
+        eq(messages.role, 'assistant'), isNull(messages.rewindAt)));
+    if (!client.drizzleWithPreSend) assertCommit?.();
+    if ((await update.run()).changes === 0) return undefined;
+  } else if (autoReviewAnswer !== undefined) {
     await db
       .update(messages)
       .set({
@@ -28,8 +66,7 @@ export async function writeMessageContentRow(
           inArray(messages.role, ['ask_user', 'plan_review']),
         ),
       );
-  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized });
-  // Do not send an MB-sized tool result through the worker twice.
+  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized }, undefined, assertCommit);
   const [row] = await db
     .select({
       id: messages.id,
@@ -48,7 +85,6 @@ export async function writeMessageContentRow(
   return row ? { ...row, content: serialized } : undefined;
 }
 
-/** Mark only the original visible input and preserve concurrent unrelated metadata. */
 export async function markOversizedInputSkippedRow(
   client: DbClient,
   sessionId: string,
@@ -77,7 +113,6 @@ export async function markOversizedInputSkippedRow(
   return row;
 }
 
-/** Exact publication rollback: a late correction cannot remove a replacement row. */
 export async function rollbackAssistantMessageRow(
   client: DbClient,
   sessionId: string,
@@ -149,10 +184,8 @@ export async function patchMessageAgentMetaWithResultRow(
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
     .limit(1);
   if (rows.length === 0) return null;
-  // 损坏的 JSON 以 {} 为底重建(补丁字段仍写入,旧字段无法挽救)。
   const previous = parseAgentMetaRecord(rows[0].agentMeta) ?? {};
   const next = { ...previous, ...patch };
-  // Keep the read and write on the same owner even if login changes across await.
   await db
     .update(messages)
     .set({ agentMeta: serializePersistedAgentMeta(next) })

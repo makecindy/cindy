@@ -1,8 +1,3 @@
-/**
- * Synthetic shared group for the existing __DEV__ visual-mock provider (never an account or a live bot):
- * open /companions/groups/settings-qa?deviceId=cindy-visual-mock-mac to see its settings as the owner.
- * Writes change this in-memory copy only and are gone on restart.
- */
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 
 const NOW = 1793250000000;

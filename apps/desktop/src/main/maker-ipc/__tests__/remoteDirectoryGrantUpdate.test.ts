@@ -40,8 +40,17 @@ function createSessionSerializer() {
 }
 
 describe('remote directory grant atomic update', () => {
-  // Unit regression: pending Host edits must not update the profile after Desktop takes it.
-  // Exercise the grant transaction on either side of the asynchronous runtime update.
+  it('forces a runtime rollback even when the old and attempted grants are identical', async () => {
+    let assertCount = 0;
+    const state = createState(['/reference'], [], () => {
+      if (++assertCount === 2) throw new Error('scope changed');
+    });
+    await expect(state.update('extraDirs', ['/reference'])).rejects.toThrow('scope changed');
+    expect(state.setExtraDirs).toHaveBeenNthCalledWith(1, ['/reference']);
+    expect(state.setExtraDirs).toHaveBeenNthCalledWith(2, ['/reference'], { rollback: true });
+    expect(state.persist).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('rejects a takeover before persistence (already held: %s)', async initiallyHeld => {
     let held = initiallyHeld;
     const state = createState(['/previous'], [], () => {
@@ -57,7 +66,6 @@ describe('remote directory grant atomic update', () => {
     expect(state.persist).not.toHaveBeenCalled();
   });
 
-  // Unit regression: a controller edits user roots while the execution side owns the library slot.
   it('retains the persisted library when replacing user roots', async () => {
     const previous = ['/old', 'cindy-library:/library'];
     const state = createState(previous);

@@ -83,6 +83,38 @@ describe('host settings CAS and pure inspection', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('leaves a preexisting temporary symlink and its target untouched', async () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      const target = path.join(dir, 'target');
+      fs.mkdirSync(target);
+      const sentinel = path.join(target, 'sentinel');
+      fs.writeFileSync(sentinel, 'keep');
+      fs.symlinkSync(target, file + '.tmp', 'junction');
+      await store.updateAtomic(() => ({ limit: 9 }));
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+      expect(fs.lstatSync(file + '.tmp').isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(file + '.tmp')).toBe(fs.realpathSync(target));
+      expect(fs.readdirSync(dir).sort()).toEqual(['settings.json', 'settings.json.tmp', 'target']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('retains the previous preferences and removes its temporary file if replacement fails', async () => {
+    const { dir, file, store } = createTempStore();
+    fs.writeFileSync(file, '{"limit":7}');
+    const rename = fs.renameSync;
+    const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) throw Object.assign(new Error('replacement failed'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    try {
+      await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow('replacement failed');
+      expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":7}');
+      expect(fs.readdirSync(dir)).toEqual(['settings.json']);
+    } finally { fault.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('keeps explicit default values and clears individual keys with same-lock CAS', async () => {
     const first = createTempStore();
     const second = createTempStore(first);
@@ -354,6 +386,26 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
+  it('compacts an oversized atomic commit only when explicitly requested', async () => {
+    const original = JSON.stringify({ enabled: false });
+    const nested = { a: 1, b: 2 };
+    const compact = JSON.stringify({ enabled: false, nested });
+    const { dir, file, store } = createTempStore(undefined, { maxBytes: Buffer.byteLength(compact) });
+    try {
+      fs.writeFileSync(file, original);
+      await expect(store.commitAtomic({ set: { nested } })).rejects.toThrow(/byte limit/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+      await store.commitAtomic({ set: { nested } }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(compact);
+
+      await store.commitAtomic({ clear: ['nested'] }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(JSON.stringify({ enabled: false }, null, 2));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reuses the initial stat snapshot when caching a readable file', () => {
     const { dir, file, store } = createTempStore();
     const statSync = vi.spyOn(fs, 'statSync');
@@ -439,26 +491,21 @@ describe('createOverrideSettingsFile', () => {
   it('invalidateIfChanged reloads after external file edits and is a no-op otherwise', () => {
     const { dir, file, store } = createTempStore();
     try {
-      // 初始:文件不存在,缓存默认态。
       expect(store.read().limit).toBe(5);
 
-      // 外部写入(模拟用户手改文件)→ 失效 → 现读到新值。
       fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(9);
 
-      // 文件没变 → no-op(仍读到同一份,不炸不重置)。
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(9);
 
-      // 外部再改,mtime 强制前移(防同毫秒粒度误判"没变")。
       fs.writeFileSync(file, JSON.stringify({ limit: 3 }), 'utf-8');
       const future = new Date(Date.now() + 5_000);
       fs.utimesSync(file, future, future);
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(3);
 
-      // 外部删除文件 → 失效 → 回到默认态。
       fs.rmSync(file);
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(5);
@@ -468,8 +515,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Unit: real settings reads/writes. Repeated ordinary reads used to stat on every call.
-  // Minimal input: one file, an external replacement, then a local write and same-path owner change.
   it('bounds opted-in file checks without delaying strict reads, local writes or owner changes', () => {
     let owner = 'owner:1';
     let now = 1_000_000;
@@ -493,7 +538,7 @@ describe('createOverrideSettingsFile', () => {
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(9);
       replace(11);
-      store.invalidateIfChanged(); // Uncached callers explicitly bypass the window.
+      store.invalidateIfChanged();
       expect(store.read().limit).toBe(11);
       store.writePatch({ limit: 13 });
       store.invalidateIfChanged(60_000);
@@ -502,7 +547,7 @@ describe('createOverrideSettingsFile', () => {
       owner = 'owner:2';
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(17);
-      now -= 120_000; // A backwards wall-clock jump cannot extend the cache.
+      now -= 120_000;
       replace(19);
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(19);
@@ -531,7 +576,6 @@ describe('createOverrideSettingsFile', () => {
     const first = createTempStore();
     const second = createTempStore({ dir: first.dir, file: first.file });
     try {
-      // 两个实例都先缓存同一份旧状态，复现共享 userData 的并发读改写窗口。
       expect(first.store.read()).toEqual(DEFAULTS);
       expect(second.store.read()).toEqual(DEFAULTS);
 
@@ -549,12 +593,137 @@ describe('createOverrideSettingsFile', () => {
       fs.rmSync(first.dir, { recursive: true, force: true });
     }
   });
+
+  it('reuses unchanged cache inside atomic locks, skips no-op writes, and still reloads external updates', async () => {
+    const first = createTempStore();
+    const second = createTempStore({ dir: first.dir, file: first.file });
+    const listener = vi.fn();
+    const unsubscribe = first.store.onChanged(listener);
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const writeFile = vi.spyOn(fs, 'writeFileSync');
+    try {
+      await first.store.updateAtomic(() => ({ limit: 8 }));
+      expect(listener).toHaveBeenCalledTimes(1);
+      first.log.info.mockClear();
+      listener.mockClear();
+      readFile.mockClear();
+      writeFile.mockClear();
+
+      expect(await first.store.updateAtomic(() => null)).toMatchObject({ limit: 8 });
+      expect(await first.store.updateAtomic(() => ({}))).toMatchObject({ limit: 8 });
+      expect(await first.store.updateAtomic(() => ({ limit: 8 }))).toMatchObject({ limit: 8 });
+      await first.store.writePatchAtomic({ limit: 8 });
+      expect(readFile.mock.calls.filter(([target]) => target === first.file)).toEqual([]);
+      expect(writeFile.mock.calls.filter(([target]) => target === `${first.file}.tmp`)).toEqual([]);
+      expect(first.log.info).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+
+      await second.store.writePatchAtomic({ enabled: false });
+      const updated = await first.store.updateAtomic(({ value }) => ({ limit: value.limit + 1 }));
+      expect(updated).toMatchObject({ enabled: false, limit: 9 });
+      expect(JSON.parse(fs.readFileSync(first.file, 'utf-8'))).toEqual({ enabled: false, limit: 9 });
+      expect(first.log.info).toHaveBeenCalledWith(
+        'test settings loaded',
+        expect.objectContaining({ path: first.file, isCustomized: true }),
+      );
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      readFile.mockRestore();
+      writeFile.mockRestore();
+      fs.rmSync(first.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates cached state and refuses atomic writes when read permission is revoked', async () => {
+    const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile: true });
+    let chmodApplied = false;
+    try {
+      await store.writePatchAtomic({ limit: 8 });
+      const before = fs.readFileSync(file, 'utf-8');
+
+      let realChmodBlocksRead = false;
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(file, 0o000);
+          chmodApplied = true;
+          try {
+            fs.readFileSync(file, 'utf-8');
+          } catch {
+            realChmodBlocksRead = true;
+          }
+        } catch {
+          realChmodBlocksRead = false;
+        }
+      }
+
+      if (realChmodBlocksRead) {
+        await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow(/unreadable/);
+        await expect(store.writePatchAtomic({ limit: 9 })).rejects.toThrow(/unreadable/);
+        fs.chmodSync(file, 0o600);
+        chmodApplied = false;
+        expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+      } else {
+        if (chmodApplied) {
+          fs.chmodSync(file, 0o600);
+          chmodApplied = false;
+        }
+        const origAccess = fs.accessSync.bind(fs);
+        const origRead = fs.readFileSync.bind(fs);
+        const eacces = () => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        const accessSpy = vi.spyOn(fs, 'accessSync').mockImplementation((target, mode) => {
+          if (target === file) throw eacces();
+          return origAccess(target, mode);
+        });
+        const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+          if (target === file) throw eacces();
+          return origRead(target, opts as never);
+        }) as typeof fs.readFileSync);
+        try {
+          await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow(/unreadable/);
+          await expect(store.writePatchAtomic({ limit: 9 })).rejects.toThrow(/unreadable/);
+        } finally {
+          accessSpy.mockRestore();
+          readSpy.mockRestore();
+        }
+        expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+      }
+    } finally {
+      if (chmodApplied) {
+        try { fs.chmodSync(file, 0o600); } catch { }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists changes to own __proto__ keys instead of treating them as no-op writes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-override-proto-'));
+    const file = path.join(dir, 'proto.json');
+    const store = createOverrideSettingsFile<{ rows: Record<string, number> }>({
+      filePath: () => file,
+      defaults: { rows: {} },
+      normalize: (raw) => {
+        const rows = raw && typeof raw === 'object' ? (raw as { rows?: Record<string, number> }).rows : undefined;
+        return { rows: rows && typeof rows === 'object' ? rows : {} };
+      },
+      log: { info: vi.fn(), warn: vi.fn() },
+      label: 'proto',
+    });
+    try {
+      await store.updateAtomic(() => ({ rows: { other: 1 } }));
+      await store.updateAtomic(({ value }) => ({
+        rows: { ...value.rows, ['__proto__']: 2 },
+      }));
+      const persisted = JSON.parse(fs.readFileSync(file, 'utf-8')) as { rows: Record<string, number> };
+      expect(Object.hasOwn(persisted.rows, '__proto__')).toBe(true);
+      expect(persisted.rows['__proto__']).toBe(2);
+      expect(persisted.rows.other).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
-/**
- * The process-wide default (setPreserveUnreadableSettingsFilesByDefault): the desktop never sets
- * it; the Host sets it at boot. Stores without their own preserveUnreadableFile follow it.
- */
 describe('the process-wide default for unreadable settings files', () => {
   afterEach(() => setPreserveUnreadableSettingsFilesByDefault(false));
   const malformed = '{"limit":private-settings-sentinel}';

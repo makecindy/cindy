@@ -1,9 +1,6 @@
 import Foundation
 import Darwin
 
-/// System Bonjour avoids a custom multicast entitlement. Records contain only
-/// signed, public addressing; JavaScript verifies the pinned device certificate
-/// before passing a candidate to the native Noise endpoint.
 final class AgentNetLan: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
   private let browser = NetServiceBrowser()
   private let service: NetService

@@ -1,15 +1,10 @@
-/**
- * useDeviceProviders 的 deviceId-aware 缓存单测(device-link「以被控端为准」)。
- * 守住:远程走隧道 maker:provider:list、按 deviceId 隔离、inflight 去重、缓存命中不重拉、
- * evict 只清该设备、evict 在途结果丢弃不复活 —— 与 useAgentCapabilities 同范式。
- * 模块只加载一次；每例通过生产驱逐入口清理缓存。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as providerCache from '@/hooks/useDeviceProviders';
 import * as capabilities from '@/hooks/useAgentCapabilities';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
-import { REMOTE_CATALOG_FRESH_MS } from '@cindy/device-link';
+import { PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS } from '@cindy/device-link';
 import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderMetadataDenied } from '../../main/device-link/providerMetadataContinuity';
 vi.mock('../../main/appSessionState.js', () => ({ activeOwnerScopeKey: () => 'catalog-test-owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../main/clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://catalog.invalid' }));
@@ -25,9 +20,6 @@ beforeEach(() => {
   invalidateProviderMetadataContinuity();
 });
 
-// Unit: a direct host cache expiry must not cascade into a routed alias with its own
-// budget. Uses the public cache entries and the real SDK expiry; only IPC transport and
-// the in-process wall/mono clock are controlled.
 it('expires only the direct host entry and keeps a routed alias until its own budget', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const capsPayload = (label: string, remainingMs: number) => ({
@@ -82,14 +74,44 @@ it('expires only the direct host entry and keeps a routed alias until its own bu
   }
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：useDeviceProviders / useAgentCapabilities 的订阅者在有界快照到期后收到 loading → ready，
- *   而不是停在错误、等窗口重新聚焦才恢复（2026-11-23 现场：选择器里的远程目录到期后消失）。
- * - 规则：与 Mobile 一致，仍有界面在用时补读一次；同一来源 5 秒内不再补读（防止近零预算循环），之后照常报错。
- * - 最小失败输入：remainingMs=1000 的目录 + 一个订阅者，推进 1001ms。修复前事件为 error、无新读取。
- * - tier：unit（真实缓存与 SDK 到期，仅 IPC 与时钟受控）。
- */
+it('bounds legacy provider and capability snapshots even after a disconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:provider:list'
+    ? result('host')
+    : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const providerListener = vi.fn();
+  const capabilityListener = vi.fn();
+  const offProvider = providerCache.subscribeDeviceProviders('host', providerListener);
+  const offCapability = capabilities.subscribeDeviceCapabilities('host', 'claude-code', capabilityListener);
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    await capabilities.prefetchDeviceCapabilities('host');
+    const reads = invoke.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    remoteProjectsStore.setDeviceSessions('host', 'Host', []);
+    remoteProjectsStore.markDeviceDisconnected('host');
+    providerCache.evictDeviceProviders('host', { retainDisplaySnapshot: true, keepIdle: true });
+    capabilities.evictDeviceCapabilities('host', { retainDisplaySnapshot: true, keepIdle: true });
+    expect(providerListener).toHaveBeenLastCalledWith({ status: 'stale' });
+    expect(capabilityListener).toHaveBeenLastCalledWith({ status: 'stale' });
+
+    await vi.advanceTimersByTimeAsync(PROVIDER_METADATA_TRUST_MS - 1000);
+    expect(providerCache.getCachedDeviceProviders('host', { allowRetainedDisplay: true })).toBeNull();
+    expect(providerListener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(capabilityListener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(invoke).toHaveBeenCalledTimes(reads);
+  } finally {
+    offProvider();
+    offCapability();
+    remoteProjectsStore.removeDevice('host');
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('re-reads a mounted catalog once when its budget ends instead of leaving the picker empty', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const capsPayload = {
@@ -117,7 +139,6 @@ it('re-reads a mounted catalog once when its budget ends instead of leaving the 
     expect(capabilityEvents).toContain('loading');
     expect(providerCache.getCachedDeviceProviders('host')?.providers).toHaveLength(1);
     expect(providerReads()).toBe(reads + 1);
-    // A second expiry inside the 5s bound reports the expiry instead of reading again.
     providerEvents.length = 0;
     await vi.advanceTimersByTimeAsync(1001);
     expect(providerEvents).toEqual(['loading', 'error']);
@@ -132,15 +153,6 @@ it('re-reads a mounted catalog once when its budget ends instead of leaving the 
   }
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：getCachedDeviceProviders / getCachedCapabilities 在 render 期同步发现过期；
- *   listener 不得在 getter 内同步 setState/fetch，微任务后收到终止事件。
- * - Bug/规则依据：过期缓存通知必须同步 retire + deferred notify；显式撤权保持同步。
- * - 现有覆盖缺口：既有 expiry 用例推进 timer（异步），没有覆盖“timer 未跑、render 读取先观察到 wall expiry”。
- * - 最小失败输入：remainingMs=1000 后只推进 wall 时间，再同步 getter；修复前 listener 同步触发。
- * - tier：unit（jsdom，fake timers）。
- */
 it('defers provider and capability listener notifications when a render-time getter observes expiry', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const capsPayload = {
@@ -178,7 +190,6 @@ it('defers provider and capability listener notifications when a render-time get
   }
 });
 
-// Unit: a direct host expiry must not invalidate a newer in-flight routed alias read.
 it('keeps an in-flight routed alias read current when its direct host cache expires', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const capsPayload = (label: string, remainingMs: number) => ({
@@ -230,8 +241,6 @@ it('keeps an in-flight routed alias read current when its direct host cache expi
   }
 });
 
-// Unit: the directOnly expiry fix must not weaken a real device/owner eviction, which
-// still has to retire that host's routed aliases.
 it('still cascades routed aliases on an explicit device eviction', async () => {
   const capsPayload = (label: string) => ({
     availableModels: [{ id: 'm', displayName: label, contextWindow: 1, efforts: [], defaultEffort: null }],
@@ -276,8 +285,6 @@ it('still cascades routed aliases on an explicit device eviction', async () => {
   }
 });
 
-// Unit: one agent-kind deadline must not retire or error a healthy sibling kind,
-// nor invalidate its in-flight result. Public cache + subscription + SDK expiry only.
 it('expires only the affected agent kind and keeps healthy in-flight kinds', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   let release!: () => void;
@@ -308,8 +315,6 @@ it('expires only the affected agent kind and keeps healthy in-flight kinds', asy
 
     await vi.advanceTimersByTimeAsync(1001);
     expect(capabilities.getCachedCapabilities('claude-code', 'host')).toBeNull();
-    // Codex has its own 2000ms budget and is still in flight; it must not get
-    // the expired kind's terminal error or be discarded.
     expect(events.mock.calls.filter(([event]) => event.status === 'error')).toEqual([]);
 
     release();
@@ -320,8 +325,6 @@ it('expires only the affected agent kind and keeps healthy in-flight kinds', asy
 
     const beforeExpiry = events.mock.calls.length;
     await vi.advanceTimersByTimeAsync(1000);
-    // Pi has no mounted consumer: retired without a read. Codex is mounted: one bounded re-read
-    // (2026-11-23, same as provider catalogs and Mobile) instead of a terminal error.
     expect(capabilities.getCachedCapabilities('pi', 'host')).toBeNull();
     expect(events.mock.calls.slice(beforeExpiry).map(([event]) => event.status)).toEqual(['loading', 'ready']);
     expect(capabilities.getCachedCapabilities('codex', 'host')).not.toBeNull();
@@ -334,8 +337,6 @@ it('expires only the affected agent kind and keeps healthy in-flight kinds', asy
   }
 });
 
-// Unit integration: real Main fallback/late denial -> IPC notification adapter ->
-// real renderer cache publisher. Previously a returned stale display survived its denial.
 it('clears a displayed fallback immediately on Main late denial, even while its fresh read is offline, without clearing a neighbour', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   let phase = 'fresh', deny!: (value: import('@cindy/device-link').InvokeResultPayload) => void;
@@ -356,7 +357,6 @@ it('clears a displayed fallback immediately on Main late denial, even while its 
     { providerContinuity: { stale: true, remainingMs: 0 } }); });
   try {
     await Promise.all(['M', 'N'].map(id => providerCache.prefetchDeviceProviders(id)));
-    // Past Main's shared fresh window the refresh reaches the host again.
     await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
     phase = 'hold'; const refreshing = refreshRemoteCatalogSnapshot('M');
     await vi.advanceTimersByTimeAsync(2000); await refreshing;
@@ -369,7 +369,6 @@ it('clears a displayed fallback immediately on Main late denial, even while its 
   } finally { off(); unsubscribe(); vi.useRealTimers(); vi.unstubAllGlobals(); }
 });
 
-// Unit: a mounted/forwarded catalog must not outlive the Main-owned trust budget.
 it('expires a retained host snapshot without renewing it on cache reads or at expiry', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const invoke = vi.fn().mockResolvedValueOnce({ ...result('host'), providerContinuity: { stale: true, remainingMs: 1000 } })
@@ -383,14 +382,28 @@ it('expires a retained host snapshot without renewing it on cache reads or at ex
     expect(providerCache.getCachedDeviceProviders('host')?.providers[0].id).toBe('host-xd');
     await vi.advanceTimersByTimeAsync(501);
     expect(providerCache.getCachedDeviceProviders('host')).toBeNull();
-    // Expiry retires the display; it must not issue a background read that
-    // would establish a new source for the expired target.
     expect(invoke).toHaveBeenCalledTimes(1);
   } finally { providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
 });
 
-// Regression: a retained refresh deletes the cache but must keep the host deadline.
-// Minimal input: one stamped success, then refreshRemoteCatalogSnapshot() hangs.
+it('notifies passive directory observers without creating refresh demand at expiry', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const deviceId = 'share:task-list';
+  const invoke = vi.fn(async () => ({ ...result(deviceId), providerContinuity: { stale: true, remainingMs: 1000 } }));
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const listener = vi.fn();
+  const off = providerCache.subscribeDeviceProviders(deviceId, listener, { observeOnly: true });
+  try {
+    await providerCache.prefetchDeviceProviders(deviceId);
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ status: 'ready' }));
+    expect(providerCache.hasDeviceProvidersInterest(deviceId)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(providerCache.getCachedDeviceProviders(deviceId)).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally { off(); providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
 it('keeps the original host deadline while a retained refresh stays in flight', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   let hold = false;
@@ -414,8 +427,7 @@ it('keeps the original host deadline while a retained refresh stays in flight', 
     expect(events).toHaveBeenCalledWith({ status: 'loading' });
     unsubscribe();
   } finally { providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
-});// #8010 unit: the same source can have different access through two task hosts;
-// existing per-device cache tests did not exercise host-mediated reads.
+});
 it('reads through each task host and invalidates only that host without resurrecting late catalogs', async () => {
   let finish!: (value: Providers) => void;
   const invoke = vi.fn(async (device: string) => device === 'host-b'
@@ -456,9 +468,6 @@ it('expires only subscription share snapshots and preserves ordinary API discove
   expect(invoke.mock.calls.filter(([device]) => device === 'share:api')).toHaveLength(1);
 });
 
-// A failed policy refresh evicts the authoritative cache. Its subscription
-// identity must survive that soft eviction so the next membership poll retries;
-// account/disconnect eviction must still discard the hint and any late result.
 it('retains subscription freshness after a failed soft refresh and clears it at the owner boundary', async () => {
   const login = { ...provider('subscription'), subscriptionFastPolicy: { allowFast: true, groupAllowsFast: true } };
   const invoke = vi.fn().mockResolvedValueOnce({ providers: [login] }).mockRejectedValueOnce(Error('temporary disconnect'));
@@ -507,7 +516,6 @@ const providerWithModel = (id: string) => ({
   },
 });
 
-/** stub window.electronAPI.deviceLink.invoke,返回 spy。 */
 function stubDeviceLink() {
   const invoke = vi.fn(async (deviceId: string) => result(deviceId));
   vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
@@ -864,7 +872,6 @@ describe('useDeviceProviders deviceId-aware cache', () => {
       },
     ]);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // dev-2 已缓存:再 prefetch 不重拉(隔离 + 命中)。
     await mod.prefetchDeviceProviders('dev-2');
     expect(invoke).toHaveBeenCalledTimes(2);
   });
@@ -876,8 +883,8 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     await mod.prefetchDeviceProviders('dev-2');
     expect(invoke).toHaveBeenCalledTimes(2);
     mod.evictDeviceProviders('dev-1');
-    await mod.prefetchDeviceProviders('dev-1'); // 缓存已清 → 重拉(+1)
-    await mod.prefetchDeviceProviders('dev-2'); // 未清 → 命中(+0)
+    await mod.prefetchDeviceProviders('dev-1');
+    await mod.prefetchDeviceProviders('dev-2');
     expect(invoke).toHaveBeenCalledTimes(3);
   });
 
@@ -887,14 +894,13 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
     const mod = await import('@/hooks/useDeviceProviders');
 
-    const p = mod.prefetchDeviceProviders('dev-1'); // 在途(invoke 未 resolve)
-    mod.evictDeviceProviders('dev-1'); // 设备下线 → 驱逐(代际自增)
-    resolvers.forEach((r) => r(result('dev-1-stale'))); // 在途请求随后才回来
+    const p = mod.prefetchDeviceProviders('dev-1');
+    mod.evictDeviceProviders('dev-1');
+    resolvers.forEach((r) => r(result('dev-1-stale')));
     await p;
 
-    // 被驱逐的在途结果不得回写缓存 → 再 prefetch 必须重新发请求(总计 2 次)。
     const p2 = mod.prefetchDeviceProviders('dev-1');
-    resolvers.forEach((r) => r(result('dev-1-fresh'))); // resolve 第二轮(含已 resolve 的第一轮,no-op)
+    resolvers.forEach((r) => r(result('dev-1-fresh')));
     await p2;
     expect(invoke).toHaveBeenCalledTimes(2);
   });
@@ -909,8 +915,8 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     });
     vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
     const mod = await import('@/hooks/useDeviceProviders');
-    await mod.prefetchDeviceProviders('dev-old'); // swallow
-    await mod.prefetchDeviceProviders('dev-old'); // 上次失败未缓存 → 再发
+    await mod.prefetchDeviceProviders('dev-old');
+    await mod.prefetchDeviceProviders('dev-old');
     expect(call).toBe(2);
   });
 

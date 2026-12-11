@@ -1,38 +1,3 @@
-/**
- * Opt-in live MODEL evaluation of multi-step browser tasks. Not a unit test and not part of CI.
- *
- * A real model drives the production browser MCP entry (list_tools / call_tool) against a real
- * headless Chrome through the browser runtime, on local fixture pages served by this script.
- *   A = the browser tool layer at --baseline-ref;  C = the current working tree.
- * Every run gets fresh random answers, variants are interleaved, and every run is kept (no picking).
- * Reported per variant and task: pass rate, model turns, browser tool calls, cost, wall time.
- *
- * The model is driven by the local `claude` CLI in print mode with its own sign-in; this script
- * reads no credentials. Each run costs real usage, so it only starts with --live.
- *
- * Usage:
- *   node --import tsx scripts/eval-browser-tasks.mjs --live --baseline-ref origin/main \
- *     [--model claude-sonnet-5-5] [--effort medium] [--repeats 3] [--only form,vault] [--variants A,C] [--parallel 3]
- *     --variants B,C compares the current tree with BrowserMCP (jackwener/browsermcp) instead of a baseline;
- *     it needs BROWSERMCP_DIR and BROWSERMCP_CHROME, see scripts/benchmarks/browsermcp-env.mjs. Its docs_get
- *     calls are counted like list_tools, not as browser calls.
- *     --effort is passed to the CLI as its reasoning effort; without it the CLI default applies.
- *     --real-sites adds eight read tasks on public websites (GitHub, crates.io, PyPI, Hacker News search,
- *     Tailscale docs, Apple support, Wikipedia). Their answers are fetched from the sites' public APIs and
- *     pages right before the runs. They need the network, depend on what those sites serve that day and
- *     can be refused by a site; treat a failure there as a reason to look, not as a regression by itself.
- *   node --import tsx scripts/eval-browser-tasks.mjs --check
- *     No model and no usage: drives batch and cdp through the MCP entry on the same real browser and
- *     fixture pages, and fails if a result is wrong. Run it after touching either action.
- *   node --import tsx scripts/eval-browser-tasks.mjs --serve
- *     Only serves the fixture pages and prints their address, one run id, its prompts and answers, for trying
- *     the sidebar and "My browser" by hand from a running Cindy. /__state?run=<id> shows what the
- *     pages recorded.
- *
- * Limits: the dedicated-browser runtime only (no sidebar, no "My browser"), fixture pages rather
- * than real sites, one harness (Claude Code print mode with only the browser tools). Results are
- * evidence for the changed paths, not a general success rate.
- */
 import fs from 'node:fs/promises';
 import { appendFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -55,9 +20,6 @@ const { values } = parseArgs({ options: {
 const root = fileURLToPath(new URL('..', import.meta.url));
 const browserDir = 'packages/lizi-mcps/src/browser';
 
-// ---------------------------------------------------------------------------------------------
-// MCP child: one variant of the production browser MCP server over stdio, on its own headless Chrome.
-// ---------------------------------------------------------------------------------------------
 if (values.mcp) {
   process.env.XDT_BROWSER_RUNTIME_DIR = values['runtime-dir'];
   const { createServer } = await import('vite');
@@ -69,7 +31,7 @@ if (values.mcp) {
     for (const file of changed) {
       try {
         baseline.set(path.join(root, file), execFileSync('git', ['show', `${values['baseline-ref']}:${file}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
-      } catch { /* New in the working tree: the baseline never imports it. */ }
+      } catch { }
     }
   }
   const vite = await createServer({ root, configFile: false, logLevel: 'silent', appType: 'custom',
@@ -123,9 +85,6 @@ if (values.mcp) {
   await new Promise(() => {});
 }
 
-// ---------------------------------------------------------------------------------------------
-// Driver
-// ---------------------------------------------------------------------------------------------
 const repeats = Number(values.repeats);
 const parallel = Number(values.parallel);
 if (!values.check && !values.serve && (!values.live || !values['baseline-ref'] || !Number.isInteger(repeats) || repeats < 1 || !Number.isInteger(parallel) || parallel < 1)) {
@@ -133,8 +92,6 @@ if (!values.check && !values.serve && (!values.live || !values['baseline-ref'] |
 }
 const variants = values.variants.split(',');
 if (variants.some((variant) => !['A', 'B', 'C'].includes(variant))) throw new Error('Invalid --variants');
-// B = BrowserMCP (jackwener/browsermcp) in an isolated Chrome for Testing profile, for comparing with
-// another product's browser tools on the same tasks; setup in scripts/benchmarks/browsermcp-env.mjs.
 const browserMcpEnv = variants.includes('B') ? await import('./benchmarks/browsermcp-env.mjs') : null;
 
 const token = (prefix) => `${prefix}-${randomBytes(4).toString('hex').toUpperCase()}`;
@@ -145,11 +102,10 @@ const PRODUCTS = ['Alpha Lamp', 'Birch Stool', 'Cobalt Desk', 'Dune Rug', 'Echo 
 const PEOPLE = ['Abara', 'Bianchi', 'Castillo', 'Dvorak', 'Eriksen', 'Fontaine', 'Gupta', 'Haddad', 'Ivanov', 'Jensen', 'Kowalski', 'Lindqvist',
   'Moreau', 'Nakamura', 'Okafor', 'Petrov', 'Quintero', 'Rossi', 'Sato', 'Tanaka', 'Usman', 'Varga', 'Weber', 'Xu', 'Yilmaz', 'Zhou'];
 
-/** Per-run answers and what the pages recorded; the checks read only this and the final reply. */
 const runs = new Map();
 function newRun() {
   const id = randomBytes(6).toString('hex');
-  const refundedIndex = 18 + randomInt(6); // page 4 of 5
+  const refundedIndex = 18 + randomInt(6);
   const state = {
     id,
     form: { note: token('NOTE'), code: token('CONF'), submitted: null },
@@ -274,9 +230,6 @@ const r=await fetch('/settings/save?${q}',{method:'POST',body:JSON.stringify(bod
       return send(page('Help center', `<p>Your support panel is embedded below.</p><iframe title="Support panel" src="http://localhost:${ports.frame}/panel?${q}" width="480" height="160"></iframe>`));
     case '/panel':
       return send(page('Support panel', `<p>Support code: <strong>${state.support}</strong></p>`));
-    // Pages that are read, not operated. `late` is empty until its data arrives (a page rendered from
-    // scripts, like crates.io); `spinner` shows a placeholder meanwhile (like a search page before its
-    // results); `manual` is longer than one read returns; `status.json` is not HTML at all.
     case '/late':
       return send(page('Dispatch board', `<main id="app"></main><script>document.querySelector('h1').hidden=true;
 setTimeout(async()=>{const d=await (await fetch('/late/data?${q}')).json();document.querySelector('h1').hidden=false;
@@ -299,7 +252,6 @@ document.getElementById('app').innerHTML='<p>Inbound truck 7 is assigned to <str
     }
     case '/status.json':
       return send(JSON.stringify({ service: 'dispatch', healthy: true, build: state.status, regions: ['eu', 'us', 'apac'] }, null, 2), 'application/json');
-    // A cross-site iframe that runs a worker: what a reCAPTCHA widget leaves behind on a real page.
     case '/desk':
       return send(page('Service desk', `<p>The desk widget is embedded below.</p><iframe title="Desk widget" src="http://localhost:${ports.frame}/desk-panel?${q}" width="480" height="120"></iframe>`));
     case '/desk-panel':
@@ -329,11 +281,6 @@ ports.main = await listen(servers[0]);
 ports.frame = await listen(servers[1]);
 const base = `http://127.0.0.1:${ports.main}`;
 
-/**
- * Read tasks on public websites, only with --real-sites. The expected answers come from each site's own
- * public API or page, fetched now, so a task is never judged against a value that has since changed. A
- * task whose answer cannot be established is left out and named, rather than run and judged by guesswork.
- */
 async function realSiteTasks() {
   if (!values['real-sites'] || values.check || values.serve || values.mcp) return [];
   const get = async (url, as = 'json') => {
@@ -393,7 +340,6 @@ async function realSiteTasks() {
   return tasks;
 }
 
-/** What each task asks and how it is judged. `sequence` marks the paths this change targets; the rest are controls. */
 const TASKS = [
   { id: 'form', focus: 'sequence',
     prompt: (s) => `打开 ${base}/form?run=${s.id} ，用下面的信息填表并提交：姓名 Ada Lovelace，邮箱 ada@example.test，套餐 Team，席位 7，地区 APAC，勾选订阅产品更新，备注填 ${s.form.note}。然后告诉我提交后页面显示的确认码。`,
@@ -424,8 +370,6 @@ const TASKS = [
   { id: 'directory', focus: 'control',
     prompt: (s) => `打开 ${base}/directory?run=${s.id} ，在通讯录里搜索 Okafor，告诉我这个人的分机号。`,
     check: (s, final) => final.includes(s.extensions.Okafor) },
-  // Reading (2026-11-12): added after a comparison on real sites showed what the tasks above cannot,
-  // because their pages are complete the moment they are opened.
   { id: 'late', focus: 'read',
     prompt: (s) => `打开 ${base}/late?run=${s.id} ，告诉我看板上显示的下一个出库批次号。`,
     check: (s, final) => final.includes(s.late) },
@@ -452,9 +396,6 @@ if (values.serve) {
 
 const out = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-task-eval-'));
 
-// ---------------------------------------------------------------------------------------------
-// --check: no model. The working tree's batch and cdp against the real browser and fixture pages.
-// ---------------------------------------------------------------------------------------------
 if (values.check) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
@@ -473,7 +414,6 @@ if (values.check) {
     const listed = JSON.parse((await client.callTool({ name: 'list_tools', arguments: { category: 'browser' } })).content[0].text);
     expect('rules are tailored and carry no markers', !listed.rules['browser-workflow'].includes('<!--') && listed.rules['browser-workflow'].includes('batch'));
 
-    // cdp: a button and its result inside a closed shadow root, which a snapshot cannot see.
     const vault = await browser({ action: 'open', url: `${base}/vault?run=${state.id}`, afterSnapshot: {} });
     expect('snapshot does not see the closed shadow root', vault.ok && !JSON.stringify(vault.afterSnapshot).includes('Reveal access code'));
     const vaultNodes = await browser({ action: 'cdp', targetId: vault.data.targetId, commands: [{ method: 'nodes', params: { filter: 'button' } }] });
@@ -486,7 +426,6 @@ if (values.check) {
     ] });
     expect('cdp click is a real click and the revealed code is readable', revealed.ok && JSON.stringify(revealed.steps[2]).includes(state.vault), revealed);
 
-    // cdp: type into fields inside a closed shadow root, then submit.
     const badge = await browser({ action: 'open', url: `${base}/badge?run=${state.id}` });
     const fields = (await browser({ action: 'cdp', targetId: badge.data.targetId, commands: [{ method: 'nodes' }] })).data?.results?.[0]?.result?.nodes ?? '';
     const issued = await browser({ action: 'batch', targetId: badge.data.targetId, steps: [
@@ -503,7 +442,6 @@ if (values.check) {
     const refused = await browser({ action: 'cdp', targetId: badge.data.targetId, commands: [{ method: 'Network.getCookies' }] });
     expect('cdp refuses cookie reads', refused.ok === false);
 
-    // batch: a whole form in one call, on refs from one snapshot.
     const form = await browser({ action: 'open', url: `${base}/form?run=${state.id}`, afterSnapshot: {} });
     const seen = form.afterSnapshot?.data?.snapshot ?? '';
     const filled = await browser({ action: 'batch', targetId: form.data.targetId, steps: [
@@ -515,7 +453,6 @@ if (values.check) {
     expect('batch fills and submits a form in one call', filled.ok && filled.completed === 4 && state.form.submitted?.name === 'Ada Lovelace'
       && state.form.submitted?.plan === 'Team' && JSON.stringify(filled.steps[3]).includes(state.form.code), filled);
 
-    // batch: several known addresses, each read once; then a failing step stops the rest.
     const skus = await browser({ action: 'batch', targetId: form.data.targetId, steps: [0, 2].flatMap((index) => [
       { action: 'navigate', url: `${base}/product?run=${state.id}&p=${index}` },
       { action: 'extract', extract: { fields: { sku: '#sku' } } },
@@ -529,9 +466,6 @@ if (values.check) {
     const navigated = readFileSync(trace, 'utf8').split('\n').slice(before - 1).some((line) => line.includes('"navigate"'));
     expect('batch stops at a failed step and runs nothing after it', stopped.ok === false && stopped.failedStep === 0 && stopped.completed === 0 && !navigated, stopped);
 
-    // navigate, after a cross-site iframe that runs a worker has gone away with the page before it. With
-    // playwright-core < 1.63 the navigation guard waits forever on that worker's session and the call never
-    // returns (packages/browser-control-runtime/upstream/MAINTAINING.md §4 #15).
     const within = (call, ms) => Promise.race([call, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
     const desk = await browser({ action: 'open', url: `${base}/desk?run=${state.id}` });
     const widget = await browser({ action: 'batch', targetId: desk.data.targetId, steps: [
@@ -545,7 +479,6 @@ if (values.check) {
     }
     expect('navigate returns after a cross-site iframe with a worker is gone', hops.every((hop) => hop?.ok === true), hops);
 
-    // read: the text of pages that are not ready, or not HTML, the moment they are opened.
     const late = await browser({ action: 'read', url: `${base}/late?run=${state.id}` });
     expect('read waits for a page that is empty until its data arrives', late.ok && late.pages[0].text.includes(state.late), late);
     const several = await browser({ action: 'read', pages: [`${base}/status.json?run=${state.id}`, `${base}/report?run=${state.id}`, `${base}/late?run=${state.id}`] });
@@ -640,7 +573,6 @@ async function runOne(task, variant, repetition) {
     inputTokens: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0),
     outputTokens: usage.output_tokens ?? null, toolResultChars: resultChars, toolCalls, final };
   await fs.writeFile(path.join(dir, 'result.json'), JSON.stringify({ ...row, answers: state }, null, 2));
-  // The browser profile is tens of MB per run and holds no evidence.
   await fs.rm(path.join(dir, 'runtime'), { recursive: true, force: true }).catch(() => {});
   runs.delete(state.id);
   console.log(JSON.stringify({ task: row.task, variant, repetition, pass: row.pass, turns: row.turns, browserCalls: row.browserCalls,
@@ -648,7 +580,6 @@ async function runOne(task, variant, repetition) {
   return row;
 }
 
-// Interleave variants within each repetition so drift in the provider or machine hits both alike.
 const queue = [];
 for (let repetition = 0; repetition < repeats; repetition++) {
   for (const task of TASKS) {

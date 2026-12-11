@@ -1,5 +1,7 @@
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
+import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
+import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
 import { configureModelSettingsActions, manageAppModels } from '../../app-settings/models';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -53,12 +55,10 @@ import * as providerPresentation from '../../maker-host/provider-presentation-st
 import * as llamaCppService from '../../local-model-runtime/llamaCppService.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 
-/** 最小 ProviderView 桩（只放断言要用的字段；handler 不解读结构，原样透传）。 */
 function fakeView(id: string, connected: boolean): ProviderView {
   return { id, connected } as unknown as ProviderView;
 }
 
-/** 目录成员校验用的视图桩:models[agent] ∪ imageModels ∪ videoModels 只放 id。 */
 function catalogView(
   id: string,
   models: Partial<Record<AgentKind, string[]>>,
@@ -147,6 +147,7 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     listProviderIds: () => [],
     setProviderOrder: vi.fn(() => true),
     getProviderOrder: () => [],
+    stageClearProviderOrder: vi.fn(() => () => true),
     listPresets: () => [],
     getModelCatalog: () => BUNDLED_CATALOG,
     testConnection: vi.fn(async () => ({ ok: true, latencyMs: 1 })),
@@ -155,8 +156,6 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     rediscoverModels: vi.fn(async () => null),
     refreshBuiltinModels: vi.fn(async () => {}),
     requestModelsAutoRefresh: vi.fn(async () => {}),
-    // 生产恒定接线（register.ts）。默认桩 = 已接线且信任，好让其余用例只关心自己的分支；
-    // 「漏接线」是独立用例，显式不传这个 dep。
     assertTrustedSender: vi.fn(() => {}),
     oauthLogin: vi.fn(async () => ({ ok: true })),
     oauthLogout: vi.fn(async () => {}),
@@ -218,11 +217,6 @@ afterEach(async () => {
   importDirectory = undefined;
 });
 
-// #7760, unit: invoke the real file IPC, reader, preview and confirmation handlers.
-// Existing import tests start from URL drafts and miss file I/O, owner races and
-// secret-safe parse errors. Minimal inputs: a >24 KiB catalog or one invalid file.
-// Measured standalone on Windows: 8.68s (244 tests, 2026-10-29); existing provider
-// integration setup collects in 4.59s, tests run in 3.84s. No per-case module resets.
 describe('provider file import IPC', () => {
   const payload = (models: unknown[]) => ({ kind: 'custom', name: 'File provider',
     auth: { method: 'apiKey', apiKey: 'FAKE-FILE-KEY' }, endpoints: [{
@@ -320,7 +314,7 @@ describe('provider file import IPC', () => {
     });
     registerProviderHandlers(harness, deps);
     const pending = harness.invoke(MAKER_INVOKE.PROVIDER_IMPORT_FILE);
-    generation = 3; // A -> B -> A must still reject the earlier selection.
+    generation = 3;
     finish(join(tmpdir(), 'must-not-be-read.json'));
     await expect(pending).rejects.toThrow(/active account changed/);
     expect(deps.storeCustomProviderKey).not.toHaveBeenCalled();
@@ -561,7 +555,6 @@ describe('provider:list IPC handler', () => {
     });
   });
 
-  // Unit: provider:list serves both local display and remote automatic routing.
   it('requests offline display models only for the local renderer', async () => {
     const harness = new IpcHarness();
     const current = { ...fakeView('openai', false), models: { codex: [] } };
@@ -584,8 +577,6 @@ describe('provider:list IPC handler', () => {
     }
   });
 
-  // #11693: a missing discovered model can still have an explicit hidden preference.
-  // Exercise the actual provider:list handler and visibility mirror with an empty service result.
   it('returns the hidden preference for a removed model without publishing sibling preferences', async () => {
     const harness = new IpcHarness();
     const route = { agent: 'codex' as const, providerId: 'off', modelId: 'gone' };
@@ -716,8 +707,6 @@ describe('provider:list IPC handler', () => {
     expect(result.providers[0].routing.pi?.upstream).toBe('https://custom.example/v1');
   });
 
-  // IPC unit: the settings page can locate the active image connection without
-  // changing the legacy key status or disclosing the binding to remote readers.
   it('projects the Gemini image binding only to local settings', async () => {
     const binding = await import('../../maker-host/gemini-image-connection.js');
     const readBinding = vi.spyOn(binding, 'geminiImageConnectionId').mockReturnValue(null);
@@ -745,8 +734,6 @@ describe('provider:list IPC handler', () => {
   });
 
   it('strips runtime header credentials even for the trusted local settings editor', async () => {
-    // codex review:任何 Renderer 注入都能读走 provider:list 明文头凭证,连本机主页面也不例外。
-    // 头凭证 main-only 不回传;编辑时未改动的头由 main 侧 update 保留,provider:list 一律不回传 headerOverride。
     const harness = new IpcHarness();
     const provider = {
       ...fakeView('custom', true),
@@ -769,7 +756,6 @@ describe('provider:list IPC handler', () => {
     };
     expect(result.providers[0].routing.pi?.headerOverride).toBeUndefined();
     expect(result.providers[0].routing.pi?.headerOverrideState).toBe('configured');
-    // 非密字段仍完整回传,编辑表单据此渲染 endpoint/鉴权策略。
     expect(result.providers[0].routing.pi?.upstream).toBe('https://custom.example/v1');
   });
 });
@@ -875,7 +861,6 @@ describe('provider:order:set handler', () => {
 });
 
 describe('model-disable:set handler', () => {
-  /** 停用写入(disabled=true)按目录成员校验,fixture 提供 xd 的真实清单。 */
   const xdCatalog = () => [
     catalogView(
       'xd',
@@ -935,6 +920,22 @@ describe('model-disable:set handler', () => {
     },
   );
 
+  it('writes a disable override for a BYOK model that has no built-in engine', async () => {
+    const harness = new IpcHarness();
+    const provider = {
+      ...catalogView('byok-fixture', {}),
+      byokPluginModels: [{ id: 'droid-only', name: 'Droid model', contextWindow: 0, efforts: [], defaultEffort: null }],
+    };
+    const deps = makeDeps({ listProviders: async () => [provider] });
+    registerProviderHandlers(harness, deps);
+
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'model', providerId: provider.id, modelIds: ['droid-only'], disabled: true,
+    })).resolves.toEqual({ ok: true });
+    expect(deps.setModelsDisabled).toHaveBeenCalledExactlyOnceWith(provider.id, ['droid-only'], true);
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
+
   it('停用按目录成员校验:未知 providerId / 未知 modelId → INVALID_PARAMS,不写', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listProviders: async () => xdCatalog() });
@@ -981,7 +982,6 @@ describe('model-disable:set handler', () => {
       releaseCatalog = resolve;
     });
     const deps = makeDeps({
-      // 停用请求要等目录校验;启用(删条目)不查目录 —— 不串行时启用会先落盘。
       listProviders: async () => {
         await catalogGate;
         return xdCatalog();
@@ -999,7 +999,7 @@ describe('model-disable:set handler', () => {
       kind: 'model', providerId: 'xd', modelIds: ['claude-opus-5'], disabled: false,
     });
     await Promise.resolve();
-    expect(order).toEqual([]); // 启用被队列挡在停用后面,而不是抢先落盘
+    expect(order).toEqual([]);
     releaseCatalog();
     await Promise.all([disableReq, enableReq]);
     expect(order).toEqual(['disable', 'enable']);
@@ -1011,7 +1011,6 @@ describe('model-disable:set handler', () => {
     let shouldRoundTrip = true;
     const deps = makeDeps({
       currentOwnerSession: () => ownerSession,
-      // 目录校验的 await 窗口内发生 A→B→A；owner id 最终相同但 generation 已变。
       listProviders: async () => {
         if (shouldRoundTrip) {
           shouldRoundTrip = false;
@@ -1031,7 +1030,6 @@ describe('model-disable:set handler', () => {
     expect(deps.setModelsDisabled).not.toHaveBeenCalled();
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
 
-    // 账号稳定时照常放行。
     await expect(
       harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
         kind: 'model', providerId: 'xd', modelIds: ['claude-opus-5'], disabled: true,
@@ -1062,8 +1060,6 @@ describe('model-disable:set handler', () => {
   });
 
   it('reset 形态:恢复默认删除整组 override(不做目录成员校验)并广播', async () => {
-    // 恢复默认要能清掉指向已下架模型的陈旧条目 —— 与「恢复启用」同语义,故意不查目录
-    // (configuration-and-overrides.md §4;R24)。
     const harness = new IpcHarness();
     const listProviders = vi.fn(async () => [] as ProviderView[]);
     const deps = makeDeps({
@@ -1079,7 +1075,6 @@ describe('model-disable:set handler', () => {
     expect(listProviders).not.toHaveBeenCalled();
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
 
-    // 未接线时结构化 INTERNAL,不静默吞掉。
     const harness2 = new IpcHarness();
     const deps2 = makeDeps({ clearProviderDisableOverrides: undefined });
     registerProviderHandlers(harness2, deps2);
@@ -1187,9 +1182,8 @@ describe('provider:models-rediscover handler', () => {
     await vi.waitFor(() => expect(deps.refreshBuiltinModels).toHaveBeenCalledWith('anthropic'));
     expect(settled).toBe(false);
     finish();
-    expect(await result).toMatchObject({ providers: [{ models: {
-      'claude-code': [{ id: 'claude-fable-5-2' }],
-    } }] });
+    expect(await result).toMatchObject({ providers: [{ models: { 'claude-code': 1 } }],
+      models: [{ agent: 'claude-code', id: 'claude-fable-5-2' }] });
     expect(deps.rediscoverModels).not.toHaveBeenCalled();
   });
 
@@ -1204,14 +1198,11 @@ describe('provider:models-rediscover handler', () => {
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, 'anthropic'),
     ).rejects.toThrow(/PERMISSION_DENIED/);
-    // 拒绝发生在任何上游动作之前:绝不让不可信 sender 触发带凭证的请求。
     expect(deps.rediscoverModels).not.toHaveBeenCalled();
     expect(deps.refreshBuiltinModels).not.toHaveBeenCalled();
   });
 
   it('守卫未接线时 fail-closed,不靠可选链静默放行', async () => {
-    // 可选依赖漏接是没有任何信号的退化:`deps.assertTrustedSender?.()` 会让这条带凭证的
-    // 通道退回无守卫状态。缺守卫即拒绝(PR #548 review)。
     const harness = new IpcHarness();
     const deps = makeDeps({ assertTrustedSender: undefined });
     registerProviderHandlers(harness, deps);
@@ -1238,8 +1229,6 @@ describe('provider:models-rediscover handler', () => {
 
   it('回传失败归因供 renderer 渲染分类文案,但剥掉 detail', async () => {
     const harness = new IpcHarness();
-    // detail 可能是上游原始响应体:provider 列表那条路径已经剥了,这条独立的返回路径
-    // 必须各自剥,否则等于开了第二个泄漏口。
     const failure = {
       kind: 'regionBlocked' as const,
       at: '2026-07-27T00:00:00.000Z',
@@ -2017,9 +2006,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(finalize).toHaveBeenCalledTimes(2);
   });
 
-  // #11298 review P1: editors that rebuild model rows field by field dropped the
-  // upstream-listing marker, silently disabling withdrawal review. Main inherits it
-  // for an unchanged route/credential and drops it when the key or endpoint changes.
   it('keeps the upstream listing marker across saves and drops it on a key or endpoint change', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -2039,7 +2025,6 @@ describe('provider:custom:* CRUD handlers', () => {
       agent: 'codex', baseUrl: 'https://gw.example.test/v1', authMethod: 'apiKey', savedProviderId: 'listed-gw',
     }) as { listingReceipt: string }).listingReceipt } });
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config(false), { codex: 'old-key' });
-    // Without a listing receipt a save cannot introduce markers.
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config(true));
     expect(await marked()).toEqual([]);
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config(true), {}, await receipt());
@@ -2048,8 +2033,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await marked()).toEqual(['listed']);
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config(false), { codex: 'new-key' });
     expect(await marked()).toEqual([]);
-    // PR #11550 review P1: window A fetched with the old key; window B saves a new key
-    // before A's refresh save, so A's receipt no longer proves its listing.
     const stale = await receipt();
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config(false), { codex: 'newer-key' });
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config(true), {}, stale);
@@ -2058,10 +2041,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await marked()).toEqual([]);
   });
 
-  // PR #11550 review P1: a confirmed review must be applied to the latest saved
-  // connection, never to the page snapshot: models added since are kept, rows that
-  // lost the marker (another window changed the key/endpoint) are not removed, and a
-  // row relisted by a newer refresh (no current absence receipt) is not removed.
   it('applies confirmed withdrawals to the latest saved connection only', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -2074,8 +2053,6 @@ describe('provider:custom:* CRUD handlers', () => {
     const fetched = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
       agent: 'codex', baseUrl: 'https://gw.example.test/v1', authMethod: 'apiKey', savedProviderId: 'withdraw-gw',
     }) as { listingReceipt: string };
-    // Latest saved: 'gone' is still absent, 'old' was relisted by a newer refresh,
-    // 'fresh' was just added, 'kept' lost its marker.
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, base([row('gone', true, true), row('old'), row('fresh'), row('kept', false)]),
       {}, { listingReceipts: { codex: fetched.listingReceipt } });
     const stalePage = base([row('gone', true, true), row('old', true, true), row('kept')]);
@@ -2088,7 +2065,6 @@ describe('provider:custom:* CRUD handlers', () => {
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stalePage, { codex: 'other' }, {
       removeWithdrawnModels: [{ agent: 'codex', modelId: 'old' }],
     })).rejects.toThrow(/INVALID_PARAMS/);
-    // PR #11550 review P2: any persisted ID (the store has no length cap) stays removable.
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stalePage, {}, {
       removeWithdrawnModels: [{ agent: 'codex', modelId: 'x'.repeat(600) }],
     })).resolves.toMatchObject({ ok: true, withdrawnRemoved: [] });
@@ -2599,8 +2575,6 @@ describe('provider:custom:* CRUD handlers', () => {
       END
     `);
 
-    // 端点改变且 UI 没回传 main-only headers 时会先删除旧端点凭证；随后 DB 更新
-    // 失败，事务补偿必须恢复旧头，不能把安全清理变成凭证丢失。
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
       ...config,
       runtimes: {
@@ -2615,8 +2589,6 @@ describe('provider:custom:* CRUD handlers', () => {
   });
 
   it('preserves stored headers when an update omits them (edit name/model without touching headers)', async () => {
-    // codex review:头凭证 main-only、不回读进表单,所以“runtime 仍在但配置没带 headers”
-    // = 用户没动请求头 → 必须保留旧值,不能当删除,否则仅改名称/模型就清掉鉴权头。
     mountDb();
     const harness = new IpcHarness();
     const headers = new Map<AgentKind, Record<string, string>>();
@@ -2651,7 +2623,6 @@ describe('provider:custom:* CRUD handlers', () => {
 
     removeCustomProviderHeaders.mockClear();
     storeCustomProviderHeaders.mockClear();
-    // 更新只改模型名,runtime 仍在但不带 headers 字段(表单不回读头,故为空)。
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
       ...base,
       runtimes: {
@@ -2662,15 +2633,11 @@ describe('provider:custom:* CRUD handlers', () => {
         },
       },
     })).resolves.toEqual({ ok: true });
-    // 未被清除、未被改写 → 保留。
     expect(removeCustomProviderHeaders).not.toHaveBeenCalledWith('keep-headers', 'pi');
     expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
     expect(headers.get('pi')).toEqual({ Authorization: 'Bearer keepme' });
 
-    // 切到 auth='none' 且不带头 → 清除残留凭证头(不保留),否则关掉鉴权后旧头仍可能
-    // 被 hydrate 发往新 baseUrl(codex review)。
     removeCustomProviderHeaders.mockClear();
-    // auth='none' 校验要求 baseUrl 为 loopback(no-auth 只允许本机端点)。
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
       ...base,
       auth: { method: 'none' },
@@ -2802,7 +2769,6 @@ describe('provider:custom:* CRUD handlers', () => {
   });
 
   it('merges stored main-only headers into a saved-provider model fetch', async () => {
-    // codex review:头凭证不回读进 renderer,刷新模型时 main 按 savedProviderId 并入已存头。
     mountDb();
     const harness = new IpcHarness();
     const fetchModels = vi.fn(async () => ({ ok: true, models: [{ id: 'm1', name: 'M1' }] }));
@@ -2848,8 +2814,6 @@ describe('provider:custom:* CRUD handlers', () => {
   });
 
   it('pins the request target to the saved endpoint so a spoofed baseUrl cannot exfiltrate the secret header', async () => {
-    // 安全边界在 main:renderer 传的 baseUrl 不可信。带 savedProviderId 时,请求目标必须
-    // 被钉回已存 baseUrl/modelsUrl,密文头只可能发往该供应商自己的端点,而非攻击者地址。
     mountDb();
     const harness = new IpcHarness();
     const fetchModels = vi.fn(async () => ({ ok: true, models: [{ id: 'm1', name: 'M1' }] }));
@@ -2868,7 +2832,6 @@ describe('provider:custom:* CRUD handlers', () => {
       authMethod: 'apiKey',
       savedProviderId: 'saved-1',
     })).resolves.toMatchObject({ ok: true });
-    // 目标钉回已存端点(不是攻击者的 evil.example),密文头随之只发往已存端点。
     expect(fetchModels).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: 'https://saved.example/v1',
@@ -2893,7 +2856,6 @@ describe('provider:custom:* CRUD handlers', () => {
       authMethod: 'apiKey',
       savedProviderId: 'gone-1',
     })).resolves.toMatchObject({ ok: true });
-    // 路由解析不出 → 不合并密文头(fetchModels 收到的 headers 不含 Authorization)。
     expect(fetchModels).toHaveBeenCalledWith(
       expect.not.objectContaining({ headers: expect.objectContaining({ Authorization: expect.anything() }) }),
     );
@@ -3202,8 +3164,6 @@ describe('provider:custom:* CRUD handlers', () => {
   });
 
   it('fails closed when the owner changes after custom update ingress, before staging secrets', async () => {
-    // provider queue / getCustomProvider 都有 await。A 发起更新后切到 B 时，不能把 A 的
-    // Authorization 或 API key 按 B 的 owner-scoped storage key 落盘。
     mountDb();
     const harness = new IpcHarness();
     let ownerSession = { dataOwnerId: 'owner-a' as string | null, generation: 1 };
@@ -3232,7 +3192,6 @@ describe('provider:custom:* CRUD handlers', () => {
     storeCustomProviderKey.mockClear();
     storeCustomProviderHeaders.mockClear();
 
-    // invoke 同步执行至 `await getCustomProvider()`；切号发生在该异步边界内。
     const update = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
       ...config,
       name: 'Must not reach owner B',
@@ -3597,8 +3556,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect((await listCustomProviders())[0]?.name).toBe(config.name);
   });
 
-  // #3821:旧密文对当前 safeStorage 主密钥解不开时,快照是「存在但不可恢复」而不是读失败。
-  // 只有显式替换值能覆盖它;保留 / 仅删除 / 端点变更清理维持严格失败。
   function undecryptableKeyFixture() {
     mountDb();
     const harness = new IpcHarness();
@@ -3637,7 +3594,6 @@ describe('provider:custom:* CRUD handlers', () => {
       runtimes: { 'claude-code': claudeRuntime },
     };
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, { 'claude-code': 'old-key' });
-    // 模拟钥匙串条目已变:旧密文还在磁盘上,但解不开。
     keys.set('claude-code', UNRECOVERABLE_PROVIDER_CREDENTIAL);
     storeCustomProviderKey.mockClear();
     removeCustomProviderKey.mockClear();
@@ -3669,7 +3625,6 @@ describe('provider:custom:* CRUD handlers', () => {
     storeCustomProviderKey.mockClear();
     removeCustomProviderKey.mockClear();
 
-    // 端点变更且未填新 key = 清理旧密钥的语义:拿不到可回滚快照,维持严格失败,不碰旧 blob。
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
         ...config,
@@ -3717,7 +3672,6 @@ describe('provider:custom:* CRUD handlers', () => {
       ),
     ).rejects.toThrow(/simulated write failure/);
 
-    // 可恢复的 runtime 回滚到旧值;不可恢复的 runtime 只删掉新写入的值,不去恢复旧 blob。
     expect(calls).toHaveLength(4);
     expect(calls.slice(0, 2).sort()).toEqual(['store:claude-code:new-claude', 'store:codex:new-codex']);
     expect(calls.slice(2).sort()).toEqual(['remove:claude-code', 'store:codex:old-codex']);
@@ -3761,7 +3715,6 @@ describe('provider:custom:* CRUD handlers', () => {
     storeCustomProviderHeaders.mockClear();
     removeCustomProviderHeaders.mockClear();
 
-    // 未回传 headers = 保留旧值:不动那份解不开的密文头,纯改名照常成功。
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
         ...config,
@@ -3771,7 +3724,6 @@ describe('provider:custom:* CRUD handlers', () => {
     ).resolves.toEqual({ ok: true });
     expect(headers.get('claude-code')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
 
-    // 端点变更且未回传 headers = 清理旧密文头的语义:维持严格失败。
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
         ...config,
@@ -3781,7 +3733,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(headers.get('claude-code')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
     expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
 
-    // 显式回传新 headers:允许覆盖。
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
         ...config,
@@ -3793,8 +3744,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
   });
 
-  // 回归:旧密文对当前 safeStorage 主密钥解不开时,用户仍能正常删除/断开供应商;
-  // 不可解密的旧 blob 推迟到 DB 删除提交后清理,避免删除中途失败回滚时误删旧密文。
   it('deletes a custom provider with undecryptable API keys and headers, removing them after DB deletion', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -3863,7 +3812,6 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await listCustomProviders()).toEqual([]);
     expect(keys.size).toBe(0);
     expect(headers.size).toBe(0);
-    // 可恢复凭据在删除前清理,不可恢复密文在 DB 删除后、刷新目录前清理。
     expect(events.indexOf('remove-key:claude-code')).toBeGreaterThan(events.indexOf('remove-key:codex'));
     expect(events.indexOf('remove-key:claude-code')).toBeLessThan(events.indexOf('refresh-catalog'));
     expect(events.indexOf('remove-headers:claude-code')).toBeLessThan(events.indexOf('refresh-catalog'));
@@ -4159,9 +4107,75 @@ describe('provider:custom:* CRUD handlers', () => {
     expect((await listCustomProviders())[0]?.name).toBe('Second edit');
   });
 
-  // PR #7460 P1: the old delete transaction cleaned prices/disable flags only.
-  // Unit: delete + recreate must not revive a saved percentage; failed deletion
-  // must preserve it. Existing deletion tests never supplied compaction state.
+  it('drops a deleted subscription from the agent provider list and preserves the other slots', async () => {
+    mountDb();
+    raw!.exec('CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT, updated_at INTEGER)');
+    const { createSubscriptionProvider, orderableProviderIds, readCreatedSubscriptionProviders } = await import('../../subscription-accounts/placement.js');
+    const { readAccountBinding, readPool, updatePool, writeAccountBindings } = await import('../../subscription-accounts/store.js');
+    const { runSubscriptionAccountCommand } = await import('../../subscription-accounts/runtime.js');
+    const { DEFAULT_SUBSCRIPTION_ACCOUNT } = await import('../../../shared/subscriptionAccounts.js');
+    const accountA = 'cindy-123456789abc-11111111-1111-4111-8111-111111111111';
+    const accountB = 'cindy-123456789abc-22222222-2222-4222-8222-222222222222';
+    await updatePool('anthropic', pool => ({
+      ...pool, accounts: [accountA, accountB].map(id => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id })),
+    }));
+    const a = await createSubscriptionProvider('anthropic', accountA, 'A', () => 'aaaa0001');
+    const b = await createSubscriptionProvider('anthropic', accountB, 'B', () => 'bbbb0002');
+    await writeAccountBindings(['task:retained'], 'anthropic', accountA, a);
+    onTestFinished(() => { orderTesting.reset(); });
+    setProviderOrder(['xd', b, a, 'hidden']);
+    const harness = new IpcHarness();
+    const published = [a, b].map(id => ({ id, subscriptionPool: 'anthropic' as const }));
+    configureModelSettingsActions(registerProviderHandlers(harness, makeDeps({
+      listProviders: async () => Object.keys(readCreatedSubscriptionProviders()).map(id => fakeView(id, true)),
+      listProviderIds: () => orderableProviderIds(published),
+      setProviderOrder,
+      getProviderOrder: readProviderOrder,
+    })));
+    const list = () => manageAppModels({ operation: 'list' }, async () => {});
+    expect(await list()).toMatchObject({ providers: [{ id: a }, { id: b }], providerOrder: ['xd', b, a, 'hidden'] });
+    await runSubscriptionAccountCommand({ action: 'remove-provider', providerId: a });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+      dataOwnerId: null, ownerGeneration: 0, providerIds: [a, b],
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await list()).toMatchObject({ providers: [{ id: b }], providerOrder: ['xd', b, 'hidden'] });
+    expect(readPool('anthropic')?.accounts.map(account => account.id)).toEqual([accountB]);
+    expect(readAccountBinding('task:retained', 'anthropic')).toMatchObject({ accountId: accountA, via: a });
+  });
+
+  it.each([false, true])('removes only the deleted provider order slot (DB failure: %s)', async fail => {
+    mountDb();
+    await createCustomProvider(validConfig);
+    const harness = new IpcHarness();
+    let catalog = ['xd', validConfig.id];
+    let staleOrder: Promise<unknown> | undefined;
+    registerProviderHandlers(harness, makeDeps({
+      stageClearProviderOrder: stageProviderOrderClear,
+      setProviderOrder,
+      listProviderIds: () => catalog,
+      refreshCatalog: async () => {
+        staleOrder = harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+          dataOwnerId: null, ownerGeneration: 0, providerIds: catalog,
+        }).catch(error => error);
+        catalog = ['xd'];
+      },
+    }));
+    onTestFinished(() => { orderTesting.reset(); });
+    setProviderOrder(['xd', validConfig.id, 'hidden']);
+    if (fail) raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    const deletion = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, validConfig.id);
+    if (fail) {
+      await expect(deletion).rejects.toThrow();
+      expect(readProviderOrder()).toEqual(['xd', validConfig.id, 'hidden']);
+    } else {
+      await expect(deletion).resolves.toEqual({ ok: true });
+      expect(await staleOrder).toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(readProviderOrder()).toEqual(['xd', 'hidden']);
+      setProviderOrder([validConfig.id]);
+      expect(readProviderOrder()).toEqual(['xd', 'hidden', validConfig.id]);
+    }
+  });
+
   it.each(['success', 'oauth-failed', 'cleanup-failed', 'restore-failed'] as const)(
     'cleans model compaction inside the provider deletion transaction (%s)', async (outcome) => {
       mountDb();
@@ -4218,13 +4232,33 @@ describe('provider:custom:* CRUD handlers', () => {
     const disable = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
       kind: 'model', providerId: 'openrouter', modelIds: ['meta/llama-4'], disabled: true,
     });
-    // Let the disable request enter its queues while deletion holds the policy lock.
     for (let i = 0; i < 20; i++) await Promise.resolve();
     release();
     await expect(deletion).resolves.toEqual({ ok: true });
     await expect(disable).resolves.toEqual({ ok: true });
     expect(await getCustomProvider('openrouter')).toBeNull();
     expect(deps.setModelsDisabled).toHaveBeenCalled();
+  });
+
+  it('finishes provider deletion when the presentation file is unreadable', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const kickProviderGroupReshare = vi.fn();
+    const deps = makeDeps({ kickProviderGroupReshare });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, validConfig, { codex: 'delete-me' });
+    const read = vi.spyOn(providerPresentation, 'readProviderPresentation').mockImplementation(() => {
+      throw new Error('PROVIDER_PRESENTATION_UNREADABLE');
+    });
+    try {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'openrouter')).resolves.toEqual({ ok: true });
+      expect(read).toHaveBeenCalled();
+      expect(await listCustomProviders()).toEqual([]);
+      expect(deps.broadcastPricingChanged).toHaveBeenCalled();
+      expect(kickProviderGroupReshare).toHaveBeenCalledWith('provider-delete');
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('deletes (idempotent) + broadcasts; bad providerId → INVALID_PARAMS', async () => {
@@ -4366,10 +4400,6 @@ describe('provider:custom:* CRUD handlers', () => {
   });
 
   it('删除事务持 disable 写队列直到目录刷新:并发停用写排在刷新后,按成员校验拒绝', async () => {
-    // R22:只把清理入队的话,清理落盘后队列即释放,「删除完成前」的窗口里并发
-    // MODEL_DISABLE_SET 仍能从未刷新的 listProviders() 里找到该 provider、预埋新
-    // override,同 id 重建复活停用状态。整体持锁后,并发写必须排到 afterChange 刷完
-    // 目录之后 —— 那时成员校验已看不到该 provider,自然 INVALID_PARAMS 拒绝。
     mountDb();
     const harness = new IpcHarness();
     let catalogHasProvider = true;
@@ -4379,8 +4409,6 @@ describe('provider:custom:* CRUD handlers', () => {
       stageClearProviderDisableOverrides: vi.fn(() => () => true),
     });
     registerProviderHandlers(harness, deps);
-    // create 的收尾也调 refreshCatalog(makeDeps 默认无门闩,直接放行);create 完成后
-    // 再把 refreshCatalog 换成带门闩的实现给删除用。
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, validConfig, { codex: 'k' });
     let releaseDeleteRefresh!: () => void;
     const deleteRefreshGate = new Promise<void>((resolve) => {
@@ -4397,7 +4425,6 @@ describe('provider:custom:* CRUD handlers', () => {
     });
 
     const del = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'openrouter');
-    // 等删除事务推进到 afterChange(此刻配置已删、队列仍被删除事务持有)。
     await deleteRefreshEnteredGate;
     const set = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
       kind: 'model', providerId: 'openrouter', modelIds: ['meta/llama-4'], disabled: true,
@@ -4406,7 +4433,6 @@ describe('provider:custom:* CRUD handlers', () => {
     void set.then(() => { setSettled = true; }, () => { setSettled = true; });
     await Promise.resolve();
     await Promise.resolve();
-    // 队列被删除事务持有 —— 并发停用写不得在目录刷新前落盘或返回。
     expect(setSettled).toBe(false);
     expect(deps.setModelsDisabled).not.toHaveBeenCalled();
 
@@ -4683,9 +4709,6 @@ describe('provider:test-connection handler', () => {
   });
 });
 
-// #9619: exercise the real IPC + fetch classification. Existing cases did not inspect
-// failure diagnostics. Synthetic upstream text contains secrets to catch accidental
-// logging of detail, headers, connection IDs, or URL parameters. Unit tier, no socket.
 const modelRefreshDiagnostics = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
@@ -4863,11 +4886,6 @@ describe('provider:models-fetch handler', () => {
 });
 
 describe('provider:oauth mutation ordering', () => {
-  // Unit regression for #8485: run register.ts's actual login closure plus the
-  // real IPC transaction and in-memory DB. Mocking oauthLogin with afterCommit
-  // missed generic discovery saving new sources before credential cleanup.
-  // Minimal failure: persisted A -> OAuth login discovers B -> cleanup erased B.
-  // Compile the production closure once, without booting the Electron host.
   const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const registerAst = ts.createSourceFile('register.ts', registerSource, ts.ScriptTarget.Latest, true);
   let loginClosure = '';
@@ -4908,7 +4926,6 @@ describe('provider:oauth mutation ordering', () => {
         discoveredSource: { kind: 'magpie', providerId: 'New account' } }], 'pi', 'fixture-request');
     });
     const broadcastToAllWindows = vi.fn();
-    // The closure first checks for a cloud settings call; none is running here.
     const bindings = { cloudManagementExecution: () => null, subscriptionAccountKind: () => null, isCodexAccountProvider: () => false,
       getActiveCatalog: () => catalog, storedCustomProviderId, runGenericOAuthLogin,
       broadcastToAllWindows, MAKER_PUSH, deriveModelsDiscoveryUrl, discoverGenericOAuthModels,
@@ -4948,8 +4965,6 @@ describe('provider:oauth mutation ordering', () => {
     expect((await getCustomProvider(setup.config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old account');
   });
 
-  // PR #6900 unit: the login discovery callback must lose its authority on an
-  // owner switch too. Existing cancellation tests only invalidated the login ID.
   it('invalidates login discovery and rolls credentials back after an owner change', async () => {
     const harness = new IpcHarness();
     const owner = { dataOwnerId: 'owner-a', generation: 1 };
@@ -5305,8 +5320,6 @@ describe('provider:oauth mutation ordering', () => {
     expect(rollbackCredentials).toHaveBeenCalledOnce();
   });
 
-  // Regression: a replacement login must not survive an interleaved settings
-  // write or owner switch before revocation. Use the real handler and SQLite CAS.
   it.each(['settings-edit', 'owner-switch'] as const)('rolls replacement login back after %s during capability commit', async (interleaving) => {
     mountDb();
     const config: CustomProviderConfig = { ...validConfig,
@@ -5330,13 +5343,9 @@ describe('provider:oauth mutation ordering', () => {
       currentOwnerSession: () => owner,
       oauthLogin: async () => ({ ok: true, rollbackCredentials, afterCommit,
         commitAccountCapabilities: async () => {
-          // Delay only the first real row read; the concurrent settings IPC uses
-          // the same database normally and makes the original snapshot stale.
           const select = client!.drizzle.select.bind(client!.drizzle);
           vi.spyOn(client!.drizzle, 'select').mockImplementationOnce((...args: Parameters<typeof select>) => {
             const builder = select(...args);
-            // The caller awaits get(); widen only the intercepted read result so
-            // this synchronous test database can pause it without untyped casts.
             const pausableBuilder: {
               from: (...fromArgs: Parameters<typeof builder.from>) => { get: () => unknown };
             } = builder;
@@ -5368,6 +5377,32 @@ describe('provider:oauth mutation ordering', () => {
     expect(saved.name).toBe(interleaving === 'settings-edit' ? 'Edited while logging in' : config.name);
   });
 
+  it.each([true, false])('rolls back a stale login after a successful capability commit (restored=%s)', async (restored) => {
+    const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
+    let finishCapabilityCommit!: (committed: boolean) => void;
+    const commitAccountCapabilities = vi.fn(() => new Promise<boolean>((resolve) => { finishCapabilityCommit = resolve; }));
+    const rollbackCredentials = vi.fn(() => restored);
+    const afterCommit = vi.fn(async () => {});
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: async () => ({ ok: true, rollbackCredentials, commitAccountCapabilities, afterCommit }),
+    }));
+
+    const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
+    await vi.waitFor(() => expect(commitAccountCapabilities).toHaveBeenCalledOnce());
+    ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
+    finishCapabilityCommit(true);
+
+    if (restored) await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+    else await expect(login).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(rollbackCredentials).toHaveBeenCalledOnce();
+    expect(commitRoute).toHaveBeenCalledTimes(restored ? 0 : 1);
+    expect(afterCommit).not.toHaveBeenCalled();
+  });
+
   it('does not restore an old account grant when a stale settings dialog saves after login acceptance', async () => {
     mountDb();
     const initial: CustomProviderConfig = { ...validConfig,
@@ -5385,7 +5420,6 @@ describe('provider:oauth mutation ordering', () => {
       }),
     }));
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, initial.id)).resolves.toEqual({ ok: true });
-    // Same payload as the native connection dialog's captured { ...initial, name }.
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...initial, name: 'Renamed after login' });
     const saved = (await getCustomProvider(initial.id))!;
     expect(saved.name).toBe('Renamed after login');
@@ -5456,17 +5490,25 @@ describe('provider:oauth mutation ordering', () => {
     expect(rollbackCredentials).toHaveBeenCalledTimes(cancelled ? 1 : 0);
   });
 
-  it('keeps accepted credentials when cancelled during presentation refresh', async () => {
+  it.each(['cancel', 'owner-switch'] as const)('keeps accepted credentials after %s during presentation refresh', async (action) => {
     const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
     let finishRefresh!: () => void;
     const afterCommit = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve; }));
     const rollbackCredentials = vi.fn(() => true);
-    registerProviderHandlers(harness, makeDeps({ oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })) }));
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })),
+    }));
     const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
     await vi.waitFor(() => expect(afterCommit).toHaveBeenCalledOnce());
-    await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    if (action === 'cancel') await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    else ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
     finishRefresh();
-    await expect(login).resolves.toEqual({ ok: true });
+    await expect(login).resolves.toEqual(action === 'cancel' ? { ok: true } : { ok: false, reason: 'login_cancelled' });
+    expect(commitRoute).toHaveBeenCalledOnce();
     expect(rollbackCredentials).not.toHaveBeenCalled();
   });
 
@@ -5618,8 +5660,6 @@ describe('model context limit IPC', () => {
   const related = { providerId: 'openai', agent: 'claude-code' as const, modelId: 'chatgpt/gpt-6' };
   const stamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 
-  // Unit: capability writes use the real IPC handler; no prior coverage of its owner/membership gate.
-  // A stale owner or unknown alias must not reach the persistent writer.
   it('writes explicit false for all aliases and rejects stale owners, missing models and invalid values', async () => {
     const harness = new IpcHarness();
     const write = vi.fn(async () => {});
@@ -5637,7 +5677,6 @@ describe('model context limit IPC', () => {
     await expect(harness.invoke(MAKER_INVOKE.MODEL_IMAGE_INPUT_SET, { ...target, modelId: 'missing' }, true, stamp)).rejects.toThrow();
     await expect(harness.invoke(MAKER_INVOKE.MODEL_IMAGE_INPUT_SET, target, 'false', stamp)).rejects.toThrow();
     expect(write).toHaveBeenCalledTimes(1);
-    // Reset remains possible after a model disappears from discovery.
     await harness.invoke(MAKER_INVOKE.MODEL_IMAGE_INPUT_SET, { ...primary, modelId: 'missing' }, null, stamp);
     expect(write).toHaveBeenLastCalledWith([{ ...primary, modelId: 'missing' }], null);
   });
@@ -5658,7 +5697,6 @@ describe('model context limit IPC', () => {
     });
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_SET, target, 80, stamp);
     expect(writeModelCompaction).toHaveBeenCalledExactlyOnceWith([primary, related], 80);
-    // Owner ruling 2026-10-29: the ratio range is back to 50–95 with 1% granularity.
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_SET, target, 95, stamp);
     expect(writeModelCompaction).toHaveBeenLastCalledWith([primary, related], 95);
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_SET, target, 91, stamp);
@@ -5689,8 +5727,6 @@ describe('model context limit IPC', () => {
       .rejects.toThrow();
   });
 
-  // #11716/#4477 unit: synthetic remote senders may read fixed numeric metadata,
-  // but scoped callers and all preference writes must retain their sender gate.
   it('allows only the authorized same-account native read while preserving local and mutation trust gates', async () => {
     const harness = new IpcHarness();
     const native = { contextWindow: 100_000, usableContextWindow: 95_000, autoCompactTokenLimit: 90_000,
@@ -5836,7 +5872,6 @@ describe('provider connection management', () => {
     expect(deps.prepareCodexCustomProviderHostChange).not.toHaveBeenCalled();
     expect(deps.finalizeCodexCustomProviderHostChange).not.toHaveBeenCalled();
   });
-  // Unit: one appearance save changes the selected connection; a failed rename restores its old icon.
   it('applies the name and icon together and restores the icon if the name cannot be saved', async () => {
     mountDb();
     const config = { ...validConfig, id: 'glm-team' };
@@ -6008,8 +6043,6 @@ it('preserves the actual Vertex API through the probe IPC and rejects unknown SD
   expect(deps.testConnection).toHaveBeenCalledOnce();
 });
 
-// Scheme-2 detection shares the existing local credential boundary. The new ingress
-// needs explicit sender/cancellation coverage; ordinary model fetch has no draft lifecycle.
 describe('provider detection drafts', () => {
   const input = { requestId: 'draft-1', agent: 'pi', authMethod: 'apiKey', baseUrl: 'https://relay.example/v1', apiKey: 'fake-test-key' };
   it('rejects untrusted senders and invalid inputs before dispatch', async () => {
@@ -6062,7 +6095,6 @@ describe('provider detection drafts', () => {
   });
 });
 
-// New probe lifecycle shares the existing IPC, with sender-owned cancellation and no secret echo.
 describe('one-click protocol test ownership', () => {
   const request = { kind: 'adhoc', requestId: 'probe-test', strategy: 'auto', spec: {
     agent: 'pi', authMethod: 'apiKey', baseUrl: 'https://relay.example/v1', modelId: 'test', apiKey: 'fake-key',
@@ -6112,13 +6144,7 @@ describe('one-click protocol test ownership', () => {
   });
 });
 
-// #6928 unit regression: discovery returns a new ID without mode, and only the
-// active Registry classifies it. Exercise fetch -> merge -> update -> DB reread;
-// Renderer-only tests cannot prove Main classifies before the one persisted write.
 describe('manual refresh speech references through the real provider update handler', () => {
-  // #6928 P1, unit with an in-memory DB: the real update handler/signature must
-  // gate a reference-only Responses route change before persistence/Host restart.
-  // The existing speech cases use openai-chat, so they never require a restart.
   it.each([true, false])('gates reference-only Responses changes before saving (busy=%s)', async busy => {
     mountDb();
     const harness = new IpcHarness();
@@ -6164,7 +6190,6 @@ describe('manual refresh speech references through the real provider update hand
     expect(deps.prepareCodexCustomProviderHostChange).toHaveBeenCalledOnce();
     expect(deps.finalizeCodexCustomProviderHostChange).toHaveBeenCalledOnce();
     expect(deps.storeCustomProviderKey).not.toHaveBeenCalled();
-    // Refreshing the saved reference neither duplicates it nor restarts again.
     expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, saved, {}, options)).toEqual({ ok: true });
     expect((await getCustomProvider(config.id))!.runtimes).toEqual(saved.runtimes);
     expect(deps.prepareCodexCustomProviderHostChange).toHaveBeenCalledOnce();
@@ -6184,9 +6209,6 @@ describe('manual refresh speech references through the real provider update hand
       baseModels: [...BUNDLED_CATALOG.modelRegistry!.baseModels!,
         { id: 'server-only-audio', aliases: [], defaults: { mode: registryMode } }],
     };
-    // #6928 P2, Main unit: unlike reference-other, this ID is absent from both
-    // saved settings and discovery. The active Registry must also govern the
-    // candidate before the real update handler persists a reference addition.
     if (kind === 'registry-other' || kind === 'registry-transcription') {
       modelRegistry.baseModels = modelRegistry.baseModels!.map(model =>
         model.aliases.includes('speech-2.8-turbo') ? { ...model, defaults: { ...model.defaults,
@@ -6244,7 +6266,6 @@ describe('manual refresh speech references through the real provider update hand
       ?.filter(model => model.mode === 'audio_speech').map(model => model.id) ?? [];
     expect(speechIds).toEqual(shouldAdd ? ['speech-2.8-turbo']
       : ['new', 'new-pi', 'hidden', 'hidden-pi'].includes(kind) ? [id] : []);
-    // A repeated refresh starts from the saved configuration and never adds HD.
     expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, saved, {}, options)).toEqual({ ok: true });
     expect((await getCustomProvider(config.id))!.runtimes).toEqual(saved.runtimes);
   });
@@ -6328,7 +6349,6 @@ describe('speech additions through the real provider update handler', () => {
   });
 });
 
-// A saved explicit default becomes omitted in ProviderView; opening Settings must not make it stale.
 it('appends realtime through the production model mutation queue without changing chat models, keys or other options', async () => {
   mountDb();
   const harness = new IpcHarness();
@@ -6364,9 +6384,6 @@ it('speech additions accept an unchanged projected default protocol and preserve
   expect(stored?.runtimes.pi).toEqual(config.runtimes.pi);
 });
 
-// Review regression: real catalog projection + update handler. A current preset can
-// replace a stored directory URL without changing the connection. Existing tests
-// only compared raw snapshots, so they missed this failed save (DB tier, no network).
 it.each([undefined, 'https://api.minimax.io/v1/old-models'])(
   'appends speech against the current preset while preserving stored modelsUrl %s',
   async (modelsUrl) => {
@@ -6385,7 +6402,6 @@ it.each([undefined, 'https://api.minimax.io/v1/old-models'])(
     const request = providerViewToCustomProviderConfig({ ...projected, connected: true } as ProviderView);
     request.runtimes.codex!.models = [{ id: 'speech-2.8-turbo', name: 'Speech' }];
     expect(request.runtimes.codex!.modelsUrl).toBe(presets[0].runtimes.codex!.modelsUrl);
-    // A dialog from before the preset update is genuinely stale; reopening fixes it.
     const stale = structuredClone(request);
     stale.runtimes.codex!.modelsUrl = 'https://api.minimax.io/v1/stale-models';
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stale, {}, { appendSpeechModelsOnly: true })).rejects.toThrow(/INVALID_PARAMS/);
@@ -6404,9 +6420,6 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
   const inputFor = (config: CustomProviderConfig) => ({ agent: 'pi', savedProviderId: config.id,
     baseUrl: config.runtimes.pi!.baseUrl, authMethod: 'none', wireProtocol: 'openai-chat' });
 
-  // #8485 unit: a discovery receipt authenticates the submitted replacement
-  // credentials, not the previous saved credentials. Earlier tests covered
-  // unsaved-key rejection but skipped fetching and saving the same new identity.
   async function credentialDiscovery(kind: 'key' | 'header', extraHeader = false) {
     mountDb();
     const config = { ...configFor(), auth: { method: 'apiKey' as const } };
@@ -6517,13 +6530,16 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old');
   });
 
-  it.each([undefined, 'https://relay.example/v1/models?client_version=0.147.0'])
-  ('keeps the discovered source when a Codex manifest falls back (%s)', async modelsUrl => {
+  it.each([
+    { modelsUrl: undefined, fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: false },
+  ])('keeps the discovered source after refreshing a saved Sub2API manifest ($modelsUrl, fallback=$fallback)', async ({ modelsUrl, fallback }) => {
     mountDb();
     const config: CustomProviderConfig = { id: 'codex-fallback-source', name: 'Gateway',
       auth: { method: 'apiKey' },
       runtimes: { codex: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-responses',
-        modelsUrl,
+        modelsUrl, catalogPresetId: 'sub2api',
         models: [{ id: 'vendor/gpt-6.1-sol-oneai', name: 'GPT', opaqueModelId: true }] } } };
     await createCustomProvider(config);
     const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
@@ -6531,10 +6547,13 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     const harness = new IpcHarness();
     registerProviderHandlers(harness, makeDeps({
       readCustomProviderKeyForMutation: () => 'fixture-key',
-      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.codex!.baseUrl, modelsUrl: config.runtimes.codex!.modelsUrl ?? null }),
-      fetchModels: spec => fetchProviderModels(spec, async () => {
+      readSavedProviderRoute: () => ({ ...config.runtimes.codex!, modelsUrl: modelsUrl ?? null }),
+      fetchModels: spec => fetchProviderModels(spec, async url => {
         calls++;
-        if (calls === 1) return new Response('{}', { status: 404 });
+        if (calls === 1) {
+          expect(new URL(String(url)).searchParams.get('client_version')).toBe(codexPackage.version);
+          if (fallback) return new Response('{}', { status: 404 });
+        }
         return new Response(JSON.stringify({ data: [{ id: 'vendor/gpt-6.1-sol-oneai',
           display_name: 'GPT', owned_by: 'New account', magpie_label: 'GPT · New account' }] }));
       }),
@@ -6544,7 +6563,7 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
       authMethod: 'apiKey', apiKey: 'fixture-key', wireProtocol: 'openai-responses', modelsUrl,
     }) as { ok: boolean; models: DiscoveredModel[] };
     expect(fetched.ok).toBe(true);
-    expect(calls).toBe(2);
+    expect(calls).toBe(fallback ? 2 : 1);
     expect(fetched.models[0].discoveredSource?.providerId).toBe('New account');
     const updated = structuredClone(config);
     updated.runtimes.codex!.models = mergeDiscoveredRuntimeModels(config.runtimes.codex!.models, fetched.models);
@@ -6642,9 +6661,6 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
   });
 });
 
-// Unit: AI and Settings use the same domain action, while the renderer retains
-// its sender fence. The minimal regression is a valid context override via AI
-// followed by an untrusted IPC attempt on the same handler instance.
 it('shares model actions with AI without making untrusted renderer writes valid', async () => {
   const harness = new IpcHarness();
   let contextLimit: number | null = null;
@@ -6667,10 +6683,6 @@ it('shares model actions with AI without making untrusted renderer writes valid'
   expect(contextLimit).toBe(null);
 });
 
-// Unit, production manageAppModels -> Settings mutation -> isolated SQLite.
-// agent-user-parity/input-handoff: prior tests only covered UI/import creation.
-// Minimal input: one API runtime; exercise stored configuration, secret isolation,
-// cancelled/revoked input, stale endpoint, and discovery preserving user overrides.
 describe('Agent API connection configuration', () => {
   const runtime = { baseUrl: 'https://example.test/v1', wireProtocol: 'openai-chat' as const,
     models: [{ id: 'm1', name: 'My model' }] };
@@ -6682,9 +6694,6 @@ describe('Agent API connection configuration', () => {
     configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), deps));
     return deps;
   }
-  // #10147, unit: real MCP -> Settings transaction -> in-memory SQLite -> media route.
-  // Existing tests bypassed the MCP schema and never read imageApi/mode back or
-  // selected a Guide connection. One image ID shared by Codex/Pi is sufficient.
   it('configures Images through MCP without losing other connections or borrowing their credentials', async () => {
     let active: ReturnType<typeof buildUserProvider> | undefined;
     const deps = setup({ refreshCatalog: async () => {
@@ -6720,7 +6729,6 @@ describe('Agent API connection configuration', () => {
       expect(active?.imageModels?.[0]?.sourceAgent).toBe('codex');
       expect(await call({ action: 'setModels', providerId, agent: 'pi',
         models: [{ id: 'image-model', mode: 'image_generation' }] })).toMatchObject({ saved: true });
-      // Declaring a media mode alone must not borrow a different runtime's Images API.
       expect(active?.imageModels?.[0]?.sourceAgent).toBe('codex');
       ask.mockClear();
       vi.mocked(deps.storeCustomProviderKey).mockClear();
@@ -6913,8 +6921,6 @@ describe('Agent API connection configuration', () => {
     })).rejects.toThrow('Connection changed');
     expect(deps.storeCustomProviderKey).not.toHaveBeenCalled();
   });
-  // #12603, unit: Settings refresh persists a Go /models response and feeds Pi's
-  // launch config. The flat discovery fixtures miss nested reasoning declarations.
   it('refreshes OpenCode Go reasoning capabilities without inventing selectable levels', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'opencode-go')!;
     const data = [
@@ -6993,8 +6999,6 @@ describe('Agent API connection configuration', () => {
 
   });
 
-  // #9276 review, unit: prior discovery coverage retained a manually named model,
-  // missing a newly discovered model's rename in the final selector projection.
   it('keeps an explicit name over discovery metadata, including after another refresh', async () => {
     setup({ fetchModels: vi.fn(async () => ({ ok: true, models: [{ id: 'm2', name: 'Discovered' }] })) });
     await manageAppModels(create, async () => {}, async () => 'synthetic-key');
@@ -7008,8 +7012,6 @@ describe('Agent API connection configuration', () => {
     await refresh();
     expect(await names()).toEqual(['My model', 'My renamed model']);
   });
-  // #9276 review, unit: a second endpoint must not reset the tool's lifetime;
-  // a late host answer is rejected before SQLite or credential writes.
   it('rejects multi-endpoint input that exceeds the original call budget', async () => {
     const deps = setup();
     const now = Date.now();
@@ -7027,8 +7029,6 @@ describe('Agent API connection configuration', () => {
     expect(await listCustomProviders()).toEqual([]);
     expect(deps.storeCustomProviderKey).not.toHaveBeenCalled();
   });
-  // #9276 security review, unit: existing route pinning tests lacked the interval
-  // after staging new secrets and before publishing the new catalog route.
   it('blocks discovery and probes before credential reads during a Settings update', async () => {
     mountDb();
     const config = { id: 'example', name: 'Example', runtimes: { pi: runtime } };
@@ -7070,8 +7070,6 @@ describe('Agent API connection configuration', () => {
   });
 });
 
-// Orca review 2026-11-18: a merged connection follows its pool's switch, so a write to its own hidden key
-// from a page opened before the merge must fail visibly instead of reporting success with no effect.
 describe('remote provider access writes', () => {
   it('refuses a merged connection and accepts the pool', async () => {
     const harness = new IpcHarness();
@@ -7090,8 +7088,6 @@ describe('remote provider access writes', () => {
   });
 });
 
-// Observes entry into the share-revocation step without replacing it: every other case in this
-// file keeps the real policy.
 const availabilityPolicyEntered = vi.hoisted(() => vi.fn());
 vi.mock('../../device-link/providerShareAvailabilityPolicy.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../device-link/providerShareAvailabilityPolicy.js')>();
@@ -7114,10 +7110,6 @@ describe('receiving-client remote provider disable', () => {
     expect(deps.setProviderDisabled).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', 'openai'), false);
     expect(deps.listRemoteProviders).toHaveBeenCalledOnce();
   });
-  // Rule (disableOverrides.ts): hiding a provider is presentation, disabling is access. The two
-  // share one channel, so the regression to guard is a hide that also stops the provider (or the
-  // reverse). Minimal input: one hide command for a local provider and one for a peer's.
-  // Tier: unit over the real handler; persistence is covered by model-disable-store.test.ts.
   it('hides a provider from the picker without touching access, locally and per peer', async () => {
     const harness = new IpcHarness();
     const setProviderHidden = vi.fn();
@@ -7129,7 +7121,6 @@ describe('receiving-client remote provider disable', () => {
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET,
       { kind: 'provider-hidden', providerId: 'openai', remoteDeviceId: 'peer', hidden: true });
     expect(setProviderHidden).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', 'openai'), true);
-    // Un-hiding clears a stale entry even when the provider is gone from the catalog.
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider-hidden', providerId: 'gone', hidden: false });
     expect(setProviderHidden).toHaveBeenLastCalledWith('gone', false);
     await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider-hidden', providerId: 'gone', hidden: true }))
@@ -7139,11 +7130,6 @@ describe('receiving-client remote provider disable', () => {
     expect(deps.setProviderDisabled).not.toHaveBeenCalled();
     expect(deps.setModelsDisabled).not.toHaveBeenCalled();
   });
-  // PR #11565 review: a hide went through withAvailabilityPolicyMutation, which revokes the
-  // provider's registered standby shares on the server before the local write and fails when the
-  // server is unreachable. Hiding narrows no permission, so it must not enter that step; disabling
-  // still must. Minimal input: one hide and one disable of the same provider. Tier: unit over the
-  // real handler; the policy itself is covered by providerShareAvailability tests.
   it('hiding does not enter the share-revocation step that disabling requires', async () => {
     const harness = new IpcHarness();
     const setProviderHidden = vi.fn();
@@ -7167,4 +7153,68 @@ describe('receiving-client remote provider disable', () => {
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { ...command, disabled: false });
     expect(deps.setProviderDisabled).toHaveBeenCalledWith(remoteProviderDisableKey('peer', 'missing'), false);
   });
+  it('validates hiding and disabling a remote plugin engine against listRemotePluginEngines', async () => {
+    const harness = new IpcHarness();
+    const setProviderHidden = vi.fn();
+    const providerId = 'acp-plugin:agy:antigravity';
+    const deps = makeDeps({
+      listRemoteProviders: vi.fn(async () => []),
+      listRemotePluginEngines: vi.fn(async () => [{ providerId }]),
+      setProviderHidden,
+    });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider-hidden', providerId, remoteDeviceId: 'peer', hidden: true });
+    expect(setProviderHidden).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId, remoteDeviceId: 'peer', disabled: true });
+    expect(deps.setProviderDisabled).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider', providerId: 'acp-plugin:agy:missing', remoteDeviceId: 'peer', disabled: true,
+    })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(deps.listRemoteProviders).not.toHaveBeenCalled();
+  });
+});
+
+it('reads and clears a manual route context override through the model tools', async () => {
+  const target = { providerId: 'custom', agent: 'pi', modelId: 'group/unlisted' };
+  const model = { id: target.modelId, name: 'Unlisted group', contextWindow: 500_000 };
+  const provider = { ...catalogView(target.providerId, {}), models: { pi: [model], codex: [model] } } as ProviderView;
+  const limits: Record<string, number> = {};
+  const key = (t: typeof target) => `${t.agent}:${t.providerId}:${t.modelId}`;
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimits: () => limits,
+    readModelContextLimit: t => ({ limit: limits[key(t)] ?? null, isCustomized: key(t) in limits }),
+    writeModelContextLimit: (targets, value) => {
+      for (const t of targets) {
+        if (value === null) delete limits[key(t)];
+        else limits[key(t)] = value;
+      }
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await server.hostTools.call(name, args);
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    expect(payload.ok).toBe(true);
+    return payload;
+  };
+  const check = async (limit: number | null) => {
+    const list = await call('list_model_providers', { providerId: target.providerId, agent: target.agent, limit: 1 });
+    const config = await call('get_model_configuration', { target });
+    expect(config.context).toMatchObject({ limit, isCustomized: limit !== null });
+    expect(list).toMatchObject({ total: 1, nextOffset: null, models: [{ id: target.modelId, contextWindow: 500_000 }] });
+    expect(list.models[0].contextLimitOverride).toBe(config.context.limit ?? undefined);
+  };
+  try {
+    await check(null);
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: 128_000 } });
+    await check(128_000);
+    const other = await call('list_model_providers', { providerId: target.providerId, agent: 'codex' });
+    expect(other.models[0]).not.toHaveProperty('contextLimitOverride');
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: null } });
+    await check(null);
+  } finally { await server.close(); }
 });

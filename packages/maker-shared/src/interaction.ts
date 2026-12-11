@@ -1,3 +1,5 @@
+import { formatCommandArguments } from './commandDisplay.js';
+import { findInlineCodeRanges } from './mathMarkdown.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -8,13 +10,11 @@ export interface InteractionRequestLike {
 }
 
 export interface PendingInteractionLike {
-  /** Local presentation only: an answer already being edited keeps focus. */
   retainedDraft?: boolean;
   request: InteractionRequestLike;
   persistId?: string;
 }
 
-/** Only server-authored form fields carry these restrictions. */
 export interface AskAnswerConstraints {
   required: boolean;
   choices?: string[];
@@ -26,10 +26,76 @@ export interface AskQuestionOption {
   label: string;
   description?: string;
   preview?: string;
+  recommended?: boolean;
+}
+
+const recommendationWord = /recommended|推荐|推薦/i;
+const recommendationPrefix = /^(?:\s*(?:recommended|推荐|推薦)\s*(?:[:：—–]|-[ \t]))+\s*/i;
+const recommendationSuffix = /(?:[ \t]-[ \t]+|[–—·]\s*)(?:recommended|推荐|推薦)\s*$/i;
+const recommendationBrackets: Record<string, string> = { '(': ')', '（': '）', '[': ']', '【': '】', '{': '}' };
+const bracketedRecommendation = /([ \t]?)([([（【{])\s*(?:recommended|推荐|推薦)\s*(?:([)\]）】}])([ \t]?)|[,，、:：—–-][ \t]*)/gi;
+
+function optionBracketPairs(label: string): Set<number> {
+  const pairs = new Set<number>();
+  const stack: number[] = [];
+  const codeRanges = findInlineCodeRanges(label);
+  let rangeIndex = 0;
+  for (const match of label.matchAll(/[()[\]{}（）【】]/g)) {
+    const bracket = match[0];
+    const index = match.index;
+    while (rangeIndex < codeRanges.length && codeRanges[rangeIndex][1] <= index) rangeIndex++;
+    if (codeRanges[rangeIndex]?.[0] <= index) continue;
+    if (recommendationBrackets[bracket]) {
+      stack.push(index);
+    } else {
+      const open = stack.at(-1);
+      if (open !== undefined && recommendationBrackets[label[open]] === bracket) {
+        pairs.add(open);
+        stack.pop();
+      }
+    }
+  }
+  return pairs;
+}
+
+export function parseRecommendedOptionLabel(label: string, explicitRecommended = false) {
+  if (!recommendationWord.test(label)) return { displayLabel: label, recommended: explicitRecommended === true };
+
+  const pairs = optionBracketPairs(label);
+  const stripped = label.replace(bracketedRecommendation, (
+    match, left: string, open: string, close: string | undefined, right: string | undefined, offset: number,
+  ) => {
+    if (!pairs.has(offset + left.length) || (close && close !== recommendationBrackets[open])) return match;
+    if (!close) return left + open;
+    const before = label[offset - 1] ?? '';
+    const after = label[offset + match.length] ?? '';
+    if (!before || !after || /^[：:，,.。;；!?！？)）]/.test(after)) return '';
+    const joinsWords = /[a-z0-9]/i.test(before) && /[a-z0-9]/i.test(after);
+    return left || right || joinsWords ? ' ' : '';
+  });
+  const cleaned = stripped.replace(recommendationPrefix, '').replace(recommendationSuffix, '');
+  const detected = cleaned !== label;
+  return { displayLabel: detected ? cleaned.trim() || label : label, recommended: detected || explicitRecommended === true };
+}
+
+export function presentAskAnswerItem(answer: string, options: readonly AskQuestionOption[]) {
+  const option = options.find(({ label }) => label === answer);
+  return option ? parseRecommendedOptionLabel(option.label, option.recommended) : { displayLabel: answer, recommended: false };
+}
+
+export function matchSpokenAskOptionIndices(value: string, labels: readonly string[], normalize: (label: string) => string): number[] {
+  const exact = labels.flatMap((label, index) => normalize(label) === value ? [index] : []);
+  return exact.length ? exact : labels.flatMap((label, index) =>
+    normalize(parseRecommendedOptionLabel(label).displayLabel) === value ? [index] : []);
+}
+
+export interface AskQuestionResponder {
+  kind: 'owner' | 'shared_member';
+  memberId?: string;
+  displayName?: string;
 }
 
 export interface AskQuestion {
-  /** Stable provider identity; absent on legacy questions. */
   id?: string;
   question: string;
   header?: string;
@@ -38,14 +104,56 @@ export interface AskQuestion {
   answerConstraints?: AskAnswerConstraints;
 }
 
+export type AskQuestionItemStatus = 'answered' | 'skipped' | 'unanswered' | 'withdrawn';
+
+export interface ClassifiedAskQuestionItem {
+  question: AskQuestion;
+  key: string;
+  status: AskQuestionItemStatus;
+  answerItems: string[];
+}
+
+export interface AskUserCardClassification {
+  kind: 'answered' | 'partial' | 'skipped' | 'unanswered' | 'withdrawn';
+  items: ClassifiedAskQuestionItem[];
+  answeredCount: number;
+  skippedCount: number;
+  unansweredCount: number;
+  withdrawnCount: number;
+  unansweredQuestions: AskQuestion[];
+  withdrawalReason?: string;
+  answeredBy?: AskQuestionResponder;
+  canFollowUp: boolean;
+}
+
+export interface AskQuestionContextMessage {
+  clientId?: string;
+  id?: string;
+  role: string;
+  text?: string;
+  toolUseId?: string;
+  askUserRequestId?: string;
+  hasImage?: boolean;
+  imageRefs?: readonly string[];
+}
+
+export interface AskQuestionContextTarget {
+  clientId: string;
+  kind: 'image' | 'context';
+}
+
+export interface AskUserFollowUpEntry {
+  status: 'sent' | 'sending';
+  clientId: string;
+}
+
 const NATIVE_REPLY_OPEN = '<send_user_message_question_reply>\n';
 const NATIVE_REPLY_CLOSE = '\n</send_user_message_question_reply>';
 const LATE_ANSWER_CONTEXT = `\n\n<cindy_question_context>\nThis is a delayed answer to an earlier question. Check the current task state and whether the question still applies before acting; do not repeat work already completed. This context is added by Cindy, not part of the user's answer or new authorization.\n</cindy_question_context>`;
 
-/** Every answer to an async question is delivered under this input identity. */
 export const ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX = 'question-reply:';
-/** The answer already shows on its question card, so the conversation does not repeat it. */
 export const ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX = `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}answered:`;
+export const ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX = `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}followup:`;
 
 export function isAsyncQuestionReplyClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX);
@@ -55,55 +163,161 @@ export function isAnsweredAsyncQuestionClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX);
 }
 
+export function answeredAsyncQuestionRequestId(clientId: unknown): string | null {
+  if (!isAnsweredAsyncQuestionClientId(clientId)) return null;
+  const rest = (clientId as string).slice(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX.length);
+  if (!rest) return null;
+  const sep = rest.lastIndexOf(':');
+  return sep > 0 ? rest.slice(0, sep) : rest;
+}
+
+export type AsyncQuestionPlacementRole =
+  | { kind: 'answered-ask'; requestId: string; optimisticTail?: boolean }
+  | { kind: 'answer-reply'; requestId: string }
+  | null;
+
+export function placeAnsweredAsyncQuestionsAtReplies<T>(
+  rows: readonly T[],
+  classify: (row: T) => AsyncQuestionPlacementRole,
+  relocate?: (askRow: T, replyRow: T | null) => T,
+): readonly T[] {
+  const replyIndexByRequestId = new Map<string, number>();
+  const roles = new Array<AsyncQuestionPlacementRole>(rows.length);
+  let hasAnsweredAsk = false;
+  for (let index = 0; index < rows.length; index += 1) {
+    const role = classify(rows[index]);
+    roles[index] = role;
+    if (role?.kind === 'answer-reply' && role.requestId && !replyIndexByRequestId.has(role.requestId)) {
+      replyIndexByRequestId.set(role.requestId, index);
+    } else if (role?.kind === 'answered-ask' && role.requestId) {
+      hasAnsweredAsk = true;
+    }
+  }
+  if (!hasAnsweredAsk) return rows;
+
+  const movedIndexes = new Set<number>();
+  const afterReply = new Map<number, T[]>();
+  const tail: T[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const role = roles[index];
+    if (role?.kind !== 'answered-ask' || !role.requestId) continue;
+    const replyIndex = replyIndexByRequestId.get(role.requestId);
+    if (replyIndex !== undefined && replyIndex > index) {
+      movedIndexes.add(index);
+      const bucket = afterReply.get(replyIndex);
+      const placed = relocate ? relocate(rows[index], rows[replyIndex]) : rows[index];
+      if (bucket) bucket.push(placed);
+      else afterReply.set(replyIndex, [placed]);
+    } else if (replyIndex === undefined && role.optimisticTail === true && index < rows.length - 1) {
+      movedIndexes.add(index);
+      tail.push(relocate ? relocate(rows[index], null) : rows[index]);
+    }
+  }
+  if (movedIndexes.size === 0) return rows;
+
+  const result: T[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    if (!movedIndexes.has(index)) result.push(rows[index]);
+    const inserted = afterReply.get(index);
+    if (inserted) result.push(...inserted);
+  }
+  if (tail.length > 0) result.push(...tail);
+  return result;
+}
+
 function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record<string, string>) {
   return questions.flatMap((q) => {
     const answer = answers[answerKey(q)] ?? answers[q.question] ?? (q.header ? answers[q.header] : undefined);
-    return typeof answer === 'string' && answer.trim()
-      ? [{ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: answer.trim() }] : [];
+    if (typeof answer !== 'string' || !answer.trim()) return [];
+    return [{
+      ...(q.id ? { questionItemId: q.id } : {}),
+      question: q.question,
+      answer: q.options?.some(({ label }) => label === answer) ? answer : answer.trim(),
+    }];
   });
 }
 
 function readableQuestionReplies(replies: readonly { question: string; answer: string }[]): string {
-  return replies.map(({ question, answer }) => `${question.split('\n').map((line) => `> ${line}`).join('\n')}\n\n${answer}`).join('\n\n');
+  return replies.map(({ question, answer }) => {
+    const quoted = question.split('\n').map((line) => `> ${line}`).join('\n');
+    return answer ? `${quoted}\n\n${answer}` : quoted;
+  }).join('\n\n');
 }
 
-/** A late answer is ordinary user input, with the original question attached. This is the text the model receives. */
+function asyncQuestionAttachmentReplies(questions: readonly AskQuestion[]) {
+  return questions.map((q) => ({ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: '' }));
+}
+
 export function formatAsyncQuestionSupplement(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
-  context?: { late?: boolean },
+  context?: { late?: boolean; hasAttachments?: boolean },
 ): string {
   const replies = asyncQuestionReplies(questions, answers);
-  if (!replies.length) return '';
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  if (!resolvedReplies.length) return '';
   const message = questions.length && questions.every((q) => q.id?.startsWith('["request_user_input_async",'))
-    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(replies)}${NATIVE_REPLY_CLOSE}`
-    : readableQuestionReplies(replies);
+    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(resolvedReplies)}${NATIVE_REPLY_CLOSE}`
+    : readableQuestionReplies(resolvedReplies);
   return context?.late ? `${message}${LATE_ANSWER_CONTEXT}` : message;
 }
 
-/** The same answer as people read it in history and queues: the question, then the answer. */
 export function formatAsyncQuestionReplyDisplay(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
+  context?: { hasAttachments?: boolean },
 ): string {
-  return readableQuestionReplies(asyncQuestionReplies(questions, answers));
+  const replies = asyncQuestionReplies(questions, answers);
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  return readableQuestionReplies(resolvedReplies);
 }
 
-/** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */
-export function asyncQuestionReplyDisplayText(text: string): string {
-  const body = text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
-  if (!body.startsWith(NATIVE_REPLY_OPEN) || !body.endsWith(NATIVE_REPLY_CLOSE)) return body;
-  try {
-    const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
-    if (Array.isArray(replies) && replies.length && replies.every((reply): reply is { question: string; answer: string } =>
-      isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string')) {
-      return readableQuestionReplies(replies);
+export function parseAsyncQuestionReplyWireText(
+  text: string,
+): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
+  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
+  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
+    try {
+      const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
+      if (
+        Array.isArray(replies) &&
+        replies.length > 0 &&
+        replies.every(
+          (reply): reply is { question: string; answer: string } =>
+            isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string',
+        )
+      ) {
+        return {
+          displayText: readableQuestionReplies(replies),
+          hasAuthoredAnswer: replies.some((reply) => reply.answer.trim().length > 0),
+          isNativeFormat: true,
+        };
+      }
+    } catch {
+      return null;
     }
-  } catch { /* Not the native reply format: show the text as written. */ }
-  return body;
+    return null;
+  }
+  if (!hasLateContext || !body) return null;
+  const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
+  return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
 }
 
-/** Keep selected choices and typed text editable when an obsolete card becomes a supplement. */
+export function asyncQuestionReplyDisplayText(text: string): string {
+  const parsed = parseAsyncQuestionReplyWireText(text);
+  if (parsed) return parsed.displayText;
+  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+}
+
+export function codexImportUserContentForDisplay(clientId: string, content: unknown): unknown {
+  if (!clientId?.startsWith('import:imp-codex-') && !clientId?.startsWith('codex-import:')) return content;
+  const message = typeof content === 'string' ? { text: content } : content;
+  if (!isRecord(message) || typeof message.text !== 'string') return content;
+  const reply = parseAsyncQuestionReplyWireText(message.text);
+  return reply?.isNativeFormat ? { ...message, text: reply.displayText } : message;
+}
+
 export function withdrawnQuestionDraftText(customInput: string, selectedLabels: Iterable<string>, savedAnswer?: string): string {
   const selected = [...selectedLabels];
   if (selected.length) return [...selected.filter((label) => label !== customInput.trim()), ...(customInput ? [customInput] : [])].join('\n');
@@ -112,13 +326,10 @@ export function withdrawnQuestionDraftText(customInput: string, selectedLabels: 
   try {
     const decoded = JSON.parse(savedAnswer);
     if (Array.isArray(decoded) && decoded.every((value) => typeof value === 'string')) return decoded.join('\n');
-  } catch { /* A plain single answer needs no decoding. */ }
+  } catch { }
   return savedAnswer;
 }
 
-/** Only a confirmed cancellation permits delivery as a new user message. A
- * missing pending request alone cannot distinguish expiry from an accepted
- * answer whose receipt was lost (including an answer on another device). */
 export async function asyncQuestionNeedsSupplement(
   resolve: () => Promise<{ accepted: boolean } | void>,
   readMessage: () => Promise<unknown>,
@@ -134,7 +345,6 @@ export async function asyncQuestionNeedsSupplement(
     ]);
     if (receipt && receipt.accepted === true) return false;
   } catch {
-    // Read the original Host row before deciding whether another delivery is safe.
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -171,12 +381,12 @@ export interface PermissionReviewPresentation {
   sourceDescription?: string;
   autoReviewUnavailable: boolean;
   autoReviewQuotaExhausted?: true;
-  /** Why Auto-review asked; null for ordinary Ask-mode prompts. */
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
   code: string;
   description: string | null;
   riskSummary: string | null;
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   summary: InteractionDecisionSummary;
   title: string;
   toolName: string;
@@ -339,9 +549,9 @@ export function buildPermissionReviewPresentation(
   const input = permissionInput(request);
   const riskSummary = permissionRiskSummary(request, localizer);
   const canAlwaysAllow = sessionScopedPermissionSuggestions(request.suggestions).length > 0;
+  const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
   const sourceDescription = permissionSourceDescription(request);
   let description = permissionDescription(request);
-  // IM retains its combined body; UI titles must describe the operation only.
   if (sourceDescription && description?.startsWith(sourceDescription)) {
     if (description === sourceDescription) description = null;
     else if (description.startsWith(`${sourceDescription}\n\n`)) {
@@ -359,6 +569,7 @@ export function buildPermissionReviewPresentation(
     code: formatPermissionInput(toolName, input),
     description,
     riskSummary,
+    ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
     summary: buildPermissionDecisionSummary({ toolName, riskSummary, canAlwaysAllow }, localizer),
     title: permissionTitle(request, localizer),
     toolName,
@@ -525,7 +736,7 @@ export function interactionKind(item: PendingInteractionLike): string {
 }
 
 export function interactionDisplayTitle(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '需要确认执行计划',
@@ -534,6 +745,7 @@ export function interactionDisplayTitle(kind: string, localizer?: PresentationLo
     issue_confirm: '需要确认 Issue 内容',
     plugin_setup: '需要在电脑端配置插件',
     input_handoff: '需要你代为输入',
+    phone_diagnostics: '手机诊断日志',
     fallback: '需要处理远程请求',
   };
   return presentationText(localizer, `interaction.kinds.${key}.title`, fallback[key]);
@@ -560,7 +772,7 @@ export function interactionDisplayHint(
 }
 
 export function interactionKindLabel(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '计划',
@@ -569,23 +781,12 @@ export function interactionKindLabel(kind: string, localizer?: PresentationLocal
     issue_confirm: 'Issue',
     plugin_setup: '插件',
     input_handoff: '代输入',
+    phone_diagnostics: '诊断日志',
     fallback: '请求',
   };
   return presentationText(localizer, `interaction.kinds.${key}.label`, fallback[key]);
 }
 
-/**
- * 控制端(手机 / 另一台桌面)对一张待处理交互卡实际能做什么。
- *
- * 被控桌面会把**所有** pending interaction 经 device-link 推给控制端,但控制端
- * 权限 / 提问 / 计划和显式声明支持远程确认的反馈可以在控制端完成:
- * plugin_setup 的 run_action 要开 OAuth 或写可信本地设置(被控端 IPC 边界只放
- * cancel 过来,见 desktop `interactionResolveOrigin`);旧宿主的 issue_confirm 仍须回电脑提交。
- *
- * - `resolvable`:控制端能终结这张卡。
- * - `cancel-only`:控制端做不完,但能取消,把会话从等待里放出来。
- * - `desktop-only`:控制端只能展示,等被控端处理。
- */
 export type RemoteInteractionHandling = 'resolvable' | 'cancel-only' | 'desktop-only';
 
 const REMOTE_RESOLVABLE_KINDS = new Set(['permission', 'ask_user_question', 'plan_review']);
@@ -594,13 +795,9 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   const kind = interactionKind(item);
   if (REMOTE_RESOLVABLE_KINDS.has(kind)) return 'resolvable';
   if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
-  // 代输入: the controller fills each step through the signed per-step channel
-  // and sends value-less decisions (done / cancel / stay / refresh) through resolve.
+  if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
+  if (kind === 'phone_diagnostics') return 'resolvable';
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
-  // `cancel-only` 必须与 buildPluginSetupCancelDecision 判定一致,否则调用方只看
-  // handling 就以为「能取消」,而实际拿不到 decision(#530 review):
-  // - terminal 快照是被控端收尾展示用的最后一帧,已经不 actionable;
-  // - revision 缺失 / 非法时被控端无法裁决这条命令,也就没有取消入口。
   if (kind === 'plugin_setup' && item.request.terminal !== true
     && pluginSetupCancelRevision(item.request) !== null) {
     return 'cancel-only';
@@ -608,28 +805,11 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   return 'desktop-only';
 }
 
-/**
- * 这张卡是否有资格独占控制端输入框。
- *
- * 只有控制端能终结的卡才可以——控制端做不完的卡若也替换输入框,用户既处理不了
- * 卡、又发不出消息,整个会话在手机上被锁死(只能回电脑端解),这是必须避免的
- * 死锁:任何被控端新增的 interaction kind 默认都落进「不阻塞」这一侧。
- */
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
-  // Host-owned input and feedback review keep normal conversation available.
-  // Sending a message does not resolve either confirmation.
-  if (item && ['input_handoff', 'issue_confirm'].includes(interactionKind(item))) return false;
+  if (item && ['input_handoff', 'phone_diagnostics', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 
-/**
- * 输入框是否该被这一批待处理卡接管。
- *
- * 判据必须是**整个 pending 集合**,不能是「当前正在看的那张卡」:队列里同时有
- * 权限卡和 plugin_setup 时,用户切到 plugin_setup 只是换了查看对象,那张权限卡
- * 仍在等回答 —— 若按当前卡放开 composer,用户就绕过了仍待处理的阻塞交互
- * (#530 review P1)。只有整批都是不独占输入的卡（含反馈审阅）时,输入框才回来。
- */
 export function pendingInteractionsBlockRemoteComposer(
   interactions: readonly PendingInteractionLike[],
   collapsedQuestionIds: readonly string[] = [],
@@ -640,13 +820,6 @@ export function pendingInteractionsBlockRemoteComposer(
   });
 }
 
-/**
- * plugin_setup 的远端取消决定。
- *
- * 被控端只接受 `expectedRevision` 与当前快照一致的命令(不一致 = 控制端看到的是
- * 旧快照,被控端会改为重新体检并推新快照),因此 revision 缺失时不构造决定——
- * 调用方据此不给取消入口,而不是发一条注定被丢弃的命令。
- */
 export function buildPluginSetupCancelDecision(
   request: InteractionRequestLike,
 ): { kind: 'plugin_setup'; action: 'cancel'; expectedRevision: number } | null {
@@ -655,10 +828,6 @@ export function buildPluginSetupCancelDecision(
   return { kind: 'plugin_setup', action: 'cancel', expectedRevision: revision };
 }
 
-/**
- * 可用于取消命令的 revision;不是 plugin_setup、或 revision 缺失 / 非法时为 null。
- * 被控端要求 `expectedRevision` 是非负整数(见 parseGhostSetupInteractionCommand)。
- */
 function pluginSetupCancelRevision(request: InteractionRequestLike): number | null {
   if (request.kind !== 'plugin_setup') return null;
   const revision = request.revision;
@@ -666,14 +835,6 @@ function pluginSetupCancelRevision(request: InteractionRequestLike): number | nu
   return revision;
 }
 
-/**
- * 被控端 setup 步骤的稳定枚举。
- *
- * 这里是**副本**,不是从 Desktop import 的(packages 不得依赖 apps)。正本在
- * `apps/desktop/src/shared/ghost.ts`(`GhostSetupStepPhase` /
- * `GHOST_SETUP_ERROR_CODES` / `GhostSetupActionKind`),两端由跨端契约绑定:
- * 正本增删值时必须同步这里,否则控制端会把新值当未知丢弃(降级展示,不会崩)。
- */
 export const REMOTE_PLUGIN_SETUP_PHASES = [
   'pending',
   'action_running',
@@ -715,48 +876,28 @@ export interface RemotePluginSetupStep {
   id: string;
   title: string;
   description: string | null;
-  /** 非白名单值(被控端更新引入的新 phase)降级为 null,只是少显示一个徽标。 */
   phase: RemotePluginSetupPhase | null;
   errorCode: RemotePluginSetupErrorCode | null;
   actionKind: RemotePluginSetupActionKind | null;
-  /**
-   * inline_form 字段的**标签**,用于说明「电脑端要填什么」。
-   * 只有 label,永远没有值:Secret 不进 interaction snapshot(见
-   * `docs/dev-rules/plugin-security-and-authoring.md` §4)。
-   */
   inlineFieldLabel: string | null;
 }
 
 export interface RemotePluginSetupGroup {
   id: string;
-  /** any_of 且组内不止一项 → UI 要提示「选择一种配置方式」,别让用户以为要全做。 */
   anyOf: boolean;
   steps: RemotePluginSetupStep[];
 }
 
 export interface RemotePluginSetupPresentation {
   ghostName: string | null;
-  /** 只接受 data:image/ 的内联图标;其它形态(远程 URL 等)一律丢弃。 */
   iconDataUrl: string | null;
   intro: string | null;
   groups: RemotePluginSetupGroup[];
   satisfiedCount: number;
   stepCount: number;
-  /** 被控端已 settle 的收尾帧:不再 actionable,UI 不给可点动作。 */
   terminal: boolean;
 }
 
-/**
- * plugin_setup 卡在控制端的**只读**投影。
- *
- * 控制端不渲染表单、也不触发动作(Secret 输入与 OAuth 都必须留在被控端,见
- * plugin-security-and-authoring.md §4 与 desktop 的 interactionResolveOrigin),
- * 但被控端下发的状态信息足以让用户看懂「哪个插件、卡在哪一步、为什么失败、
- * 回电脑端要做什么」,再决定是去电脑端处理还是取消。
- *
- * 入参来自远端 payload,一律按白名单收敛:未知 phase / errorCode / action kind
- * 降级为 null 而不是原样透传,避免把被控端新版本的值直接喂给文案查表。
- */
 export function buildRemotePluginSetupPresentation(
   request: InteractionRequestLike,
 ): RemotePluginSetupPresentation {
@@ -769,8 +910,6 @@ export function buildRemotePluginSetupPresentation(
     stepCount: 0,
     terminal: false,
   };
-  // 作为导出的 shared API 显式挡住误用:换个 kind 传进来时返回空投影,而不是
-  // 从任意 request 上刮字段、让调用错误看起来「正常返回」。
   if (request.kind !== 'plugin_setup') return empty;
 
   const ghost = isPlainRecord(request.ghost) ? request.ghost : null;
@@ -799,13 +938,8 @@ export function buildRemotePluginSetupPresentation(
     stepCount += 1;
     if (phase === 'satisfied') satisfiedCount += 1;
 
-    // 分组按首次出现顺序保留。
     const rawGroupId = trimmedOrNull(rawStep.groupId);
     if (rawGroupId === null) {
-      // 缺 groupId 的步骤各自成组,并且**不进 groupsById**:合成的 id 与被控端真实
-      // groupId 共用一个命名空间,一旦撞名(远端某组恰好就叫合成出来的那个名字),
-      // 两批互不相关的配置要求会被并成一组、还套上 any_of 语义,让用户以为「二选
-      // 一」而漏做另一半(#657 review)。生成身份只用于本地展示,不参与查表。
       groups.push({ id: `ungrouped-${index}`, anyOf: false, steps: [step] });
       return;
     }
@@ -828,7 +962,6 @@ export function buildRemotePluginSetupPresentation(
     ghostName: trimmedOrNull(ghost?.name),
     iconDataUrl: inlineImageDataUrl(ghost?.iconDataUrl),
     intro: trimmedOrNull(request.intro),
-    // 单项组没有「任选其一」的语义,提示只会让用户困惑。
     groups: dedupeGroupIds(groups).map((group) => ({
       ...group,
       anyOf: group.anyOf && group.steps.length > 1,
@@ -839,12 +972,6 @@ export function buildRemotePluginSetupPresentation(
   };
 }
 
-/**
- * 保证组 id 在本次投影内唯一(渲染层拿它当 list key)。
- *
- * 合成的 `ungrouped-*` 已经不参与合并,但仍可能与被控端某个真实 groupId 撞名;
- * 那只是展示身份重复,不该退化成重复 key。id 不回传被控端,改写是安全的。
- */
 function dedupeGroupIds(groups: RemotePluginSetupGroup[]): RemotePluginSetupGroup[] {
   const used = new Set<string>();
   return groups.map((group) => {
@@ -929,11 +1056,7 @@ const INTERACTION_PRIORITY: Record<string, number> = {
   permission: 1,
   ask_user_question: 2,
   issue_confirm: 3,
-  // 控制端做不完的卡排在能处理的卡之后,免得它抢走 active 位、把用户按在一张
-  // 只能回电脑端处理的卡上(手机侧另有不阻塞输入框的兜底,见
-  // interactionBlocksRemoteComposer)。
   plugin_setup: 4,
-  // Answerable on the controller, but never ahead of a question the turn is blocked on.
   input_handoff: 3,
 };
 
@@ -971,14 +1094,11 @@ function interactionPositionLabel(index: number, localizer?: PresentationLocaliz
   });
 }
 
-/** What a permission card asks about, independent of harness tool naming. */
 export type PermissionActionKind = 'command' | 'file-read' | 'file-write' | 'plugin' | 'mcp' | 'browser' | 'tool';
 
 export interface PermissionActionSummary {
   kind: PermissionActionKind;
-  /** Plugin or MCP server the call goes to, when known. */
   subject?: string;
-  /** The exact operation in readable form: command line, paths, or arguments. */
   preview: string;
 }
 
@@ -991,7 +1111,6 @@ function previewOf(value: unknown): string {
   return text.length > 500 ? `${text.slice(0, 500)}...` : text;
 }
 
-/** Progressive `call_tool.args` may arrive as a JSON string (issue #350); approval parses it the same way. */
 function argsObject(value: unknown): Record<string, unknown> {
   if (typeof value === 'string') {
     try { value = JSON.parse(value); } catch { return {}; }
@@ -999,15 +1118,13 @@ function argsObject(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
-/** One-line arguments after the tool name; empty when there are none. */
 function argsPreview(args: Record<string, unknown>): string {
   if (!Object.keys(args).length) return '';
   const text = JSON.stringify(args) ?? '';
   return text.length > 500 ? `${text.slice(0, 500)}...` : text;
 }
 
-/** `mcp__server__tool` or `mcp:server:tool`; plain string scan, no backtracking on model-controlled names. */
-function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
+export function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
   const rest = toolName.startsWith('mcp__') ? toolName.slice(5) : toolName.startsWith('mcp:') ? toolName.slice(4) : null;
   if (!rest) return null;
   const underscore = rest.indexOf('__');
@@ -1020,23 +1137,8 @@ function parseMcpToolName(toolName: string): { server: string; tool: string } | 
   return tool ? { server, tool } : null;
 }
 
-function shellQuote(arg: string): string {
-  return /^[A-Za-z0-9_\/.:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
-}
-
-function commandText(input: Record<string, unknown>): string | null {
-  const command = input.command ?? input.cmd;
-  if (typeof command === 'string' && command.trim()) return command;
-  // argv arrays: quote each element so "one value with a space" and "two values" stay distinguishable.
-  if (Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string')) {
-    return command.map(shellQuote).join(' ');
-  }
-  return null;
-}
-
 function filePaths(input: Record<string, unknown>, search: boolean): string | null {
   const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
-  // A search reads everything under its path: show the query and where it looks.
   const query = search ? readString(input.pattern) ?? readString(input.query) : null;
   const direct = query ? (path ? `${query} \u2192 ${path}` : query) : path;
   if (direct) return direct;
@@ -1044,7 +1146,6 @@ function filePaths(input: Record<string, unknown>, search: boolean): string | nu
   const lines = changes.map((change) => {
     if (typeof change === 'string') return change;
     if (!isRecord(change) || !readString(change.path)) return null;
-    // Keep what distinguishes delete / update / move and the patch itself.
     const kind = isRecord(change.kind) ? readString(change.kind.type) : readString(change.kind);
     const move = isRecord(change.kind) ? readString(change.kind.move_path) : null;
     const head = `${kind ? `${kind} ` : ''}${change.path}${move ? ` \u2192 ${move}` : ''}`;
@@ -1056,7 +1157,6 @@ function filePaths(input: Record<string, unknown>, search: boolean): string | nu
   return text.length > 500 ? `${text.slice(0, 500)}...` : text;
 }
 
-/** Browser step: the action plus every other argument, so recipes, typed text and sites stay visible. */
 function browserStep(args: Record<string, unknown>): string {
   const action = readString(args.action);
   if (!action) return previewOf(args);
@@ -1064,32 +1164,20 @@ function browserStep(args: Record<string, unknown>): string {
   return [action, argsPreview(rest)].filter(Boolean).join(' ');
 }
 
-/**
- * The line of a phone alert that says exactly what would be allowed. The computer writes it into
- * the alert and the phone rebuilds it from the request it reads back before allowing anything, so
- * it must name everything that tells one request from another: for a plugin call that includes
- * the plugin, since two plugins can offer the same tool with the same arguments.
- */
 export function permissionAlertOperation(action: PermissionActionSummary): string {
   const operation = action.preview.trim();
   if (!operation) return '';
   return action.kind === 'plugin' ? `${action.subject ?? ''} \u00b7 ${operation}` : operation;
 }
 
-/**
- * Classify a permission request so every surface can say in plain words what is
- * being confirmed. Unknown tools keep their name and compact JSON arguments.
- */
 export function describePermissionAction(toolName: string, input: Record<string, unknown>): PermissionActionSummary {
   const name = toolName.toLowerCase();
-  // Progressive MCP dispatchers: mcp__server__call_tool / mcp:server:call_tool → inner tool.
   const innerName = readString(input.name);
   const innerArgs = argsObject(input.args);
   if (name.includes('browser') || innerName === 'browser') {
     return { kind: 'browser', preview: browserStep(innerName === 'browser' ? innerArgs : input) };
   }
   if (/(^|[_:])ghost_call$/.test(name) && readString(input.ghost_id)) {
-    // ghost_call { tool: 'call_tool', args: { name, args } } dispatches one level deeper.
     const tool = readString(input.tool);
     const dispatched = tool === 'call_tool' && readString(innerArgs.name);
     const call = dispatched || tool;
@@ -1097,8 +1185,7 @@ export function describePermissionAction(toolName: string, input: Record<string,
     return { kind: 'plugin', subject: readString(input.ghost_id)!, preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(input) };
   }
   if (COMMAND_TOOLS.has(name)) {
-    const command = commandText(input);
-    // The same relative command in two repositories is not the same operation: keep the cwd.
+    const command = formatCommandArguments(input.command ?? input.cmd);
     const cwd = readString(input.cwd) ?? readString(input.workdir);
     if (command) {
       const context = [cwd && `# cwd: ${cwd}`,
@@ -1135,7 +1222,6 @@ export function permissionTitle(
   if (permissionToolName(request) === 'mcp_url') {
     return presentationText(localizer, 'interaction.presentation.permission.titleMcpUrl', '完成 {{server}} 的请求', { server: String(permissionInput(request).serverName ?? 'MCP') });
   }
-  // Harness titles are often English or name an internal tool ("exec"); say what happens instead.
   const action = describePermissionAction(permissionToolName(request), permissionInput(request));
   if (action.kind === 'plugin' && action.subject) {
     return presentationText(localizer, 'interaction.presentation.permission.titlePlugin', `允许使用插件「${action.subject}」？`, { plugin: action.subject });
@@ -1164,7 +1250,6 @@ export function permissionDescription(request: InteractionRequestLike): string |
   return readString(request.description);
 }
 
-/** Auto-review's own explanation for asking (metadata.autoReviewReason), shown as the card's "why". */
 export function permissionAutoReviewReason(request: InteractionRequestLike): string | null {
   return isRecord(request.metadata) ? readString(request.metadata.autoReviewReason) : null;
 }
@@ -1191,6 +1276,65 @@ export function permissionRiskSummary(
   if (!command) return null;
   if (!isHighRiskShellCommand(command)) return null;
   return presentationText(localizer, 'interaction.presentation.permission.risk', '这个命令可能修改系统、仓库或外部服务状态。允许前请确认你信任当前任务和命令内容。');
+}
+
+export const PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL = {
+  type: 'providerShareCredentialSessionApproval',
+  destination: 'session',
+} as const;
+
+export const PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE = {
+  type: 'providerShareCredentialTrustShare',
+  destination: 'localSettings',
+} as const;
+
+export interface SharedProviderCredentialTrustInfo {
+  ownerName: string;
+  providerLabel?: string;
+}
+
+function isExactProviderShareCredentialUpdate(
+  value: unknown,
+  expected: { type: string; destination: string },
+): boolean {
+  return isRecord(value)
+    && Object.keys(value).length === 2
+    && value.type === expected.type
+    && value.destination === expected.destination;
+}
+
+export function isProviderShareCredentialSessionApproval(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
+}
+
+export function isProviderShareCredentialTrustShare(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
+}
+
+export function hasProviderShareCredentialSessionApproval(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
+}
+
+export function hasProviderShareCredentialTrustShare(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+}
+
+export function sharedProviderCredentialTrustInfo(
+  request: Record<string, unknown>,
+): SharedProviderCredentialTrustInfo | null {
+  const metadata = isRecord(request.metadata) ? request.metadata : null;
+  if (metadata?.hostOwnedConfirmation !== 'shared_provider_credential') return null;
+  if (!hasProviderShareCredentialTrustShare(request.suggestions)) return null;
+  const ownerName = readString(metadata.sharedProviderOwnerName);
+  if (!ownerName) return null;
+  const providerLabel = readString(metadata.sharedProviderLabel) ?? undefined;
+  return providerLabel ? { ownerName, providerLabel } : { ownerName };
 }
 
 export function sessionScopedPermissionSuggestions(suggestions: unknown): unknown[] {
@@ -1224,6 +1368,33 @@ function isHighRiskShellCommand(command: string): boolean {
     .test(command);
 }
 
+export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {
+  if (!isRecord(value)) return undefined;
+  const kind = value.kind;
+  if (kind !== 'owner' && kind !== 'shared_member') return undefined;
+  const memberId = readString(value.memberId) ?? undefined;
+  const displayName = readString(value.displayName) ?? undefined;
+  return {
+    kind,
+    ...(memberId ? { memberId } : {}),
+    ...(displayName ? { displayName } : {}),
+  };
+}
+
+export function normalizeAskSkippedKeys(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    keys.push(trimmed);
+  }
+  return keys.length > 0 ? keys : undefined;
+}
+
 export function normalizeAskQuestions(value: unknown): AskQuestion[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
@@ -1234,8 +1405,8 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
     const options = Array.isArray(item.options)
       ? item.options.flatMap((option) => {
         if (!isRecord(option)) return [];
-        const label = answerConstraints?.choices && typeof option.label === 'string' ? option.label : readString(option.label);
-        if (!label) return [];
+        const label = option.label;
+        if (typeof label !== 'string' || !label || (!answerConstraints?.choices && !label.trim())) return [];
         const description = readString(option.description);
         const preview = typeof option.preview === 'string' && option.preview.trim().length > 0
           ? option.preview
@@ -1244,6 +1415,7 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
           label,
           ...(description ? { description } : {}),
           ...(preview ? { preview } : {}),
+          ...(option.recommended === true ? { recommended: true } : {}),
         }];
       })
       : undefined;
@@ -1333,46 +1505,443 @@ export function selectionFromAnswer(question: AskQuestion, answer: string | unde
   return { selectedLabels: new Set([answer]), customInput: '', showCustomInput: false };
 }
 
-/**
- * Option labels that are really the model's own "none of these fit" escape
- * hatch. Claude Code's native AskUserQuestion prompt tells the model not to add
- * an "Other" option (the host UI provides a free-text entry automatically), but
- * harnesses whose tool schema carries no such note still produce labels like
- * "其他（回复说明）" or "Other (please specify)".
- *
- * A host question card must replace such an option with its own free-text
- * entry instead of rendering (and submitting) the literal label: the model wrote
- * the option expecting the user's explanation, so receiving only the label back
- * reads as an empty answer. See `visibleAskOptions`.
- *
- * Only a leading "other"-style token is recognized, so labels that merely
- * mention an explanation inside a substantive choice (e.g. "sensor_height 要改
- * （回复说明数值）" or "其他任务") are not escape hatches and stay selectable.
- */
 export function isFreeTextAskOptionLabel(label: string): boolean {
   const normalized = label.trim().toLowerCase();
   if (!normalized) return false;
-  // "Other" / "Other (please specify)" / "其他（回复说明）" are escape hatches;
-  // "Other tasks" / "その他の質問" are substantive options. A bare space must not
-  // count as the boundary — only end-of-label or a separator/parenthesis does.
   return /^(?:其他(?:答案|选项)?|其它(?:答案|选项)?|other|others|something else|その他|기타)(?=$|\s*[（(【[：:，,、.。\-—－…])/.test(normalized);
 }
 
-/**
- * Options one host question card should render.
- *
- * Model-authored free-text entries are dropped: they mean the same thing as the
- * host's own "type your own answer" row, so rendering both would show duplicate
- * escape hatches and let a click submit the placeholder label as an answer. The
- * host row is the single entry that remains (it also covers the case where the
- * filtered list becomes empty — callers fall back to free-form input).
- */
 export function visibleAskOptions<T extends { label: string }>(options: readonly T[] | undefined): T[] {
   return (options ?? []).filter((option) => !isFreeTextAskOptionLabel(option.label));
 }
 
-export function buildAskUserQuestionDecision(answers: Record<string, string>): Record<string, unknown> {
-  return { kind: 'ask_user_question', answers };
+export function buildAskUserQuestionDecision(
+  answers: Record<string, string>,
+  options?: { dismissed?: boolean; skippedKeys?: readonly string[] },
+): Record<string, unknown> {
+  const skippedKeys = normalizeAskSkippedKeys(options?.skippedKeys);
+  return {
+    kind: 'ask_user_question',
+    answers,
+    ...(options?.dismissed === true ? { dismissed: true } : {}),
+    ...(skippedKeys ? { skippedKeys } : {}),
+  };
+}
+
+export function isAskUserDecisionCancelled(decision: Record<string, unknown>): boolean {
+  if (decision.dismissed === true) return true;
+  const hasAnswerKeys = Object.keys((decision.answers ?? {}) as object).length > 0;
+  const hasAttachments = Array.isArray(decision.attachments) && decision.attachments.length > 0;
+  return !hasAnswerKeys && !normalizeAskSkippedKeys(decision.skippedKeys)?.length && !hasAttachments;
+}
+
+export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
+  const trimmed = answer.trim();
+  if (!trimmed) return [];
+  if (!trimmed.startsWith('[')) return [answer];
+  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
+  if (options?.length === 0) return [answer];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      if (options) {
+        const offered = (value: unknown) => options.some(({ label }) => label === value);
+        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return [answer];
+      }
+      return parsed.map(String).filter((s) => s.trim() !== '');
+    }
+  } catch {
+  }
+  return [answer];
+}
+
+export function classifyAskUserCard(input: {
+  status?: string;
+  questions?: readonly AskQuestion[];
+  legacyQuestion?: string;
+  legacyReply?: string | null;
+  answers?: Record<string, string> | null;
+  skippedKeys?: readonly string[];
+  withdrawalReason?: string;
+  answeredBy?: AskQuestionResponder;
+}): AskUserCardClassification {
+  const answers = input.answers ?? {};
+  const explicitSkipped = input.skippedKeys ? new Set(normalizeAskSkippedKeys(input.skippedKeys) ?? []) : null;
+  const withdrawalReason = typeof input.withdrawalReason === 'string' && input.withdrawalReason.trim()
+    ? input.withdrawalReason.trim()
+    : undefined;
+  const answeredBy = normalizeAskQuestionResponder(input.answeredBy);
+
+  const questions: AskQuestion[] = input.questions && input.questions.length > 0
+    ? [...input.questions]
+    : input.legacyQuestion?.trim()
+      ? [{ question: input.legacyQuestion.trim() }]
+      : [];
+
+  const items: ClassifiedAskQuestionItem[] = questions.map((question) => {
+    const key = answerKey(question);
+    const hasIdKey = Boolean(question.id && Object.prototype.hasOwnProperty.call(answers, question.id));
+    const hasTextKey = Object.prototype.hasOwnProperty.call(answers, question.question);
+    const raw = hasIdKey
+      ? answers[question.id!]
+      : hasTextKey
+        ? answers[question.question]
+        : (questions.length === 1 && input.questions?.length !== 1 && typeof input.legacyReply === 'string'
+          ? input.legacyReply
+          : undefined);
+    const answerItems = typeof raw === 'string' ? parseAskAnswerItems(raw, question) : [];
+
+    let status: AskQuestionItemStatus;
+    if (answerItems.length > 0) {
+      status = 'answered';
+    } else if (withdrawalReason) {
+      status = 'withdrawn';
+    } else if (
+      input.status === 'answered' &&
+      (
+        (explicitSkipped !== null && (
+          explicitSkipped.has(key) ||
+          explicitSkipped.has(question.question) ||
+          (question.id ? explicitSkipped.has(question.id) : false)
+        )) ||
+        (explicitSkipped === null && (hasIdKey || hasTextKey))
+      )
+    ) {
+      status = 'skipped';
+    } else {
+      status = 'unanswered';
+    }
+
+    return { question, key, status, answerItems };
+  });
+
+  let answeredCount = 0;
+  let skippedCount = 0;
+  let unansweredCount = 0;
+  let withdrawnCount = 0;
+  const unansweredQuestions: AskQuestion[] = [];
+  for (const item of items) {
+    if (item.status === 'answered') answeredCount += 1;
+    else if (item.status === 'skipped') skippedCount += 1;
+    else if (item.status === 'withdrawn') withdrawnCount += 1;
+    else {
+      unansweredCount += 1;
+      unansweredQuestions.push(item.question);
+    }
+  }
+
+  let kind: AskUserCardClassification['kind'];
+  if (items.length > 0 && answeredCount === items.length) {
+    kind = 'answered';
+  } else if (answeredCount > 0 && unansweredCount === 0) {
+    kind = 'answered';
+  } else if ((answeredCount > 0 || skippedCount > 0) && unansweredCount > 0) {
+    kind = 'partial';
+  } else if (withdrawnCount > 0) {
+    kind = 'withdrawn';
+  } else if (skippedCount > 0 && unansweredCount === 0) {
+    kind = 'skipped';
+  } else {
+    kind = 'unanswered';
+  }
+
+  return {
+    kind,
+    items,
+    answeredCount,
+    skippedCount,
+    unansweredCount,
+    withdrawnCount,
+    unansweredQuestions,
+    ...(withdrawalReason ? { withdrawalReason } : {}),
+    ...(answeredBy ? { answeredBy } : {}),
+    canFollowUp: unansweredQuestions.length > 0 && kind !== 'withdrawn',
+  };
+}
+
+export function normalizeAndStampAskUserDecision<
+  T extends {
+    kind: string;
+    inProgress?: boolean;
+    answers?: Record<string, string>;
+    skippedKeys?: string[];
+    answeredBy?: AskQuestionResponder;
+    attachments?: readonly unknown[];
+    dismissed?: boolean;
+  },
+>(
+  decision: T,
+  context?: {
+    sharedTaskAuthor?: { memberId?: string; displayName?: string };
+    isSharedTaskActive?: boolean;
+  },
+): T & { dismissed?: boolean; answeredBy?: AskQuestionResponder } {
+  if (decision.kind !== 'ask_user_question') return decision;
+  const { answeredBy: _ignoredClientResponder, ...rest } = decision;
+  if (decision.inProgress === true) return rest as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
+
+  const answers = rest.answers ?? {};
+  const skippedKeys = normalizeAskSkippedKeys(rest.skippedKeys);
+  const hasAnswerEntries = Object.keys(answers).length > 0;
+  const hasAttachments = Array.isArray(rest.attachments) && rest.attachments.length > 0;
+  const dismissed = rest.dismissed === true || (!hasAnswerEntries && !skippedKeys?.length && !hasAttachments);
+
+  let answeredBy: AskQuestionResponder | undefined;
+  if (!dismissed) {
+    if (context?.sharedTaskAuthor) {
+      const displayName = context.sharedTaskAuthor.displayName?.trim();
+      const memberId = context.sharedTaskAuthor.memberId?.trim();
+      answeredBy = {
+        kind: 'shared_member',
+        ...(memberId ? { memberId } : {}),
+        ...(displayName ? { displayName } : {}),
+      };
+    } else if (context?.isSharedTaskActive) {
+      answeredBy = { kind: 'owner' };
+    }
+  }
+
+  return {
+    ...rest,
+    answers,
+    ...(skippedKeys ? { skippedKeys } : { skippedKeys: undefined }),
+    ...(dismissed ? { dismissed: true } : {}),
+    ...(answeredBy ? { answeredBy } : {}),
+  } as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
+}
+
+export function parseAskUserFollowUpClientId(clientId: unknown): string | null {
+  if (typeof clientId !== 'string' || !clientId.startsWith(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX)) {
+    return null;
+  }
+  const rest = clientId.slice(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX.length);
+  const sep = rest.lastIndexOf(':');
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  const requestId = rest.slice(0, sep).trim();
+  if (!requestId || requestId === 'history') return null;
+  return requestId;
+}
+
+export function buildAskUserFollowUpIndex(
+  messages: readonly { clientId?: string | null; role?: string }[],
+  pendingClientIds: readonly (string | null | undefined)[] = [],
+): Map<string, AskUserFollowUpEntry> {
+  const index = new Map<string, AskUserFollowUpEntry>();
+  for (const msg of messages) {
+    if (msg.role && msg.role !== 'user') continue;
+    const reqId = parseAskUserFollowUpClientId(msg.clientId);
+    if (reqId && typeof msg.clientId === 'string') {
+      index.set(reqId, { status: 'sent', clientId: msg.clientId });
+    }
+  }
+  for (const pendingId of pendingClientIds) {
+    const reqId = parseAskUserFollowUpClientId(pendingId);
+    if (reqId && typeof pendingId === 'string') {
+      index.set(reqId, { status: 'sending', clientId: pendingId });
+    }
+  }
+  return index;
+}
+
+const CONTEXT_IMAGE_URL_RE = /(?:cindy-media:\/\/blobs\/[^\s"'<>`)\]}]+|xdt-image:\/\/[^\s"'<>`)\]}]+)/gi;
+const CONTEXT_IMAGE_FILENAME_RE = /\b([a-zA-Z0-9._-]{2,120}\.(?:png|jpe?g|webp|gif|bmp|avif|svg))\b/gi;
+
+function skipPlainImageDestinationRun(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && text[end] !== '(' && text[end] !== ')' && !/\s/.test(text[end]!)) {
+    end += 1;
+  }
+  return end;
+}
+
+function plainImageDestinationEnd(text: string, start: number): number {
+  let end = skipPlainImageDestinationRun(text, start);
+  if (end === start) return -1;
+  if (text[end] === '(') {
+    end += 1;
+    while (end < text.length && text[end] !== '(' && text[end] !== ')' && text[end] !== '\n') {
+      end += 1;
+    }
+    if (text[end] !== ')') return -1;
+    end = skipPlainImageDestinationRun(text, end + 1);
+  }
+  return text[end] === ')' ? end : -1;
+}
+
+function* markdownImageDestinations(text: string): Generator<string, void> {
+  let from = 0;
+  let angleEnd = 0;
+  while (from < text.length) {
+    const labelStart = text.indexOf('![', from);
+    if (labelStart === -1) return;
+    const labelEnd = text.indexOf(']', labelStart + 2);
+    if (labelEnd === -1) return;
+
+    from = labelEnd + 1;
+    if (text[from] !== '(') continue;
+    const start = from + 1;
+
+    if (text[start] === '<') {
+      angleEnd = Math.max(angleEnd, start + 1);
+      while (angleEnd < text.length && text[angleEnd] !== '>' && text[angleEnd] !== '\n') {
+        angleEnd += 1;
+      }
+      if (angleEnd > start + 1 && text[angleEnd] === '>' && text[angleEnd + 1] === ')') {
+        from = angleEnd + 2;
+        yield text.slice(start + 1, angleEnd);
+        continue;
+      }
+    }
+
+    const end = plainImageDestinationEnd(text, start);
+    if (end !== -1) {
+      from = end + 1;
+      yield text.slice(start, end);
+    }
+  }
+}
+
+function extractContextImageTokens(text: string | undefined): string[] {
+  if (!text) return [];
+  const tokens = new Set<string>();
+  for (const m of text.matchAll(CONTEXT_IMAGE_URL_RE)) {
+    tokens.add(m[0].toLowerCase());
+  }
+  for (const destination of markdownImageDestinations(text)) {
+    const target = destination.trim();
+    if (target) {
+      tokens.add(target.toLowerCase());
+      const base = target.split(/[?#]/)[0]?.split(/[\\/]/).pop()?.toLowerCase();
+      if (base && /\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(base)) tokens.add(base);
+    }
+  }
+  for (const m of text.matchAll(CONTEXT_IMAGE_FILENAME_RE)) {
+    tokens.add(m[1].toLowerCase());
+  }
+  return [...tokens];
+}
+
+function messageHasInlineImage(text: string | undefined): boolean {
+  if (!text) return false;
+  if (CONTEXT_IMAGE_URL_RE.test(text)) {
+    CONTEXT_IMAGE_URL_RE.lastIndex = 0;
+    return true;
+  }
+  CONTEXT_IMAGE_URL_RE.lastIndex = 0;
+  return markdownImageDestinations(text).next().done === false;
+}
+
+export function findAskQuestionContextTarget(
+  messages: readonly AskQuestionContextMessage[],
+  anchor: {
+    messageClientId?: string | null;
+    persistId?: string | null;
+    requestId?: string | null;
+    questions?: readonly AskQuestion[];
+    isPending?: boolean;
+  },
+): AskQuestionContextTarget | null {
+  if (!messages.length) return null;
+
+  const toolUseClientIdByToolUseId = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.role === 'tool_use' && msg.toolUseId && msg.clientId) {
+      toolUseClientIdByToolUseId.set(msg.toolUseId, msg.clientId);
+    }
+  }
+
+  const jumpClientIdFor = (msg: AskQuestionContextMessage): string | null => {
+    if (msg.role === 'tool_result') {
+      if (msg.toolUseId) {
+        const paired = toolUseClientIdByToolUseId.get(msg.toolUseId);
+        if (paired) return paired;
+      }
+      return null;
+    }
+    return msg.clientId || null;
+  };
+
+  let anchorIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (
+      (anchor.messageClientId && msg.clientId === anchor.messageClientId) ||
+      (anchor.persistId && (msg.id === anchor.persistId || msg.clientId === anchor.persistId)) ||
+      (anchor.requestId && msg.role === 'ask_user' && msg.askUserRequestId === anchor.requestId)
+    ) {
+      anchorIndex = i;
+      break;
+    }
+  }
+
+  const scanStart = anchorIndex >= 0 ? anchorIndex - 1 : messages.length - 1;
+
+  const explicitTokens = new Set<string>();
+  for (const q of anchor.questions ?? []) {
+    for (const tok of extractContextImageTokens(q.question)) explicitTokens.add(tok);
+    for (const opt of q.options ?? []) {
+      for (const tok of extractContextImageTokens(opt.label)) explicitTokens.add(tok);
+      for (const tok of extractContextImageTokens(opt.description)) explicitTokens.add(tok);
+      for (const tok of extractContextImageTokens(opt.preview)) explicitTokens.add(tok);
+    }
+  }
+  if (explicitTokens.size > 0) {
+    for (let i = scanStart; i >= 0; i -= 1) {
+      const msg = messages[i]!;
+      if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
+      const targetId = jumpClientIdFor(msg);
+      if (!targetId) continue;
+      const candidates = new Set<string>();
+      for (const ref of msg.imageRefs ?? []) {
+        const lower = ref.trim().toLowerCase();
+        if (!lower) continue;
+        candidates.add(lower);
+        const base = lower.split(/[?#]/)[0]?.split(/[\\/]/).pop();
+        if (base) candidates.add(base);
+      }
+      for (const tok of extractContextImageTokens(msg.text)) candidates.add(tok);
+      for (const wanted of explicitTokens) {
+        if (candidates.has(wanted)) {
+          return { clientId: targetId, kind: 'image' };
+        }
+      }
+    }
+  }
+
+  let nearestAssistantInTurn: string | null = null;
+  for (let i = scanStart; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (msg.role === 'user') break;
+    if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
+    const targetId = jumpClientIdFor(msg);
+    if (!targetId) continue;
+    if (msg.role === 'assistant' && !nearestAssistantInTurn) {
+      nearestAssistantInTurn = targetId;
+    }
+    const hasImg = msg.hasImage === true || (msg.imageRefs && msg.imageRefs.length > 0) || (msg.role === 'assistant' && messageHasInlineImage(msg.text));
+    if (hasImg) {
+      return { clientId: targetId, kind: 'image' };
+    }
+  }
+
+  if (anchor.isPending && anchorIndex >= 0) {
+    let hasNewerConversationMessage = false;
+    for (let i = anchorIndex + 1; i < messages.length; i += 1) {
+      const role = messages[i]!.role;
+      if (role === 'user' || role === 'assistant') {
+        hasNewerConversationMessage = true;
+        break;
+      }
+    }
+    if (hasNewerConversationMessage) {
+      const fallbackId = nearestAssistantInTurn || messages[anchorIndex]!.clientId || null;
+      if (fallbackId) {
+        return { clientId: fallbackId, kind: 'context' };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function planReviewPlan(request: InteractionRequestLike): string {
@@ -1397,23 +1966,14 @@ export function buildPlanReviewDecision(
   };
 }
 
-/**
- * Strip an optional ATX closing sequence from a heading title ("## Title ##" → "Title"):
- * trailing whitespace, then a '#' run, then the whitespace separating it from the title.
- *
- * Linear replacement for `value.replace(/\s+#+\s*$/, '')` — that regex backtracks
- * polynomially on uncontrolled heading text with long whitespace runs (CodeQL ReDoS). Like
- * the original, the '#' run is only stripped when it is whitespace-separated from the title,
- * so text such as "Title##" is preserved.
- */
 function stripAtxHeadingClosing(value: string): string {
   const isWs = (ch: string) => /\s/.test(ch);
   let end = value.length;
   while (end > 0 && isWs(value[end - 1])) end -= 1;
   const afterTrailingWs = end;
   while (end > 0 && value[end - 1] === '#') end -= 1;
-  if (end === afterTrailingWs) return value; // no '#' run → leave for the caller's trim()
-  if (end === 0 || !isWs(value[end - 1])) return value; // '#'s not whitespace-separated → keep
+  if (end === afterTrailingWs) return value;
+  if (end === 0 || !isWs(value[end - 1])) return value;
   while (end > 0 && isWs(value[end - 1])) end -= 1;
   return value.slice(0, end);
 }
@@ -1435,9 +1995,6 @@ export function extractPlanOutline(markdown: string): PlanOutlineItem[] {
       continue;
     }
 
-    // `\s+(\S.*)` (not `\s+(.+)`) keeps the separator and title char-classes disjoint so the
-    // match stays linear — `\s+` vs `.+` overlap on whitespace and CodeQL flags it as a
-    // polynomial ReDoS. The title is trimmed below, so requiring a non-space first char is fine.
     const match = /^(#{1,3})\s+(\S.*)$/.exec(line);
     if (!match) continue;
     const title = stripAtxHeadingClosing(match[2]).trim();

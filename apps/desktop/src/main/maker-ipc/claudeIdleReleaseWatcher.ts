@@ -1,22 +1,20 @@
 import type { Maker, Session } from '@cindy/maker-core';
 import type { DbClient } from '../localDb/client/DbClient.js';
 
-/** Only live runtime capabilities; persistent task state is never modified here. */
 export type IdleClaudeSession = Pick<Session, 'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'sdkSessionId'
   | 'getStatus' | 'getTurnGeneration' | 'isTurnRunning' | 'listBackgroundTasks'
   | 'countPendingWakeContinuations' | 'manageAsyncUserQuestions' | 'onEvent' | 'closeIfIdle' | 'close'>
   & Partial<Pick<Session, 'hasLiveBackgroundWork' | 'canResumeAfterClose'>>;
-/** Codex mirrors the Pi and Claude 30-minute default; no separate setting. */
 export const DEFAULT_CODEX_IDLE_RELEASE_MINUTES = 30;
-/** Plugin engines (ACP) follow the same 30-minute default; no separate setting. */
-export const DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES = 30;
-/** Engines whose ordinary local tasks share this reclamation policy. */
+export const DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES = 90;
+export const PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS = 60 * 60_000;
+export const ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES = 120;
+
+export function resolveAsyncQuestionIdleReleaseMinutes(baseMinutes: number): number {
+  return Math.max(baseMinutes * 4, ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES);
+}
 export type IdleReleaseAgentKind = 'claude-code' | 'codex' | 'acp';
 export interface ClaudeIdleReleaseDeps {
-  /**
-   * Defaults to Claude; Codex and plugin engines reuse the same gates plus the async background
-   * probe. A runtime that cannot reopen its conversation (a plugin engine without resume) is kept.
-   */
   agentKind?: IdleReleaseAgentKind;
   listSessions(): IdleClaudeSession[];
   getSession(id: string): IdleClaudeSession | undefined;
@@ -31,12 +29,6 @@ export interface ClaudeIdleReleaseDeps {
   warn(message: string): void;
 }
 
-/** Scope query runs through the DB worker; source and ownership are host facts.
- *  `hostOwnedLanes` additionally admits archived tasks and hidden plugin-owned tasks:
- *  their runtimes live in the host's shared runtime whether or not the sidebar lists
- *  them (the Pi watcher's scope already does the same for pi). Ownership exclusions
- *  below are unchanged — bots, Orca teams and workers, active Goals and remote or
- *  device-owned tasks keep their own lifecycle in every scope. */
 const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp', hostOwnedLanes = false) => {
   const status = hostOwnedLanes ? "s.status IN ('active', 'archived')" : "s.status = 'active'";
   const source = hostOwnedLanes
@@ -52,19 +44,21 @@ AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
 };
-export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
-/**
- * Codex scope admits its host-owned lanes: a plugin-owned Codex task holds a thread in
- * the shared app-server with no process owner of its own, and an archived task keeps its
- * thread loaded with no visible owner — both would otherwise accumulate until restart.
- * The next send (after unarchiving, or whenever the plugin speaks again) resumes the
- * thread lazily. Bot lanes stay out: their lifecycle belongs to the bot runner.
- */
+export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc', true);
 export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex', true);
-/** Same scope for plugin engine tasks; their Orca workers keep their lifecycle like any engine's. */
-export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
+export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = `${ordinaryTaskSql('acp')}
+AND NOT EXISTS (
+  SELECT 1 FROM schedules sc
+  WHERE sc.target_session_id = s.id
+    AND sc.status = 'active'
+    AND sc.manual = 0
+    AND (
+      sc.pr_trigger IS NOT NULL
+      OR sc.webhook_trigger IS NOT NULL
+      OR (sc.interval_ms IS NOT NULL AND sc.interval_ms <= ${PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS})
+    )
+)`;
 
-/** Whether a task is in the ordinary scope, by the given SQL against the database the caller reads now. */
 export function createOrdinaryIdleReleaseTaskCheck(
   getDbClient: () => Pick<DbClient, 'queryOne'>,
   ordinaryTaskSql: string,
@@ -74,7 +68,6 @@ export function createOrdinaryIdleReleaseTaskCheck(
   );
 }
 
-/** Retires only the current runtime: idle-only, unless retrying a close that failed into error. */
 export function createIdleReleaseRuntimeClose(
   maker: Pick<Maker, 'closeSessionIfCurrent'>,
   withRehydrateCloseSuppressed: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>,
@@ -85,7 +78,6 @@ export function createIdleReleaseRuntimeClose(
   );
 }
 
-/** Single-flight scans reuse the send lock and Session's atomic close-if-idle boundary. */
 export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
   const agentKind = deps.agentKind ?? 'claude-code';
   const label = agentKind === 'codex' ? 'Codex' : agentKind === 'acp' ? 'Plugin engine' : 'Claude';
@@ -102,10 +94,14 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     || !session.sdkSessionId || session.sdkSessionId === '<pending>' || session.isTurnRunning() || session.listBackgroundTasks().length > 0
     || session.countPendingWakeContinuations() > 0 || session.canResumeAfterClose?.() === false
     || deps.isHostBusy(session.id);
-  // Session.close expires these cards. Unlike synchronous questions, async
-  // questions deliberately do not hold a product turn or a host interaction lock.
-  const hasQuestions = (session: IdleClaudeSession) => session.getStatus() === 'active'
-    && (session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0;
+  const inspectAsyncQuestions = (session: IdleClaudeSession) => {
+    if (session.getStatus() !== 'active') return { hasPending: false, hasAnswerInFlight: false };
+    const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+    return {
+      hasPending: questions.length > 0,
+      hasAnswerInFlight: questions.some((q) => q.status === 'answer_in_flight'),
+    };
+  };
   const scanNow = async () => {
     if (scanning) return;
     scanning = true;
@@ -125,50 +121,51 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
         if (!state) {
           state = { since: deps.now(), generation: session.getTurnGeneration(), closeFailed: false, unsubscribe: () => {} };
           const observed = state;
-          // Includes short turns and background activity between scans; no event contents retained.
           state.unsubscribe = session.onEvent(() => { observed.since = deps.now(); });
           tracked.set(session, state);
         }
         try {
           await deps.withLock(session.id, async () => {
             if (scanEpoch !== epoch || deps.getSession(session.id) !== session) return;
-            if (busy(session, state.closeFailed) || hasQuestions(session) || state.generation !== session.getTurnGeneration()) {
+            const asyncQ = inspectAsyncQuestions(session);
+            if (busy(session, state.closeFailed) || asyncQ.hasAnswerInFlight || state.generation !== session.getTurnGeneration()) {
               state.since = deps.now();
               state.generation = session.getTurnGeneration();
               return;
             }
-            if (deps.now() - state.since < minutes * 60_000) return;
+            const thresholdMinutes = asyncQ.hasPending
+              ? resolveAsyncQuestionIdleReleaseMinutes(minutes)
+              : minutes;
+            if (deps.now() - state.since < thresholdMinutes * 60_000) return;
             const sdkSessionId = session.sdkSessionId;
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)) {
               state.since = deps.now();
               return;
             }
-            // Provider work invisible to listBackgroundTasks (Codex native children,
-            // yielded exec cells, background terminals). A failed probe counts as busy.
             if (await session.hasLiveBackgroundWork?.()) {
               state.since = deps.now();
               return;
             }
-            // Queue restoration can yield to a Goal/Orca ownership transition.
-            // Scope is the last asynchronous check; recheck live state below before closing.
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId)) {
               state.since = deps.now();
               return;
             }
-            // SQL/queue restoration can yield to a new turn, setting change, shutdown or replacement.
             const currentMinutes = deps.readMinutes();
-            if (scanEpoch !== epoch || deps.getSession(session.id) !== session || busy(session, state.closeFailed) || hasQuestions(session)
+            const currentAsyncQ = inspectAsyncQuestions(session);
+            const currentThresholdMinutes = currentAsyncQ.hasPending
+              ? resolveAsyncQuestionIdleReleaseMinutes(currentMinutes)
+              : currentMinutes;
+            if (scanEpoch !== epoch || deps.getSession(session.id) !== session
+              || busy(session, state.closeFailed) || currentAsyncQ.hasAnswerInFlight
               || session.getTurnGeneration() !== state.generation || session.sdkSessionId !== sdkSessionId
               || currentMinutes <= 0
-              || !Number.isFinite(currentMinutes) || deps.now() - state.since < currentMinutes * 60_000) return;
+              || !Number.isFinite(currentMinutes) || deps.now() - state.since < currentThresholdMinutes * 60_000) return;
             try {
               if (await deps.close(session, state.closeFailed)) {
                 forget(session);
                 deps.released(session.id, Math.max(0, deps.now() - state.since));
               }
             } catch (error) {
-              // Session fences provider events and enters error after failed teardown.
-              // Only our own failed close may be retried; unrelated error runtimes stay untouched.
               state.closeFailed = true;
               throw error;
             }

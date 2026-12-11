@@ -56,7 +56,11 @@ describe('GitLab token chain', () => {
     await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token' });
     chain.rejectToken('git.example.com');
     expect(source.rejectToken).not.toHaveBeenCalled();
-    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: false, reason: 'glab-missing' });
+    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({
+      ok: false,
+      reason: 'glab-missing',
+      authExpired: true,
+    });
     now += 31_000;
     await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token' });
     chain.rejectToken('git.example.com');

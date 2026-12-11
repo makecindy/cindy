@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import { canonicalSkillPath, isSkillDisabled, skillEntryPath } from '../shared/skill-activation.js';
 import type { PiProjectResourceAssemblySnapshot } from './project-resource-assembly.js';
 
-/** Remove explicitly disabled sources while keeping all provenance arrays aligned. */
 export function filterPiDisabledProjectSkills(
   assembly: PiProjectResourceAssemblySnapshot,
   disabled: readonly string[],
@@ -20,14 +19,9 @@ export function filterPiDisabledProjectSkills(
   });
 }
 
-/** Resolve only disabled identities to Pi's lexical discovery paths (including symlinks).
- * This does not select what may load: native Pi remains the resource loader.
- */
 export function piDisabledDiscoveryPaths(disabled: readonly string[], roots: readonly string[]): string[] {
   const result = new Set(disabled);
   if (disabled.length === 0) return [];
-  // Alias resolution is best-effort and must not hold up native Pi startup.
-  // Bound enumeration itself (including hidden entries), not just recursion.
   const deadline = performance.now() + 100;
   const disabledKeys = new Set(disabled.map(canonicalSkillPath));
   let remainingEntries = 2048;
@@ -41,15 +35,13 @@ export function piDisabledDiscoveryPaths(disabled: readonly string[], roots: rea
       if (!fs.statSync(entry).isDirectory() || ancestors.has(key)) return;
       if (fs.existsSync(path.join(entry, 'SKILL.md')) || fs.existsSync(path.join(entry, 'skill.md'))) return;
       if (depth < 16) pending.push({ entry, ancestors: new Set([...ancestors, key]), depth });
-    } catch { /* Missing/unreadable discovery roots are handled by native Pi. */ }
+    } catch { }
   };
   for (const root of roots) {
     if (exhausted()) break;
     remainingEntries -= 1;
     visit(root, new Set(), 0);
   }
-  // Inspect every root's direct candidates before descending into any subtree.
-  // FIFO preserves this priority at subsequent levels within the shared budget.
   for (let index = 0; index < pending.length && !exhausted(); index += 1) {
     const { entry, ancestors, depth } = pending[index]!;
     try {
@@ -64,12 +56,11 @@ export function piDisabledDiscoveryPaths(disabled: readonly string[], roots: rea
       } finally {
         directory.closeSync();
       }
-    } catch { /* Missing/unreadable discovery roots are handled by native Pi. */ }
+    } catch { }
   }
   return [...result];
 }
 
-/** Pi filters ordinary resources and package resources independently. Preserve native package filters. */
 export function applyPiDisabledSkillSettings(
   settings: Record<string, unknown>,
   disabled: readonly string[],
@@ -92,7 +83,6 @@ export function applyPiDisabledSkillSettings(
     });
     if (exclusions.length === 0) return entry;
     const configured = 'skills' in spec ? spec.skills : undefined;
-    // An explicit empty array already disables all package Skills. Never widen it.
     if (Array.isArray(configured) && configured.length === 0) return entry;
     return { ...spec, skills: [...(Array.isArray(configured) ? configured : ['**/*']), ...exclusions] };
   }) : undefined;

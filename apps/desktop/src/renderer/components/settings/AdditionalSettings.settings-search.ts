@@ -4,7 +4,6 @@ import {
   type SettingsSearchModule,
 } from './settingsSearchTypes';
 
-/** Small settings rows share these definitions with the static search catalog. */
 export const additionalSettings = defineSettings({
   lsp: {
     id: 'general.lsp',

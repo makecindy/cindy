@@ -1,8 +1,3 @@
-/**
- * MobileChoicePickerList —— 通用「选项 + 选中态」下拉行列表(纯文字,无图标)。
- * 用于运行设置里 effort 这类简单单选。模型 / 权限有各自带图标的专用列表
- * (MobileModelPickerList / MobilePermissionPickerList),本组件只覆盖纯文字选项。
- */
 import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';

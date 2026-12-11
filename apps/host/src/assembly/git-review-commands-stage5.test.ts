@@ -1,0 +1,626 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { getTableColumns } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { enqueueGitRepoWrite } from '../../../desktop/src/main/git-snapshot/gitRepoWriteQueue.js';
+import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
+import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
+import type { FileDiff, ReviewScope } from '../../../desktop/src/main/git-review/types.js';
+import {
+  assembleDeviceGitReviewReads,
+  assembleGitReviewWrites,
+  type GitReviewWriter,
+} from './git-review-commands-stage5.js';
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function stored(root: string) {
+  return Object.fromEntries(
+    fs
+      .readdirSync(root, { recursive: true })
+      .map(String)
+      .sort()
+      .map((name) => {
+        const file = path.join(root, name);
+        const stat = fs.statSync(file, { bigint: true });
+        const hash = stat.isFile() ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
+        return [name, [stat.ino, stat.mtimeNs, hash]];
+      }),
+  );
+}
+
+async function fixture(t: TestContext, reflog = true) {
+  const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-')));
+  let connection: Database.Database | undefined;
+  let currentDb: ReturnType<typeof createDbClientForHandle> | undefined;
+  t.after(() => {
+    if (currentDb) clearCurrentDbClient(currentDb);
+    if (connection?.open) connection.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const repo = path.join(root, 'repo'),
+    bare = path.join(root, 'remote.git'),
+    profile = path.join(root, 'profile');
+  fs.mkdirSync(profile);
+  configureUserDataDir(profile);
+  git(root, 'init', '-q', '-b', 'main', repo);
+  git(root, 'init', '--bare', '-q', '-b', 'main', bare);
+  if (!reflog) git(repo, 'config', 'core.logAllRefUpdates', 'false');
+  git(repo, 'config', 'core.autocrlf', 'false');
+  git(repo, 'config', 'user.email', 'fixture@example.invalid');
+  git(repo, 'config', 'user.name', 'fixture');
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  const file = path.join(repo, 'guide.md');
+  await fs.promises.writeFile(file, '# Guide\none\ntwo\n');
+  await fs.promises.writeFile(
+    path.join(repo, 'logo.png'),
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  );
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'seed');
+  git(repo, 'remote', 'add', 'origin', bare);
+  git(repo, 'push', '-qu', 'origin', 'main');
+  const oid = git(repo, 'rev-parse', 'HEAD');
+  const sqlite = path.join(profile, 'session.sqlite');
+  const init = new Database(sqlite);
+  connection = init;
+  init.exec(
+    'CREATE TABLE sessions (' +
+      Object.values(getTableColumns(sessions))
+        .map((c) => c.name + ' ' + c.getSQLType() + (c.primary ? ' PRIMARY KEY' : ''))
+        .join(',') +
+      ')',
+  );
+  const insert = init.prepare(
+    'INSERT INTO sessions(id,status,workspace_kind,working_dir,project_dir,remote_host_id) VALUES(?,?,?,?,?,?)',
+  );
+  insert.run('task', 'idle', 'project', repo, repo, null);
+  insert.run('ssh', 'idle', 'project', '/srv/ssh', '/srv/ssh', 'ssh-fixture');
+  init.exec('CREATE TABLE messages (session_id TEXT, role TEXT, rewind_at INTEGER, client_id TEXT)');
+  init.exec("INSERT INTO messages VALUES ('task', 'user', NULL, 'anchor')");
+  init.close();
+  const handle = new Database(sqlite, { readonly: true });
+  connection = handle;
+  const db = createDbClientForHandle({ db: handle, drizzle: drizzle(handle) });
+  currentDb = db;
+  setCurrentDbClient(db, 'owner');
+  const scope: ReviewScope = {
+    sessionId: 'task',
+    workingDir: repo,
+    workdir: repo,
+    worktreePath: null,
+    repoRoot: repo,
+    branch: 'main',
+    headOid: oid,
+    isDetached: false,
+    isUnborn: false,
+    source: 'workingDir',
+    aheadBehind: { ahead: 0, behind: 0, upstream: 'origin/main', stale: false },
+    disabledReason: null,
+    disabledMessage: null,
+    resolutionChain: [],
+  };
+  let denied = '';
+  let valid = true;
+  const writer: GitReviewWriter = {
+    owner: 'owner',
+    generation: 1,
+    scope,
+    gitDir: path.join(repo, '.git'),
+    commonDir: path.join(repo, '.git'),
+    running: false,
+    lease: {
+      assertCurrent(command) {
+        if (command && denied === command) valid = false;
+        if (!valid) throw new Error('[PRECONDITION_FAILED] lease retired');
+      },
+    },
+    destination: { remote: 'origin', ref: 'refs/heads/main', fetchUrl: bare, pushUrl: bare },
+  };
+  const writes = assembleGitReviewWrites((id) => (id === 'task' ? writer : null));
+  const snapshot = () => [
+    fs.readFileSync(file, 'utf8'),
+    fs.readFileSync(path.join(repo, '.git/index')).toString('hex'),
+    git(repo, 'rev-parse', 'HEAD'),
+    git(bare, 'rev-parse', 'main'),
+  ];
+  return {
+    root,
+    repo,
+    bare,
+    file,
+    profile,
+    db,
+    writer,
+    writes,
+    oid,
+    snapshot,
+    deny(command: string) {
+      denied = command;
+      valid = true;
+    },
+  };
+}
+
+test('each queued writer retains the original database, session, branch and physical repository', async (t) => {
+  const f = await fixture(t);
+  await fs.promises.appendFile(f.file, 'pending\n');
+  const targets = [{ path: 'guide.md', oldPath: null, source: 'unstaged' as const }];
+  for (const kind of ['owner', 'running', 'ref', 'replace', 'revoke', 'drain']) {
+    const release = Promise.withResolvers<void>(),
+      queued = Promise.withResolvers<void>();
+    const hold = enqueueGitRepoWrite(f.repo, () => release.promise);
+    let checks = 0;
+    let retired = false;
+    f.writer.lease = {
+      assertCurrent() {
+        if (retired) throw new Error('[PRECONDITION_FAILED] retired while queued');
+        if (++checks === 3) queued.resolve();
+      },
+    };
+    const before = f.snapshot();
+    const write = f.writes.write('git-review:stage-file', { sessionId: 'task', targets });
+    await queued.promise;
+    let restore = () => {};
+    let drained: Promise<void> | undefined;
+    if (kind === 'owner') {
+      setCurrentDbClient(f.db, 'replacement');
+      restore = () => setCurrentDbClient(f.db, 'owner');
+    }
+    if (kind === 'running') {
+      f.writer.running = true;
+      restore = () => {
+        f.writer.running = false;
+      };
+    }
+    if (kind === 'ref') {
+      git(f.repo, 'symbolic-ref', 'HEAD', 'refs/heads/replacement');
+      restore = () => {
+        git(f.repo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+      };
+    }
+    if (kind === 'replace') {
+      fs.renameSync(f.repo, f.repo + '-old');
+      fs.cpSync(f.repo + '-old', f.repo, { recursive: true });
+      restore = () => {
+        fs.rmSync(f.repo + '-old', { recursive: true });
+      };
+    }
+    if (kind === 'revoke') retired = true;
+    if (kind === 'drain') drained = f.writes.drain();
+    release.resolve();
+    await hold;
+    await assert.rejects(write);
+    await drained;
+    restore();
+    assert.deepEqual(f.snapshot(), before, kind);
+  }
+});
+
+test('local index, file, HEAD and bare remote change only on authorized dispatch', async (t) => {
+  const f = await fixture(t);
+  const targets = [{ path: 'guide.md', oldPath: null, source: 'unstaged' as const }];
+  await fs.promises.appendFile(f.file, 'pending\n');
+  const index = () => git(f.repo, 'ls-files', '--stage');
+  const before = index();
+  f.deny('add');
+  await assert.rejects(f.writes.write('git-review:stage-file', { sessionId: 'task', targets }));
+  assert.equal(index(), before);
+  f.deny('');
+  await f.writes.write('git-review:stage-file', { sessionId: 'task', targets });
+  assert.notEqual(index(), before);
+  f.deny('commit');
+  await assert.rejects(f.writes.write('git-review:commit', { sessionId: 'task', message: 'authorized commit' }));
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.oid);
+  f.deny('');
+  await f.writes.write('git-review:commit', { sessionId: 'task', message: 'authorized commit' });
+  const next = git(f.repo, 'rev-parse', 'HEAD');
+  assert.notEqual(next, f.oid);
+  f.deny('push');
+  await assert.rejects(f.writes.write('git-review:push', { sessionId: 'task' }));
+  assert.equal(git(f.bare, 'rev-parse', 'main'), f.oid);
+  f.deny('');
+  await f.writes.write('git-review:push', { sessionId: 'task' });
+  assert.equal(git(f.bare, 'rev-parse', 'main'), next);
+  const untracked = path.join(f.repo, 'pending.txt');
+  await fs.promises.writeFile(untracked, 'keep');
+  f.deny('discard-untracked');
+  await assert.rejects(
+    f.writes.write('git-review:discard-file', {
+      sessionId: 'task',
+      targets: [{ ...targets[0]!, path: 'pending.txt' }],
+    }),
+  );
+  assert.equal(await fs.promises.readFile(untracked, 'utf8'), 'keep');
+  f.deny('');
+  await f.writes.write('git-review:discard-file', {
+    sessionId: 'task',
+    targets: [{ ...targets[0]!, path: 'pending.txt' }],
+  });
+  assert.equal(fs.existsSync(untracked), false);
+});
+
+test('file, batch and hunk writes share the same target semantics as the desktop panel', async (t) => {
+  const f = await fixture(t);
+  const paths = ['guide.md', 'second.md'];
+  const targets = (source: 'staged' | 'unstaged') => paths.map((path) => ({ path, oldPath: null, source }));
+  const write = (name: string, input: object) => f.writes.write('git-review:' + name, { sessionId: 'task', ...input });
+  const other = path.join(f.repo, paths[1]!);
+  await fs.promises.writeFile(other, 'new file\n');
+  await fs.promises.appendFile(f.file, 'edited\n');
+  const staged = () => git(f.repo, 'diff', '--cached', '--name-only');
+  await write('stage-file', { targets: targets('unstaged') });
+  assert.equal(staged(), 'guide.md');
+  await write('unstage-file', { targets: targets('staged') });
+  assert.equal(staged(), '');
+  await write('stage-all', { targets: targets('unstaged') });
+  assert.equal(staged(), paths.join('\n'));
+  await write('unstage-all', { targets: targets('staged') });
+  assert.equal(staged(), '');
+  for (const action of ['stage', 'unstage', 'discard'] as const) {
+    const status = await readStatus(f.writer.scope);
+    const source = action === 'unstage' ? 'staged' : 'unstaged';
+    const diff = (await readDiffs(status.scope, status, {}))[source].find((entry) => entry.path === 'guide.md');
+    assert.ok(diff?.hunks[0]);
+    await write(action + '-hunk', { diff, hunkIndex: diff.hunks[0].index });
+    assert.equal(staged(), action === 'stage' ? 'guide.md' : '');
+  }
+  assert.equal(fs.readFileSync(f.file, 'utf8'), '# Guide\none\ntwo\n');
+  await fs.promises.appendFile(f.file, 'edited again\n');
+  await write('discard-all', { targets: targets('unstaged') });
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+});
+
+async function conflictingHistory(t: TestContext, reflog = true) {
+  const f = await fixture(t, reflog);
+  if (!reflog) assert.equal(fs.existsSync(path.join(f.repo, '.git/logs/HEAD')), false);
+  git(f.repo, 'switch', '-qc', 'upstream-change');
+  fs.appendFileSync(f.file, 'upstream\n');
+  git(f.repo, 'commit', '-qam', 'upstream');
+  git(f.repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+  const upstream = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'switch', '-q', 'main');
+  fs.appendFileSync(f.file, 'temporary local change\n');
+  git(f.repo, 'commit', '-qam', 'intermediate conflict');
+  fs.writeFileSync(f.file, git(f.repo, 'show', f.oid + ':guide.md') + '\n');
+  git(f.repo, 'commit', '-qam', 'restore guide');
+  const before = git(f.repo, 'rev-parse', 'HEAD');
+  return { f, before, upstream };
+}
+
+for (const [backend, reflog] of [['merge', true], ['merge', false], ['apply', true]] as const) test('an intermediate rebase conflict restores the original branch with ' + backend + ' and reflog ' + reflog, async t => {
+  const { f, before, upstream } = await conflictingHistory(t, reflog);
+  git(f.repo, 'config', 'rebase.backend', backend);
+  const result = await f.writes.write('git-review:push', { sessionId: 'task', syncBeforePush: true });
+  assert.equal('kind' in result && result.kind, 'needs-force');
+  assert.equal(git(f.repo, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), before);
+  assert.equal(git(f.bare, 'rev-parse', 'main'), upstream);
+  const state = path.join(f.writer.gitDir, 'rebase-' + backend);
+  assert.equal(fs.existsSync(state), false);
+  let retired = false;
+  f.writer.lease = { assertCurrent(command) {
+    if (command === 'rebase' && fs.existsSync(state)) retired = true;
+    if (retired) throw new Error('[PRECONDITION_FAILED] rebase lease retired');
+  } };
+  await assert.rejects(f.writes.write('git-review:push', { sessionId: 'task', syncBeforePush: true }));
+  assert.equal(retired, true);
+  assert.equal(fs.existsSync(state), true);
+  git(f.repo, 'rebase', '--abort');
+});
+
+test('a quiet apply conflict restores the original branch and OID', async t => {
+  const { f, before, upstream } = await conflictingHistory(t);
+  git(f.repo, 'config', 'rebase.backend', 'apply');
+  git(f.repo, 'config', 'merge.verbosity', '0');
+  const result = await f.writes.write('git-review:push', { sessionId: 'task', syncBeforePush: true });
+  assert.equal('kind' in result && result.kind, 'needs-force');
+  assert.equal(git(f.repo, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), before);
+  assert.equal(git(f.bare, 'rev-parse', 'main'), upstream);
+  assert.equal(git(f.repo, 'ls-files', '--unmerged'), '');
+  assert.equal(fs.existsSync(path.join(f.writer.gitDir, 'rebase-apply')), false);
+});
+
+for (const backend of ['merge', 'apply']) test('a signing failure during ' + backend + ' rebase restores the original branch', async t => {
+  const f = await fixture(t);
+  git(f.repo, 'switch', '-qc', 'upstream-change');
+  fs.writeFileSync(path.join(f.repo, 'upstream.txt'), 'upstream only\n');
+  git(f.repo, 'add', 'upstream.txt');
+  git(f.repo, 'commit', '-qm', 'upstream');
+  git(f.repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+  const upstream = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'switch', '-q', 'main');
+  fs.appendFileSync(f.file, 'local change\n');
+  git(f.repo, 'commit', '-qam', 'local');
+  const before = f.snapshot();
+  git(f.repo, 'config', 'rebase.backend', backend);
+  git(f.repo, 'config', 'core.logAllRefUpdates', 'true');
+  git(f.repo, 'config', 'gpg.format', 'openpgp');
+  git(f.repo, 'config', 'gpg.openpgp.program', path.join(f.root, 'missing-signer'));
+  git(f.repo, 'config', 'commit.gpgsign', 'true');
+
+  const result = await f.writes.write('git-review:push', { sessionId: 'task', syncBeforePush: true });
+  assert.equal('kind' in result && result.kind, 'needs-force');
+  assert.equal(git(f.repo, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), before[2]);
+  assert.equal(git(f.bare, 'rev-parse', 'main'), upstream);
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), before[0]);
+  assert.equal(fs.existsSync(path.join(f.writer.gitDir, 'rebase-' + backend)), false);
+});
+
+for (const backend of ['merge', 'apply']) test('preserves an external ' + backend + ' rebase racing Host dispatch', async t => {
+  const { f } = await conflictingHistory(t);
+  git(f.repo, 'config', 'rebase.backend', backend);
+  const trace = path.join(f.root, 'git-events');
+  const oldTrace = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  t.after(() => { if (oldTrace === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = oldTrace; });
+  const dir = path.join(f.writer.gitDir, 'rebase-' + backend);
+  let checks = 0;
+  let state: ReturnType<typeof stored> | undefined;
+  let snapshot: ReturnType<typeof f.snapshot> | undefined;
+  f.writer.lease = { assertCurrent(command) {
+    if (command !== 'rebase' || ++checks !== 2) return;
+    assert.throws(() => git(f.repo, 'rebase', 'refs/remotes/origin/main'));
+    assert.ok(git(f.repo, 'ls-files', '--unmerged'));
+    state = stored(dir);
+    snapshot = f.snapshot();
+  } };
+  const result = await f.writes.write('git-review:push', { sessionId: 'task', syncBeforePush: true }).catch((error: unknown) => error);
+  assert.ok(result instanceof Error || (result && typeof result === 'object' && 'kind' in result && result.kind === 'needs-force'));
+  assert.ok(snapshot && state);
+  const calls = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(event => event.event === 'start').map(event => event.argv as string[]);
+  assert.ok(calls.some(args => args.includes('rebase') && args.includes('--no-autostash')));
+  assert.equal(calls.filter(args => args.includes('rebase') && args.includes('--abort')).length, 0);
+  assert.deepEqual(f.snapshot(), snapshot);
+  assert.deepEqual(stored(dir), state);
+});
+
+test('an inherited alternate index does not redirect an authorized stage', async t => {
+  const f = await fixture(t);
+  const alternate = path.join(f.root, 'fixture.index');
+  fs.copyFileSync(path.join(f.repo, '.git/index'), alternate);
+  const before = fs.readFileSync(alternate);
+  fs.appendFileSync(f.file, 'stage this change\n');
+  const oldIndex = process.env.GIT_INDEX_FILE;
+  process.env.GIT_INDEX_FILE = alternate;
+  try {
+    await f.writes.write('git-review:stage-file', {
+      sessionId: 'task', targets: [{ path: 'guide.md', oldPath: null, source: 'unstaged' }],
+    });
+  } finally {
+    if (oldIndex === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = oldIndex;
+  }
+  assert.deepEqual(fs.readFileSync(alternate), before);
+  assert.equal(git(f.repo, 'diff', '--cached', '--name-only'), 'guide.md');
+});
+
+test('only the requested branch reaches the bare remote on regular and leased pushes', async t => {
+  const f = await fixture(t);
+  git(f.repo, 'config', 'push.followTags', 'true');
+  for (const kind of ['regular', 'leased']) {
+    const old = git(f.bare, 'rev-parse', 'main');
+    fs.appendFileSync(f.file, kind + '\n');
+    git(f.repo, 'commit', '-qam', kind);
+    git(f.repo, 'tag', '-a', kind, '-m', kind);
+    await f.writes.write('git-review:push', { sessionId: 'task',
+      ...(kind === 'leased' ? { confirmForce: { remoteRef: 'refs/heads/main', expectedOid: old } } : {}) });
+    assert.equal(git(f.bare, 'rev-parse', 'main'), git(f.repo, 'rev-parse', 'HEAD'));
+    assert.equal(git(f.bare, 'tag', '--list'), '');
+  }
+});
+
+test('discard refuses a directory that takes the place of an untracked file', async t => {
+  const f = await fixture(t);
+  const target = path.join(f.repo, 'pending.md');
+  fs.writeFileSync(target, 'original file');
+  f.writer.lease = { assertCurrent(command) {
+    if (command !== 'discard-untracked') return;
+    fs.renameSync(target, target + '.saved');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'keep'), 'preserved');
+  } };
+  const result = await f.writes.write('git-review:discard-file', { sessionId: 'task',
+    targets: [{ path: 'pending.md', oldPath: null, source: 'unstaged' }] });
+  assert.equal(fs.readFileSync(path.join(target, 'keep'), 'utf8'), 'preserved');
+  assert.ok('operation' in result && 'failed' in result.operation);
+  assert.deepEqual(result.operation.succeeded, []);
+  assert.deepEqual(result.operation.failed.map(entry => entry.path), ['pending.md']);
+});
+
+test('replacing the approved discard parent preserves the new directory entry', async t => {
+  const f = await fixture(t);
+  const parent = path.join(f.repo, 'nested');
+  const file = path.join(parent, 'pending.md');
+  fs.mkdirSync(parent);
+  fs.writeFileSync(file, 'original');
+  let replaced = false;
+  f.writer.lease = { assertCurrent(command) {
+    if (command !== 'discard-untracked' || replaced) return;
+    replaced = true;
+    try { fs.renameSync(parent, parent + '-original'); }
+    catch (error) {
+      if (process.platform === 'win32' && ['EBUSY', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? ''))
+        throw new Error('[PRECONDITION_FAILED] pinned parent resisted replacement');
+      throw error;
+    }
+    fs.mkdirSync(parent);
+    fs.writeFileSync(file, 'replacement');
+  } };
+  await f.writes.write('git-review:discard-file', { sessionId: 'task',
+    targets: [{ path: 'nested/pending.md', oldPath: null, source: 'unstaged' }] }).catch(() => undefined);
+  assert.equal(replaced, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), fs.existsSync(parent + '-original') ? 'replacement' : 'original');
+});
+
+test(
+  'a lost push receipt is resolved against the original bare ref after one push',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const f = await fixture(t);
+    await fs.promises.appendFile(f.file, 'ready\n');
+    git(f.repo, 'commit', '-qam', 'ready');
+    const oid = git(f.repo, 'rev-parse', 'HEAD');
+    const bin = path.join(f.root, 'bin');
+    await fs.promises.mkdir(bin);
+    const trace = path.join(f.root, 'dispatches');
+    const actualGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const script = [
+      '#!/bin/sh',
+      'case "$1" in',
+      'push) echo push >> ' + quote(trace),
+      quote(actualGit) + ' "$@" || exit $?',
+      'kill -TERM $$;;',
+      'ls-remote) echo ls-remote >> ' + quote(trace) + ';;',
+      'esac',
+      'exec ' + quote(actualGit) + ' "$@"',
+    ].join('\n');
+    await fs.promises.writeFile(path.join(bin, 'git'), script, { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = bin + path.delimiter + previousPath;
+    try {
+      await f.writes.write('git-review:push', { sessionId: 'task' });
+      assert.equal(git(f.bare, 'rev-parse', 'main'), oid);
+      assert.equal(fs.readFileSync(trace, 'utf8'), 'push\nls-remote\n');
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  },
+);
+
+test('authorized device reads all ten operations without changing tracked repository or session data', async (t) => {
+  const f = await fixture(t);
+  await fs.promises.appendFile(f.file, 'markdown change\n');
+  await fs.promises.appendFile(path.join(f.repo, 'logo.png'), Buffer.from([0]));
+  const history = path.join(f.profile, 'turn-change-sets', 'task');
+  await fs.promises.mkdir(history, { recursive: true });
+  const entries = [];
+  for (const owner of ['owner', 'foreign']) {
+    const id = 'change-' + owner;
+    const files = [{ id: 'guide', path: 'guide.md', oldPath: null, status: 'modified', additions: 1, deletions: 1 }];
+    const record = {
+      id,
+      sessionId: 'task',
+      anchorClientId: 'anchor',
+      provider: 'codex',
+      providerTurnId: id,
+      cwd: f.repo,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files,
+    };
+    entries.push({
+      ...record,
+      workspaceState: 'applied',
+      isReversible: false,
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+    });
+    const unifiedDiff =
+      'diff --git a/guide.md b/guide.md\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-old\n+' + owner + '\n';
+    await fs.promises.writeFile(
+      path.join(history, id + '.json'),
+      JSON.stringify({ ...record, version: 1, dataOwnerId: owner, unifiedDiff }),
+    );
+  }
+  await fs.promises.writeFile(path.join(history, 'index.json'), JSON.stringify({ version: 3, entries }));
+  let authorized = 'task';
+  const read = assembleDeviceGitReviewReads(
+    {
+      getWorktree: () => ({ getForSession: async () => null }),
+      isOwnerBoundaryPending: () => false,
+      isOwnerCurrent: (stamp) => stamp.dataOwnerId === 'owner' && stamp.ownerGeneration === 1,
+    },
+    (id, ctx) => () => {
+      if (ctx.controllerDeviceId !== 'fixture-device' || authorized !== id)
+        throw new Error('[PRECONDITION_FAILED] device denied');
+    },
+  );
+  let deliveryChecks: Array<() => boolean> = [];
+  const ctx = {
+    registerReplyCheck(check: () => boolean) { deliveryChecks.push(check); },
+    owner: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    caller: 'local' as const,
+    controllerDeviceId: 'fixture-device',
+    signal: new AbortController().signal,
+  };
+  const preview = (name: string) =>
+    ({ source: 'unstaged', id: name, path: name, oldPath: null, index: {} }) as FileDiff;
+  const cases: Record<string, object> = {
+    get: {},
+    summary: {},
+    commits: {},
+    'branch-diff': { baseRef: 'main' },
+    'commit-diff': { oid: f.oid },
+    'file-diff': { source: 'unstaged', path: 'guide.md' },
+    'markdown-preview': { diff: preview('guide.md') },
+    'image-preview': { diff: preview('logo.png') },
+    'turn-list': {},
+    'turn-get': { ids: ['change-owner', 'change-foreign'] },
+  };
+  const modes = [
+    f.repo,
+    ...fs.readdirSync(f.repo, { recursive: true }).map((name) => path.join(f.repo, String(name))),
+  ].map((name) => ({ name, mode: fs.statSync(name).mode }));
+  try {
+    if (process.platform !== 'win32') for (const { name, mode } of modes) fs.chmodSync(name, mode & ~0o222);
+    const before = [stored(f.repo), stored(f.profile), stored(f.bare)];
+    for (const [op, payload] of Object.entries(cases)) {
+      const result = await read({ op, payload: { sessionId: 'task', ...payload } }, ctx);
+      assert.ok(result.ok, JSON.stringify({ op, result }));
+      if (op === 'turn-list' || op === 'turn-get') {
+        assert.ok('result' in result && Array.isArray(result.result));
+        assert.deepEqual(
+          result.result.map((entry) => entry.id),
+          ['change-owner'],
+        );
+      }
+      assert.deepEqual([stored(f.repo), stored(f.profile), stored(f.bare)], before, op);
+    }
+  } finally {
+    if (process.platform !== 'win32') for (const { name, mode } of modes) fs.chmodSync(name, mode);
+  }
+  assert.equal((await read({ op: 'push', payload: {} }, ctx)).ok, false);
+  deliveryChecks = [];
+  const queued = await read({ op: 'file-diff', payload: { sessionId: 'task', path: 'guide.md', source: 'unstaged' } }, ctx);
+  assert.ok(queued.ok);
+  assert.ok(deliveryChecks.every(check => check()));
+  authorized = 'revoked';
+  assert.equal(deliveryChecks.every(check => check()), false, 'queued diff is no longer deliverable');
+  authorized = 'ssh';
+  await assert.rejects(read({ op: 'summary', payload: { sessionId: 'task' } }, ctx), /device denied/);
+  const ssh = await read({ op: 'summary', payload: { sessionId: 'ssh' } }, ctx).catch(() => ({ ok: false }));
+  assert.equal(ssh.ok, false);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const witness = (globalThis as Record<symbol, { first: number[] }>)[Symbol.for('cindy.testSlowFs')];
+    assert.ok(witness?.first.some((delay) => delay > 0));
+    console.log('observed slow filesystem delays', witness.first.length);
+  }
+});

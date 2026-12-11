@@ -1,24 +1,3 @@
-/**
- * Durable compensation journal for staged cindy-media references.
- *
- * A DbClient worker can commit an INSERT and disappear before its RPC ACK is
- * delivered. The caller then knows the reserved reference id, but an immediate
- * DELETE through the same disposed worker can fail as well. A small owner-scoped
- * file journal keeps those exact ids outside the worker lifecycle so the next
- * ready DbClient for the same owner can finish the idempotent compensation.
- *
- * The journal deliberately stores no media hashes, paths, labels or raw owner
- * ids. `.pending` means the ids must be removed; ordinary `.committed` means
- * the ingest completed and only the marker itself may be collected. A
- * committed record carrying `rollbackRequired` is compensated like pending.
- *
- * Each operation uses the ordinary/advisory cross-process lock tier, but the
- * journal mutation still requires mutual exclusion: capture fails and reconcile
- * defers when the lock is unavailable. Owner-scope checks and the durable journal
- * protocol provide the data boundary; the lock does not make an authorization
- * decision and therefore must not inherit the plugin security-boundary policy.
- */
-
 import { randomUUID } from 'node:crypto';
 
 import { constants } from 'node:fs';
@@ -93,7 +72,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
     );
   }
 
-  /** Capture the owner identity and path synchronously before any async ingest work. */
   function captureMediaRefCompensationScope(
     expectedOwnerScopeKey: string = activeOwnerScopeKey(),
   ): MediaRefCompensationScope {
@@ -140,7 +118,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
   }
 
   async function syncDirectory(journalDir: string): Promise<void> {
-    // Windows does not support opening directories for fsync.
     if (process.platform === 'win32') return;
     const directory = await open(journalDir, 'r');
     try {
@@ -221,12 +198,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
   ): Promise<void> {
     await rename(paths.pending, paths.committed);
 
-    // The rename is not a crash-durable commit until the parent directory is
-    // synced. If durability cannot be confirmed, fail the ingest so the caller's
-    // exact-id compensation runs; returning success could later resurrect the
-    // pre-rename `.pending` state after a power loss and make startup delete a ref
-    // already handed to the caller. Keep the visible `.committed` marker as a
-    // harmless GC marker while propagating the uncertainty.
     try {
       await syncDirectory(scope.journalDir);
     } catch (error) {
@@ -234,8 +205,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
         operationId: paths.operationId,
         error: String(error),
       });
-      // If recovery sees the old name it is already pending. If it sees the new
-      // name, this fsynced inode flag makes committed compensate as well.
       await markRollbackRequired(paths, record).catch((markError) => {
         log.warn('Failed to mark an uncertain media reference commit for rollback', {
           operationId: paths.operationId,
@@ -249,10 +218,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
     }
   }
 
-  /**
-   * Run staged ref INSERTs behind a durable pending marker. `compensate` must be
-   * idempotent and delete only the supplied reserved id.
-   */
   async function withMediaRefCompensation<T>(params: {
     scope: MediaRefCompensationScope;
     refIds: readonly string[];
@@ -272,8 +237,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
     for (let i = 0; i < params.refIds.length; i += MAX_REF_IDS) {
       shards.push({ paths: pathsFor(params.scope.journalDir, randomUUID()), refIds: params.refIds.slice(i, i + MAX_REF_IDS), committed: false });
     }
-    // Keep each bounded journal locked for the entire batch, including rollback.
-    // A large recovery must not commit earlier shards before later attachments save.
     const locked = async (index: number): Promise<T> => {
       if (index < shards.length) {
         return withCrossProcessLock(shards[index].paths.lock,
@@ -391,7 +354,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
     return { operationId: match[1], state: match[2] as JournalState };
   }
 
-  /** Replay journals only for the explicitly supplied, currently ready owner DB. */
   async function reconcileMediaRefCompensationsForOwner(params: {
     ownerId: string;
     db: LedgerDb;
@@ -438,8 +400,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
 
     for (const { entry, parsed } of candidates.slice(0, MAX_SCAN_ENTRIES)) {
       if ((stateCountByOperation.get(parsed.operationId) ?? 0) !== 1) {
-        // A valid atomic rename can never leave both states. Preserve both
-        // instead of guessing and potentially deleting refs from a committed op.
         result.skipped += 1;
         continue;
       }
@@ -500,8 +460,6 @@ export function createMediaRefCompensationJournal(ports: MediaJournalPorts) {
             await removeMarker(markerPath, journalDir);
             result.recoveredPending += 1;
           } catch (error) {
-            // Exact-id deletes are idempotent. Preserve the pending marker so a
-            // later ready DbClient for this owner can repeat the entire batch.
             log.warn('Media reference compensation remains pending', {
               operationId: parsed.operationId,
               error: String(error),

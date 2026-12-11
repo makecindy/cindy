@@ -1,11 +1,47 @@
+import { matchesPluginSessionSource } from './mcpApps.js';
 import type { TaskTag } from './taskTags.js';
 import { projectDraftSessionTitle } from './sessionTitle.js';
 import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from './worktreePaths.js';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from './cindyMakeFeature.js';
 
-/** Explicit search syntax is carried in query, so every UI uses the same parser. */
+function tokenizeConversationSearchQuery(query: string): string[] {
+  const parts: string[] = [];
+  let i = 0;
+  let noDoubleQuote = false;
+  let noCurlyClose = false;
+  while (i < query.length) {
+    const ch = query[i]!;
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && !noDoubleQuote) {
+      const end = query.indexOf('"', i + 1);
+      if (end >= 0) {
+        parts.push(query.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      noDoubleQuote = true;
+    } else if (ch === '“' && !noCurlyClose) {
+      const end = query.indexOf('”', i + 1);
+      if (end >= 0) {
+        parts.push(query.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      noCurlyClose = true;
+    }
+    let end = i + 1;
+    while (end < query.length && !/\s/.test(query[end]!)) end += 1;
+    parts.push(query.slice(i, end));
+    i = end;
+  }
+  return parts;
+}
+
 export function parseConversationSearchQuery(query: string) {
-  const parts: string[] = query.match(/"[^"]*"|“[^”]*”|\S+/gu) ?? [];
+  const parts: string[] = tokenizeConversationSearchQuery(query);
   const all = parts.includes('+');
   const terms = parts.filter((part) => part !== '+').map((raw) => {
     const quoted = (raw.startsWith('"') && raw.endsWith('"') && raw.length > 1)
@@ -37,16 +73,6 @@ export function matchExplicitConversationSearchText(
   return { score: matched, indices: [...indices].sort((a, b) => a - b) };
 }
 
-/**
- * 任务搜索的跨端契约与纯合并函数。
- *
- * 请求 / 响应形状对齐桌面 `apps/desktop/src/shared/conversationSearch.ts`
- * 与 device-link `local-db:conversations:search` 隧道。合并、打标、目录过滤
- * 对齐桌面 `conversationSearchFanout.ts` 的可移植子集。
- *
- * 不包含桌面本机 SQLite、hybrid / 向量搜索、机器切换栏 origin 解析。
- */
-
 export type ConversationSearchAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 export type ConversationSearchWorkspaceKind = 'project' | 'dialogue';
 export type ConversationSearchSessionStatus = 'active' | 'archived' | 'deleted';
@@ -76,24 +102,34 @@ export type ConversationSearchStatusFilter = 'active' | 'archived' | 'all';
 export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
+export type ConversationSearchPluginSource = 'ordinary' | 'plugins' | string[];
+
+export function conversationSearchPluginSource(
+  filter: import('./mcpApps.js').PluginSessionFilter | undefined,
+): ConversationSearchPluginSource | undefined {
+  if (filter === 'all' || filter === undefined) return undefined;
+  return Array.isArray(filter) ? filter.map(source => source.instanceId) : filter;
+}
+
 export interface ConversationSearchFilters {
+  pluginSource?: ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;
   lastActivity?: ConversationSearchLastActivityFilter;
   sessionIds?: string[] | null;
   workingDirs?: string[] | null;
+  projectTasksOnly?: boolean;
 }
 
 export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 
 export interface ConversationSearchSessionSummary {
-  /** Optional for search responses from older hosts. */
+  pluginSession?: import('./mcpApps.js').PluginSessionSource;
   tags?: TaskTag[];
   id: string;
   title: string;
   workingDir: string | null;
   projectDir?: string | null;
-  /** Display-only Buddy project membership; execution directories remain unchanged. */
   taskProjectDir?: string;
   workspaceKind: ConversationSearchWorkspaceKind;
   agentKind: ConversationSearchAgentKind;
@@ -101,7 +137,6 @@ export interface ConversationSearchSessionSummary {
   source?: string | null;
   orcaRole?: ConversationSearchOrcaRole | null;
   parentSessionId?: string | null;
-  /** Host-verified personal companion chat; absent for ordinary/background tasks. */
   companion?: {
     id: string;
     name: string;
@@ -143,7 +178,6 @@ export function conversationSearchTitle(title: string, unnamedLabel?: string | n
 }
 
 export interface ConversationSearchResponse {
-  /** Optional acknowledgement; older hosts interpret query as ordinary OR text. */
   querySyntaxVersion?: 1;
   query: string;
   results: ConversationSearchResultItem[];
@@ -153,8 +187,6 @@ export interface ConversationSearchResponse {
   remoteResults?: ConversationSearchResultItem[];
 }
 
-/** A legacy host cannot certify explicit syntax. Keep only independently
- * provable title/message hits and disclose that its limited snippets may omit hits. */
 export function enforceExplicitConversationSearchResponse<Item extends ConversationSearchResultItem>(
   response: Omit<ConversationSearchResponse, 'results' | 'remoteResults'> & { results: Item[]; remoteResults?: Item[] },
   request: Pick<ConversationSearchRequest, 'query' | 'unnamedLabel'>,
@@ -162,7 +194,9 @@ export function enforceExplicitConversationSearchResponse<Item extends Conversat
   const parsed = parseConversationSearchQuery(request.query);
   if (!parsed.explicit || response.querySyntaxVersion === 1) return response;
   const results = response.results.flatMap((item): Item[] => {
-    const title = matchExplicitConversationSearchText(conversationSearchTitle(item.session.title, request.unnamedLabel), parsed);
+    const title = matchExplicitConversationSearchText(item.session.source === 'plugin-page'
+      ? item.session.title : conversationSearchTitle(item.session.title, request.unnamedLabel), parsed)
+      ?? (item.session.pluginSession && matchExplicitConversationSearchText(item.session.pluginSession.name, parsed));
     const sourceHits = item.contentHits?.length ? item.contentHits : item.contentHit ? [item.contentHit] : [];
     const contentHits = sourceHits.filter((hit) => [hit.preview, hit.snippet?.replace(/<\/?mark>/g, '')]
       .some((text) => text != null && matchExplicitConversationSearchText(text, parsed)));
@@ -306,9 +340,10 @@ export function filterResultsByRequestFilters(
     ...response,
     results: response.results.filter((item) => {
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
+      if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
-      if (agentKind !== 'all' && item.session.agentKind !== agentKind) return false;
+      if (agentKind !== 'all' && (item.session.source === 'plugin-page' || item.session.agentKind !== agentKind)) return false;
       if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {
         return false;
       }

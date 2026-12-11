@@ -18,7 +18,6 @@ import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
 import { CODE_HIGHLIGHT_LIMITS, codeLanguageForFile, syntaxColorKey, tokenizeCode, type CodeToken } from "./codeHighlight";
 
-/** Bounded, virtualized source reader. Finding and wrapping never modify the original. */
 export function TextDocumentPreview({
   text,
   fileName,
@@ -50,7 +49,6 @@ export function TextDocumentPreview({
     const language = codeLanguageForFile(fileName);
     if (!language) return undefined;
 
-    // Tokenize across line breaks so comments and multiline strings keep their state.
     const rows: CodeToken[][] = [[]];
     let row = rows[0]!;
     for (const token of tokenizeCode(lines.join("\n"), language)) {
@@ -146,7 +144,6 @@ export function TextDocumentPreview({
     />
   );
   return (
-    // 底色跟随宿主页面:预览顶栏是透明的浮动按钮,自带底色会在顶栏下方露出一道接缝。
     <View style={{ flex: 1 }}>
       <PreviewToolbar>
         <PreviewIconButton
@@ -247,7 +244,6 @@ export function TextDocumentPreview({
   );
 }
 
-// Keep the previous JSON rendering budget for every source reader. Copy uses the original text.
 function splitTextPreviewLines(text: string): { lines: string[]; truncated: boolean } {
   const lines: string[] = [];
   let start = 0;

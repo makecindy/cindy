@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ghostInstallApprovalToken, type ConfirmedGhostUninstall, type GhostManifest } from '../../../shared/ghost.js';
 import { GhostConnectionManager } from '../ghostConnections.js';
+import { listReusableAccounts } from '../listReusableAccounts.js';
 import { GhostSavedCredentialManager } from '../ghostSavedCredentials.js';
 import { handleGhostSecretsRequest } from '../runtime/ghostSecretsEndpoint.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../../shared/pluginAccountReuse.js';
@@ -23,9 +24,6 @@ const createReuseIpc = createGhostProductionCallbacks<{
   change(event: { trusted: boolean }, id: string, request: unknown): Promise<{ ok: boolean }>;
 }>({ callbacks: { list: ['ipcMain.handle', 'ghosts:reusable-accounts'], change: ['ipcMain.handle', 'ghosts:reuse-account'] } });
 
-// §4 credential handoff: OAuth reuse tests cannot exercise saved PATs or
-// connection tokens. Unit tier; the public manager must persist references,
-// observe source rotation/removal and reject changed installs without another prompt.
 function setup(withMutationLock: <T>(id: string, task: () => T | Promise<T>) => Promise<T> = async (_id, task) => task()) {
   const data = new Map<string, string>();
   const vault = {
@@ -73,7 +71,6 @@ function lifecycle(h: ReturnType<typeof setup>) {
     withActiveOwnerGhostOauthMutationLock: h.withMutationLock,
     findGhostForInstanceId: () => h.source, installedGhostStoragePart: (ghost: typeof h.source) => ghost.instanceKey,
     uninstallGhostAndCleanupLocked: async () => {
-      // The real Manager now invokes this port before removing source content.
       await entry.relocateGhostAccountReuseReferences('source', null);
       h.sources.splice(0, 1); h.vault.remove('source', 'token');
     },
@@ -85,18 +82,14 @@ function lifecycle(h: ReturnType<typeof setup>) {
   return entry;
 }
 
-// Unit: exercise the production uninstall wrapper with a real serialized install lock.
-it('keeps the replacement when the confirmed plugin changes while uninstall waits for the install lock', async () => {
+it.each([false, true])('only uninstalls the approved revision confirmed before waiting for the install lock (changed=%s)', async changed => {
   const ghostId = 'confirmed-uninstall-fixture';
-  let ghost = { manifest: { version: '1.0.0' }, approval: { state: 'approved' as const, revision: 'first' } };
+  let ghost = { manifest: { id: ghostId, version: '1.0.0' }, approval: { state: 'approved' as const, revision: 'first' } };
   const remove = vi.fn(async () => {});
   const entry = createReuseLifecycle({
-    parsePluginInstanceId: () => ({ ghostId }),
     withGhostInstallLock,
     findGhostForInstanceId: () => ghost,
     assertConfirmedGhostUninstallOwner: () => {},
-    installedGhostPhysicalRelId: () => ghostId,
-    ghostInstallApprovalToken,
     throwIpcError,
     uninstallGhostAndCleanupLocked: remove,
     beginGhostMutation: () => () => {},
@@ -108,19 +101,17 @@ it('keeps the replacement when the confirmed plugin changes while uninstall wait
     version: ghost.manifest.version,
   };
   const replace = withGhostInstallLock(ghostId, async () => {
-    ghost = { ...ghost, approval: { state: 'approved', revision: 'replacement' } };
+    if (changed) ghost = { ...ghost, approval: { state: 'approved', revision: 'replacement' } };
   });
   const uninstall = entry.uninstallGhostAndCleanup(ghostId, { confirmed });
-  const rejected = expect(uninstall).rejects.toThrow('The confirmed plugin installation changed');
+  const result = changed ? expect(uninstall).rejects.toThrow('The confirmed plugin installation changed') :
+    expect(uninstall).resolves.toBeUndefined();
   await replace;
-  await rejected;
-  expect(remove).not.toHaveBeenCalled();
+  await result;
+  expect(remove).toHaveBeenCalledTimes(changed ? 0 : 1);
 });
 
 describe('saved credential references', () => {
-  // #10130 / 4560156890: resolve-only removal coverage missed reinstalling
-  // the same physical source. Unit: production lifecycle entry + real manager;
-  // a replacement PAT must not inherit the old source selection.
   it.each(['uninstall', 'archive'] as const)('does not reuse a replacement PAT after source %s', async kind => {
     const h = setup();
     await h.manager.reuse('target', 'token', h.ref);
@@ -182,8 +173,6 @@ describe('saved credential references', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // #10130 / 4547237926 + 4547298763, unit: manager-only disconnect
-  // coverage missed ordinary /secrets replacement/deletion followed by marker replay.
   it.each(['PUT', 'POST', 'DELETE'])('clears delegated access on ordinary %s and rejects marker replay', async method => {
     const h = setup();
     expect(await h.manager.reuse('target', 'token', h.ref)).toEqual({ ok: true });
@@ -233,6 +222,7 @@ describe('saved credential references', () => {
     const h = setup();
     const ghost = { enabled: true, approval: { state: 'approved' }, manifest: h.target.manifest };
     const handlers = createReuseIpc({
+      listReusableAccounts, getGhostOauthAccountManager: () => { throw new Error('Unexpected OAuth access'); },
       assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
       isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
       getGhostSavedCredentialManager: () => h.manager, getGhostSetupChangeBus: () => ({ emit() {} }),

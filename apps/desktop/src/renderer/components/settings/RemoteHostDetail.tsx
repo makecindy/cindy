@@ -1,19 +1,5 @@
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
-/**
- * RemoteHostDetail — Phase B per-host expandable detail.
- *
- * Shown under a host row when the user expands it AND the host is in
- * `ready` status. Surfaces two things:
- *   1. Agent install state (Claude Code + Codex), with Install / Reinstall /
- *      Uninstall actions and live progress log during install.
- *   2. Quick test — send a short prompt to one of the installed agents,
- *      show its full stdout. Smoke-tests the SSH pipe + agent install
- *      end-to-end.
- *
- * Phase B explicitly does NOT integrate with maker's session orchestration;
- * that's Phase C (RemoteAgent as a BaseAgent subclass).
- */
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -87,16 +73,12 @@ export function RemoteHostDetail({ hostId }: Props) {
     [hostId, t, updateAgent],
   );
 
-  // Initial probe for all agents when the detail mounts.
-  // 轮 31 发现 3:补 pi —— 此前只 probe claude-code/codex, Pi 行永远显示
-  // 「未安装」直到手动刷新。
   useEffect(() => {
     void probe('claude-code');
     void probe('codex');
     void probe('pi');
   }, [probe]);
 
-  // Subscribe to install-progress push events.
   useEffect(() => {
     const off = window.electronAPI.remoteSsh.onInstallProgress((payload) => {
       if (payload.hostId !== hostId) return;
@@ -162,14 +144,6 @@ export function RemoteHostDetail({ hostId }: Props) {
     [agents],
   );
 
-  // ── Codex auth sync ────────────────────────────────────────────────────
-  // Two-step flow (per security plan):
-  //   1. Backend check: do we even have a local auth.json? Does remote already
-  //      have one?
-  //   2. If remote already has one, confirm overwrite (could clobber an
-  //      independent login). ALWAYS warn about "anyone with SSH access can
-  //      steal your OpenAI account".
-  //   3. Push.
   const syncCodexAuth = useCallback(async () => {
     if (codexSyncBusy) return;
     setCodexSyncBusy(true);
@@ -193,15 +167,11 @@ export function RemoteHostDetail({ hostId }: Props) {
           ? t('settings.remote.codexSync.confirmOverwrite')
           : t('settings.remote.codexSync.confirmPush'),
         cancelText: t('settings.remote.add.cancel'),
-        // Don't auto-focus confirm — overwrite is destructive on a logged-in
-        // remote, force the user to read and pick.
         autoFocusConfirm: false,
       });
       if (!ok) return;
 
       const syncResult = await window.electronAPI.remoteSsh.syncCodexAuth(hostId);
-      // daemonRestart.ok=false: auth.json 已推送, 但旧 daemon 没杀掉, 还在用
-      // in-memory 旧 auth — 显软提示让用户去 reconnect, 不要误导成"完全同步成功"。
       if (!syncResult.daemonRestart.ok) {
         toast.error(t('settings.remote.toast.codexSyncDoneDaemonRestartFailed'));
       } else {
@@ -236,7 +206,6 @@ export function RemoteHostDetail({ hostId }: Props) {
             onInstall={() => install(kind)}
             onUninstall={() => uninstall(kind)}
             onProbe={() => probe(kind)}
-            // Sync auth: only Codex, only when installed.
             onSyncAuth={
               kind === 'codex' && agents.codex.probe?.installed
                 ? syncCodexAuth
@@ -260,30 +229,18 @@ export function RemoteHostDetail({ hostId }: Props) {
   );
 }
 
-// ── agent proxy tunnel status card ──────────────────────────────────────────
-//
-// 「Agent 流量走本地 Proxy」pref 开启时显示隧道实时状态。快照来自
-// remoteSshHostsStore (main 端 status push 驱动, withPrefs 携带 tunnel state)。
-
 function AgentProxyTunnelCard({ hostId }: { hostId: string }) {
   const { t } = useTranslation();
   const snap = useSyncExternalStore(
     (cb) => remoteSshHostsStore.subscribe(cb),
     () => remoteSshHostsStore.get()?.find((h) => h.config.id === hostId) ?? null,
   );
-  // 触发一次 ensure, 保证 cold start (没开过 Settings 列表) 也有快照。
-  // ensure() 可能因 IPC 失败 reject — 裸 void 会把 rejection 抛成 renderer
-  // unhandled rejection; 与 useRemoteSshHosts hook 同款 catch 守护
-  // (review: PR #715 copilot R7)。
   useEffect(() => {
     void remoteSshHostsStore.ensure().catch(() => {});
   }, []);
 
   const pref = snap?.agentProxy ?? null;
   const tunnel = snap?.agentProxyTunnel ?? null;
-  // pref 已关但 disable 失败 (daemon 没死透, 错误已落 lastError) 时仍渲染
-  // 错误卡片 (codex R17 P2) — 否则 Settings 看起来像成功关闭, 存活 daemon
-  // 还握着旧 proxy env, 用户毫无察觉。
   if (!pref && !tunnel?.lastError) return null;
   const localTarget = pref?.mode === 'tunnel' ? `${pref.localHost}:${pref.localPort}` : '';
 
@@ -291,14 +248,10 @@ function AgentProxyTunnelCard({ hostId }: { hostId: string }) {
   let text: string;
   let isError = false;
   if (!pref) {
-    // disable 失败分支: pref 已清, 只有 lastError 可显示。
     icon = <AlertCircle size={14} />;
     text = t('settings.remote.detail.agentProxyError', { message: tunnel?.lastError ?? '' });
     isError = true;
   } else if (pref.mode === 'env') {
-    // env 模式无隧道 — 只有 apply 成功 (phase='active' 由 main 侧落下) 才
-    // 显示「已注入」; 未连接 / 尚未应用 / live-turn 推迟中都显示等待态,
-    // 不凭 pref 存在就谎报已生效。
     if (tunnel?.phase === 'error' && tunnel.lastError) {
       icon = <AlertCircle size={14} />;
       text = t('settings.remote.detail.agentProxyError', { message: tunnel.lastError });
@@ -311,14 +264,12 @@ function AgentProxyTunnelCard({ hostId }: { hostId: string }) {
       text = t('settings.remote.detail.agentProxyEnvPending', { url: pref.proxyUrl });
     }
   } else if (tunnel?.phase === 'active' && tunnel.remotePort != null) {
-    // 隧道走独立 SSH 连接 — 主连接断开期间它可能仍在服务, active 优先展示。
     icon = <CheckCircle2 size={14} />;
     text = t('settings.remote.detail.agentProxyActive', {
       port: tunnel.remotePort,
       target: localTarget,
     });
   } else if (snap?.status !== 'ready' || tunnel?.phase === 'paused') {
-    // 主机断连/重连中: 隧道保活挂起, 主连接恢复后自动重建。
     icon = <AlertCircle size={14} />;
     text = t('settings.remote.detail.agentProxyWaiting', { target: localTarget });
   } else if (tunnel?.phase === 'port-busy') {
@@ -358,14 +309,6 @@ function AgentProxyTunnelCard({ hostId }: { hostId: string }) {
   );
 }
 
-// ── start-remote-session panel ──────────────────────────────────────────────
-//
-// Create a real maker session pinned to this remote host. The session goes
-// into the sidebar like a normal local session, but when the user sends the
-// first message the lazy-create path picks up `remoteHostId` and routes
-// CodexAgent through the SSH-bridged transport (codex app-server daemon on
-// the remote, ws-over-ssh control channel from us).
-
 interface StartRemoteSessionPanelProps {
   hostId: string;
 }
@@ -394,13 +337,6 @@ export function StartRemoteSessionPanel({ hostId }: StartRemoteSessionPanelProps
         toast.error(t(sshModelSelectionErrorKeys[initialSelection.reason]));
         return;
       }
-      // Step 1 (validate): probe the remote workdir BEFORE creating the session.
-      //   - 'dir'     → ok, proceed
-      //   - 'file'    → reject; can't put a session here
-      //   - 'missing' → confirm with user, then mkdir -p
-      // resolvedPath has ~ already expanded by remote bash; we use it as the
-      // canonical workingDir below so the session metadata never carries an
-      // unexpanded tilde (cleaner for codex agent + future browser inspect).
       const stat = await window.electronAPI.remoteSsh.statRemotePath(hostId, dir);
       let resolvedPath = stat.resolvedPath;
       if (stat.kind === 'file') {
@@ -421,14 +357,6 @@ export function StartRemoteSessionPanel({ hostId }: StartRemoteSessionPanelProps
         const mk = await window.electronAPI.remoteSsh.mkdirPRemote(hostId, dir);
         resolvedPath = mk.resolvedPath;
       }
-      // Step 2 (create): DB row pinned to this remote host. Sidebar picks it up
-      //                  immediately (sessionsStore subscribes to localDb create events).
-      // Step 3 (navigate): the session URL family is /cc-agent/* — historical
-      //                    naming, hosts both vendors now. lazy-create maker
-      //                    IPC fires on first user prompt, threading
-      //                    remoteHostId + workingDir into agent.startSession.
-      // Directory validation/confirmation may take time. Re-read the catalog and
-      // remote defaults before inserting; never persist a stale or another owner's route.
       if (!isDataOwnerGenerationCurrent(owner)) return;
       const selection = await resolveSelection();
       if (!isDataOwnerGenerationCurrent(owner)) return;
@@ -509,19 +437,12 @@ export function StartRemoteSessionPanel({ hostId }: StartRemoteSessionPanelProps
   );
 }
 
-// 注意: buildCodexSyncWarning / formatRelativeTime 已抽到 `@/utils/codexAuthSync`,
-// 因为 ChatView 的 ErrorBanner 也要走同款 check → confirm → sync 流程, 避免
-// "Settings 走 confirm 但 chat banner 直接覆盖" 这种 UX/安全不一致。
-
-// ── agent install row ─────────────────────────────────────────────────────
-
 interface AgentRowProps {
   kind: AgentKind;
   state: AgentRowState;
   onInstall: () => void;
   onUninstall: () => void;
   onProbe: () => void;
-  /** Non-null = render "Sync auth" button. Codex-only path B credential push. */
   onSyncAuth: (() => void) | null;
   syncAuthBusy: boolean;
 }
@@ -635,11 +556,6 @@ function AgentInstallRow({
         </div>
       </div>
 
-      {/* 守卫: installing (用户主动点 Install) || installLog 有内容 (可能来自
-          maker:send 触发的 silent install 推过来, 通过同一 INSTALL_PROGRESS push)。
-          后者让用户切到 Settings 时如果 silent install 还在跑, 能看到实时 log;
-          但已结束的 install 错过窗口看不到 — useEffect 是 mount 时才订阅, 没在线
-          时发的 event 不补 (Phase D 的取舍, 不引 main 端 log buffer)。 */}
       {(installing || installLog.length > 0) && (
         <pre
           className="max-h-32 overflow-auto rounded-lg border p-2 text-11 leading-tight"
@@ -658,8 +574,6 @@ function AgentInstallRow({
   );
 }
 
-// ── quick test panel ──────────────────────────────────────────────────────
-
 interface QuickTestPanelProps {
   hostId: string;
   availableKinds: AgentKind[];
@@ -671,7 +585,6 @@ function QuickTestPanel({ hostId, availableKinds }: QuickTestPanelProps) {
   const [prompt, setPrompt] = useState('Say "hello from remote" and nothing else.');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RemoteAgentOneShotResult | null>(null);
-  // re-pick if the previously picked kind got uninstalled.
   useEffect(() => {
     if (!availableKinds.includes(pickedKind) && availableKinds.length > 0) {
       setPickedKind(availableKinds[0]);
@@ -815,10 +728,7 @@ function QuickTestResult({ result }: { result: RemoteAgentOneShotResult }) {
   );
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────
-
 function agentDisplayName(kind: AgentKind, t: (k: string) => string): string {
-  // 轮 33 C1:补 pi 分支 —— 此前落入 claudeCodeName 显示为 "Claude Code"。
   if (kind === 'codex') return 'Codex';
   if (kind === 'pi') return t('settings.remote.detail.piName');
   return t('settings.remote.detail.claudeCodeName');

@@ -37,8 +37,14 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
   });
 
   useEffect(() => {
+    const leave = ctx.deviceLinkDeviceId ? makerChatStore.enterView(ctx.sessionId) : undefined;
     makerChatStore.ensureInitialMessages(ctx.sessionId);
-  }, [ctx.sessionId]);
+    const previous = makerChatStore.getSnapshot(ctx.sessionId);
+    if (ctx.deviceLinkDeviceId && previous.historyLoaded && typeof previous.historyReadSource === 'object') {
+      void makerChatStore.reconcileRemoteMessages(ctx.sessionId).catch(() => undefined);
+    }
+    return leave;
+  }, [ctx.deviceLinkDeviceId, ctx.sessionId]);
 
   const send = useCallback(async () => {
     if (!ctx.workdir || chat.isStreaming || submittingVoiceRef.current) return;
@@ -70,7 +76,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
     <div className="app-wallpaper-surface flex h-full min-h-0 flex-col bg-[var(--surface)]">
       {request && (
         <CindyMakePreflightDialog
-          key={ctx.sessionId}
+          key={JSON.stringify([ctx.deviceLinkDeviceId ?? null, ctx.sessionId])}
           request={request}
           sessionId={ctx.sessionId}
           onOpenChange={(open) => !open && setRequest(null)}
@@ -86,11 +92,11 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
           key={ctx.sessionId}
           sessionId={ctx.sessionId}
           workingDir={ctx.workdir}
-          // 宿主给出的执行端：本地-only 能力(如嵌入媒体的任务目录搜索)只在已确认本机时开启。
           remoteHostId={ctx.remoteHostId}
           ownerDeviceId={ctx.deviceLinkDeviceId}
           messages={chat.messages}
           historyLoaded={chat.historyLoaded}
+          historyReadSource={chat.historyReadSource}
           isSessionStreaming={chat.isStreaming}
           onLoadMore={(automatic) => makerChatStore.loadOlderMessages(ctx.sessionId, automatic)}
           isLoadingMore={chat.isLoadingMore}
@@ -124,7 +130,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
             <VoiceInputButton {...voice.buttonProps} testId="cindy-make-tab-voice" tipSide="top" />
           </div>
         </div>
-        <FieldVoiceInputNotice error={voice.lastError} speakerFiltered={voice.speakerFiltered} className="mt-1.5" />
+        <FieldVoiceInputNotice {...voice.noticeProps} className="mt-1.5" />
         <div className="mt-2 flex items-center justify-end gap-2">
           <Button
             type="submit"

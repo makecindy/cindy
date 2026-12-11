@@ -1,19 +1,9 @@
-/**
- * sessionSourceLabel — vitest unit tests
- *
- * 覆盖 buildSessionSourceLabelMap 的分支:独立对话不标 / ProjectNode 命中 /
- * workingDir basename 回退(POSIX + Windows 分隔符)/ 拿不到来源时不注入。
- * 该 helper 由 DateGroupedSessionsSection 与 PinnedSection 共用,提取自两处
- * 原本逐字节重复的 useMemo(PR #533 follow-up)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
-import { projectIdentityKeyForSession, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
+import { groupSessions, projectIdentityKeyForSession, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { Session } from '@/lib/ccAgent.types';
-
-/* ---------------- helpers ---------------- */
 
 let seq = 0;
 function s(partial: Partial<Session>): Session {
@@ -50,7 +40,6 @@ function s(partial: Partial<Session>): Session {
   };
 }
 
-/** 用一个已知 session 反推它的 projectKey,构造一个能命中的 ProjectNode。 */
 function projectNodeFor(session: Session, displayName: string): ProjectNode {
   const projectKey = projectIdentityKeyForSession(session);
   if (!projectKey) throw new Error('test session has no project key');
@@ -68,8 +57,6 @@ function projectNodeFor(session: Session, displayName: string): ProjectNode {
     latestActivityAt: session.updatedAt,
   };
 }
-
-/* ============================== tests ============================== */
 
 describe('buildSessionSourceLabelMap', () => {
   it('labels pinned Cindy Make tasks with their feature name rather than a worktree id', () => {
@@ -93,6 +80,27 @@ describe('buildSessionSourceLabelMap', () => {
     const node = projectNodeFor(p, 'parent/repo-a');
     const map = buildSessionSourceLabelMap([p], [node]);
     expect(map.get('p1')).toBe('parent/repo-a');
+  });
+
+  it('can keep source labels separate for rows with the same session id on different devices', () => {
+    const local = s({ id: 'same-id', workingDir: '/repo/local' });
+    const remote = s({ id: 'same-id', workingDir: '/repo/remote', deviceLinkDeviceId: 'other-device' });
+    const map = buildSessionSourceLabelMap([local, remote], [], '', undefined, sessionRowKey);
+    expect(map.get(sessionRowKey(local))).toBe('local');
+    expect(map.get(sessionRowKey(remote))).toBe('remote');
+  });
+
+  it('uses the grouped project alias for every Windows path casing', () => {
+    const first = s({ id: 'first', workingDir: 'C:/Repo/Foo' });
+    const second = s({ id: 'second', workingDir: 'C:/repo/foo' });
+    const sessions = [first, second];
+    const { projects } = groupSessions(sessions, {
+      localPlatform: 'win32',
+      projectAliases: new Map([[projectIdentityKeyForSession(first)!, 'Shared Project']]),
+    });
+    expect(projects).toHaveLength(1);
+    const map = buildSessionSourceLabelMap(sessions, projects, '', undefined, sessionRowKey);
+    expect(sessions.map(row => map.get(sessionRowKey(row)))).toEqual(['Shared Project', 'Shared Project']);
   });
 
   it('falls back to POSIX workingDir basename when no ProjectNode matches', () => {

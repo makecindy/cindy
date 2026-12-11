@@ -19,10 +19,12 @@ import {
   GROUP_CONTEXT_CURSOR_RETENTION_MS,
   GROUP_WINDOW_ENTRY_TEXT_MAX_BYTES,
   assembleGroupWindowContext,
+  DEFAULT_GROUP_WINDOW_RETENTION,
   getGroupWindowNamespaceStats,
   recordGroupWindowEntry,
   sweepExpiredGroupWindowCursors,
 } from '../groupWindowCore';
+import { createChannelGroupWindow } from '../channelGroupWindow';
 import { searchGroupHistory, getGroupHistoryImages } from '../groupHistorySearch';
 import { receivedHistoryScope, recordReceivedImageMessage } from '../receivedImageHistory';
 
@@ -105,7 +107,6 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('group history FTS', () => {
-  // DB tier: real receipt index -> exact message lookup; previous fixtures only covered Telegram.
   it.each(['wecom', 'dingtalk', 'discord', 'wechat', 'feishu', 'lark'])(
     'indexes received %s images without indexing arbitrary paths or crossing bots',
     async (channel) => {
@@ -130,8 +131,6 @@ describe('group history FTS', () => {
       expect(
         await getGroupHistoryImages({ lane: scope.lane!, messageId: 'non-numeric-id' }),
       ).toEqual({ imageRefs: [{ fileId: url, name: 'screen.png', mimeType: 'image/png' }] });
-      // #7756 mixed attachment regression: early image indexing wins the INSERT
-      // conflict, so it must keep the non-image filename searchable too. Unit, in-memory SQLite.
       expect(await searchGroupHistory({ lane: scope.lane!, query: 'requirements.pdf' }))
         .toEqual([expect.objectContaining({ fileNames: expect.arrayContaining(['requirements.pdf']) })]);
       expect(
@@ -236,9 +235,40 @@ describe('group history FTS', () => {
 });
 
 describe('group window storage guardrails', () => {
-  // #7756 review: the existing aggregate tests contain text only. Unit: public
-  // writer/stats and real SQLite triggers must charge UTF-8 image metadata on
-  // insert, image/provider update, clearing refs and delete, without cross-lane totals.
+  it('does not advertise desktop image history tools when the host has no tool bridge', async () => {
+    installGroupHistoryMigrations();
+    const window = createChannelGroupWindow({
+      providerPrefix: 'telegram-host-test',
+      retention: { ...DEFAULT_GROUP_WINDOW_RETENTION },
+      log: { info: vi.fn(), warn: vi.fn() } as never,
+    });
+    await window.record({
+      botId: 'bot',
+      chatId: LANE.chatId,
+      threadId: LANE.threadId,
+      messageId: 'image-history',
+      author: { name: 'sender' },
+      text: '图片上下文',
+      imageRefs: [{ fileId: 'photo-id', name: 'photo.png', mimeType: 'image/png' }],
+      sentAt: Date.now(),
+    });
+    const assemble = (historyMediaToolsAvailable: boolean) => window.buildContextPrefix({
+      botId: 'bot',
+      chatId: LANE.chatId,
+      threadId: LANE.threadId,
+      cursorScope: `host-image-tools-${historyMediaToolsAvailable}`,
+      triggerMessageId: 'none',
+      historyMediaToolsAvailable,
+    });
+
+    await expect(assemble(false)).resolves.toMatchObject({
+      prefix: expect.not.stringContaining('cindy_group_history'),
+    });
+    await expect(assemble(true)).resolves.toMatchObject({
+      prefix: expect.stringContaining('cindy_group_history'),
+    });
+  });
+
   it('accounts image metadata through insert, update, namespace move and delete', async () => {
     installGroupHistoryMigrations();
     const refs = [{ fileId: 'photo', name: '图.png', mimeType: 'image/png', downloadToken: '签'.repeat(100) }];
@@ -364,8 +394,6 @@ describe('group window storage guardrails', () => {
   });
 });
 
-// Test value: exact message retrieval used to have no durable image locator. Unit/DB fixture:
-// one photo, same message ID in another topic, then recreate the client (no media pool).
 describe('durable group image lookup', () => {
   it('reads persisted references after client recreation and requires all lane fields', async () => {
     installGroupHistoryMigrations();

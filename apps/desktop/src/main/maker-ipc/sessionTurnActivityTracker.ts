@@ -2,12 +2,6 @@ import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
 
 export const TURN_IDLE_THROTTLE_RESTORE_GRACE_MS = 1_000;
 
-/**
- * 结束活动先由逻辑轮次持有：autoResume pending/deferred、认证/网关、溢出与供应商组恢复
- * 最终失败统一经 interruptProductTurn → createProductTurnFailureFinalizer 提交；恢复新轮的
- * running/generation 边界丢弃旧记录。silentStop 不续跑经 settleSilentStopDone 提交，
- * 接受续跑经 captureContinuation 丢弃。计划升级关闭和其他 close/recycle 只清理，不提交。
- */
 export class SessionListActivityTracker {
   private readonly turns = new Map<string, {
     identity?: string;
@@ -38,8 +32,6 @@ export class SessionListActivityTracker {
     if (!options.statusOnly) {
       this.commit(sessionId);
     } else if (!turn.flush) {
-      // 同批 status(false) / done 可跨 async iterator 微任务；等当前事件批次结束，
-      // 让 silentStop 有机会接管。不是固定毫秒延时，新轮次或关闭会取消此兜底。
       turn.flush = setImmediate(() => {
         turn.flush = undefined;
         if (this.turns.get(sessionId) === turn && !turn.held) this.commit(sessionId);
@@ -70,16 +62,6 @@ export class SessionListActivityTracker {
   }
 }
 
-/**
- * 维护 desktop 对「逻辑 turn」和「前台恢复 keepalive」的本地视图。
- *
- * `anySessionInTurn()` 只回答产品语义上的 turn 是否还在跑，用于关闭窗口等
- * 需要真实 busy 判断的地方。terminal event 已经广播后会立即恢复 false。
- *
- * keepalive 单独服务 background throttling：terminal event 广播后保留一小段
- * grace，让 renderer 有时间收尾最后一批事件；可重试 `error` 只暴露错误提示，
- * 不释放 keepalive，也不结束逻辑 turn。
- */
 export class SessionTurnActivityTracker {
   private readonly sessionInTurn = new Map<string, boolean>();
   private readonly sessionTurnDispatchBoundary = new Map<string, boolean>();
@@ -89,6 +71,7 @@ export class SessionTurnActivityTracker {
   private onAnySessionTurnKeepaliveChange: ((isRunning: boolean) => void) | null = null;
   private onSessionTurnChange: ((sessionId: string) => void) | null = null;
   private readonly sessionTurnObservers = new Set<(sessionId: string) => void>();
+  private readonly dispatchBoundaryIdleObservers = new Set<(sessionId: string) => void>();
 
   setTurnKeepaliveChangeListener(listener: ((isRunning: boolean) => void) | null): void {
     this.onAnySessionTurnKeepaliveChange = listener;
@@ -96,15 +79,27 @@ export class SessionTurnActivityTracker {
     listener?.(this.lastAnySessionTurnKeepalive);
   }
 
-  /** 某个任务的逻辑 turn 开始 / 结束(含任务关闭)。只通知变化，监听方自己去读当前状态。 */
   setSessionTurnChangeListener(listener: ((sessionId: string) => void) | null): void {
     this.onSessionTurnChange = listener;
   }
 
-  /** 额外的旁观者(与上面的主监听方并存);返回取消订阅。语义相同:只通知变化。 */
   addSessionTurnObserver(observer: (sessionId: string) => void): () => void {
     this.sessionTurnObservers.add(observer);
     return () => this.sessionTurnObservers.delete(observer);
+  }
+
+  addDispatchBoundaryIdleObserver(observer: (sessionId: string) => void): () => void {
+    this.dispatchBoundaryIdleObservers.add(observer);
+    return () => this.dispatchBoundaryIdleObservers.delete(observer);
+  }
+
+  private notifyDispatchBoundaryIdle(sessionId: string): void {
+    for (const observer of this.dispatchBoundaryIdleObservers) {
+      try {
+        observer(sessionId);
+      } catch {
+      }
+    }
   }
 
   private setInTurn(sessionId: string, isRunning: boolean | null): void {
@@ -116,7 +111,6 @@ export class SessionTurnActivityTracker {
         try {
           listener?.(sessionId);
         } catch {
-          // 监听方的问题不能影响 turn 记账。
         }
       }
     }
@@ -146,18 +140,26 @@ export class SessionTurnActivityTracker {
   }
 
   setSessionInTurn(sessionId: string, isRunning: boolean): void {
+    const wasBoundaryBusy = this.isSessionTurnDispatchBoundaryBusy(sessionId);
     if (isRunning) this.clearScheduledSessionTurnKeepalive(sessionId);
-    this.setInTurn(sessionId, isRunning);
     this.sessionTurnDispatchBoundary.set(sessionId, isRunning);
     this.sessionTurnKeepalive.set(sessionId, isRunning);
+    this.setInTurn(sessionId, isRunning);
+    if (wasBoundaryBusy && !isRunning) {
+      this.notifyDispatchBoundaryIdle(sessionId);
+    }
     this.notifyAnySessionTurnKeepaliveIfChanged();
   }
 
   deleteSession(sessionId: string): void {
+    const wasBoundaryBusy = this.isSessionTurnDispatchBoundaryBusy(sessionId);
     this.clearScheduledSessionTurnKeepalive(sessionId);
-    this.setInTurn(sessionId, null);
     this.sessionTurnDispatchBoundary.delete(sessionId);
     this.sessionTurnKeepalive.delete(sessionId);
+    this.setInTurn(sessionId, null);
+    if (wasBoundaryBusy) {
+      this.notifyDispatchBoundaryIdle(sessionId);
+    }
     this.notifyAnySessionTurnKeepaliveIfChanged();
   }
 
@@ -173,9 +175,13 @@ export class SessionTurnActivityTracker {
     sessionId: string,
     options: { releaseDispatchBoundary: boolean },
   ): void {
-    this.setInTurn(sessionId, false);
+    const wasBoundaryBusy = this.isSessionTurnDispatchBoundaryBusy(sessionId);
     if (options.releaseDispatchBoundary) {
       this.sessionTurnDispatchBoundary.set(sessionId, false);
+    }
+    this.setInTurn(sessionId, false);
+    if (wasBoundaryBusy && options.releaseDispatchBoundary) {
+      this.notifyDispatchBoundaryIdle(sessionId);
     }
     this.clearScheduledSessionTurnKeepalive(sessionId);
     this.sessionTurnKeepalive.set(sessionId, true);
@@ -237,11 +243,6 @@ export function hasAnySessionInTurn(
   return false;
 }
 
-/**
- * Coordinator dispatch boundary uses both views:
- * - maker-core live state covers Session.send reservations before desktop sees a status event.
- * - the desktop tracker latches until terminal done/error delivery is processed.
- */
 export function isSessionTurnDispatchBoundaryBusy(
   tracker: { isSessionTurnDispatchBoundaryBusy(sessionId: string): boolean },
   sessionId: string,

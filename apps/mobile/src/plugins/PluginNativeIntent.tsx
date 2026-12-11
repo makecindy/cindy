@@ -35,6 +35,7 @@ export function PluginNativeIntent({
   onClose,
   readPreview,
   readMedia,
+  pushRefreshActive = true,
 }: {
   intent: Intent;
   deviceId: string;
@@ -45,6 +46,7 @@ export function PluginNativeIntent({
     revision?: string,
   ): Promise<PluginPageFetchResult>;
   readMedia(path: string, offset: number): Promise<PluginPageFetchResult>;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { colors } = useTheme(),
@@ -87,6 +89,7 @@ export function PluginNativeIntent({
         intent={intent}
         deviceId={deviceId}
         onClose={onClose}
+        pushRefreshActive={pushRefreshActive}
       />
     );
   if (intent.kind === "media")

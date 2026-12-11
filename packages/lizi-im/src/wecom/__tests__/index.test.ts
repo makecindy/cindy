@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { IMHost, IMMessageEvent } from "../../types.js";
-import { decodeWecomLane } from "../codec.js";
+import { decodeWecomLane, encodeWecomGroupLane } from "../codec.js";
 import { WecomIM } from "../index.js";
 
 type Handler = (payload?: unknown) => void;
@@ -25,6 +25,10 @@ class FakeClient {
       finish: boolean,
     ) => Promise<Record<string, never>>
   >(async () => ({}));
+  readonly replyStreamNonBlocking = vi.fn(async () => ({}));
+  readonly replyWelcome = vi.fn(async () => ({}));
+  readonly replyTemplateCard = vi.fn(async () => ({}));
+  readonly updateTemplateCard = vi.fn(async () => ({}));
   readonly replyMedia = vi.fn(async () => ({}));
   readonly uploadMedia = vi.fn(
     async (buffer: Buffer, options: { type: string; filename: string }) => {
@@ -174,6 +178,29 @@ describe("WecomIM routing and ownership", () => {
     expect(received.map((event) => event.text)).toEqual(["hello"]);
   });
 
+  it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const client = new FakeClient();
+    const allowed = vi.fn((chatId: string) => chatId === "chat-open");
+    const im = new WecomIM(host, { clientFactory: () => client as never, admitMember: allowed });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+
+    await im.init();
+    client.emit("message.text", message({ id: "g1", sender: "member", text: "open", chatId: "chat-open" }));
+    client.emit("message.text", message({ id: "g2", sender: "member", text: "closed", chatId: "chat-closed" }));
+    client.emit("message.text", message({ id: "d1", sender: "member", text: "dm" }));
+    client.emit("message.text", message({ id: "g3", sender: "owner", text: "mine", chatId: "chat-closed" }));
+    await flush();
+
+    expect(received.map((event) => [event.text, event.speaker?.isOwner])).toEqual([
+      ["open", false],
+      ["mine", true],
+    ]);
+    await im.dispose();
+  });
+
   it("routes owner group messages through an encoded lane and active fallback uses chatid", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");
@@ -207,6 +234,80 @@ describe("WecomIM routing and ownership", () => {
       msgtype: "markdown",
       markdown: { content: "**active**" },
     });
+  });
+
+  it.each(["sendText", "sendMarkdownText"] as const)("stops %s after the caller is revoked between chunks", async (send) => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    let revoked = false;
+    client.sendMessage.mockImplementationOnce(async () => {
+      revoked = true;
+      return {};
+    });
+    await im.init();
+    try {
+      await expect(im[send]("owner", "line\n".repeat(5000), {
+        assertCurrent: () => { if (revoked) throw new Error("CALLER_CHANGED"); },
+      })).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: new Error("CALLER_CHANGED") });
+      expect(client.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["none", "active", "passive"] as const)("preserves WeCom delivery after %s acknowledgement", async (acknowledged) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const error = new Error("request failed");
+    if (acknowledged === "active") client.sendMessage.mockResolvedValueOnce({});
+    client.sendMessage.mockRejectedValueOnce(error);
+    await im.init();
+    try {
+      if (acknowledged === "passive") {
+        client.emit("message.text", message({ id: "trigger", sender: "owner", text: "request" }));
+        await flush();
+      }
+      const result = im.sendMarkdownText("owner", "line\n".repeat(5000));
+      if (acknowledged === "none") {
+        await expect(result).rejects.toBe(error);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: error });
+      }
+      expect(client.replyStream).toHaveBeenCalledTimes(acknowledged === "passive" ? 1 : 0);
+      expect(client.sendMessage).toHaveBeenCalledTimes(acknowledged === "active" ? 2 : 1);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("blocks attachment delivery when the caller changes during upload", async () => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), randomUUID());
+    const file = join(mediaDir, "report.txt");
+    let revoked = false;
+    client.uploadMedia.mockImplementationOnce(async () => {
+      revoked = true;
+      return { media_id: "media-1" };
+    });
+    try {
+      await mkdir(mediaDir);
+      await writeFile(file, "attachment");
+      await im.init();
+      await expect(im.sendFile("owner", file, "report.txt", {
+        usePendingFrame: false,
+        deliveryCurrent: () => !revoked,
+      })).resolves.toEqual({ ok: false, reason: "SEND_FAIL" });
+      expect(client.uploadMedia).toHaveBeenCalledOnce();
+      expect(client.sendMediaMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
   });
 
   it("starts a passive stream before the turn and finalizes the same stream", async () => {
@@ -264,6 +365,56 @@ describe("WecomIM routing and ownership", () => {
     if (passive) expect(client.replyStream).toHaveBeenLastCalledWith(frame, expect.any(String), ' ', true);
     else expect(client.replyStream).not.toHaveBeenCalled();
     await im.dispose();
+  });
+
+  it('delivers a background conclusion without taking the adjacent inbound reply frame', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    try {
+      await im.init();
+      const frame = message({ id: 'next', sender: 'owner', text: 'new question' });
+      client.emit('message.text', frame);
+      await flush();
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      await stream.finalize('background conclusion');
+      expect(client.replyStream).not.toHaveBeenCalled();
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      await im.beginReply('owner');
+      expect(client.replyStream).toHaveBeenCalledWith(frame, expect.any(String), ' ', false);
+    } finally { await im.dispose(); }
+  });
+
+  it('stops a recovered final when the connection changes between the text and its attachment', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const original = new FakeClient();
+    const replacement = new FakeClient();
+    let client = original;
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), 'cindy-wecom-recovery-' + randomUUID());
+    const path = join(mediaDir, 'result.png');
+    await mkdir(mediaDir);
+    try {
+      await writeFile(path, 'test');
+      await im.init();
+      original.sendMessage.mockImplementationOnce(async () => {
+        client = replacement;
+        await im.init();
+        return {};
+      });
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      stream.addExtraImageAbsPath?.(path);
+      await stream.finalize('finished');
+      expect(original.sendMessage).toHaveBeenCalledTimes(1);
+      expect(replacement.uploadMedia).not.toHaveBeenCalled();
+      expect(replacement.sendMediaMessage).not.toHaveBeenCalled();
+      expect(replacement.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
   });
 
   it("keeps later inbound frames available while terminal attachments use active send", async () => {
@@ -1484,5 +1635,317 @@ describe("WecomIM routing and ownership", () => {
     expect([...secrets.keys()]).toEqual([]);
     expect(im.getStatus()).toEqual({ kind: "idle" });
     expect(broadcasts).toEqual([]);
+  });
+
+  it("streams text via replyStream and lets commitFinal reuse the same stream bubble", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+
+    const inboundReceived = new Promise<void>((resolve) => {
+      im.onMessage(() => resolve());
+    });
+    const frame = {
+      headers: { req_id: "req-stream-1" },
+      body: {
+        msgid: "msg-stream-1",
+        chattype: "single",
+        from: { userid: "owner-1" },
+        msgtype: "text",
+        text: { content: "hi" },
+      },
+    };
+    client.emit("message.text", frame);
+    await inboundReceived;
+
+    const stream = await im.startStreamingText("owner-1");
+    expect(stream).not.toBeNull();
+    stream!.replace("hello partial");
+    await vi.waitFor(() => {
+      expect(client.replyStream.mock.calls.length).toBeGreaterThanOrEqual(1);
+    });
+    stream!.close();
+    await im.commitFinal({
+      userId: "owner-1",
+      text: "final answer",
+      terminal: "done",
+      progressMessageId: stream!.messageId,
+    });
+
+    const finishedCall = client.replyStream.mock.calls.find((call) => call[3] === true);
+    expect(finishedCall).toBeDefined();
+    expect(finishedCall![1]).toBe(stream!.messageId);
+    expect(finishedCall![2]).toBe("final answer");
+    expect(client.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves the next input frame for its own turn when a stream resumes", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const receive = async (id: string) => {
+      const received = new Promise<void>((resolve) => {
+        const unsubscribe = im.onMessage(() => {
+          unsubscribe();
+          resolve();
+        });
+      });
+      client.emit("message.text", {
+        headers: { req_id: id },
+        body: {
+          msgid: id,
+          chattype: "single",
+          from: { userid: "owner-1" },
+          msgtype: "text",
+          text: { content: id },
+        },
+      });
+      await received;
+    };
+    await receive("first");
+    const turn = im.beginOutboundTurn("owner-1");
+    const first = await im.startStreamingText("owner-1", undefined, { turn });
+    first.close();
+    await receive("queued");
+    const resumed = await im.startStreamingText("owner-1", undefined, { turn });
+    await resumed.finalize("resumed answer");
+    expect(client.replyStream.mock.calls.map(([frame]) => frame)).toEqual([
+      expect.objectContaining({ headers: { req_id: "first" } }),
+    ]);
+    expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+      msgtype: "markdown", markdown: { content: "resumed answer" },
+    });
+    im.endOutboundTurn(turn);
+
+    const next = im.beginOutboundTurn("owner-1");
+    await im.startStreamingText("owner-1", undefined, { turn: next });
+    expect(client.replyStream.mock.calls.map(([frame]) => frame)).toEqual([
+      expect.objectContaining({ headers: { req_id: "first" } }),
+      expect.objectContaining({ headers: { req_id: "queued" } }),
+    ]);
+    im.endOutboundTurn(next);
+    await im.dispose();
+  });
+
+  it("sends the updated question as markdown and rejects a retired card action", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const onAction = vi.fn();
+    im.onCardAction(onAction);
+    const { messageId } = await im.sendInteractiveCard("owner-1", {
+      body: "Pick one", buttons: [{ id: "first", label: "First" }],
+    });
+    const body = "Answer recorded. Reply Q12345678 OK to submit.";
+    await im.updateInteractiveCard(messageId, {
+      body, buttons: [{ id: "submit", label: "Submit" }],
+    });
+    expect(client.sendMessage).toHaveBeenLastCalledWith("owner-1", {
+      msgtype: "markdown", markdown: { content: body },
+    });
+
+    client.emit("event.template_card_event", {
+      headers: { req_id: "stale-click" },
+      body: {
+        msgid: "stale-click",
+        from: { userid: "owner-1" },
+        chattype: "single",
+        event: { task_id: messageId, event_key: "btn:0" },
+      },
+    });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps group approval context in the owner DM card and Markdown receipt", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    expect(im.routesOwnerDmCard(encodeWecomGroupLane("group-1"))).toBe(true);
+    expect(im.routesOwnerDmCard("owner-1")).toBe(false);
+    const body = "From group-1: review the deployment";
+    const note = "A group task needs your approval";
+    const { messageId } = await im.sendInteractiveCard(
+      encodeWecomGroupLane("group-1"),
+      { title: "Approve deployment", body, buttons: [{ id: "allow", label: "Allow" }] },
+      { deliverToOwnerDm: true, ownerDmNote: note },
+    );
+    expect(client.sendMessage).toHaveBeenNthCalledWith(1, "owner-1", expect.objectContaining({
+      template_card: expect.objectContaining({ sub_title_text: note + "\n\n" + body }),
+    }));
+    await im.updateInteractiveCard(messageId, { body: body + "\n\nApproved in Cindy", buttons: [] });
+    expect(client.sendMessage).toHaveBeenNthCalledWith(2, "owner-1", {
+      msgtype: "markdown", markdown: { content: note + "\n\n" + body + "\n\nApproved in Cindy" },
+    });
+    expect(client.sendMessage).toHaveBeenCalledTimes(2);
+    await im.dispose();
+  });
+
+  it("handles interactive template cards, pagination, actor authorization, and in-place updates", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+
+    const actions: Array<{ buttonId: string; actorId?: string }> = [];
+    im.onCardAction((event) => {
+      actions.push({ buttonId: event.buttonId, actorId: event.actorId });
+    });
+
+    const buttons = Array.from({ length: 7 }, (_, i) => ({
+      id: `opt_${i + 1}`,
+      label: `Option ${i + 1}`,
+    }));
+    const sent = await im.sendInteractiveCard("owner-1", {
+      title: "Pick one",
+      body: "Choose an option",
+      buttons,
+    });
+    expect(sent).not.toBeNull();
+    expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    const sentCard = (client.sendMessage.mock.calls[0] as unknown as [string, { template_card: { task_id: string; button_list: Array<{ key: string }> } }])[1].template_card;
+
+    client.emit("event.template_card_event", {
+      headers: { req_id: "req-unauth" },
+      body: {
+        msgid: "ev-card-unauth",
+        from: { userid: "stranger-9" },
+        chattype: "single",
+        event: {
+          task_id: sentCard.task_id,
+          event_key: sentCard.button_list[0]!.key,
+        },
+      },
+    });
+    expect(actions).toHaveLength(0);
+
+    const nextPageKey = sentCard.button_list[sentCard.button_list.length - 1]!.key;
+    client.emit("event.template_card_event", {
+      headers: { req_id: "req-page-1" },
+      body: {
+        msgid: "ev-card-page-1",
+        from: { userid: "owner-1" },
+        chattype: "single",
+        event: {
+          task_id: sentCard.task_id,
+          event_key: nextPageKey,
+        },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(client.updateTemplateCard).toHaveBeenCalledTimes(1);
+    });
+    expect(actions).toHaveLength(0);
+
+    const page2Card = (client.updateTemplateCard.mock.calls[0] as unknown as [unknown, { button_list: Array<{ key: string }> }])[1];
+    client.emit("event.template_card_event", {
+      headers: { req_id: "req-pick" },
+      body: {
+        msgid: "ev-card-pick",
+        from: { userid: "owner-1" },
+        chattype: "single",
+        event: {
+          task_id: sentCard.task_id,
+          event_key: page2Card.button_list[0]!.key,
+        },
+      },
+    });
+    expect(actions).toEqual([{ buttonId: "opt_5", actorId: "owner-1" }]);
+
+    await im.updateInteractiveCard(sent!.messageId, {
+      title: "Pick one",
+      body: "✅ Selected Option 5",
+      buttons: [],
+    });
+    expect(client.updateTemplateCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("downloads quoted image attachments into inbound attachments", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    host.media = {
+      cacheImage: vi.fn(async () => ({
+        url: "cindy-media://blobs/quoted.png",
+        absPath: "/tmp/quoted.png",
+        mimeType: "image/png",
+      })),
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: vi.fn(() => null),
+    };
+    const client = new FakeClient();
+    client.downloadFile.mockResolvedValueOnce({
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      filename: "quoted.png",
+    });
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const received: IMMessageEvent[] = [];
+    const gotMessage = new Promise<void>((resolve) => {
+      im.onMessage((ev) => {
+        received.push(ev);
+        resolve();
+      });
+    });
+    await im.init();
+
+    client.emit("message.text", {
+      headers: { req_id: "req-quote-img" },
+      body: {
+        msgid: "msg-q-1",
+        chattype: "single",
+        from: { userid: "owner-1" },
+        msgtype: "text",
+        text: { content: "分析这张引用图" },
+        quote: {
+          msgtype: "image",
+          image: { url: "https://example.invalid/q.png", aeskey: "aes-1" },
+        },
+      },
+    });
+    await gotMessage;
+
+    expect(received).toHaveLength(1);
+    expect(client.downloadFile).toHaveBeenCalledWith("https://example.invalid/q.png", "aes-1");
+    expect(received[0]!.attachments).toHaveLength(1);
+    expect(received[0]!.attachments[0]?.kind).toBe("image");
+    expect(received[0]!.replyContext?.attachmentCount).toBe(1);
+  });
+
+  it("replies with welcome message on event.enter_chat and announces lifecycle when enabled", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, {
+      clientFactory: () => client as never,
+      shouldAnnounceLifecycle: () => true,
+    });
+    await im.init();
+    await vi.waitFor(() => {
+      expect(client.sendMessage).toHaveBeenCalledWith(
+        "owner-1",
+        expect.objectContaining({ msgtype: "markdown" }),
+      );
+    });
+
+    client.emit("event.enter_chat", {
+      headers: { req_id: "req-enter-1" },
+      body: {
+        chattype: "single",
+        from: { userid: "owner-1" },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(client.replyWelcome).toHaveBeenCalledTimes(1);
+    });
+
+    await im.dispose();
+    expect(client.sendMessage).toHaveBeenCalledTimes(2);
   });
 });

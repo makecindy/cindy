@@ -31,8 +31,6 @@ describe('workdir probe wiring', () => {
     expect(workdirProbeHostClient.probe).toHaveBeenCalledWith(dir, path.resolve(dir), 5_000, 'probe', undefined);
   });
 
-  // #10553, unit tier: an immediate mkdir spy missed invalidation while queued.
-  // Exercise real recovery, production adapters and queue, with only fs injected.
   describe.each(['original', 'fallback'] as const)('queued %s recreation', (kind) => {
     it.each(['clear', 'owner-switch', 'unchanged'] as const)('checks %s at write dispatch', async (change) => {
       const root = path.resolve('test-profile');

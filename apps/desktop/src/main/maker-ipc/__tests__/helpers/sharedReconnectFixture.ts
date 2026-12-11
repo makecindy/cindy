@@ -54,7 +54,7 @@ export function createSharedReconnectFixture() {
   const write = createUserMessageDurableWrite({
     autoResumeBookkeeping: { registerPendingOutcome: vi.fn(), releasePendingOutcome: vi.fn() },
     silentStopAutoResumeGuard: { noteUserSend: vi.fn() },
-    interruptedTurnAutoResumeGuard: { noteUserSend: vi.fn() },
+    interruptedTurnAutoResumeGuard: { noteUserSend: vi.fn(), noteAutomaticTurn: vi.fn() },
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     startFallbackTurn: vi.fn(),
     getProviderGroupService: () => service,

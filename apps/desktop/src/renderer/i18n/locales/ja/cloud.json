@@ -90,12 +90,6 @@
     "authTrial": "操作デモです。外部サイトは開かず、実際のアカウントは接続しません。",
     "authConnected": "接続済み",
     "authDisconnected": "未接続",
-    "cliDetect": {
-      "groupLabel": "クラウド Cindy で検出された CLI",
-      "action": "そのアカウントを使用",
-      "hintLoggedIn": "クラウド Cindy で {{cli}} にログイン済みです。そのアカウントで接続できます",
-      "hintInstalled": "クラウド Cindy に {{cli}} がインストールされています"
-    },
     "mcpCredentials": "認証設定",
     "mcpCredentialsAfterSave": "保存後、「認証設定」で認証情報を入力できます。",
     "mcpClearCredentialsBeforeUrl": "URL を変更する前に、保存済みのトークンとヘッダーを削除してください。",
@@ -222,7 +216,8 @@
       "offeredScheduledOnly": "現在 {{version}}。更新時間帯に自動で更新されます。",
       "badgeScheduled": "予約済み",
       "sleepAfterUpdate": "更新完了後に休止できます",
-      "wakeAfterUpdate": "更新完了後に起動できます"
+      "wakeAfterUpdate": "更新完了後に起動できます",
+      "retiredBadge": "新規発行終了"
     },
     "onboarding": {
       "subtitle": "クラウド Cindy の取得と管理",
@@ -271,6 +266,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "クラウド Cindy の上限に達しています。管理者に上限の引き上げを依頼してください。",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "このクラウド Cindy は他のユーザーに引き継がれたため、起動できなくなりました。引き続き必要な場合は管理者にお問い合わせください。",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "引き継いだファイルをコピーしています。数分後に再び利用できます。"
+    },
+    "piKernel": {
+      "title": "Pi バージョン管理",
+      "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。",
+      "current": "現在のバージョン: {{version}}",
+      "notInstalled": "Pi バージョンがインストールされていません",
+      "restartRequired": "インストール後に Cindy バックグラウンドサービスを再起動してください。",
+      "refresh": "更新",
+      "source": "ソース",
+      "official": "公式",
+      "upstream": "アップストリーム",
+      "version": "バージョン",
+      "versionPlaceholder": "例: 0.1.2",
+      "install": "インストール",
+      "error": "Pi バージョン管理を読み込めません。",
+      "installFailed": "インストールに失敗しました。"
     }
   }
 }

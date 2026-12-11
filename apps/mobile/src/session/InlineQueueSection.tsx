@@ -1,16 +1,6 @@
-/**
- * 队列状态横幅(消息流末尾,作为消息列表 footer 随内容滚动)。
- *
- * 待发送的**气泡**不在这里 —— 它们是消息流的一等渲染项(`pending_send`,见
- * `pendingSendItems.ts` / `PendingSendBubble.tsx`)。原先气泡挂在 footer,消息回流时要跨
- * footer↔data 搬家,位置会从「footer 落点」跳到「列表末项」,空会话时还被撑满高度的居中
- * 同步占位顶到屏幕中间,用户看到的是「气泡在中间 → 消失 → 在底部重新出现」。
- *
- * 留在 footer 的只有**整组队列的状态横幅**:队列错误(可重试 / 清除)、凭证切换等待、
- * 停止确认中、队列已暂停(可继续)。它们描述的是队列整体而非某一条消息,没有身份连续性
- * 问题,留在 footer 最自然。
- */
 import { AgentErrorDetails } from './AgentErrorDetails';
+import { resolveMobileErrorExplain } from './chatErrorExplain';
+import { NoticeExplainButton } from './NoticeExplainSheet';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { ReadableHistoryRecovery } from './ReadableHistoryRecovery';
 import { useTranslation } from 'react-i18next';
@@ -24,6 +14,12 @@ import {
 } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
+import {
+  hasBlockingQueueInteractionLock,
+  isExecutionPausedLocks,
+  isHiddenPendingQueueClientId,
+  isQueueEffectivelyPaused,
+} from '@cindy/maker-shared/queue';
 import { Text } from '@/components/AppText';
 import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
@@ -47,18 +43,16 @@ export interface InlineQueueSectionProps {
   projection: InputProjection;
   isRunning?: boolean;
   sessionSource?: string | null;
+  providerId?: string | null;
+  providerName?: string | null;
   busy?: boolean;
   readOnlyReason?: string | null;
   onResume(): void;
   onRetryError(): void;
-  /** 无重发记录时，沿用隐藏续跑指令；有记录仍优先按原记录重试。 */
   onContinueAfterError?(): void;
   onClearError(): void;
-  /** 取消账号限额重置后的自动继续(只在投影带 usageLimitWait 时出现)。 */
   onCancelUsageLimitWait?(): void;
-  /** 展开详情后的「诊断」：上层带着错误与出错任务去新任务里排查。 */
   onDiagnose?(error: ErrorDiagnosisSource): void;
-  /** 智能路由在同路由里找到的下一个可用来源：一键换过去并继续。 */
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
 }
 
@@ -67,6 +61,8 @@ export function InlineQueueSection({
   projection,
   isRunning,
   sessionSource,
+  providerId,
+  providerName,
   busy,
   readOnlyReason,
   onResume,
@@ -81,26 +77,37 @@ export function InlineQueueSection({
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
 
+  const pendingQueue = projection.pendingQueue;
+  const hasVisiblePendingQueue = (pendingQueue ?? []).some(
+    (item) => !isHiddenPendingQueueClientId(item.clientId),
+  );
+  const onlyHiddenPendingQueue = Array.isArray(pendingQueue) && pendingQueue.length > 0 && !hasVisiblePendingQueue;
+  const executionPaused = isExecutionPausedLocks(projection.queueInteractionLocks);
+  const effectiveQueuePaused = isQueueEffectivelyPaused(projection);
+  const hasBlockingQueueLock = hasBlockingQueueInteractionLock(projection.queueInteractionLocks);
+  const showPausedBanner = (projection.queuePaused && !onlyHiddenPendingQueue)
+    || (executionPaused && hasVisiblePendingQueue);
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
-    && (projection.pendingQueue?.length ?? 0) > 0
+    && hasVisiblePendingQueue
     && isRunning === true
-    && !projection.queuePaused
+    && !effectiveQueuePaused
     && !projection.queueAbortPending;
 
   const hasBanner = !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
-    || projection.queuePaused
+    || showPausedBanner
     || showSteerUnsupportedNotice;
   if (!hasBanner) return null;
 
   const controlsDisabled = busy || !!readOnlyReason;
   const errorDisabledReason = readOnlyReason
     || (busy ? t('message.queuePresentation.row.busy') : null);
-  // Keep token-based retries on their existing path; hidden continuation uses
-  // the same exclusions as the persisted-tail continuation action.
-  const retryable = !requiresAgentErrorConfigurationChange(projection.error ?? '')
-    && (!!projection.errorRetryText || describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null);
+  const retryable = projection.tailRecovery
+    ? projection.tailRecovery.action === 'retry'
+      || (projection.tailRecovery.action === 'continue' && describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null)
+    : !requiresAgentErrorConfigurationChange(projection.error ?? '')
+      && (!!projection.errorRetryText || describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null);
   const retryDisabledReason = errorDisabledReason
     || (!projection.errorRetryText && !onContinueAfterError ? t('message.queue.noRetryContent') : null);
   const localizedAgentError = localizeAgentError(
@@ -109,15 +116,26 @@ export function InlineQueueSection({
     projection.error ?? '',
     projection.outputLimit,
     projection.reconnectHandoff,
+    { providerId, providerName },
   );
   const projectionErrorKey = projection.error
-    ? inputProjectionErrorI18nKey(projection.error)
+    ? inputProjectionErrorI18nKey(projection.error, projection)
     : null;
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;
-  // The computer already confirmed an account usage limit and armed the automatic
-  // continuation, so name the cause even when the upstream text is not recognizable.
+  const errorExplain = projection.error
+    ? resolveMobileErrorExplain(
+        {
+          message: projection.error,
+          reason: projection.errorReason,
+          providerId,
+          providerName,
+          hasUsageLimitWait: Boolean(usageLimitResumeAt),
+        },
+        t,
+      )
+    : null;
   const unclassifiedErrorKey = projection.error
     ? unclassifiedAgentErrorI18nKey(projection.error, sessionSource)
     : null;
@@ -146,7 +164,10 @@ export function InlineQueueSection({
           dismissBusy={busy}
           dismissHint={errorDisabledReason ?? undefined}
         >
-          <AgentErrorDetails message={projection.error} onDiagnose={onDiagnose
+          <AgentErrorDetails
+            message={projection.error}
+            explainButton={errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined}
+            onDiagnose={onDiagnose
             ? () => onDiagnose({
               message: projectionError ?? '',
               details: projection.error ?? '',
@@ -179,7 +200,6 @@ export function InlineQueueSection({
             </Text>
           ) : null}
           {usageLimitResumeAt ? (
-            // 额度重置后自动继续(桌面端执行);等待期间重试 / 清除照常可用。
             <View style={styles.errorActions} testID="queue.inline.usageLimitWait">
               <Text style={styles.disabledHint}>
                 {projection.usageLimitWait && parseGeminiInputRateLimit(projection.error) !== null
@@ -194,6 +214,24 @@ export function InlineQueueSection({
                   label={t('message.queue.usageLimitAutoContinueCancel')}
                   onPress={onCancelUsageLimitWait}
                   testID="queue.inline.cancelUsageLimitWaitButton"
+                />
+              ) : null}
+            </View>
+          ) : projection.networkRecoveryWait ? (
+            <View style={styles.errorActions} testID="queue.inline.networkRecoveryWait">
+              <Text style={styles.disabledHint}>
+                {projection.networkRecoveryWait.reason === 'remote-device'
+                  ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
+                  : t('message.queue.networkRecoveryAutoContinue')}
+              </Text>
+              {onCancelUsageLimitWait ? (
+                <ActionPill
+                  busy={busy}
+                  disabled={!!errorDisabledReason}
+                  disabledReason={errorDisabledReason}
+                  label={t('message.queue.usageLimitAutoContinueCancel')}
+                  onPress={onCancelUsageLimitWait}
+                  testID="queue.inline.cancelNetworkRecoveryWaitButton"
                 />
               ) : null}
             </View>
@@ -213,15 +251,15 @@ export function InlineQueueSection({
           <ActivityIndicator color={colors.textTertiary} size="small" />
           <Text style={styles.bannerText}>{t('message.queue.aborting')}</Text>
         </View>
-      ) : projection.queuePaused ? (
+      ) : showPausedBanner ? (
         <View style={styles.banner} testID="queue.inline.pausedBanner">
           <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           <Text style={styles.bannerText}>{t('message.queue.paused')}</Text>
           <QueueTouchButton
             accessibilityLabel={t('message.queue.resumeSendQueue')}
             busy={busy}
-            disabled={controlsDisabled}
-            disabledReason={readOnlyReason}
+            disabled={controlsDisabled || hasBlockingQueueLock}
+            disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
             onPress={onResume}
             style={styles.resumePill}
             testID="queue.inline.resumeButton"
@@ -239,7 +277,6 @@ export function InlineQueueSection({
   );
 }
 
-/** 同一天只显示时刻,跨天带日期(与桌面横幅同口径)。 */
 function formatUsageLimitResumeAt(resumeAt: number, language: string): string | null {
   if (!Number.isFinite(resumeAt)) return null;
   const date = new Date(resumeAt);

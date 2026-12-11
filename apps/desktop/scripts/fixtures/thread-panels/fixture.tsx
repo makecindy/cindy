@@ -12,7 +12,6 @@ import fixturePhoto from '../../../src/renderer/assets/bot-presets/cindy.png';
 const sends: unknown[] = [];
 const imageCacheControl: { finish?: () => void } = {};
 const photoUrl = fixturePhoto;
-// The fixture's HTTP test origin is not a secure context; production localhost has this API.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -25,20 +24,28 @@ const root = { id: 'root', sequence: 1, kind: 'message' as const, authorKind: 'b
   authorBotId: bot.id, authorName: bot.name, content: text, mentions: { all: false, botIds: [] },
   noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1792990000000 };
 
-// PR #9182 UI regression: real topic rows with a read receipt and both toolbar sides.
 const actionRoot = { ...root, authorKind: 'user' as const, isSelf: true,
   content: '请核对这条消息。', readByOthers: true };
 const actionReplies = [
   { ...root, id: 'reply-bot', sequence: 2, content: '已核对，说明完整。' },
   { ...actionRoot, id: 'reply-self', sequence: 3, content: '好的。' },
-  // The attribution avatar consumes row width even though the bubble's max-width is percentage based.
+  { ...actionRoot, id: 'reply-self-continued', sequence: 4, content: '补充一条跟进说明。', readByOthers: false },
   ...[false, true].map((withReactions, index) => ({ ...actionRoot,
-    id: withReactions ? 'reply-mask-reactions' : 'reply-mask', sequence: 4 + index,
+    id: withReactions ? 'reply-mask-reactions' : 'reply-mask', sequence: 5 + index,
     content: '这是一条由伙伴代答的长消息，需要保留归属头像、已读标记和可点击的外侧操作栏。'.repeat(3),
     maskAttribution: { self: { id: 'me', name: 'You', avatarUrl: null },
       companion: { id: bot.id, name: bot.name, avatarUrl: null }, sourceMessageId: 'root' },
     reactions: withReactions ? [{ emoji: '👍', count: 1, me: false }] : [],
   })),
+];
+const mentionMembers = [
+  { actorId: 'me', botId: 'me', actorKind: 'human' as const, isSelf: true, name: 'You', role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+  { actorId: 'peer-1', botId: 'peer-1', actorKind: 'human' as const, isSelf: false, name: '林安', role: 'admin' as const, department: '产品设计', status: 'active' as const, avatar: '', avatarColor: '' },
+  { actorId: bot.id, botId: bot.id, actorKind: 'bot' as const, isOwned: true, name: bot.name, status: 'active' as const, avatar: bot.avatar, avatarColor: '' },
+];
+const mentionRoot = { ...root, authorKind: 'user' as const, isSelf: false, authorBotId: 'peer-1', authorName: '林安', content: '大家看下这个方案有没有遗漏？' };
+const mentionReplies = [
+  { ...root, id: 'reply-bot', sequence: 2, content: '我这边确认没问题，随时可以开始。' },
 ];
 const report = '| 日期 | 站点 | 访问量 | 下载点击 | 访客 |\n| --- | --- | --- | --- | --- |\n| `2026-10-28` | `shop-cindy` | 4388 | 1048 | 759 |\n| `2026-10-29` | `shop-cindy` | 3621 | 639 | 466 |';
 const reportName = '2026-10-29-Cindy双站逐日来源明细-完整报表.csv';
@@ -46,6 +53,9 @@ const reportRoot = { ...root, content: report + '\n\n交付物：逐日、分来
   { id: 'csv', name: reportName, path: '/fixture/report.csv', url: null, category: 'text' as const, mimeType: 'text/csv', size: 100 },
   { id: 'pending', name: reportName, path: null, url: null, category: 'text' as const, mimeType: 'text/csv', size: 100, state: 'loading' as const },
 ] };
+const narrowSelfReply = { ...actionRoot, id: 'narrow-self', sequence: 2, authorBotId: null,
+  authorName: 'Alexandria Morgan-Sutherland · International Technical Documentation',
+  content: 'https://example.com/report?run=alpha' };
 
 function AttachmentComposer() {
   const [files, setFiles] = useState([{ id: 'csv', name: reportName, path: '/fixture/report.csv', ext: '.csv', category: 'text' as const, mimeType: 'text/csv', size: 100 }]);
@@ -72,10 +82,11 @@ function Scenario({ kind }: { kind: string }) {
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
-      group={{ id: 'fixture-group', members: [], messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : root] } as unknown as BotGroupDetail}
-      rootId="root" onClose={() => setClosed(true)} /> : <BotDmThreadPanel
+      group={{ id: 'fixture-group', members: kind === 'group-member-mention' ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
+        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' ? mentionRoot : root] } as unknown as BotGroupDetail}
+      rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
-      state={kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
+      state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
       mentions={[]} lastAssistantAt={null} onRetry={() => undefined} onClose={() => setClosed(true)} />}
   </div>;
 }
@@ -100,9 +111,13 @@ void mountPage({
         : { url: photoUrl },
       maker: { onBotGroupChanged: subscription('groupChanged'), chatServer: {
         reactors: async () => ({ ok: true, reactors: [] }),
+        readers: async ({ messageId }: { messageId: string }) => ({ ok: true, readers: {
+          messageId, listed: true, eligibleCount: 1, readCount: 1,
+          readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
+        } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case === 'group-actions' ? actionReplies : [], hasMore: false, following }),
+          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
+          replies: ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;
@@ -112,7 +127,6 @@ void mountPage({
     };
   },
   render: ctx => {
-    // Only the source snapshot is simulated; both panels and root rendering are real.
     (window as unknown as { __threadRoot: unknown }).__threadRoot = {
       messages: [{ clientId: 'root', role: 'assistant', content: text, createdAt: new Date(root.createdAt).toISOString() }],
     };

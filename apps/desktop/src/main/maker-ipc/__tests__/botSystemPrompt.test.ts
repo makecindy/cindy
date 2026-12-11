@@ -1,11 +1,3 @@
-/**
- * 伙伴系统提示词三层装配的行为锁。
- *
- * 这些断言存在的理由是一次真机事故:cindy_docs 明明挂载成功(日志
- * instance_resolved),伙伴却从没调用过 make_pptx —— 提示词里一个字都没写它会
- * 做文件,只写了「自己用 list_tools 去发现」。所以这里锁的不是措辞,而是
- * **能力有没有被写进提示词**,以及**没挂的能力有没有被闭嘴**。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -33,13 +25,12 @@ function input(overrides: Partial<BotSystemPromptInput> = {}): BotSystemPromptIn
 }
 
 describe('稳定层:能力必须写进提示词', () => {
-  it('只给本机伙伴主任务讲它能管主人的任务,自动化另需挂载', () => {
+  it('只给本机伙伴主任务讲它能管用户的任务,自动化另需挂载', () => {
     const main = input();
     main.capabilities.botModeEnabled = true;
     main.capabilities.sessionControlEnabled = true;
     const stable = buildBotStableTier(main);
     expect(stable).toContain('你能看、能管用户的任务');
-    // No teammate-only principal or risk rule (2026-11-08); ordinary permissions apply.
     expect(stable).not.toContain('同意后继续本次调用');
     expect(stable).not.toContain('NEEDS_OWNER_REQUEST');
     expect(stable).toContain('照常走当前任务的权限档');
@@ -72,7 +63,6 @@ describe('稳定层:能力必须写进提示词', () => {
       expect(stable).toContain(tool);
     }
     expect(stable).toContain('inspect_pdf');
-    // 真机事故的直接对策:不许再去找外部库。
     expect(stable).toContain('python-pptx');
   });
 
@@ -113,7 +103,6 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).toContain('你记得住事');
     expect(all).toContain('第一次明确说出一条稳定偏好');
     expect(all).toContain('save_teammate_skill');
-    // 2026-10-23 主人裁决：对话中只在主人明确要求时新建技能，其余交给夜间学习。
     expect(all).toContain('用户明确要你把一套做法记成技能时');
     expect(all).not.toContain('第一次验证完就');
     expect(all).toContain('你可以开任务，也可以给伙伴发消息');
@@ -148,7 +137,6 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(stable).toContain('不用 index、final、output');
     expect(stable).toContain('交付物');
     expect(stable).toContain('相关文件');
-    // 「自己去发现有什么工具」那句话必须已经不在了 —— 它正是事故的根源。
     expect(stable).not.toContain('list_tools');
   });
 
@@ -197,17 +185,6 @@ describe('三层顺序', () => {
   });
 });
 
-/*
-  伙伴的家怎么进提示词。
-
-  这是整个文件夹化的理由:Hermes 的 agent 改得动自己的 SOUL.md —— 它为此写了跨
-  profile 的写入保护,也处理了「灵魂被改」导致的提示词前缀失配,都是给真实场景写
-  的代码。而 Hermes **从不把家里的文件名列进提示词**,它只让 agent 知道路径。
-
-  早前这里锁的是反过来的行为(把 knowledge/preferences 的文件名列成索引),那是
-  照着目录清单自己发明的,而且只给名字不给路径 —— 模型照着读只会拿到一串打不开。
-  现在锁的是:给了路径就说,没给就一个字不提(远端会话够不到本机 userData)。
-*/
 describe('伙伴的家', () => {
   const base = {
     displayName: '小柴',
@@ -239,7 +216,6 @@ describe('伙伴的家', () => {
     const stable = buildBotStableTier({ ...base, homeDir: '/data/bots/bot-a' });
     expect(stable).toContain('## 你有个自己的文件夹');
     expect(stable).toContain('/data/bots/bot-a');
-    // 固定成员讲清楚,改灵魂的规矩讲清楚。
     expect(stable).toContain('SOUL.md');
     expect(stable).toContain('memories/USER.md');
     expect(stable).toContain('不要自行改写 SOUL 或 system_prompt');
@@ -298,16 +274,6 @@ describe('Bot Mode 的角色边界', () => {
   });
 });
 
-/**
- * 队友名册。
- *
- * 提示词里原先只有「你可以叫别的伙伴帮忙」,却从不说队友是谁。工具面里确实有
- * list_bots 能查,但模型得先想到去查 —— 而它没有任何理由想到,因为提示词里一个
- * 队友的名字都没出现过。结果是这条能力挂着基本不触发,或者瞎猜一个名字然后失败。
- *
- * 抄 Hermes 的 _roster_lines(tools/bot_mode_probe.py):名字 + 角色进系统提示词,
- * 「这样 bot 在挑收件人之前就知道谁管什么」。
- */
 describe('buildBotTeammateRoster', () => {
   it('每个队友一行,带上直接消息和委派工具真正认的那个 id', () => {
     const roster = buildBotTeammateRoster([

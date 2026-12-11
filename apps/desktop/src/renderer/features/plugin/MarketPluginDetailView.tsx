@@ -1,3 +1,4 @@
+import { pluginDetailTools } from './lib/ghostPluginViewModel';
 import { PluginShareButton } from './PluginShareButton';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -6,8 +7,8 @@ import { PluginRecentUpdates } from './PluginRecentUpdates';
 import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
 import { PluginDetailFactsSection, PluginDetailHeader, pluginPackageSizeFacts, PluginPermissionCount, ToolsSection } from './GhostPluginDetailView';
 import { PluginDetailArticle, PluginDetailPermissionRow, PluginDetailRecord, usePluginDetailLayout } from './PluginDetailRecord';
-import { PluginPermissionList, usePluginPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { PluginPermissionList, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -16,8 +17,9 @@ import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/plugi
 import { cn } from '@/lib/utils';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
+import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
 import { PluginInstallRing } from './PluginInstallRing';
 import { usePluginInstallProgress } from './lib/pluginInstallProgress';
@@ -27,12 +29,12 @@ interface MarketPluginDetailViewProps {
   error?: string | null;
   refreshing?: boolean;
   onRetry?: () => void;
+  onReviewChanged?: () => void;
+  installedVersion?: string;
+  installedControls?: { enable: ReactNode; use?: ReactNode };
   busy: boolean;
-  /**
-   * Show this window's install of the plugin as a ring in place of the button. Only the local
-   * Plugin page turns it on; a remote computer's market view is not about installs here.
-   */
   showInstallProgress?: boolean;
+  remote?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -40,14 +42,17 @@ interface MarketPluginDetailViewProps {
   onInstall?: () => void;
   onIconLoadError: () => void;
 }
-/** 尚未安装的市场 Plugin 详情；只展示协议事实，不创建 renderer 侧安装逻辑。 */
 export function MarketPluginDetailView({
   detail,
   error,
   refreshing = false,
   onRetry,
+  onReviewChanged,
+  installedVersion,
+  installedControls,
   busy,
   showInstallProgress = false,
+  remote = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -61,7 +66,7 @@ export function MarketPluginDetailView({
   const readme = 'readme' in detail ? detail.readme : undefined;
   const updates = 'updates' in detail ? detail.updates : undefined;
   const permissionItems = useMemo(() => manifest ? ghostPermissionItems(manifest) : [], [manifest]);
-  const permissions = usePluginPermissionFacts(permissionItems);
+  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest);
   const layout = usePluginDetailLayout({
     id: `market:${detail.pluginId}`,
     ready: Boolean(manifest),
@@ -84,10 +89,10 @@ export function MarketPluginDetailView({
   }, [loading]);
   const { scrolled, onScroll } = usePluginDetailScrolled();
   const marketIcon = usePluginMarketIcon(detail, { deferUntilVisible: false });
+  const officialCatalog = publicPublisherFilter(detail) === 'official';
   const presentationOrigin = pluginPresentationOrigin(detail);
   const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
   const installFailed = installProgress?.download.phase === 'failed';
-  // 进行中与完成时圆环替换按钮;失败时圆环停在原处,按钮回来供重试。
   const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
@@ -97,8 +102,8 @@ export function MarketPluginDetailView({
         : detail.installState === 'conflict'
           ? 'settings.ghosts.market.replace'
           : 'settings.ghosts.market.install';
+  const installAction = installedControls && detail.installState === 'installed' ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
-  // 同 id 已装时仍展示明确的替换语义；用户点击后才会进入真实包事务。
   const replacementDescriptionId = useId();
   const replacementDescription =
     detail.installState === 'conflict' ? t('settings.ghosts.market.replaceDescription') : undefined;
@@ -110,6 +115,9 @@ export function MarketPluginDetailView({
   ].filter(Boolean).join(' ') || undefined;
 
   return (
+    <PluginDetailReviewNavigation identity={`market:${detail.pluginId}`} pluginId={!remote && detail.sourceType === 'server' ? detail.pluginId : undefined}
+      name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
+    {({ openReviews, leaveDetail, renderDetails }) => (
     <main
       ref={root}
       tabIndex={-1}
@@ -119,7 +127,11 @@ export function MarketPluginDetailView({
     >
       <PluginDetailTopBar
         label={backLabel ?? t('settings.ghosts.detail.backToList')}
-        onBack={() => { layout.rememberBack(); onBack(); }}
+        onBack={() => {
+        layout.rememberBack();
+        if (leaveDetail) leaveDetail(onBack);
+        else onBack();
+      }}
         scrolled={scrolled}
         actions={
           detail.sourceType === 'server' && detail.scope === 'public' ? (
@@ -129,6 +141,7 @@ export function MarketPluginDetailView({
       />
       <PluginDetailArticle layout={layout} className={cn(PLUGIN_MANAGEMENT_FRAME_CLASS, 'plugin-detail-frame pb-16 pt-5')}>
         <PluginDetailHeader
+          renderDetails={renderDetails}
           key={detail.pluginId}
           id={detail.ghostId}
           name={detail.name}
@@ -142,11 +155,13 @@ export function MarketPluginDetailView({
           author={pluginPresentationAuthor(detail)}
           version={detail.version}
           marketItem={detail}
+          onReviews={openReviews}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)}
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
-          officialCatalog={publicPublisherFilter(detail) === 'official'}
+          officialCatalog={officialCatalog}
           onIconLoad={marketIcon.onIconLoad}
           onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}
           sourceNotice={isCommunityPlugin ? (
@@ -158,7 +173,8 @@ export function MarketPluginDetailView({
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}
             </p>
           ) : null}
-          actions={onInstall || installRing ? (
+          enableControl={installedControls?.enable}
+          actions={installAction || installRing || installedControls?.use ? (
               <>
                 {installRing ? (
                   <PluginInstallRing
@@ -169,13 +185,13 @@ export function MarketPluginDetailView({
                     className="max-w-[260px] px-1 text-13 font-medium"
                   />
                 ) : null}
-                {onInstall && (!installProgress || installFailed) ? (
+                {installAction && (!installProgress || installFailed) ? (
                   <Button
                     variant="cta"
                     size="lg"
                     loading={busy}
                     type="button"
-                    onClick={onInstall}
+                    onClick={installAction}
                     disabled={actionDisabled}
                     aria-label={t(showActionLoading ? 'settings.ghosts.remote.detailLoading' : installFailed ? 'commonUi.retry' : actionKey)}
                     aria-busy={busy || refreshing || loading || undefined}
@@ -185,15 +201,17 @@ export function MarketPluginDetailView({
                     {t(showActionLoading ? 'settings.ghosts.remote.detailLoading' : installFailed ? 'commonUi.retry' : actionKey)}
                   </Button>
                 ) : null}
+                {installedControls?.use}
               </>
           ) : null}
-        >
+          notices={<>
           {replacementDescription ? (
             <p id={replacementDescriptionId} className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
               {replacementDescription}
             </p>
           ) : null}
-        </PluginDetailHeader>
+          </>}
+          sections={<>
 
         {error ? (
           <ErrorNotice className="mt-10" role="alert" message={error} actions={
@@ -205,12 +223,15 @@ export function MarketPluginDetailView({
           <PluginMoreDetails detailId={detail.pluginId} catalog={relatedCatalog}
             onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
         ) : null}
+          </>}
+        />
       </PluginDetailArticle>
     </main>
+    )}
+    </PluginDetailReviewNavigation>
   );
 }
 
-/** Body content stays mounted when only the install freshness indicator changes. */
 const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;
@@ -263,10 +284,10 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         { key: 'source', label: t('mcpApps.sourceLabel'), value: source },
         { key: 'identifier', label: t('settings.ghosts.detail.infoId'), value: detail.ghostId, monospace: true },
       ]}>
-        {origin === 'public' && detail.publisherKind === 'personal' ? null : (
-          <PluginPublisherDescription origin={origin} kind={detail.publisherKind} />
-        )}
-        {manifest?.tools ? <ToolsSection tools={manifest.tools} /> : null}
+        <PluginPublisherDescription origin={origin} kind={detail.publisherKind}
+          hidePublisher={origin === 'public' && detail.publisherKind === 'personal'}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)} />
+        {manifest?.tools ? <ToolsSection tools={pluginDetailTools(manifest)} /> : null}
       </PluginDetailFactsSection>
     </PluginDetailRecord>
     </>

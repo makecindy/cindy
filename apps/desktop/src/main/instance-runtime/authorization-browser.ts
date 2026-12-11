@@ -30,14 +30,11 @@ async function waitForBrowserExit(connection: AuthorizationBrowserConnection): P
   }
 }
 
-/** A target may destroy itself between enumeration and close (including the bootstrap tab). */
 async function closeOwnedTarget(connection: AuthorizationBrowserConnection, targetId: string): Promise<void> {
   try {
     const result = await connection.call('Target.closeTarget', { targetId });
     if (result.success === false) throw new Error('AUTHORIZATION_BROWSER_CLOSE_FAILED');
   } catch (error) {
-    // Do not infer success from a CDP error code: confirm absence on the same connection.
-    // If Chromium is exiting, the caller still fences on process exit/profile lock release.
     if (!connection.alive()) return;
     let remaining: Target[];
     try {
@@ -50,7 +47,6 @@ async function closeOwnedTarget(connection: AuthorizationBrowserConnection, targ
   }
 }
 
-/** Private inherited pipe: no listening TCP port, renderer bridge or URL logging. */
 export async function launchAuthorizationBrowser(
   userDataDir: string,
 ): Promise<AuthorizationBrowserConnection> {
@@ -162,7 +158,6 @@ export async function launchAuthorizationBrowser(
   return connection;
 }
 
-/** Owns only targets it creates. Ordinary Chromium and Agent browsers are separate. */
 export class AuthorizationBrowser {
   private connection: AuthorizationBrowserConnection | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -214,7 +209,6 @@ export class AuthorizationBrowser {
             targets.some((t) => t.targetId === target.targetId && t.url === 'about:blank')
           )
             owned.add(target.targetId);
-        // SSO child popups belong to their initiating authorization, never other roots.
         for (let size = -1; size !== owned.size;) {
           size = owned.size;
           for (const t of targets)
@@ -226,10 +220,8 @@ export class AuthorizationBrowser {
             await closeOwnedTarget(connection, id);
           }
         this.roots.delete(targetId);
-        // Last-window closure normally exits Chromium. Never close a browser with user tabs.
         let remaining: Target[] = [];
         const deadline = Date.now() + 2_000;
-        // A close acknowledgement precedes target destruction in real Chromium.
         for (;;) {
           if (!connection.alive()) {
             await waitForBrowserExit(connection);
@@ -254,15 +246,12 @@ export class AuthorizationBrowser {
         }
         if (this.roots.size === 0 && !remaining.some((t) => t.type === 'page')) {
           await connection.call('Browser.close').catch(() => {});
-          // Keep the launch queue fenced until Chromium releases its profile lock.
           await waitForBrowserExit(connection);
           this.connection = null;
         }
-        // A transient CDP failure must leave this handle usable for a retry.
         closed = true;
       };
       try {
-        // Remove only this launch's untouched bootstrap blank, after the auth window exists.
         const current = (await connection.call('Target.getTargets')).targetInfos as Target[];
         for (const target of initial)
           if (
@@ -273,7 +262,6 @@ export class AuthorizationBrowser {
             await closeOwnedTarget(connection, target.targetId);
           }
       } catch (error) {
-        // A window created before a bootstrap error must not lose its cleanup handle.
         await close();
         throw error;
       }

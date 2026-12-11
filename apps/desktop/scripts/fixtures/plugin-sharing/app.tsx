@@ -1,4 +1,3 @@
-/** The review canvas imports production components unchanged. Only host/data calls are fixtures. */
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import i18next from 'i18next';

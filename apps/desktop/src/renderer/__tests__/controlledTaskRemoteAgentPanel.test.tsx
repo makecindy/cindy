@@ -1,23 +1,15 @@
 // @vitest-environment jsdom
-/**
- * 远程控制的被控电脑上的任务也能选到第三台电脑的远程供应商(2026-10-09 用户反馈:A 远控 B 的
- * 任务时选不到 C 的远程供应商,而手机远控 B 能选到)。
- *
- * 场景:同账号 A(本机,控制端)、B(被控电脑,任务在这台)、C(开了「允许被远程调用」的电脑)。
- * 锁住模型面板的几件事:
- *   1. 任务所在电脑那一格列 B 的目录(照远程控制列全部供应商),不拿 A 本机的目录顶替;
- *   2. 其他电脑一段列 C 开放了远程调用的供应商,没开放的不列;
- *   3. 点 C 的格浏览 C 的目录,选中那里的模型 = 带着 C 换 Agent 位置;
- *   4. 不传 homeDeviceId 的本机任务照旧用本机目录。
- */
 import type { ModelSelectorContentBaseProps } from '../components/new-chat/ModelSelector';
 import type { Effort } from '@/lib/userPreferences.types';
-import type { ModelGroupsConfig } from '../../shared/modelGroups';
+import {
+  modelGroupsConfigForRemote,
+  modelGroupsConfigFromRemote,
+  type ModelGroupsConfig,
+} from '../../shared/modelGroups';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -31,6 +23,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.customize': '自定义',
         'newChat.modelSelector.unified.railAll': '全部',
         'newChat.modelSelector.unified.railRemoteProvider': `${options?.provider ?? ''} · ${options?.device ?? ''}`,
+        'modelGroups.picker.mergedLabel': `${options?.name ?? ''} · 路由（${options?.count ?? ''} 个来源）`,
         'effortLevels.low': '低',
         'effortLevels.medium': '中',
         'effortLevels.high': '高',
@@ -86,26 +79,21 @@ const catalogs = vi.hoisted(() => {
     ...extra,
   });
   return {
-    /** 读不到目录的电脑(离线)。 */
     offline: new Set<string>(),
-    /** A:本机(控制端)自己的目录。 */
     local: [provider('a-local', 'A Local', [['a-model', 'A Model']])] as unknown[],
     byDevice: {
-      // B:被控电脑。远程控制照常看到全部供应商,有没有开放远程调用都列。
       'device-b': [
         provider('b-main', 'B Main', [['b-model', 'B Model']]),
         provider('b-closed', 'B Closed', [['b-closed-model', 'B Closed Model']], {
           remoteInvocationEnabled: false,
         }),
       ],
-      // C:开了「允许被远程调用」的电脑,只有一个供应商开放。
       'device-c': [
         provider('c-open', 'C Open', [['c-model', 'C Model']], { remoteInvocationEnabled: true }),
         provider('c-closed', 'C Closed', [['c-hidden-model', 'C Hidden Model']], {
           remoteInvocationEnabled: false,
         }),
       ],
-      // 分享来的供应商:控制端经自己的分享通道读到的目录(分享者已收窄到被分享的供应商)。
       'share:abc': [
         provider('s-shared', 'S Shared', [['s-model', 'S Model']], { remoteInvocationEnabled: true }),
       ],
@@ -192,7 +180,7 @@ function renderControlledTaskPanel(
   const onRelocate = vi.fn(async () => true);
   const onProviderChange = vi.fn();
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'b-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -201,7 +189,6 @@ function renderControlledTaskPanel(
       onProviderChange,
       actualRoute: true,
       vendorKey: 'cc',
-      // 被控电脑上的任务:ChatInput 传的 deviceId 是模型目录所在电脑(此处 Agent 在 B)。
       deviceId: 'device-b',
       remoteAgent: {
         devices,
@@ -229,8 +216,6 @@ afterEach(() => {
   cleanup();
 });
 
-// #8010, unit/jsdom: B can use A and a share absent from A's received list.
-// Previous cases only tested a third computer read directly by the controller.
 it.each(['device-a', 'share:b-only'])('reads %s from B and preserves the selected execution location', async (source) => {
   const key = 'model-catalog:' + JSON.stringify(['device-b', source]);
   catalogs.byDevice[key] = catalogs.byDevice['device-c'];
@@ -246,13 +231,11 @@ it.each(['device-a', 'share:b-only'])('reads %s from B and preserves the selecte
     await act(async () => {
       fireEvent.click(within(list()).getByText('C Model').closest('[data-unified-anchor]')!);
     });
-    // Selecting this source must never normalize A to null (which would execute on B).
     expect(onRelocate).toHaveBeenCalledWith(expect.objectContaining({
       modelId: 'c-model', agentDevice: { deviceId: source, name: 'Source on B' },
     }));
     cleanup();
-    // The closed trigger must resolve the same metadata, not report an unknown model.
-    render(<ModelSelector remoteAgent={undefined}
+    render(<ModelSelector purpose="chat" remoteAgent={undefined}
       modelId="c-model" effort="high" currentProviderId="c-open" vendorKey="cc"
       deviceId={key} onModelChange={vi.fn()} onEffortChange={vi.fn()}
     />);
@@ -262,19 +245,14 @@ it.each(['device-a', 'share:b-only'])('reads %s from B and preserves the selecte
   }
 });
 
-// PR #6830 / Greptile r4359506145: existing panel cases inject remoteAgent directly,
-// so they missed the route wrapper dropping remembered effort/Fast. Exercise the
-// real wrapper and model selection callback (unit/jsdom), with an override that
-// differs from the catalog, both while browsing and when reopening that source.
 describe('统一入口保留远程模型偏好', () => {
   it.each([null, 'memory-device'])('当前来源为 %s 时选择远程模型沿用其偏好', async (agentDeviceId) => {
     const memory = agentDeviceModelMemoryAccessors('memory-device');
     memory.setEffort('codex', 'memory-provider', 'memory-model', 'low');
     memory.setFast('codex', 'memory-provider', 'memory-model', true);
-    // A matching local provider/model must not borrow this device's memory.
     memory.setEffort('claude-code', 'a-local', 'a-model', 'low');
     const onUnifiedSelect = vi.fn(async () => true);
-    render(<ModelRouteSelectorContent
+    render(<ModelRouteSelectorContent purpose="chat"
       agentDeviceId={agentDeviceId}
       vendorKey="codex" modelId="" effort="high" fastMode={false}
       onModelChange={vi.fn()} onEffortChange={vi.fn()}
@@ -308,7 +286,6 @@ describe('被控电脑上的任务:模型面板列出第三台电脑的远程供
   it('任务所在电脑那一格列被控电脑的全部供应商,不拿本机目录顶替', () => {
     renderControlledTaskPanel();
     expect(screen.getByRole('button', { name: 'B Main' })).toBeTruthy();
-    // 远程控制不按「允许被远程调用」裁剪被控电脑自己的目录。
     expect(screen.getByRole('button', { name: 'B Closed' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'A Local' })).toBeNull();
     expect(within(list()).getByText('B Model')).toBeTruthy();
@@ -360,7 +337,6 @@ describe('被控电脑上的任务:模型面板列出第三台电脑的远程供
         agentDevice: { deviceId: 'device-c', name: 'Studio' },
       }),
     );
-    // 不经同一台电脑内换模型的链路(那条会把 C 的模型塞给被控电脑)。
     expect(onProviderChange).not.toHaveBeenCalled();
   });
 
@@ -377,8 +353,6 @@ describe('被控电脑上的任务:模型面板列出第三台电脑的远程供
     expect(screen.queryByRole('button', { name: 'A Local' })).toBeNull();
   });
 
-  // 2026-10-10 用户反馈:A 远控 B 上 Agent 在分享上的任务,模型显示「模型信息暂不可用」。
-  // 会话视图把本机也收到的那条分享并进候选、目录指向 `share:abc`(判定见 controlledTaskAgentLocation)。
   it('Agent 在本机也收到了的分享上:打开时停在分享的目录,不显示被控电脑的模型', async () => {
     const shareDevice = { deviceId: 'share:abc', name: 'Mac Mini · 来自 Magi 的分享' };
     const { onRelocate } = renderControlledTaskPanel(
@@ -392,7 +366,6 @@ describe('被控电脑上的任务:模型面板列出第三台电脑的远程供
         .getByRole('button', { name: 'S Shared · Mac Mini · 来自 Magi 的分享' })
         .getAttribute('aria-pressed'),
     ).toBe('true');
-    // 被控电脑那一格还在,选它的模型 = 改回被控电脑运行。
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'B Main' }));
     });
@@ -412,7 +385,6 @@ describe('被控电脑上的任务:模型面板列出第三台电脑的远程供
         { selectedDeviceId: 'device-c' },
         { deviceId: 'device-c', modelId: 'c-model', currentProviderId: 'c-open' },
       );
-      // 那台的目录读不到:它的供应商格不出现,但被控电脑那一格还在。
       expect(screen.queryByRole('button', { name: 'C Open · Studio' })).toBeNull();
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'B Main' }));
@@ -430,8 +402,6 @@ describe('被控电脑上的任务:模型面板列出第三台电脑的远程供
   });
 });
 
-// 2026-10-09 用户反馈:远程控制下新建任务(选了另一台电脑当任务电脑)时模型列表里选不到远程供应商,
-// 只有选本机才选得到。草稿走 onUnifiedSelect 直通,不经 onRelocate。
 describe('远程控制下新建任务:草稿的模型面板同样列出第三台电脑的远程供应商', () => {
   function renderControlledDraftPanel(
     remoteAgent: Partial<React.ComponentProps<typeof ModelSelectorContent>['remoteAgent']> = {},
@@ -440,7 +410,7 @@ describe('远程控制下新建任务:草稿的模型面板同样列出第三台
     const onUnifiedSelect = vi.fn(async () => true);
     const onProviderChange = vi.fn();
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'b-model',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -538,8 +508,6 @@ describe('本机任务不受影响', () => {
   });
 });
 
-// 「最近使用」记录没有设备字段:浏览其他电脑的目录时选中不得写进本机流水(2026-10-08 review P1)。
-// 任务归属判不出草稿 —— 本机草稿的 deviceLinkDeviceId 是 null,所以按**当前浏览的目录**再禁一次。
 describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近」', () => {
   function renderLocalDraftPanel(
     remoteAgent: Partial<React.ComponentProps<typeof ModelSelectorContent>['remoteAgent']> = {},
@@ -547,7 +515,7 @@ describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近
   ) {
     const onUnifiedSelect = vi.fn(async () => true);
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'a-model',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -555,7 +523,6 @@ describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近
         currentProviderId: 'a-local',
         onProviderChange: vi.fn(),
         onUnifiedSelect,
-        // 对话入口开的记录开关(草稿 / 已建任务 / 任务内切换都开;定时任务 / IM 等不开)。
         recordRecentUsage: true,
         remoteAgent: { devices, selectedDeviceId: null, ...remoteAgent },
         ...props,
@@ -565,7 +532,6 @@ describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近
   }
 
   it('Agent 落在第三台电脑:浏览那台的目录并选中不记本机历史', async () => {
-    // Agent 在那台电脑 = 目录也跟着那台(deviceId 指向被浏览的电脑)。
     const { onUnifiedSelect } = renderLocalDraftPanel({ selectedDeviceId: 'device-c' }, {
       deviceId: 'device-c',
       modelId: 'c-model',
@@ -576,8 +542,6 @@ describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近
     await act(async () => {
       fireEvent.click(row);
     });
-    // 选择本身照常生效(那条模型就在那台电脑跑),只是不落本机「最近」:两台电脑若有同来源
-    // 同模型 id,回到本机会把这条远程记录解析成本机模型,点击就用错运行位置。
     expect(onUnifiedSelect).toHaveBeenCalledWith(
       expect.objectContaining({
         providerId: 'c-open',
@@ -599,7 +563,6 @@ describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近
   });
 });
 
-// Unit: closing the two-stage loading gap for controlled-host shared models and remote sources.
 describe('远程/共享模型目录预热', () => {
   beforeEach(() => {
     vi.mocked(prefetchDeviceProviders).mockClear();
@@ -611,7 +574,7 @@ describe('远程/共享模型目录预热', () => {
     catalogs.byDevice[routedShare] = catalogs.byDevice['share:abc'];
     try {
       render(
-        <ModelSelector
+        <ModelSelector purpose="chat"
           modelId="b-model"
           effort="high"
           currentProviderId="b-main"
@@ -641,7 +604,7 @@ describe('远程/共享模型目录预热', () => {
 
   it('本机闭合选择器不在挂载时扇出预热，悬停触发器时才预热远程/共享来源', async () => {
     render(
-      <ModelSelector
+      <ModelSelector purpose="chat"
         modelId="a-model"
         effort="high"
         currentProviderId="a-local"
@@ -678,10 +641,6 @@ describe('远程/共享模型目录预热', () => {
   });
 });
 
-// 2026-11-27 用户录屏：新任务选着合并供应商路由下的模型、草稿记的成员是分享来的(Agent 随之在那个分享上)时，
-// 配置浮层的推理强度滑杆显示推荐档而不是草稿实际的档位；拖动松手后草稿的档位改了，滑杆却弹回推荐档。
-// 生产入口：真实 ModelSelectorContent 的合并条目选中行 → 配置浮层滑杆 → 草稿的 onEffortChange。
-// 已有覆盖只有不进 CI 的单页场景，且只看选中行、不看滑杆。最小失败输入：成员都在分享上、草稿档位不是推荐档。tier：unit/jsdom。
 describe('合并供应商路由的成员在分享上：选中行按草稿实际的推理强度显示', () => {
   const shares = ['share:route-1', 'share:route-2'];
   const memberCatalog = () => [{
@@ -705,7 +664,7 @@ describe('合并供应商路由的成员在分享上：选中行按草稿实际�
     function Draft() {
       const [effort, setEffort] = React.useState<Effort>('high');
       return (
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           modelId="r-opus" effort={effort} currentProviderId="r-brand" vendorKey="cc" actualRoute={false}
           onModelChange={vi.fn()}
           onEffortChange={(next: Effort) => { onEffortChange(next); setEffort(next); }}
@@ -724,5 +683,253 @@ describe('合并供应商路由的成员在分享上：选中行按草稿实际�
     await act(async () => { fireEvent.keyDown(slider(), { key: 'Home' }); });
     expect(onEffortChange).toHaveBeenCalledWith('low');
     expect(slider().getAttribute('aria-valuetext')).toBe('低');
+  });
+});
+
+describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', () => {
+  const hostId = 'mac-studio';
+  const peerId = 'mac-peer';
+  const peerCatalogKey = `model-catalog:${JSON.stringify([hostId, peerId])}`;
+  const openAiProvider = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    name,
+    source: 'user',
+    logoKind: 'openai',
+    agents: ['codex'],
+    auth: { method: 'oauth' },
+    routing: { codex: {} },
+    connected: true,
+    models: {
+      codex: [{
+        id: 'gpt-6.2-astra',
+        name: 'GPT-6.2-Astra',
+        contextWindow: 200000,
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
+      }],
+    },
+    ...extra,
+  });
+  const hostFullConfig: ModelGroupsConfig = {
+    routes: [
+      {
+        id: 'auto-task',
+        name: '自动化任务',
+        strategy: 'expiring',
+        candidates: [{ agentKind: 'codex', providerId: 'openai-1', model: 'gpt-6.2-astra' }],
+      },
+      {
+        id: 'src:gpt-6-2',
+        name: 'GPT-6.2-Astra',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai-1', model: 'gpt-6.2-astra' },
+          { agentKind: 'codex', providerId: 'openai-2', model: 'gpt-6.2-astra' },
+          { agentKind: 'codex', providerId: 'openai-3', model: 'gpt-6.2-astra' },
+          { agentKind: 'codex', providerId: 'openai-peer', model: 'gpt-6.2-astra', agentDeviceId: peerId },
+        ],
+      },
+    ],
+    sourceRoutes: [
+      {
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'openai-1' },
+          { providerId: 'openai-2' },
+          { providerId: 'openai-3' },
+          { providerId: 'openai-peer', agentDeviceId: peerId },
+        ],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    catalogs.byDevice[hostId] = [
+      openAiProvider('openai-1', 'OpenAI 1'),
+      openAiProvider('openai-2', 'OpenAI 2'),
+      openAiProvider('openai-3', 'OpenAI 3'),
+    ];
+    catalogs.byDevice[peerCatalogKey] = [
+      openAiProvider('openai-peer', 'OpenAI Peer', { remoteInvocationEnabled: true }),
+    ];
+  });
+
+  afterEach(() => {
+    delete catalogs.byDevice[hostId];
+    delete catalogs.byDevice[peerCatalogKey];
+  });
+
+  it('首次读取失败后重开面板可补读并选中合并供应商路由', async () => {
+    const wire = modelGroupsConfigForRemote(hostFullConfig, { includeSourceRoutes: true });
+    const received = modelGroupsConfigFromRemote(wire);
+    const onUnifiedSelect = vi.fn(async () => true);
+    const onAttach = vi.fn();
+    const readDevices = vi.fn();
+
+    const panel = (config?: ModelGroupsConfig) => (
+      <ModelSelectorContent purpose="chat"
+        deviceId={hostId}
+        modelId="gpt-6.2-astra"
+        effort="high"
+        currentProviderId="openai-1"
+        vendorKey="codex"
+        actualRoute={false}
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        onUnifiedSelect={onUnifiedSelect}
+        remoteAgent={{
+          homeDeviceId: hostId,
+          catalogHostDeviceId: hostId,
+          devices: [{ deviceId: peerId, name: 'Mac Peer' }],
+          selectedDeviceId: null,
+        }}
+        readModelGroupDevices={readDevices}
+        modelGroups={config ? { config, active: null, onSelect: vi.fn(), onAttach } : undefined}
+      />
+    );
+
+    const firstOpen = render(panel());
+    expect(readDevices).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-rail-item="provider:sroute:auto:openai"]')).toBeNull();
+    firstOpen.unmount();
+
+    const secondOpen = render(panel());
+    expect(readDevices).toHaveBeenCalledTimes(2);
+    secondOpen.rerender(panel(received));
+    expect(readDevices).toHaveBeenCalledTimes(2);
+    const railKeys = Array.from(document.querySelectorAll('[data-rail-item]')).map((el) => el.getAttribute('data-rail-item'));
+    expect(railKeys).toContain('model-groups');
+    expect(railKeys).not.toContain('provider:sroute:auto:openai');
+    expect(railKeys).toEqual(expect.arrayContaining(['provider:openai-1', 'provider:openai-2', 'provider:openai-3']));
+    expect(railKeys.some((key) => key?.startsWith('remote:') && key.endsWith(':openai-peer'))).toBe(true);
+
+    fireEvent.click(document.querySelector('[data-rail-item="model-groups"]')!);
+    const mergedTab = document.querySelector('[data-picker-sub-tab="sroute:auto:openai"]');
+    expect(mergedTab).not.toBeNull();
+    fireEvent.click(mergedTab!);
+    expect(mergedTab!.textContent?.trim()).toBe('OpenAI');
+    expect(mergedTab!.getAttribute('aria-label')).toBe('OpenAI · 路由（4 个来源）');
+    const row = within(list()).getByText('GPT-6.2-Astra').closest('[data-unified-anchor]') as HTMLElement;
+    await act(async () => {
+      fireEvent.click(row);
+    });
+    expect(onUnifiedSelect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'openai-1',
+        modelId: 'gpt-6.2-astra',
+        agentDevice: null,
+      }),
+    );
+    expect(onAttach).toHaveBeenCalledWith({ type: 'route', id: 'src:gpt-6-2' });
+  });
+
+  it('旧版被控端未下发 sourceRoutes 时保留自定义路由，供应商回退为各自独立显示', () => {
+    const legacyWire = modelGroupsConfigForRemote(hostFullConfig);
+    const received = modelGroupsConfigFromRemote(legacyWire);
+
+    render(
+      <ModelSelectorContent purpose="chat"
+        deviceId={hostId}
+        modelId="gpt-6.2-astra"
+        effort="high"
+        currentProviderId="openai-1"
+        vendorKey="codex"
+        actualRoute={false}
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        onUnifiedSelect={vi.fn(async () => true)}
+        remoteAgent={{
+          homeDeviceId: hostId,
+          catalogHostDeviceId: hostId,
+          devices: [{ deviceId: peerId, name: 'Mac Peer' }],
+          selectedDeviceId: null,
+        }}
+        modelGroups={{
+          config: received,
+          active: null,
+          onSelect: vi.fn(),
+          onAttach: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(received.sourceRoutes).toBeUndefined();
+    fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
+    expect(within(list()).getByText('自动化任务')).toBeTruthy();
+    expect(within(list()).getAllByText('GPT-6.2-Astra').length).toBe(3);
+  });
+
+  it('老会话原远程供应商关闭远程调用（即使同台仍有其他可用供应商）时自动回退浏览本机，不触发 onRelocate，且仍可切到可用远程项', async () => {
+    const onRelocate = vi.fn(async () => true);
+
+    render(
+      <ModelSelectorContent
+        purpose="chat"
+        modelId="c-hidden-model"
+        effort="high"
+        currentProviderId="c-closed"
+        vendorKey="cc"
+        actualRoute
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        remoteAgent={{
+          devices: [{ deviceId: 'device-c', name: 'Device C' }],
+          selectedDeviceId: 'device-c',
+          onRelocate,
+        }}
+      />,
+    );
+
+    const aModelRow = within(list()).getByText('A Model');
+    expect(aModelRow).toBeTruthy();
+    expect(within(list()).queryByText('C Hidden Model')).toBeNull();
+    expect(onRelocate).not.toHaveBeenCalled();
+
+    const remoteButton = screen.getByRole('button', { name: 'C Open · Device C' });
+    fireEvent.click(remoteButton);
+    expect(within(list()).getByText('C Model')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'A Local' }));
+    await act(async () => {
+      fireEvent.click(within(list()).getByText('A Model'));
+    });
+    expect(onRelocate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'a-local',
+        modelId: 'a-model',
+        agentDevice: null,
+      }),
+    );
+  });
+
+  it('老会话原远程设备处于临时错误时保持现状不误回退浏览本机', () => {
+    catalogs.offline.add('device-c');
+    try {
+      render(
+        <ModelSelectorContent
+          purpose="chat"
+          modelId="c-model"
+          effort="high"
+          currentProviderId="c-open"
+          vendorKey="cc"
+          actualRoute
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          remoteAgent={{
+            devices: [{ deviceId: 'device-c', name: 'Device C' }],
+            selectedDeviceId: 'device-c',
+            onRelocate: vi.fn(async () => true),
+          }}
+        />,
+      );
+
+      expect(screen.queryByText('A Model')).toBeNull();
+    } finally {
+      catalogs.offline.delete('device-c');
+    }
   });
 });

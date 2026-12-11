@@ -14,19 +14,12 @@ import {
 } from "@/theme";
 import { RemoteDesktopDisplaySettings } from "./RemoteDesktopDisplaySettings";
 
-/**
- * Settings for a device screen (a simulator filling the phone), kept apart
- * from the computer's: whether it stays in a small window after going back,
- * and how smooth and sharp the picture is. Nothing about the computer's
- * display, sound or locking applies here.
- */
 export function LiveScreenSettings({
   background,
   video,
   connected,
   controlling,
 }: {
-  /** Keep showing the device in a small window after going back. */
   background: { enabled: boolean; available: boolean; onChange(): void };
   video: {
     supported: boolean;

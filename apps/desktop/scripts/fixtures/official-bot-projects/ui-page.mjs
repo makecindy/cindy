@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// X 首次关联的告知弹窗只该出现一次; 这里按已确认过处理, 免得它盖住要看的区块。
 const storage = { 'xUsageNotice.acknowledgedPrincipals': JSON.stringify(['user-1']) };
 
 export default {
@@ -11,7 +10,6 @@ export default {
   notCovered:
     '真实 hook IPC 与服务端镜像、升级时各渠道配置的合并、IM 里 /model 卡回写、添加项目的文件夹选择框; 这些由 main 侧单测覆盖',
   stubs: {
-    // 账号登录不在这个设置页场景里; 选择器保持真实。
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
   },
   cases: {
@@ -28,12 +26,28 @@ export default {
     'card-expanded': { about: '展开某个机器人的卡片: 卡片里不再有项目与模型', viewport: { width: 860, height: 1500 }, storage, data: { kind: 'card-expanded' } },
     narrow: { about: '窄窗口(480px): 名称、路径与选择器换行', viewport: { width: 480, height: 1500 }, storage, data: { kind: 'all-bots' } },
     'model-open': { about: '点开某个项目的模型选择', storage, data: { kind: 'all-bots' } },
+    'app-page': { about: '新结构: 飞书子页只有「谁来回复」与「项目」下拉, 不嵌项目表', storage, data: { kind: 'all-bots', show: 'feishu' } },
+    'app-page-chat': { about: '新结构: 飞书子页, 默认项目是「对话」(完全访问时下方有提示)', storage, data: { kind: 'default-chat', show: 'feishu' } },
+    'projects-page': { about: '新结构: 「项目与模型」页只管每个项目的模型与权限, 没有默认项目单选', storage, data: { kind: 'all-bots', show: 'projects' } },
     'plugin-only': { about: '没开官方机器人，只装了声明 imEntrance 的 IM 插件：插件卡片与「项目与模型」都显示', viewport: { width: 860, height: 1300 }, storage, data: { kind: 'plugin-only' } },
   },
   async ready(page) {
-    await page.locator('#cindy-im-telegram, #cindy-im-slack').first().waitFor();
+    await page.locator('#cindy-im-telegram, #cindy-im-slack, #cindy-im-feishu, [data-im-projects]').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.data.show === 'feishu') {
+      const project = page.getByRole('combobox', { name: await ui.t('settings.imBot.rows.project') });
+      await project.waitFor();
+      assert.equal(await page.locator('#cindy-im-projects-heading').count(), 0);
+      assert.ok((await project.innerText()).includes(ui.data.kind === 'default-chat' ? await ui.t('settings.imBot.rows.projectDialogue') : 'orbit-garden'));
+      return;
+    }
+    if (ui.data.show === 'projects') {
+      await page.locator('[data-im-projects]').waitFor();
+      assert.equal(await page.locator('#cindy-im-projects-heading').count(), 0);
+      assert.equal(await page.getByRole('radio').count(), 0);
+      return;
+    }
     if (ui.case.startsWith('model-layout')) {
       const heading = page.locator('#cindy-im-projects-heading');
       await heading.evaluate(element => element.scrollIntoView({ block: 'start' }));
@@ -90,18 +104,15 @@ export default {
       assert.equal(await blocks.count(), 0);
       return;
     }
-    // 不论开了几个机器人, 区块整页只有一处。
     assert.equal(await blocks.count(), 1);
     if (ui.data.kind === 'plugin-only') {
       assert.ok(await page.getByText('微信群里的 Cindy', { exact: true }).isVisible());
       assert.ok(await page.getByText(await ui.t('settings.remoteControl.hook.form.workspacesCardDescriptionWithPlugins'), { exact: true }).isVisible());
-      // 只有插件时没有默认项目单选(那是官方机器人的), 项目照常可改。
       assert.equal(await page.getByRole('radio').count(), 0);
     }
     const radios = page.getByRole('radio');
     if (ui.data.kind === 'slack-only') assert.equal(await radios.count(), 0);
     if (ui.data.kind === 'all-bots') {
-      // 「对话」+ 四个项目; 默认项目只有一个被选中。
       assert.equal(await radios.count(), 5);
       assert.equal(await page.getByRole('radio', { checked: true }).count(), 1);
     }
@@ -115,7 +126,6 @@ export default {
       await panel.getByRole('radio', { name: await ui.t('settings.remoteControl.hook.telegram.behavior.emojiOption.minimal'), exact: true }).waitFor();
       assert.equal(await panel.getByRole('radio').count(), 8);
       assert.equal(await blocks.count(), 1);
-      // 卡片里留一行指路, 点了回到页面上唯一的那一处。
       assert.ok(await panel.getByText(await ui.t('settings.remoteControl.hook.form.sharedSettingsPointer'), { exact: true }).isVisible());
     }
     if (ui.case === 'model-open') {

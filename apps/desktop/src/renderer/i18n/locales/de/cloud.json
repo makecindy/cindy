@@ -90,12 +90,6 @@
     "authTrial": "Nur eine interaktive Demo. Es wird keine Drittanbieter-Website geöffnet und kein echtes Konto verbunden.",
     "authConnected": "Verbunden",
     "authDisconnected": "Nicht verbunden",
-    "cliDetect": {
-      "groupLabel": "CLIs auf Cloud Cindy",
-      "action": "Dieses Konto verwenden",
-      "hintLoggedIn": "{{cli}} ist auf Cloud Cindy angemeldet. Du kannst dich mit diesem Konto verbinden",
-      "hintInstalled": "{{cli}} ist auf Cloud Cindy installiert"
-    },
     "mcpCredentials": "Authentifizierung",
     "mcpCredentialsAfterSave": "Lege nach dem Speichern unter „Authentifizierung“ die Zugangsdaten fest.",
     "mcpClearCredentialsBeforeUrl": "Entferne vor dem Ändern der URL das gespeicherte Token und die Header.",
@@ -222,7 +216,8 @@
       "offeredScheduledOnly": "Aktuell {{version}}. Wird im Update-Zeitfenster automatisch aktualisiert.",
       "badgeScheduled": "Geplant",
       "sleepAfterUpdate": "Ruhezustand nach dem Update möglich",
-      "wakeAfterUpdate": "Aufwecken nach dem Update möglich"
+      "wakeAfterUpdate": "Aufwecken nach dem Update möglich",
+      "retiredBadge": "Wird nicht mehr vergeben"
     },
     "onboarding": {
       "subtitle": "Cloud Cindy anfordern und verwalten",
@@ -271,6 +266,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "Du hast dein Limit für Cloud Cindy erreicht. Bitte die Administration, es zu erhöhen.",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "Diese Cloud Cindy wurde an eine andere Person übertragen und kann nicht mehr aufgeweckt werden. Wende dich an die Administration, wenn du sie noch brauchst.",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "Die übertragenen Dateien werden kopiert. In wenigen Minuten ist Cloud Cindy wieder verfügbar."
+    },
+    "piKernel": {
+      "title": "Pi-Versionsverwaltung",
+      "selectionInvalid": "Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung.",
+      "current": "Aktuelle Version: {{version}}",
+      "notInstalled": "Keine Pi-Version installiert",
+      "restartRequired": "Starten Sie nach der Installation den Cindy-Hintergrunddienst neu.",
+      "refresh": "Aktualisieren",
+      "source": "Quelle",
+      "official": "Offiziell",
+      "upstream": "Upstream",
+      "version": "Version",
+      "versionPlaceholder": "z. B. 0.1.2",
+      "install": "Installieren",
+      "error": "Pi-Versionsverwaltung konnte nicht gelesen werden.",
+      "installFailed": "Installation fehlgeschlagen."
     }
   }
 }

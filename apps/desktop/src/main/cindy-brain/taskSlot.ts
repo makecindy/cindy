@@ -1,6 +1,6 @@
 import { ghostDeclaresHiddenTasks, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
-import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
+import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { hasPluginTaskApproval, hasPluginTargetApproval } from './taskCapability.js';
 import {
   PLUGIN_ATTACHMENT_KINDS,
@@ -12,6 +12,7 @@ import {
 } from '../../shared/pluginAttachments.js';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { MESSAGE_SOURCE_RELAY_LIMITS } from '@cindy/maker-shared/message-source';
+import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS } from '@cindy/plugin-protocol';
 
 export const PLUGIN_TASK_OPERATIONS = [
   'capabilities',
@@ -27,6 +28,8 @@ export const PLUGIN_TASK_OPERATIONS = [
   'setTeamPlan',
   'releaseWorker',
   'create',
+  'createPage',
+  'updatePage',
   'list',
   'get',
   'send',
@@ -35,6 +38,7 @@ export const PLUGIN_TASK_OPERATIONS = [
   'cancel',
   'readMessages',
   'setHidden',
+  'open',
   'archive',
 ] as const;
 export type PluginTaskHandler = (pluginId: string, request: PluginTaskRequest) => Promise<unknown>;
@@ -42,11 +46,12 @@ const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max: number) =>
   typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+const optionalPageText = (value: unknown) => value == null ||
+  (text(value, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS) && !(value as string).includes('\0'));
 const hasControlChar = (v: string) => Array.from(v).some(ch => {
   const code = ch.charCodeAt(0);
   return code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029;
 });
-/** tasks.send relay: exact keys at every level; display context only, never a sender identity. */
 function validPluginTaskRelay(v: unknown): boolean {
   const limits = MESSAGE_SOURCE_RELAY_LIMITS;
   if (!object(v) || Object.keys(v).some(k => !['platform', 'chatType', 'chatName', 'sender'].includes(k))) return false;
@@ -69,10 +74,12 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     followImProject: ['taskId', 'expectedRevision', 'imProject', 'imOverride'],
     setModel: ['taskId', 'expectedRevision', 'route'],
     create: ['requestKey', 'title', 'autoTitle', 'route', 'permissionMode', 'isolatedWorkspace', 'callId', 'hidden', 'imProject', 'imOverride'],
+    createPage: ['requestKey', 'title', 'viewId'],
+    updatePage: ['taskId', 'title', 'hoverText', 'preview', 'phase', 'unread'],
     list: ['after', 'limit'],
     get: ['taskId'],
     requestWriteAccess: ['taskId', 'mode'],
-    startTeam: ['taskId'],
+    startTeam: ['taskId', 'workerPermissionMode'],
     getTeam: ['taskId'],
     setTeamPlan: ['taskId', 'plan'],
     releaseWorker: ['taskId', 'workerId', 'completedAt'],
@@ -82,6 +89,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     readMessages: ['taskId', 'after', 'limit', 'progressForRun'],
     cancel: ['runId', 'requestKey'],
     setHidden: ['taskId', 'hidden'],
+    open: ['taskId'],
     archive: ['taskId'],
   };
   if (typeof value.kind !== 'string' || !Object.hasOwn(allowed, value.kind)) return false;
@@ -89,7 +97,8 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   if (value.mobilePageId !== undefined && (typeof value.mobilePageId !== 'string' || !/^[a-f0-9-]{36}$/.test(value.mobilePageId))) return false;
   if (Object.keys(value).some((key) => !['type', 'kind', 'mobilePageId', ...allowed[kind]].includes(key)))
     return false;
-  if (kind === 'requestWriteAccess' && value.mode !== undefined && !['acceptEdits', 'auto'].includes(String(value.mode))) return false;
+  if (kind === 'startTeam' && value.workerPermissionMode !== undefined && !isPluginTeamWorkerPermissionMode(value.workerPermissionMode)) return false;
+  if (kind === 'requestWriteAccess' && value.mode !== undefined && value.mode !== 'acceptEdits' && !isPluginTeamWorkerPermissionMode(value.mode)) return false;
   const requires = (key: string) => text(value[key], 128);
   if (value.imProject !== undefined && (!text(value.imProject, 4096) || (value.imProject as string).includes('\0'))) return false;
   if (kind === 'create' && value.imProject !== undefined &&
@@ -114,8 +123,16 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
       !text(c.label, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS) || hasControlChar(c.label as string)) return false;
   }
   if (['create', 'send', 'cancel'].includes(value.kind) && !requires('requestKey')) return false;
-  if (['get', 'setModel', 'send', 'listRuns', 'readMessages', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'setHidden', 'archive'].includes(value.kind) && !requires('taskId'))
+  if (['get', 'setModel', 'send', 'listRuns', 'readMessages', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'setHidden', 'open', 'archive'].includes(value.kind) && !requires('taskId'))
     return false;
+  if (kind === 'createPage' && (!requires('requestKey') || !text(value.title, 100) ||
+      typeof value.viewId !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(value.viewId))) return false;
+  if (kind === 'updatePage' && (!requires('taskId') ||
+      !['title', 'hoverText', 'preview', 'phase', 'unread'].some(key => value[key] !== undefined) ||
+      (value.title !== undefined && !text(value.title, 100)) ||
+      !optionalPageText(value.hoverText) || !optionalPageText(value.preview) ||
+      (value.phase !== undefined && !(PLUGIN_PAGE_ACTIVITY_PHASES as readonly unknown[]).includes(value.phase)) ||
+      (value.unread !== undefined && value.unread !== true))) return false;
   if (kind === 'setHidden' && typeof value.hidden !== 'boolean') return false;
   if (value.hidden !== undefined && typeof value.hidden !== 'boolean') return false;
   if (value.permissionMode !== undefined && !isPluginTaskPermissionMode(value.permissionMode)) return false;
@@ -129,8 +146,6 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     (value.autoTitle !== undefined && typeof value.autoTitle !== 'boolean') ||
     (value.autoTitle === true ? value.title !== undefined : !text(value.title, 100))
   )) return false;
-  // A relayed photo, video or file may arrive without words, like an IM message: empty text
-  // is allowed only alongside the message's own attachments.
   const attachmentOnly = value.text === '' && Array.isArray(value.attachments) && value.attachments.length > 0;
   if (
     value.kind === 'send' &&
@@ -141,7 +156,6 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   )
     return false;
   if (value.relay !== undefined && !validPluginTaskRelay(value.relay)) return false;
-  // Only an explicit opt-in: `false` would hash differently from leaving it out.
   if (value.followUps !== undefined && value.followUps !== true) return false;
   if (value.progressForRun !== undefined && !requires('progressForRun')) return false;
   if (value.after !== undefined && !text(value.after, 1024)) return false;
@@ -182,7 +196,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
       (r.modelGroup !== undefined && !text(r.modelGroup, 128)) ||
       !['cc', 'codex', 'pi', 'acp'].includes(String(r.agentKind)) ||
       !text(r.providerId, 128) ||
-      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false || r.modelGroup !== undefined)) ||
+      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false)) ||
       !text(r.model, 256) ||
       (typeof r.effort !== 'string' || r.effort.length > 32) ||
       (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast')
@@ -192,7 +206,6 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   return true;
 }
 
-/** Sender binding is performed by the pipe; the payload can never claim a plugin identity. */
 export async function handlePluginTaskRequest(
   pluginId: string,
   value: unknown,
@@ -213,7 +226,7 @@ export async function handlePluginTaskRequest(
   });
   if (!validPluginTaskRequest(value)) return error('INVALID_REQUEST', 'Invalid task request');
   if (!permitted() && deps.ensureAuthorized) {
-    try { await deps.ensureAuthorized(); } catch { /* No UI or persistence failure grants nothing. */ }
+    try { await deps.ensureAuthorized(); } catch { }
   }
   if (!permitted()) return error('PERMISSION_DENIED', 'Plugin task capability is unavailable');
   const needsTargets = value.kind === 'imProjects' || value.kind === 'followImProject' ||
@@ -221,12 +234,10 @@ export async function handlePluginTaskRequest(
     (value.kind === 'create' && value.imProject !== undefined);
   if (needsTargets && !hasPluginTargetApproval(deps.getGhost(pluginId)) &&
     deps.getGhost(pluginId)?.manifest.agent?.targets === true && deps.ensureTargetsAuthorized) {
-    try { await deps.ensureTargetsAuthorized(); } catch { /* The existing Host consent flow alone grants access. */ }
+    try { await deps.ensureTargetsAuthorized(); } catch { }
   }
   if (needsTargets && (!permitted() || !hasPluginTargetApproval(deps.getGhost(pluginId))))
     return error('PERMISSION_DENIED', 'Shared IM projects require agent.targets approval');
-  // Background tasks need their own manifest declaration (agent.hiddenTasks with tasks);
-  // hidden:false on create is the default and stays available to every tasks plugin.
   const declaresHiddenTasks = () => ghostDeclaresHiddenTasks(deps.getGhost(pluginId)?.manifest);
   if (((value.kind === 'create' && value.hidden === true) || value.kind === 'setHidden') && !declaresHiddenTasks())
     return error('PERMISSION_DENIED', 'Background tasks require agent.hiddenTasks in ghost.json');
@@ -248,18 +259,17 @@ export async function handlePluginTaskRequest(
         messageRelay: true,
         autoTitle: true,
         createPermissionMode: true,
-        // getRun returns optional preview.text while the run's own execution is streaming.
+        teamWorkerPermissions: true,
+        fullAccessWriteRequest: true,
         runPreview: true,
         runProgress: true,
-        // send `followUps: true`: word sent back by tasks that turn opened becomes follow-up runs.
         followUps: true,
         imProjects: true,
-        // imProjectConfig, confirmImPermission and imOverride on create/followImProject.
         imProjectOverrides: true,
+        imProjectRestore: true,
         messageAttachments: {
           kinds: PLUGIN_ATTACHMENT_KINDS, maxCount: PLUGIN_ATTACHMENT_MAX_COUNT, maxBytes: PLUGIN_ATTACHMENT_MAX_BYTES,
           maxItemBytes: PLUGIN_ATTACHMENT_MAX_ITEM_BYTES, attachmentOnly: true,
-          // tasks.send `contextAttachments`: model-only references sharing the maxBytes budget.
           contextMaxCount: PLUGIN_CONTEXT_ATTACHMENT_MAX_COUNT,
         },
         hiddenTasks: declaresHiddenTasks(),
@@ -272,7 +282,6 @@ export async function handlePluginTaskRequest(
       return error('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     return { ok: true, data };
   } catch (err) {
-    // Only explicit public errors cross the sandbox boundary, never internal DB/path errors.
     if (
       object(err) &&
       err.name === 'PluginTaskError' &&

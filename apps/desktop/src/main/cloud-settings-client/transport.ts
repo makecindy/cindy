@@ -11,12 +11,10 @@ import { cloudRefusal } from '../../shared/cloudSettingsErrors';
 import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 
 export class CloudClientError extends Error {
-  /** For BUSY: how long the service asked to wait, when it said. */
   constructor(readonly code: CloudClientErrorCode, readonly retryAfterMs?: number) {
     super(code);
   }
 }
-// Only normalized login codes cross the native presentation boundary.
 const loginCodes = new Set([
   'RATE_LIMITED', 'INVALID_CODE', 'CODE_EXPIRED', 'CAPTCHA_REQUIRED', 'CAPTCHA_INVALID',
   'LOGIN_OWNERSHIP_MISMATCH', 'LOGIN_METHOD_UNAVAILABLE', 'LOGIN_STATE_INVALID',
@@ -44,7 +42,16 @@ export interface CloudClientHttp {
   ): Promise<unknown>;
 }
 
-export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
+export type CloudClientFetch = (
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+  beforeDispatch?: () => void,
+) => Promise<Response>;
+
+export function createCloudClientHttp(transport: typeof fetch | { guardedFetch: CloudClientFetch }): CloudClientHttp {
+  const fetcher: CloudClientFetch = typeof transport === 'function'
+    ? (input, init) => transport(input, init)
+    : transport.guardedFetch;
   return {
     async cancelLogin(baseUrl, attemptId, attemptSecret) {
       const base = new URL(baseUrl);
@@ -58,8 +65,6 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
         !/^[A-Za-z0-9_-]{32,256}$/u.test(attemptSecret)
       )
         throw new CloudClientError('CLOUD_SETTINGS_INVALID_RESPONSE');
-      // Only the old attempt capability is needed after a local account switch.
-      // No old/new account token or renderer-supplied URL is forwarded.
       const response = await fetcher(
         `${base.origin}${base.pathname.replace(/\/$/u, '')}/instance-login/api/attempts/${attemptId}/cancel`,
         {
@@ -98,6 +103,7 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
       const url = `${base.origin}${base.pathname.replace(/\/$/u, '')}${path}`;
       let response: Response;
       try {
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
         response = await fetcher(url, {
           method,
           headers: {
@@ -109,12 +115,14 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
           redirect: 'error',
           cache: 'no-store',
           referrerPolicy: 'no-referrer',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+          signal: requestSignal,
+        }, () => {
+          requestSignal.throwIfAborted();
+          assertCurrent();
         });
         assertCurrent();
         if (!response.ok) {
           const attempts = /^\/instance-login\/api\/attempts(?:\/|$)/u.test(path);
-          // A refusal (not authorized, suspended, over a limit, transferred) keeps its own code.
           if (attempts || response.status === 403 || response.status === 409) {
             const reader = response.body?.getReader();
             const chunks: Uint8Array[] = [];
@@ -130,7 +138,7 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
             } finally { reader.releaseLock(); }
             assertCurrent();
             let code: unknown;
-            try { code = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error?.code; } catch { /* sanitized below */ }
+            try { code = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error?.code; } catch { }
             if (attempts && typeof code === 'string' && loginCodes.has(code)) throw new CloudLoginRemoteError(code);
             const refusal = cloudRefusal(code);
             if (refusal) throw new CloudClientError(refusal);
@@ -184,7 +192,6 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
       } catch (error) {
         assertCurrent();
         if (error instanceof CloudClientError || error instanceof CloudLoginRemoteError) throw error;
-        // Never relay network errors, response bodies or credentials to the UI.
         throw new CloudClientError('CLOUD_SETTINGS_UNAVAILABLE');
       }
     },

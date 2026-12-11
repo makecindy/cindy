@@ -36,7 +36,6 @@ export interface PluginDetailViewProps {
   row: HostedRemoteCollectionItem;
   enabled: boolean;
   busy: boolean;
-  /** Navigation/read recovery may remain available during a pending management transaction. */
   statusRecoveryBusy?: boolean;
   online: boolean;
   model: PluginDetailModel;
@@ -45,16 +44,33 @@ export interface PluginDetailViewProps {
   settingsContent?: ReactNode;
   managementNotice?: PluginNoticeProps;
   uiApprovalNotice?: PluginNoticeProps;
+  pageNotice?: PluginNoticeProps;
   onEnabledChange(enabled: boolean): void;
   onOpen(surface: PluginPageSurface): void;
-  /** Opens the detailed introduction; omitted when the Host declared none. */
   onOpenReadme?(): void;
   onNewTask(): void;
   onChooseTask(): void;
   onResolveStatus(): void;
 }
 
-/** Android shares the page hierarchy and Host facts, with its platform Switch. */
+export function PluginToolsDisclosure({ expanded, onPress, testID }: { expanded: boolean; onPress(): void; testID?: string }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      onPress={onPress}
+      style={styles.toolsToggle}
+    >
+      <Text style={styles.toolsToggleText}>
+        {t(expanded ? "plugins.detail.showLess" : "plugins.detail.showAll")}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function PluginDetailView(p: PluginDetailViewProps) {
   const { t, i18n } = useTranslation(),
     { colors } = useTheme();
@@ -162,7 +178,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
           <View style={styles.identity}>
             <View style={styles.hero}>
               {uri &&
-              /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+              /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
                 <Image source={{ uri }} style={styles.icon} />
               ) : (
                 <View style={[styles.icon, styles.fallback]}>
@@ -223,21 +239,11 @@ export function PluginDetailView(p: PluginDetailViewProps) {
                 {t("plugins.detail.tools") + " · " + model.tools.length}
               </Text>
               {toolsOverflow ? (
-                <Pressable
+                <PluginToolsDisclosure
                   testID="plugins.toolsDisclosure"
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: toolsExpanded }}
+                  expanded={toolsExpanded}
                   onPress={() => setToolsExpanded(!toolsExpanded)}
-                  style={styles.toolsToggle}
-                >
-                  <Text style={styles.toolsToggleText}>
-                    {t(
-                      toolsExpanded
-                        ? "plugins.detail.showLess"
-                        : "plugins.detail.showAll",
-                    )}
-                  </Text>
-                </Pressable>
+                />
               ) : null}
             </View>
             <PluginToolChips

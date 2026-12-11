@@ -10,6 +10,7 @@ import {
   type RemoteText,
   type RemoteActionInvokeResponse,
 } from '@cindy/device-link';
+import { isPluginRecommendationSource } from '@cindy/plugin-protocol';
 import { validateNormalizedGhostManifest } from '../../../shared/ghost';
 import { createIpcError, isIpcErrorCode } from '../../../shared/ipc-errors';
 import { contributionPreflight } from '../../../shared/pluginContributionContract';
@@ -29,7 +30,6 @@ const pluginManagementClient = {
   protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
   primitives: ['status', 'markdown', 'action', 'form', 'list'],
 };
-/** Bound foreign Host declarations before any UI/manifest traversal. */
 export function boundedPluginResponse(
   value: unknown,
   depth = 0,
@@ -84,7 +84,6 @@ export async function invokePluginManagement(
   if (!boundedPluginResponse(response)) throw new Error('INVALID_RESPONSE');
   return response.result;
 }
-/** Old version-1 Hosts reject nonempty snapshot input before collecting their catalog. */
 export async function hasPluginCatalogPaging(deviceId: string): Promise<boolean> {
   try {
     const result = await invokePluginManagement(deviceId, 'snapshot', { read: 'capabilities' });
@@ -108,6 +107,8 @@ export function parsePluginManagementMarketPage(value: unknown): PluginMarketPag
       if ((key === 'official' || key === 'community') && count === undefined) return true;
       return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
     }) || (data.counts.official ?? 0) + (data.counts.community ?? 0) > data.counts.public
+      || (data.counts.organizationAdopted !== undefined && (!Number.isSafeInteger(data.counts.organizationAdopted)
+        || data.counts.organizationAdopted < 0 || data.counts.organizationAdopted > data.counts.public))
       || data.counts.all !== data.counts.public + data.counts.organization + data.counts.personal + data.counts.custom)))
     throw new Error('INVALID_RESPONSE');
   return { ...data, ...snapshot.market };
@@ -116,7 +117,8 @@ export function parsePluginManagementRecommendations(value: unknown): PluginMark
   const snapshot = parsePluginManagementSnapshot({ version: 1, ghosts: [], market: {
     items: value, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
   } });
-  if (snapshot.market.items.length > 12 || snapshot.market.items.some(item => item.scope !== 'public' || item.publisherKind !== 'official')
+  if (snapshot.market.items.length > 12 || snapshot.market.items.some(item =>
+    item.sourceType !== 'server' || !isPluginRecommendationSource(item.scope, item.publisherKind, 'public'))
     || new Set(snapshot.market.items.map(item => item.pluginId)).size !== snapshot.market.items.length)
     throw new Error('INVALID_RESPONSE');
   return snapshot.market.items;
@@ -140,6 +142,8 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
     (data.projectBrowse !== undefined && data.projectBrowse !== true) ||
     (data.communityPublication !== undefined && data.communityPublication !== true) ||
     (data.localShares !== undefined && data.localShares !== true) ||
+    (data.installFile !== undefined && typeof data.installFile !== 'boolean') ||
+    (data.installSource !== undefined && data.installSource !== true) ||
     (data.uiCapabilityApproval !== undefined && data.uiCapabilityApproval !== true) ||
     !data.ghosts.every(
       (g) =>
@@ -157,7 +161,6 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
     )
   )
     throw new Error('INVALID_RESPONSE');
-  // Target-local icon keys cannot be resolved against this computer's market.
   return {
     ...data,
     market: {

@@ -1,10 +1,34 @@
 import { apiFetchRaw } from '@/api/client';
-import { assertMobileLegacyMediaAllowed, canUploadEncryptedMobileMedia, tryUploadEncryptedMobileMedia } from '@/device-link/agentNetMediaRegistry';
+import {
+  acknowledgeNativeBackgroundUpload,
+  attachNativeBackgroundUpload,
+  createBackgroundUploadTransferId,
+  getNativeBackgroundUploadResult,
+  isAppInForeground,
+  isNativeBackgroundUploadSupported,
+  subscribeAppStateChange,
+  uploadFileInBackground,
+} from '@/session/nativeBackgroundUpload';
+import {
+  assertMobileLegacyMediaAllowed,
+  canUploadEncryptedMobileMedia,
+  prepareMobileAgentNetMedia,
+  tryUploadEncryptedMobileMedia,
+} from '@/device-link/agentNetMediaRegistry';
+import {
+  DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS,
+  DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS,
+  DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC,
+  directUploadPrimaryCutoffMs,
+  isSlowDirectUpload,
+  type DirectMediaRouteState,
+} from '@cindy/agent-net-protocol';
 import { fromBase64Url } from '@cindy/agent-net/portable';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { canMobilePeerUpload, tryMobilePeerUpload } from '@/device-link/peerFileRegistry';
+import { mobileAgentNetMediaRoute } from '@/device-link/agentNetMediaRouteStore';
+import { canAttemptMobilePeerUpload, canMobilePeerUpload, tryMobilePeerUpload } from '@/device-link/peerFileRegistry';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
-import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
+import { deviceLinkMediaApiBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
@@ -22,6 +46,7 @@ import {
   sha256MobileAttachmentBody,
   sha256MobileAttachmentFile,
   type MobileAttachmentChunkReader,
+  type MobileAttachmentFileOpener,
 } from '@/session/mobileAttachmentSha256';
 
 export interface MobileAttachmentUploadCandidate {
@@ -34,61 +59,142 @@ export interface MobileAttachmentPresignResult {
   putUrl: string;
   key: string;
   expiresAt: string;
-  /**
-   * 可选的加速线路签名地址:同一 bucket、同一 key、同样的签名头。服务端配置了加速
-   * 线路才返回,只在普通地址传输失败后的那次重试使用;缺省时上传行为与原来完全一致。
-   */
   accelerateUrl?: string;
 }
 
 export type MobileAttachmentUploadBody = BodyInit;
 
-/** 原生文件直传实现(可注入,测试用):返回 HTTP 状态码;signal 中止时应尽快取消传输。 */
 export type MobileAttachmentFileUploader = (
   putUrl: string,
   fileUri: string,
   headers: Record<string, string>,
-  opts?: { signal?: AbortSignal; onProgress?: (bytesSent: number) => void },
+  opts?: {
+    signal?: AbortSignal;
+    onProgress?: (bytesSent: number) => void;
+    transferId?: string;
+    persistResult?: boolean;
+  },
 ) => Promise<{ status: number; body?: string }>;
+
+export interface MobileAttachmentOssPendingTransfer {
+  transferId: string;
+  kind: 'oss';
+  key?: string;
+  sha256?: string;
+  mimeType?: string;
+  expiresAt?: string;
+}
 
 interface UploadDeps {
   apiFetch?: typeof apiFetchRaw;
   fetch?: typeof fetch;
   uploadFile?: MobileAttachmentFileUploader;
   readFileChunk?: MobileAttachmentChunkReader;
+  openFile?: MobileAttachmentFileOpener;
   snapshotFile?: (uri: string) => Promise<{ uri: string; size: number; cleanup?: () => Promise<void> }>;
   retainImage?: (ref: string, uri: string) => Promise<void>;
 }
 
-/** presign 是小 POST,不该吃满默认 20s 超时;弱网抖动重试一次(重复 presign 无副作用,PUT 前不产生对象)。 */
 const PRESIGN_TIMEOUT_MS = 12_000;
 const PRESIGN_MAX_ATTEMPTS = 2;
 
-// Preserve the existing helper import for upload callers.
 export { effectiveUploadMimeType } from '@/session/attachments';
+
+function isLegacyPresignCleanupAllowed(
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  route: number,
+): boolean {
+  if (!isMobileAuthOwnerCurrent(owner) || route !== getSelfHostedRelayRouteGeneration()) {
+    return false;
+  }
+  try {
+    assertMobileLegacyMediaAllowed();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function presignMobileAttachmentUpload(
   candidate: MobileAttachmentUploadCandidate,
   options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
+  prepared?: () => void,
 ): Promise<MobileAttachmentPresignResult> {
-  assertMobileLegacyMediaAllowed();
+  const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
+  const guard = prepared ?? await prepareMobileAgentNetMedia();
   const apiFetch = options.deps?.apiFetch ?? apiFetchRaw;
   const result = await withTransientRemoteRetry(
-    () => apiFetch<MobileAttachmentPresignResult>('/api/device-link/media/presign-put', {
-      baseUrl: options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL,
-      method: 'POST',
-      token: options.token,
-      timeoutMs: PRESIGN_TIMEOUT_MS,
-      body: {
-        size: candidate.size,
-        contentType: effectiveUploadMimeType(candidate.mimeType),
-        ext: uploadExtForName(candidate.name),
-        ...(options.sharedTaskId ? { sharedTaskId: options.sharedTaskId } : {}),
-      },
-    }),
+    () => {
+      guard();
+      assertMobileLegacyMediaAllowed();
+      return apiFetch<MobileAttachmentPresignResult>('/api/device-link/media/presign-put', {
+        baseUrl: options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL,
+        method: 'POST',
+        token: options.token,
+        timeoutMs: PRESIGN_TIMEOUT_MS,
+        body: {
+          size: candidate.size,
+          contentType: effectiveUploadMimeType(candidate.mimeType),
+          ext: uploadExtForName(candidate.name),
+          ...(options.sharedTaskId ? { sharedTaskId: options.sharedTaskId } : {}),
+        },
+      });
+    },
     { maxAttempts: PRESIGN_MAX_ATTEMPTS },
   );
-  return normalizePresignResult(result);
+  const normalized = normalizePresignResult(result);
+  try {
+    guard();
+  } catch (error) {
+    if (isLegacyPresignCleanupAllowed(owner, route)) {
+      await deleteMobileAttachmentUpload(normalized.key, options).catch(() => undefined);
+    }
+    throw error;
+  }
+  return normalized;
+}
+
+async function hashAndPresignAttachment(
+  sha256Promise: Promise<string>,
+  candidate: MobileAttachmentUploadCandidate,
+  options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
+  prepared: () => void,
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  route: number,
+  onPresignFailure?: () => void,
+): Promise<[string, MobileAttachmentPresignResult]> {
+  const discardKey = async (key: string) => {
+    if (isLegacyPresignCleanupAllowed(owner, route)) {
+      await deleteMobileAttachmentUpload(key, options).catch(() => undefined);
+    }
+  };
+  let parallelFailed = false;
+  let presignedKey: string | null = null;
+  const presignPromise = presignMobileAttachmentUpload(candidate, options, prepared).then(
+    (result) => {
+      presignedKey = result.key;
+      if (parallelFailed) {
+        void discardKey(result.key);
+      }
+      return result;
+    },
+    (error) => {
+      onPresignFailure?.();
+      throw error;
+    },
+  );
+  void sha256Promise.catch(() => undefined);
+  void presignPromise.catch(() => undefined);
+  try {
+    return await Promise.all([sha256Promise, presignPromise]);
+  } catch (error) {
+    parallelFailed = true;
+    if (presignedKey) {
+      await discardKey(presignedKey);
+    }
+    throw error;
+  }
 }
 
 export async function putMobileAttachmentUpload(
@@ -96,7 +202,7 @@ export async function putMobileAttachmentUpload(
   body: MobileAttachmentUploadBody,
   mimeType: string | undefined,
   deps: UploadDeps = {},
-  opts: Pick<UploadRecoveryOptions, 'accelerateUrl'> = {},
+  opts: Pick<UploadRecoveryOptions, 'accelerateUrl' | 'assertCurrent' | 'sizeBytes' | 'mediaRoute'> = {},
 ): Promise<void> {
   const fetchImpl = deps.fetch ?? fetch;
   await putAttachmentWithRecovery(putUrl, async (url, signal) => {
@@ -110,25 +216,21 @@ export async function putMobileAttachmentUpload(
       status: response.status,
       body: response.ok ? undefined : await readResponseTextSafe(response),
     };
-  }, { accelerateUrl: opts.accelerateUrl });
+  }, opts);
 }
 
 function buildMobileAttachmentUploadHeaders(mimeType: string | undefined): Record<string, string> {
   return {
-    // 恒发 Content-Type(缺失走 effectiveUploadMimeType 兜底),与 presign 同源同值,
-    // 保证参与 OSS 签名的 header 两边永远一致。
     'Content-Type': effectiveUploadMimeType(mimeType),
     'x-oss-object-acl': 'private',
   };
 }
 
-/** 从 OSS 错误响应体提取 <Code>(SignatureDoesNotMatch / AccessDenied 等),定位 403 类失败用。 */
 function extractOssErrorCode(body: string | undefined): string | null {
   const match = body?.match(/<Code>([^<]{1,64})<\/Code>/);
   return match ? match[1] : null;
 }
 
-/** 读失败响应体(测试 mock 可能没有 text();读不到不影响报错主流程)。 */
 async function readResponseTextSafe(response: Response): Promise<string | undefined> {
   try {
     return await response.text();
@@ -137,27 +239,27 @@ async function readResponseTextSafe(response: Response): Promise<string | undefi
   }
 }
 
-/**
- * 原生直传本地文件(expo-file-system createUploadTask)。
- * 不走 fetch(file://) + Response.blob():新架构运行时里 Response 会退化成 ArrayBuffer
- * 体,而 RN 的 Blob 不接受 ArrayBuffer 分片,直接抛
- * "Creating blobs from 'ArrayBuffer' and 'ArrayBufferView' are not supported"。
- * sessionType 必须显式 FOREGROUND:expo 默认 BACKGROUND 会把传输交给 iOS 的
- * nsurlsessiond 后台守护进程,该通道对交互式短上传有一族传输层玄学失败
- * (NSURLErrorDomain -1 / -997 / -999,线上实撞 Code=-1 "unknown error");
- * 用户停在输入框前台等结果,不需要后台会话语义,走进程内前台会话绕开。
- * 用 createUploadTask 而非 uploadAsync:UploadTask 有 cancelAsync,signal 中止
- * (超时 / 用户 X 掉)时能真正断掉传输,不再让僵死连接吊着调用方。
- * 动态 import 保证本模块在 vitest(node 环境)下可被导入——测试路径全部经 deps.uploadFile 注入。
- */
 async function uploadFileNative(
   putUrl: string,
   fileUri: string,
   headers: Record<string, string>,
-  opts: { signal?: AbortSignal; onProgress?: (bytesSent: number) => void } = {},
+  opts: {
+    signal?: AbortSignal;
+    onProgress?: (bytesSent: number) => void;
+    transferId?: string;
+    persistResult?: boolean;
+  } = {},
 ): Promise<{ status: number; body?: string }> {
-  const FileSystem = await import('expo-file-system/legacy');
   if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
+  if (isNativeBackgroundUploadSupported()) {
+    return uploadFileInBackground(putUrl, fileUri, headers, {
+      signal: opts.signal,
+      onProgress: opts.onProgress,
+      transferId: opts.transferId,
+      persistResult: opts.persistResult,
+    });
+  }
+  const FileSystem = await import('expo-file-system/legacy');
   const task = FileSystem.createUploadTask(putUrl, fileUri, {
     headers,
     httpMethod: 'PUT',
@@ -170,7 +272,6 @@ async function uploadFileNative(
   opts.signal?.addEventListener('abort', onAbort);
   try {
     const result = await task.uploadAsync();
-    // 取消后 uploadAsync resolve undefined/null(而非 reject),归一化成异常让上层分诊。
     if (!result) throw new Error(uploadAbortedMessage());
     return { status: result.status, body: result.body };
   } finally {
@@ -178,41 +279,80 @@ async function uploadFileNative(
   }
 }
 
-/**
- * 同一份不可变字节最多两次 PUT，不重新创建附件或发送消息。服务端给了加速线路时，
- * 第二次改走加速地址（同一对象），否则仍重试原签名地址；次数与判定条件不变。
- */
 const UPLOAD_TRANSPORT_ATTEMPTS = 2;
 const PUT_IDLE_TIMEOUT_MS = 60_000;
 const PUT_ATTEMPT_TIMEOUT_MS = 120_000;
 const PUT_RETRY_DELAY_MS = 800;
 
-// i18n 文案取值放函数里(而非模块顶层常量):模块顶层求值会把语言冻结在加载时刻,
-// LocaleProvider 挂载后的语言切换就读不到,故在抛错点当场求值。
 const uploadAbortedMessage = () => i18n.t('composer.upload.cancelled');
 const uploadTimeoutMessage = () => i18n.t('composer.upload.timeout');
 
+type RetryableUploadErrorCode = 'REQUEST_TIMEOUT' | 'NETWORK_UNAVAILABLE' | 'UPLOAD_RETRYABLE_HTTP';
+
+function createRetryableUploadError(
+  message: string,
+  reason: RetryableUploadErrorCode,
+  cause?: unknown,
+): Error {
+  const err = new Error(message) as Error & {
+    retryable: true;
+    retryableReason: RetryableUploadErrorCode;
+    cause?: unknown;
+  };
+  err.retryable = true;
+  err.retryableReason = reason;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
 interface UploadRecoveryOptions {
   signal?: AbortSignal;
-  /** 最终失败后原生 PUT 仍迟到成功时，再回收中转对象。 */
+  assertCurrent?(): void;
   onLateSuccess?: () => void;
-  /** 服务端签发的加速线路地址；只用于普通地址可重试失败后的那一次重试。 */
   accelerateUrl?: string;
+  sizeBytes?: number;
+  mediaRoute?: DirectMediaRouteState;
+  onProgress?: (loaded: number, total: number) => void;
+  backgroundManaged?: boolean;
+}
+
+function primaryUploadCutoffMs(sizeBytes: number | undefined, reportsProgress: boolean): number {
+  if (reportsProgress) return directUploadPrimaryCutoffMs(sizeBytes ?? 1);
+  if (sizeBytes === undefined) return DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS;
+  const scaled = Math.ceil(Math.max(1, sizeBytes) / DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC) * 1000;
+  return Math.max(directUploadPrimaryCutoffMs(sizeBytes), Math.min(PUT_ATTEMPT_TIMEOUT_MS, scaled));
 }
 
 async function putAttachmentWithRecovery(
   putUrl: string,
-  send: (url: string, signal: AbortSignal, onProgress: (bytesSent: number) => void) => Promise<{ status: number; body?: string }>,
+  send: (url: string, signal: AbortSignal, onProgress: (bytesSent: number) => void, transferId?: string) => Promise<{ status: number; body?: string }>,
   opts: UploadRecoveryOptions = {},
   reportsProgress = false,
+  prepareTransfer?: () => Promise<string>,
 ): Promise<void> {
   let terminalFailure = false;
   let lastError: unknown;
+  const hasAccelerate = !!opts.accelerateUrl;
+  const preferAccelerateFirst = hasAccelerate && (opts.mediaRoute?.prefersAccelerate() ?? false);
+  const primaryCutoffMs = hasAccelerate ? primaryUploadCutoffMs(opts.sizeBytes, reportsProgress) : undefined;
+  const plan: Array<{ viaAccelerate: boolean; probingPrimary: boolean }> = hasAccelerate
+    ? (preferAccelerateFirst
+        ? [{ viaAccelerate: true, probingPrimary: false }, { viaAccelerate: false, probingPrimary: false }]
+        : [{ viaAccelerate: false, probingPrimary: true }, { viaAccelerate: true, probingPrimary: false }])
+    : Array.from({ length: UPLOAD_TRANSPORT_ATTEMPTS }, () => ({ viaAccelerate: false, probingPrimary: false }));
+  let primaryProbeAborted = false;
   try {
-    for (let attempt = 0; attempt < UPLOAD_TRANSPORT_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < plan.length; attempt += 1) {
       if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
-      const viaAccelerate = attempt > 0 && !!opts.accelerateUrl;
+      opts.assertCurrent?.();
+      const transferId = prepareTransfer ? await prepareTransfer() : undefined;
+      if (prepareTransfer) {
+        if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
+        opts.assertCurrent?.();
+      }
+      const { viaAccelerate, probingPrimary } = plan[attempt]!;
       const url = viaAccelerate ? opts.accelerateUrl! : putUrl;
+      const attemptStartedAt = Date.now();
       const controller = new AbortController();
       let rejectWait!: (error: Error) => void;
       const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
@@ -221,28 +361,64 @@ async function putAttachmentWithRecovery(
         controller.abort();
       };
       opts.signal?.addEventListener('abort', cancel);
-      // Reject the JS wait independently of native cancellation. Some native calls
-      // never settle even after cancelAsync; their late result cannot win this attempt.
+      let timedOutByProbe = false;
       const expire = () => {
-        rejectWait(new Error(uploadTimeoutMessage()));
+        if (probingPrimary) timedOutByProbe = true;
+        rejectWait(createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT'));
         controller.abort();
       };
-      // fetch 没有进度事件，保留完整单次预算；原生上传有进度，只在字节停滞时判超时，
-      // 不设总时限——附件不限大小，持续有进度的大文件不能被固定预算掐断。
-      const timer = reportsProgress ? undefined : setTimeout(expire, PUT_ATTEMPT_TIMEOUT_MS);
-      let idleTimer = setTimeout(expire, reportsProgress ? PUT_IDLE_TIMEOUT_MS : PUT_ATTEMPT_TIMEOUT_MS);
+      const attemptTimeoutMs = probingPrimary ? primaryCutoffMs! : PUT_ATTEMPT_TIMEOUT_MS;
+      const idleTimeoutMs = probingPrimary ? primaryCutoffMs! : (reportsProgress ? PUT_IDLE_TIMEOUT_MS : PUT_ATTEMPT_TIMEOUT_MS);
+      const isAppActive = () => isAppInForeground();
+      const backgroundManaged = opts.backgroundManaged === true;
+      let timer: ReturnType<typeof setTimeout> | undefined = reportsProgress ? undefined : setTimeout(expire, attemptTimeoutMs);
+      let idleTimer: ReturnType<typeof setTimeout> | undefined = (!backgroundManaged || isAppActive())
+        ? setTimeout(expire, idleTimeoutMs)
+        : undefined;
       let lastBytesSent = 0;
       let settled = false;
+      let slowProbeTimer: ReturnType<typeof setTimeout> | undefined = probingPrimary && reportsProgress && (!backgroundManaged || isAppActive())
+        ? setTimeout(() => {
+            if (settled || controller.signal.aborted) return;
+            if (backgroundManaged && !isAppActive()) return;
+            const elapsedMs = Date.now() - attemptStartedAt;
+            const fullySent = opts.sizeBytes !== undefined && lastBytesSent >= opts.sizeBytes;
+            if (!fullySent && (lastBytesSent === 0 || isSlowDirectUpload(lastBytesSent, elapsedMs))) {
+              expire();
+            }
+          }, DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS)
+        : undefined;
+      const appStateSub = backgroundManaged
+        ? subscribeAppStateChange((state) => {
+            if (settled || controller.signal.aborted) return;
+            if (state === 'active') {
+              if (!idleTimer) idleTimer = setTimeout(expire, idleTimeoutMs);
+            } else {
+              if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+              if (slowProbeTimer) { clearTimeout(slowProbeTimer); slowProbeTimer = undefined; }
+            }
+          })
+        : null;
       const onProgress = (bytesSent: number) => {
         if (settled || controller.signal.aborted || !Number.isFinite(bytesSent) || bytesSent <= lastBytesSent) return;
         lastBytesSent = bytesSent;
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(expire, PUT_IDLE_TIMEOUT_MS);
+        if (opts.onProgress && opts.sizeBytes !== undefined) {
+          try { opts.onProgress(Math.min(bytesSent, opts.sizeBytes), opts.sizeBytes); } catch {}
+        }
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = (!backgroundManaged || isAppActive()) ? setTimeout(expire, idleTimeoutMs) : undefined;
+        if (probingPrimary && (!backgroundManaged || isAppActive())) {
+          const elapsedMs = Date.now() - attemptStartedAt;
+          const fullySent = opts.sizeBytes !== undefined && bytesSent >= opts.sizeBytes;
+          if (!fullySent && elapsedMs >= DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS && isSlowDirectUpload(bytesSent, elapsedMs)) {
+            expire();
+          }
+        }
       };
       let result: { status: number; body?: string };
       try {
         result = await Promise.race([
-          send(url, controller.signal, onProgress).then((value) => {
+          send(url, controller.signal, onProgress, transferId).then((value) => {
             if (terminalFailure && value.status >= 200 && value.status < 300) opts.onLateSuccess?.();
             return value;
           }),
@@ -250,31 +426,64 @@ async function putAttachmentWithRecovery(
         ]);
       } catch (error) {
         if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
+        if (timedOutByProbe) primaryProbeAborted = true;
         lastError = controller.signal.aborted
-          ? new Error(uploadTimeoutMessage())
-          : new Error(i18n.t('composer.upload.failedNetwork', { detail: summarizeTransportError(error) }));
+          ? createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT', error)
+          : createRetryableUploadError(
+              i18n.t('composer.upload.failedNetwork', { detail: summarizeTransportError(error) }),
+              'NETWORK_UNAVAILABLE',
+              error,
+            );
         result = { status: 0 };
       } finally {
         settled = true;
-        clearTimeout(timer);
-        clearTimeout(idleTimer);
+        if (timer) clearTimeout(timer);
+        if (idleTimer) clearTimeout(idleTimer);
+        if (slowProbeTimer) clearTimeout(slowProbeTimer);
+        appStateSub?.remove();
         opts.signal?.removeEventListener('abort', cancel);
       }
       if (result.status >= 200 && result.status < 300) {
-        // 只记线路种类，不记地址：签名地址可直接复用上传。
-        if (viaAccelerate) mobileDebugLog('info', 'device-link', 'attachment upload recovered via accelerate route');
+        const elapsedMs = Math.max(0, Date.now() - attemptStartedAt);
+        if (viaAccelerate) {
+          if (attempt > 0) {
+            opts.mediaRoute?.preferAccelerate();
+            mobileDebugLog('info', 'device-link', 'attachment upload recovered via accelerate route');
+          } else {
+            opts.mediaRoute?.noteAccelerateHealthy();
+          }
+        } else if (attempt > 0) {
+          opts.mediaRoute?.notePrimaryHealthy();
+        } else if (opts.sizeBytes !== undefined) {
+          opts.mediaRoute?.notePrimaryUploadOutcome(opts.sizeBytes, elapsedMs, hasAccelerate);
+        } else {
+          opts.mediaRoute?.notePrimaryHealthy();
+        }
         return;
+      }
+      if (viaAccelerate) {
+        opts.mediaRoute?.clearAccelerate();
+        if (primaryProbeAborted && attempt + 1 === plan.length) {
+          plan.push({ viaAccelerate: false, probingPrimary: false });
+        }
       }
       if (result.status !== 0) {
         const code = extractOssErrorCode(result.body);
-        lastError = new Error(i18n.t('composer.upload.failedHttp', {
+        const retryableHttp = result.status === 408 || result.status === 429 || result.status >= 500;
+        const message = i18n.t('composer.upload.failedHttp', {
           status: result.status, code: code ? ` (${code})` : '',
-        }));
-        // 权限、签名和内容错误不会因重试恢复；仅自动恢复临时传输/服务错误。
-        if (result.status !== 408 && result.status !== 429 && result.status < 500) throw lastError;
+        });
+        lastError = retryableHttp
+          ? createRetryableUploadError(message, 'UPLOAD_RETRYABLE_HTTP')
+          : new Error(message);
+        const fallbackFromAccelerate = viaAccelerate && attempt + 1 < plan.length;
+        if (!retryableHttp && !fallbackFromAccelerate) throw lastError;
       }
-      if (attempt + 1 < UPLOAD_TRANSPORT_ATTEMPTS) {
-        await new Promise<void>((resolve) => setTimeout(resolve, PUT_RETRY_DELAY_MS));
+      if (attempt + 1 < plan.length) {
+        const nextViaAccelerate = plan[attempt + 1]!.viaAccelerate;
+        if (nextViaAccelerate === viaAccelerate) {
+          await new Promise<void>((resolve) => setTimeout(resolve, PUT_RETRY_DELAY_MS));
+        }
       }
     }
     throw lastError;
@@ -289,23 +498,41 @@ export async function putMobileAttachmentUploadFromFile(
   fileUri: string,
   mimeType: string | undefined,
   deps: UploadDeps = {},
-  opts: UploadRecoveryOptions & { signedHeaders?: Readonly<Record<string, string>> } = {},
+  opts: UploadRecoveryOptions & {
+    signedHeaders?: Readonly<Record<string, string>>;
+    onTransferAttempt?: (transferId: string) => Promise<void> | void;
+  } = {},
 ): Promise<void> {
   const uploadFile = deps.uploadFile ?? uploadFileNative;
-  // Chat Server signs a different header set from device-link. Never add OSS
-  // headers to an already signed request; preserve the device-link default.
+  const backgroundManaged = opts.backgroundManaged ?? (!deps.uploadFile && isNativeBackgroundUploadSupported());
   const headers = opts.signedHeaders ? { ...opts.signedHeaders } : buildMobileAttachmentUploadHeaders(mimeType);
-  await putAttachmentWithRecovery(putUrl, (url, signal, onProgress) => uploadFile(url, fileUri, headers, { signal, onProgress }), opts, true);
+  let previousTransferId: string | undefined;
+  const onTransferAttempt = opts.onTransferAttempt;
+  await putAttachmentWithRecovery(
+    putUrl,
+    (url, signal, onProgress, transferId) => uploadFile(url, fileUri, headers, {
+      signal,
+      onProgress,
+      ...(transferId ? { transferId, persistResult: true } : {}),
+    }),
+    { ...opts, backgroundManaged },
+    true,
+    onTransferAttempt ? async () => {
+      const transferId = createBackgroundUploadTransferId();
+      await onTransferAttempt(transferId);
+      if (previousTransferId) await acknowledgeNativeBackgroundUpload(previousTransferId);
+      previousTransferId = transferId;
+      return transferId;
+    } : undefined,
+  );
 }
 
-/** 原生 NSError 描述冗长(整条预签名 URL 都在里面),截前段给用户当排查线索即可。 */
 function summarizeTransportError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const firstLine = raw.split('\n')[0] ?? raw;
   return firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine;
 }
 
-/** 读本地文件字节数(拿不到时返回 0,由调用方决定兜底 / 报错)。 */
 export async function statMobileAttachmentFileSize(uri: string): Promise<number> {
   const FileSystem = await import('expo-file-system/legacy');
   const info = await FileSystem.getInfoAsync(uri);
@@ -317,26 +544,38 @@ export async function uploadMobileAttachment(
   body: MobileAttachmentUploadBody,
   options: { token: string | null; sharedTaskId?: string; deviceId?: string; id?: string; deps?: UploadDeps },
 ): Promise<RemoteSerializedAttachment> {
-  // presign 前先校验体积:超出 OSS 上限的文件若先 presign + PUT、再在
-  // buildMobileUploadedAttachment 处被拒,会在 device-link OSS 桶里留下永不被引用的孤儿对象。
+  const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
   assertMobileDocumentSize(candidate.size);
+  const prepared = await prepareMobileAgentNetMedia({ deviceId: options.deviceId });
   const encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
     size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), read: async (offset, length) => {
       if (body instanceof Blob) return new Uint8Array(await body.slice(offset, offset + length).arrayBuffer());
       if (body instanceof ArrayBuffer) return new Uint8Array(body, offset, length);
       if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset + offset, length);
       throw new Error('AGENT_NET_NATIVE_FILE_SOURCE_REQUIRED');
-    } });
+    } }, prepared);
   if (encrypted) {
     const attachment = buildMobileUploadedAttachment({ ...candidate, id: options.id, ossKey: encrypted.key, sha256: encrypted.sha256 });
     if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
     return attachment;
   }
   assertMobileOssAttachmentSize(candidate.size);
-  const sha256 = await sha256MobileAttachmentBody(body, candidate.size);
-  const presigned = await presignMobileAttachmentUpload(candidate, options);
+  const mediaBase = options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL;
+  const sha256Promise = sha256MobileAttachmentBody(body, candidate.size);
+  const [sha256, presigned] = await hashAndPresignAttachment(
+    sha256Promise,
+    candidate,
+    options,
+    prepared,
+    owner,
+    route,
+  );
   await putMobileAttachmentUpload(presigned.putUrl, body, candidate.mimeType, options.deps, {
     accelerateUrl: presigned.accelerateUrl,
+    assertCurrent: prepared,
+    sizeBytes: candidate.size,
+    mediaRoute: mobileAgentNetMediaRoute(mediaBase),
   });
   const attachment = buildMobileUploadedAttachment({
     id: options.id,
@@ -352,7 +591,6 @@ export async function uploadMobileAttachment(
   return attachment;
 }
 
-/** uploadMobileAttachment 的本地文件版:presign 后由原生层直传 fileUri,全程不经 JS Blob。 */
 export async function uploadMobileAttachmentFromFile(
   candidate: MobileAttachmentUploadCandidate,
   fileUri: string,
@@ -363,16 +601,20 @@ export async function uploadMobileAttachmentFromFile(
     id?: string;
     deps?: UploadDeps;
     signal?: AbortSignal;
-    /** The outbox can remove a record without aborting its already-running upload. */
     isActive?: () => boolean;
+    onProgress?: (loaded: number, total: number) => void;
+    pendingTransfer?: MobileAttachmentOssPendingTransfer;
+    onPendingTransfer?: (transfer: MobileAttachmentOssPendingTransfer | null) => Promise<void> | void;
   },
 ): Promise<RemoteSerializedAttachment> {
   const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
   const isActive = () => !!owner.accountKey && isMobileAuthOwnerCurrent(owner)
     && !options.signal?.aborted && (options.isActive?.() ?? true);
   assertMobileDocumentSize(candidate.size);
-  // 直连不设体积上限;超过 OSS 上限的附件只能直连——先确认直连可用(只查对端能力),
-  // 不可用就在快照和摘要之前失败,不白复制、白读一遍数 GB 的文件。
+  const assertCurrent = () => { if (!isActive()) throw new Error('AGENT_NET_OWNER_CHANGED'); };
+  const prepared = await prepareMobileAgentNetMedia({ deviceId: options.deviceId, signal: options.signal, assertCurrent });
+  prepared();
   const peerCandidate = !!options.deviceId && !options.sharedTaskId;
   if (
     !isWithinMobileOssAttachmentLimit(candidate.size) &&
@@ -386,8 +628,6 @@ export async function uploadMobileAttachmentFromFile(
     : options.deps?.readFileChunk
       ? { uri: fileUri, size: candidate.size }
       : await snapshotMobileAttachmentFile(fileUri);
-  // Both the composer and the background outbox upload here. Keep the exact hashed
-  // snapshot before cleanup; retaining only in the composer loses background sends.
   const retain = async (attachment: RemoteSerializedAttachment) => {
     if (attachment.category === 'image' && isActive()) {
       try {
@@ -397,7 +637,7 @@ export async function uploadMobileAttachmentFromFile(
           const { registerSentAttachmentThumb } = await import('@/session/sentAttachmentThumbStore');
           await registerSentAttachmentThumb(attachment.url ?? attachment.path, snapshot.uri, undefined, isActive);
         }
-      } catch { /* Optional local copy must not turn a completed upload into a failed send. */ }
+      } catch { }
     }
     return attachment;
   };
@@ -405,36 +645,150 @@ export async function uploadMobileAttachmentFromFile(
     if (snapshot.size !== candidate.size) {
       throw new Error(`Attachment size changed: expected ${candidate.size}, actual ${snapshot.size}`);
     }
-    const encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
-      size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
-      assertCurrent: () => { if (!isActive()) throw new Error('AGENT_NET_OWNER_CHANGED'); },
-      read: async (offset, length) => {
-        const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
-          : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
-        return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
-      } });
+    let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
+    let encrypted: { key: string; sha256: string } | null;
+    try {
+      encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
+        size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
+        assertCurrent,
+        read: async (offset, length) => {
+          if (!options.deps?.readFileChunk && (options.deps?.openFile || snapshot.uri.startsWith('file://'))) {
+            if (!nativeEncryptedReadHandle) {
+              if (options.deps?.openFile) {
+                nativeEncryptedReadHandle = await options.deps.openFile(snapshot.uri);
+              } else {
+                const { File } = await import('expo-file-system');
+                nativeEncryptedReadHandle = new File(snapshot.uri).open();
+              }
+            }
+            nativeEncryptedReadHandle.offset = offset;
+            return await nativeEncryptedReadHandle.readBytes(length);
+          }
+          const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
+            : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
+          return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+        } }, prepared);
+    } finally {
+      try {
+        nativeEncryptedReadHandle?.close();
+      } catch {
+      }
+    }
     if (encrypted) {
       const attachment = buildMobileUploadedAttachment({ ...candidate, id: options.id, ossKey: encrypted.key, sha256: encrypted.sha256 });
       if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
       return await retain(attachment);
     }
-    const sha256 = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
-      readChunk: options.deps?.readFileChunk,
-      signal: options.signal,
-    });
-    if (peerCandidate) {
+    if (
+      options.pendingTransfer?.kind === 'oss'
+      && options.pendingTransfer.key
+      && options.pendingTransfer.sha256
+      && !options.deps?.uploadFile
+      && isNativeBackgroundUploadSupported()
+    ) {
+      const pending = options.pendingTransfer;
+      const query = await getNativeBackgroundUploadResult(pending.transferId);
+      let recoveredOk = query.state === 'completed'
+        && typeof query.status === 'number'
+        && query.status >= 200
+        && query.status < 300
+        && !query.errorCode;
+      if (!recoveredOk && query.state === 'active') {
+        try {
+          const attached = await attachNativeBackgroundUpload(pending.transferId, {
+            signal: options.signal,
+            onProgress: (bytesSent) => {
+              if (options.onProgress) options.onProgress(Math.min(bytesSent, candidate.size), candidate.size);
+            },
+          });
+          recoveredOk = !!attached && attached.status >= 200 && attached.status < 300;
+        } catch (error) {
+          if (options.signal?.aborted) throw new Error(uploadAbortedMessage());
+          recoveredOk = false;
+        }
+      }
+      prepared();
+      if (recoveredOk) {
+        const recoveredAttachment = buildMobileUploadedAttachment({
+          id: options.id,
+          ossKey: pending.key!,
+          name: candidate.name,
+          size: candidate.size,
+          sha256: pending.sha256!,
+          mimeType: candidate.mimeType,
+        });
+        if (recoveredAttachment) return await retain(recoveredAttachment);
+      }
+      await options.onPendingTransfer?.(null);
+      await acknowledgeNativeBackgroundUpload(pending.transferId);
+    }
+    const mediaBase = options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL;
+    const attemptPeer = peerCandidate && canAttemptMobilePeerUpload(options.deviceId!, candidate.size);
+    let sha256: string;
+    let presigned: MobileAttachmentPresignResult;
+    if (attemptPeer) {
+      sha256 = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
+        readChunk: options.deps?.readFileChunk,
+        openFile: options.deps?.openFile,
+        signal: options.signal,
+      });
+      prepared();
       const peerRef = await tryMobilePeerUpload(options.deviceId!, snapshot.uri, {
         size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name,
-      }, options.signal);
+      }, options.signal, options.onProgress);
       if (peerRef) {
         const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
         if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
         return await retain(attachment);
       }
-      // 直连没走通:OSS 保底只收上限以内的附件,presign 前拦下,避免孤儿对象。
       assertMobileOssAttachmentSize(candidate.size);
+      presigned = await presignMobileAttachmentUpload(candidate, options, prepared);
+    } else {
+      assertMobileOssAttachmentSize(candidate.size);
+      const hashAbort = new AbortController();
+      const forwardAbort = () => hashAbort.abort();
+      if (options.signal?.aborted) hashAbort.abort();
+      else options.signal?.addEventListener('abort', forwardAbort, { once: true });
+      const sha256Promise = sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
+        readChunk: options.deps?.readFileChunk,
+        openFile: options.deps?.openFile,
+        signal: hashAbort.signal,
+      });
+      try {
+        [sha256, presigned] = await hashAndPresignAttachment(
+          sha256Promise,
+          candidate,
+          options,
+          prepared,
+          owner,
+          route,
+          () => hashAbort.abort(),
+        );
+      } finally {
+        options.signal?.removeEventListener('abort', forwardAbort);
+        await sha256Promise.catch(() => undefined);
+      }
     }
-    const presigned = await presignMobileAttachmentUpload(candidate, options);
+    const discard = async () => {
+      if (isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()) {
+        await deleteMobileAttachmentUpload(presigned.key, options).catch(() => undefined);
+      }
+    };
+    let persistedTransferId: string | undefined;
+    const onPendingTransfer = options.onPendingTransfer;
+    const onTransferAttempt = onPendingTransfer && !options.deps?.uploadFile && isNativeBackgroundUploadSupported()
+      ? async (transferId: string) => {
+        await onPendingTransfer({
+          transferId,
+          kind: 'oss',
+          key: presigned.key,
+          sha256,
+          mimeType: effectiveUploadMimeType(candidate.mimeType),
+          expiresAt: presigned.expiresAt,
+        });
+        persistedTransferId = transferId;
+      }
+      : undefined;
     try {
       await putMobileAttachmentUploadFromFile(
         presigned.putUrl,
@@ -443,12 +797,21 @@ export async function uploadMobileAttachmentFromFile(
         options.deps,
         {
           signal: options.signal,
+          assertCurrent: prepared,
           accelerateUrl: presigned.accelerateUrl,
-          onLateSuccess: () => { void deleteMobileAttachmentUpload(presigned.key, options).catch(() => undefined); },
+          sizeBytes: candidate.size,
+          mediaRoute: mobileAgentNetMediaRoute(mediaBase),
+          onProgress: options.onProgress,
+          onLateSuccess: () => { void discard(); },
+          onTransferAttempt,
         },
       );
     } catch (error) {
-      await deleteMobileAttachmentUpload(presigned.key, options).catch(() => undefined);
+      if (persistedTransferId) {
+        await acknowledgeNativeBackgroundUpload(persistedTransferId);
+        await options.onPendingTransfer?.(null);
+      }
+      await discard();
       throw error;
     }
     const attachment = buildMobileUploadedAttachment({
@@ -490,7 +853,6 @@ async function snapshotMobileAttachmentFile(uri: string): Promise<{
   };
 }
 
-/** 删除中转区对象(owner 校验在服务端)。 */
 export async function deleteMobileAttachmentUpload(
   ossKey: string,
   options: { token: string | null; deps?: UploadDeps },
@@ -504,11 +866,6 @@ export async function deleteMobileAttachmentUpload(
   });
 }
 
-/**
- * 移除未发送附件时回收中转区对象(best-effort)。已上传的本机文件在被 X 掉后不再有任何
- * 引用,不回收会留下 OSS 孤儿对象直到桶生命周期清理。非 `cindy-oss-attach` 引用(远端路径
- * 附件)没有中转对象,直接跳过;删除失败静默——桶生命周期兜底,不值得打断移除交互。
- */
 export function discardMobileUploadedAttachment(
   attachment: { path?: string },
   options: { getToken: () => Promise<string | null>; deps?: UploadDeps },
@@ -526,7 +883,6 @@ export function discardMobileUploadedAttachment(
         deps: options.deps,
       });
     } catch {
-      // best-effort:失败静默,桶生命周期兜底。
     }
   })();
 }
@@ -540,16 +896,14 @@ function normalizePresignResult(value: MobileAttachmentPresignResult): MobileAtt
   if (!value || typeof value.putUrl !== 'string' || typeof value.key !== 'string') {
     throw new Error(i18n.t('composer.upload.invalidUploadUrl'));
   }
-  // 加速地址是可选的兜底：缺失或形状不对时直接忽略，回到只用 putUrl 的原有行为。
   let accelerateUrl: string | undefined;
   if (typeof value.accelerateUrl === 'string' && value.accelerateUrl !== value.putUrl) {
     try {
       const parsed = new URL(value.accelerateUrl);
       if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname) {
-        // 保留原签名地址，不经 URL 重新序列化。
         accelerateUrl = value.accelerateUrl;
       }
-    } catch { /* 可选地址无法解析时仍重试普通线路。 */ }
+    } catch { }
   }
   return {
     putUrl: value.putUrl,

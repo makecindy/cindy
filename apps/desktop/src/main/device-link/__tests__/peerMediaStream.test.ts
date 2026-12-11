@@ -1,5 +1,3 @@
-// Unit: a seek must request only its byte range; old hosts and revoked scopes
-// must not publish a stream. Existing filePeer tests cover tickets, not HTTP reads.
 import { beforeEach, expect, it, vi } from 'vitest';
 const peer = vi.hoisted(() => vi.fn());
 const bytes = vi.hoisted(() => vi.fn());

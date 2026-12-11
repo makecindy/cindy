@@ -7,14 +7,18 @@ import type { RemoteSession } from './types';
 type SessionSignals = Pick<typeof remoteSessionStore,
   'getPendingInteractions' | 'getSessionLiveActivity'>;
 
-/** Derive list badges and tap destinations from the same device-scoped snapshot. */
-export function projectOrcaQuestionRows(sessions: readonly RemoteSession[], signals: SessionSignals) {
+export function projectOrcaQuestionRows(
+  sessions: readonly RemoteSession[],
+  signals: SessionSignals,
+  canReadSignals?: (session: RemoteSession) => boolean,
+) {
   const pendingCounts = new Map<string, number>();
   const workerTargets = new Map<string, RemoteSession>();
   const visibleWorkers = new Set<string>();
   const leads = new Map(sessions.filter(s => s.orcaRole === 'lead' && s.status === 'active').map(s => [s.id, s]));
   const ownQuestions = new Set<string>();
   for (const session of sessions) {
+    if (canReadSignals && !canReadSignals(session)) continue;
     const device = session.deviceLinkDeviceId;
     const pending = signals.getPendingInteractions(session.id, device);
     if (pending.length) pendingCounts.set(session.id, (pendingCounts.get(session.id) ?? 0) + pending.length);
@@ -35,7 +39,6 @@ export function projectOrcaQuestionRows(sessions: readonly RemoteSession[], sign
     const lead = leadId ? leads.get(leadId) : undefined;
     const ownerDevice = remote?.leadDeviceId ?? device;
     if (!lead || (lead.deviceLinkDeviceId !== ownerDevice && lead.canonicalDeviceId !== ownerDevice)) {
-      // Old Hosts and partial lists may omit team membership. Keep the actionable row reachable.
       if (session.orcaRole === 'worker') {
         visibleWorkers.add(session.id);
         pendingCounts.set(session.id, Math.max(questions, pending.length));
@@ -53,7 +56,6 @@ export function useOrcaQuestionRows(sessions: readonly RemoteSession[], homeStat
   const rows = useMemo(() => projectOrcaQuestionRows(sessions, remoteSessionStore), [sessions, homeStatusVersion]);
   const pendingInteractionIndex = useStableValue(rows.pendingCounts, mapContentEqual);
   const visibleWorkerIds = useStableValue(rows.visibleWorkers, (a, b) => a.size === b.size && [...a].every(id => b.has(id)));
-  // Row callbacks stay stable as activity changes. Read the current destination only on tap.
   const workerTargets = useRef(rows.workerTargets);
   workerTargets.current = rows.workerTargets;
   return { pendingInteractionIndex, visibleWorkerIds, workerTargets };

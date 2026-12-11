@@ -1,4 +1,3 @@
-/** Production wiring of the companion avatar cache (media store, device-link, guarded download). */
 import { promises as fsp } from 'node:fs';
 
 import { BOT_AVATAR_MAX_BYTES } from '../../shared/botAvatarValue.js';
@@ -17,11 +16,9 @@ const AVATAR_FETCH_TIMEOUT_MS = 15_000;
 
 export const companionAvatarCache = createCompanionAvatarCache({
   localBlob: async (url) => {
-    // resolveSafe validates the address shape; the file must exist here.
     await fsp.access(resolveSafe(url).absPath);
     return url;
   },
-  // The account and its database are captured before any download: late bytes never enter the next account.
   scope: () => {
     const session = getActiveAppSession();
     const assertCurrent = captureRemoteMediaOwner();

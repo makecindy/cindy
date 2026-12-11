@@ -7,6 +7,7 @@ export interface SessionDrawerRouteTarget {
   taskListEntry?: 'sidebar';
   sessionEntry?: 'taskList';
   deviceId: string;
+  deviceIdSource?: 'mcp-app';
   deviceName: string;
   sessionId: string;
   focusClientId?: string;
@@ -21,15 +22,6 @@ export interface SessionRouteParamsNavigation {
   replaceParams(params: SessionDrawerRouteTarget): void;
 }
 
-/**
- * 在当前 Session 原生 Screen 内切换任务。
- *
- * `router.replace('/sessions/[sessionId]')` 会派发 NativeStack REPLACE，Android 上既会
- * 创建新的 route key，也会触发原生 Screen 的替换生命周期；宽屏抽屉的真实崩溃/白屏
- * 都发生在这条路径上。SessionScreen 本身已经按 sessionId 做换代与异步结果隔离，因此
- * 这里只替换当前 route 的完整 params：不创建新 Screen，也不会把旧任务的 draft / goal /
- * focus 等一次性参数合并进目标任务。
- */
 export function switchDrawerSessionInPlace(
   navigation: SessionRouteParamsNavigation,
   target: SessionDrawerRouteTarget,
@@ -52,14 +44,13 @@ export function switchDrawerSessionInPlace(
   });
 }
 
-/** All task-list presentations resolve canonical hosts and search focus equally.
- * Lookup is injected so this policy does not own subscriptions or a store. */
 export function taskListSessionTarget(
   item: RemoteSessionListItem,
   findDevice: (sessionId: string) => string | null | undefined,
 ): SessionDrawerRouteTarget | null {
   const session = item.session as RemoteSession;
-  const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? findDevice(session.id);
+  const deviceId = (session.source === 'plugin-page' ? session.deviceLinkDeviceId : session.canonicalDeviceId)
+    ?? session.deviceLinkDeviceId ?? findDevice(session.id);
   if (!deviceId) return null;
   const focusClientId = 'searchFocusClientId' in item
     ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
@@ -71,8 +62,6 @@ export function taskListSessionTarget(
   };
 }
 
-/** A drill-down keeps its source task and hands a portrait right swipe to Back.
- * List selection uses replaceParams instead, clearing this entry mode. */
 export function pushSessionDrillDown(
   router: Pick<ReturnType<typeof useRouter>, 'push'>,
   params: SessionDrawerRouteTarget & { focusRequestKey?: string; focusComposerRequestKey?: string },
@@ -83,8 +72,116 @@ export function pushSessionDrillDown(
   }, { dangerouslySingular: () => undefined });
 }
 
-/** The stack owns drill-down history, including routes pushed by embedded cards.
- * An in-place list selection explicitly ends that drill-down on this screen. */
+export interface CreatedSessionNavigationState {
+  key?: string;
+  type?: string;
+  index: number;
+  routes: readonly { key: string; name: string; params?: object }[];
+}
+
+export interface CreatedSessionNavigation {
+  getState?(): CreatedSessionNavigationState | undefined;
+  dispatch?(action: { type: 'RESET'; target?: string; payload: object }): void;
+}
+
+let createdSessionRouteSequence = 0;
+
+function isTaskListOriginRoute(name: string | undefined): boolean {
+  return name === 'index' || name === 'devices/index' || name === 'devices/[deviceId]';
+}
+
+function createdSessionOrigin(routes: CreatedSessionNavigationState['routes'], editorIndex: number) {
+  const editor = routes[editorIndex];
+  if (editor?.name !== 'sessions/new') return null;
+  const editorParams = editor.params as { sessionEntry?: string } | undefined;
+  if (editorParams?.sessionEntry === 'drillDown') {
+    return { keptEnd: editorIndex, sessionEntry: 'drillDown' as const };
+  }
+  let keptEnd = editorIndex;
+  while (keptEnd > 0 && routes[keptEnd - 1]!.name === 'sessions/[sessionId]') {
+    keptEnd -= 1;
+  }
+  return {
+    keptEnd,
+    sessionEntry: isTaskListOriginRoute(routes[keptEnd - 1]?.name) ? 'taskList' as const : undefined,
+  };
+}
+
+export function createdSessionRouteParams(
+  state: CreatedSessionNavigationState | undefined,
+  params: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const origin = state && createdSessionOrigin(state.routes, state.index);
+  return origin?.sessionEntry ? { ...params, sessionEntry: origin.sessionEntry } : params;
+}
+
+export function createdSessionNavigationState(
+  state: CreatedSessionNavigationState | undefined,
+  params: Record<string, string | undefined>,
+): ({
+  key?: string;
+  type?: string;
+  index: number;
+  routes: Array<{ key: string; name: string; params?: object }>;
+} & Record<string, unknown>) | null {
+  if (!state || state.type !== 'stack') return null;
+  const origin = createdSessionOrigin(state.routes, state.index);
+  if (!origin || origin.keptEnd === state.index) return null;
+  const { keptEnd, sessionEntry } = origin;
+  const routeKey = `sessions/[sessionId]-created-${Date.now().toString(36)}-${++createdSessionRouteSequence}`;
+  return {
+    ...state,
+    index: keptEnd,
+    routes: [
+      ...state.routes.slice(0, keptEnd),
+      { key: routeKey, name: 'sessions/[sessionId]', params: sessionEntry ? { ...params, sessionEntry } : params },
+    ],
+  };
+}
+
+export function releaseCreatedSessionEditorState(
+  state: CreatedSessionNavigationState | undefined,
+  originKey: string,
+): ({
+  key?: string;
+  type?: string;
+  index: number;
+  routes: Array<{ key: string; name: string; params?: object }>;
+} & Record<string, unknown>) | null {
+  if (!state) return null;
+  const index = state.routes.findIndex(route => route.key === originKey);
+  if (index < 0 || index >= state.index) return null;
+  const origin = createdSessionOrigin(state.routes, index);
+  if (!origin) return null;
+  const { keptEnd } = origin;
+  const removedCount = index - keptEnd + 1;
+  return {
+    ...state,
+    index: state.index - removedCount,
+    routes: [
+      ...state.routes.slice(0, keptEnd),
+      ...state.routes.slice(index + 1),
+    ],
+  };
+}
+
+export function replaceCreatedSessionRoute(
+  navigation: CreatedSessionNavigation | undefined,
+  router: Pick<ReturnType<typeof useRouter>, 'replace'>,
+  params: Record<string, string | undefined>,
+): void {
+  const state = navigation?.getState?.();
+  const resetState = createdSessionNavigationState(state, params);
+  if (resetState && navigation?.dispatch) {
+    navigation.dispatch({ type: 'RESET', payload: resetState });
+    return;
+  }
+  router.replace({
+    pathname: '/sessions/[sessionId]',
+    params: createdSessionRouteParams(state, params),
+  });
+}
+
 export function sessionSwipeReturnsToSource(
   state: { routes: readonly { key: string; name: string; params?: object }[] },
   routeKey: string,
@@ -94,5 +191,5 @@ export function sessionSwipeReturnsToSource(
   const params = state.routes[index].params as { sessionEntry?: string } | undefined;
   if (params?.sessionEntry === 'taskList') return false;
   const source = state.routes[index - 1].name;
-  return source !== 'index' && source !== 'devices/index' && source !== 'devices/[deviceId]';
+  return !isTaskListOriginRoute(source);
 }

@@ -13,7 +13,6 @@ vi.mock('electron', () => ({
   shell: { openExternal: mocks.openExternal },
 }));
 
-// 只替换 opendir,其余 fs/promises 能力保持真实,避免影响同模块图下的其他代码。
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs/promises')>()),
   opendir: mocks.opendir,
@@ -104,7 +103,6 @@ describe('protected folder permission guidance', () => {
 
   it('requires the denial phrase and the protected path to be near each other', () => {
     const blocked = path.join(homedir(), 'Documents', 'blocked.txt');
-    // 读到一份**内容里写着 EPERM 的源码**:关键词与路径同时出现,但相隔很远。
     const sourceFileRead = [
       "const EPERM_PATTERNS = /operation not permitted|eperm/i;",
       'x'.repeat(600),
@@ -112,7 +110,6 @@ describe('protected folder permission guidance', () => {
     ].join('\n');
     expect(detectProtectedFolderEperm(sourceFileRead, 'darwin')).toBeNull();
 
-    // 真实报错里两者紧挨着,必须仍然命中。
     expect(
       detectProtectedFolderEperm(
         `Error: EPERM: operation not permitted, open '${blocked}'`,
@@ -123,7 +120,6 @@ describe('protected folder permission guidance', () => {
 
   it('finds a near pair even when unrelated far-apart occurrences come first', () => {
     const blocked = path.join(homedir(), 'Desktop', 'blocked.txt');
-    // 先来一对隔得很远的(无关),真正的报错出现在后面;双指针扫描不能在第一对就放弃。
     const text = [
       'EPERM appears here first, with no path nearby',
       'y'.repeat(400),
@@ -159,14 +155,11 @@ describe('protected folder permission guidance', () => {
 
   it('serializes probes process-wide and only consumes the slot once guidance is shown', () => {
     expect(beginProtectedFolderCheck('Desktop')).toBe(true);
-    // 探测进行中:同目录与其它目录都必须等,未授权的 readdir 会卡在系统弹窗上。
     expect(beginProtectedFolderCheck('Desktop')).toBe(false);
     expect(beginProtectedFolderCheck('Documents')).toBe(false);
-    // 结束的是别的目录时不得误放开当前占位。
     endProtectedFolderCheck('Documents');
     expect(beginProtectedFolderCheck('Documents')).toBe(false);
 
-    // 探测结论是「权限正常」时不标记已提示:名额没被误报吃掉,之后真被拒仍会提示。
     endProtectedFolderCheck('Desktop');
     expect(beginProtectedFolderCheck('Desktop')).toBe(true);
 

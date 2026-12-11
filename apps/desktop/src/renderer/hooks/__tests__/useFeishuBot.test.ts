@@ -91,8 +91,6 @@ describe('useFeishuBot', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // Unit: a failed lifecycle write had no visible failure outcome. Drive the
-  // real settings hook using the status already confirmed by Main.
   it('keeps the Feishu lifecycle setting when a new value is refused', async () => {
     const { api } = installFeishuApi();
     const { result } = renderHook(() => useFeishuBot());
@@ -104,9 +102,6 @@ describe('useFeishuBot', () => {
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('ipcError.INTERNAL');
   });
 
-  // Unit regression: reconnect previously overwrote newer transport status and
-  // only toasted failures. These cases drive the real hook through the IPC API;
-  // existing coverage only checks initial hydration and registration races.
   it.each(['error', 'connected'] as const)(
     'uses the latest %s state and reason after a failed reconnect verdict',
     async (status) => {
@@ -203,7 +198,7 @@ describe('useFeishuBot', () => {
     expect(second.result.current.ownerOpenId).toBe('ou_new_owner');
   });
 
-  it('hydrates and saves the selected Lark service', async () => {
+  it('rejects an invalid App ID before saving the selected Lark service', async () => {
     const { api } = installFeishuApi();
     api.getState.mockResolvedValueOnce({
       status: 'idle',
@@ -220,15 +215,22 @@ describe('useFeishuBot', () => {
     await waitFor(() => expect(hook.result.current.service).toBe('lark'));
     expect(hook.result.current.hasLoadedState).toBe(true);
     act(() => {
-      hook.result.current.setAppId('cli_1234567890');
+      hook.result.current.setAppId('cli_0123456789AbCdEz');
       hook.result.current.setAppSecret('sec_test');
     });
+    await act(async () => {
+      expect(await hook.result.current.save()).toBe(false);
+    });
+    expect(hook.result.current.validationError).toBe('logic.validation.feishuAppIdFormat');
+    expect(api.save).not.toHaveBeenCalled();
+
+    act(() => hook.result.current.setAppId('cli_0123456789AbCdEf'));
     await act(async () => {
       await hook.result.current.save();
     });
 
-    expect(api.save).toHaveBeenCalledWith({
-      appId: 'cli_1234567890',
+    expect(api.save).toHaveBeenCalledExactlyOnceWith({
+      appId: 'cli_0123456789AbCdEf',
       appSecret: 'sec_test',
       service: 'lark',
     });

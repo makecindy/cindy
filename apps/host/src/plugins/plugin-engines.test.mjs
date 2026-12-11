@@ -1,19 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：
- *   1. Host 的插件运行时与 page handler（createGhostPageHandler + handleGhostHarnessesRequest +
- *      configurePluginHarnessRegistry + createHostNodeRuntimeBroker）处理 PUT/GET /harnesses，
- *      经真实 Node 子进程以 raw-stdio 模式（node-process.ts + createAcpProcessTransport）启动并通信。
- *   2. createHostAgentGraph 在插件引擎注册表上线后自动注册 AcpAgent，注入 Host 的 MCP 桥、
- *      花名册与 listSessionSkills（含禁用 Skill 过滤），并在 disposePluginEngines 后退订。
- *   3. createHostPluginEngines 与 createHostDeviceLink 暴露 PLUGIN_ENGINES_INVOKE（list / refresh /
- *      usage / set-remote-use / set-prefs），区分本机与远控视图、执行准入，并通过同账号
- *      REMOTE_AGENT_CHANNEL（caps.pluginEngines: true + open）承载远程插件引擎任务。
- * - 规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md 与 architecture-invariants §5。
- * - 最小失败输入：/harnesses 仍 404；AcpAgent 未注册或销毁后仍留在订阅表；远控视图泄露本机设置字段或允许改写；
- *   远端控制端看不到 pluginEngines 能力或未开放远程调用的引擎被放行。
- * - tier：integration（真实临时目录、真实 raw-stdio Node 子进程与回环 Device Link，不调外部模型）。
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -22,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import { DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkClient, PLUGIN_ENGINES_CHANGED_CHANNEL, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostAgentGraph } from '../agent/runtime.ts';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.ts';
@@ -35,6 +19,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
 import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.ts';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.ts';
 import {
@@ -45,6 +30,7 @@ import {
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { setRemoteBotSessionLookup } from '../../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import { createAcpProcessTransport } from '../../../desktop/src/main/maker-host/acp-transport.ts';
+import { computeToolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.ts';
 import { admitPluginEngineSession } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.ts';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.ts';
 import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
@@ -159,12 +145,17 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-harnesses' });
   configureAppDataDir(path.join(profile, 'app-data'));
+  const previousForks = process.env.VITEST_MAX_FORKS;
+  process.env.VITEST_MAX_FORKS = '12';
+  t.after(() => {
+    if (previousForks === undefined) delete process.env.VITEST_MAX_FORKS;
+    else process.env.VITEST_MAX_FORKS = previousForks;
+  });
 
   const pluginDir = path.join(profile, 'plugin-demo-acp');
   fs.mkdirSync(pluginDir, { recursive: true });
   fs.writeFileSync(path.join(pluginDir, 'main.js'), '// logic');
   fs.writeFileSync(path.join(pluginDir, 'worker.js'), '// worker');
-  // Raw-stdio echo harness: replies with a JSON-RPC line including the launch args it received.
   fs.writeFileSync(path.join(pluginDir, 'acp.js'), `
     let buf = '';
     process.stdin.setEncoding('utf8');
@@ -176,7 +167,7 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
         buf = buf.slice(idx + 1);
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
-        process.stdout.write(JSON.stringify({ id: msg.id, args: process.argv.slice(2), echo: msg.method }) + '\\n');
+        process.stdout.write(JSON.stringify({ id: msg.id, args: process.argv.slice(2), echo: msg.method, cap: process.env.VITEST_MAX_FORKS ?? null }) + '\\n');
       }
     });
   `);
@@ -192,6 +183,8 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
     readSecret: () => null,
     secretSaved: () => false,
     sendToGhost: () => {},
+    resolveLocalHarnessExtraEnv: (baseEnv = process.env) =>
+      computeToolchainThreadCapEnv({ capToolchainThreads: true, processPriority: 'low' }, baseEnv, 6),
     log: { info() {}, warn() {}, error() {} },
   });
   t.after(() => broker.destroyAll());
@@ -219,7 +212,6 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
     log: { info() {}, warn() {}, error() {} },
   });
 
-  // PUT /harnesses publishes availability + models + remoteWorkspace and updates the registry.
   const putRes = await pageHandler(new Request('https://demo.cindy-ghost.invalid/harnesses', {
     method: 'PUT',
     body: JSON.stringify({
@@ -243,7 +235,6 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   assert.equal(listed[0].availability.state, 'available');
   assert.equal(listed[0].remoteWorkspace, true);
 
-  // Spawn raw-stdio harness via Host broker and exchange lines through AcpProcessTransport.
   const proc = await getPluginHarnessRegistry().spawn(harnessKey, { remoteWorkspace: true });
   const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
   const received = [];
@@ -255,8 +246,22 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   });
   transport.write(JSON.stringify({ id: 1, method: 'initialize' }));
   await gotLine;
-  assert.deepEqual(received, [{ id: 1, args: ['--cindy-remote-workspace'], echo: 'initialize' }]);
+  assert.deepEqual(received, [{ id: 1, args: ['--cindy-remote-workspace'], echo: 'initialize', cap: null }]);
   await transport.close();
+
+  const localProc = await getPluginHarnessRegistry().spawn(harnessKey);
+  const localTransport = createAcpProcessTransport(localProc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+  const localReceived = [];
+  const gotLocalLine = new Promise(resolve => {
+    localTransport.onLine((line) => {
+      localReceived.push(JSON.parse(line));
+      resolve();
+    });
+  });
+  localTransport.write(JSON.stringify({ id: 2, method: 'initialize' }));
+  await gotLocalLine;
+  assert.deepEqual(localReceived, [{ id: 2, args: [], echo: 'initialize', cap: '3' }]);
+  await localTransport.close();
 });
 
 test('createHostAgentGraph registers AcpAgent with Skills/roster/MCP bridge and cleans up on dispose', { timeout: TEST_TIMEOUT_MS }, async (t) => {
@@ -317,24 +322,19 @@ test('createHostAgentGraph registers AcpAgent with Skills/roster/MCP bridge and 
     graph.piPackages.close();
   });
 
-  // Before any plugin harness is reconciled, `acp` is not registered.
   assert.equal(graph.hasEngine('acp'), false);
   assert.deepEqual(graph.maker.listAvailableAgents(), []);
 
-  // Reconciling a harness dynamically registers `acp` on Maker.
   listedGhosts = [makeHarnessGhost(profile)];
   reconcilePluginHarnesses(listedGhosts);
   assert.equal(graph.hasEngine('acp'), true);
-  // Built-in listAvailableAgents keeps excluding `acp` (same contract as Desktop).
   assert.deepEqual(graph.maker.listAvailableAgents(), []);
 
-  // AcpAgent lists managed Skills with disabled-Skill filtering applied.
   const skillsRes = await graph.maker.listAgentSkills('acp', { workingDir: profile });
   const names = skillsRes.skills.map(s => s.name);
   assert.ok(names.includes('cindy:kept'), `expected cindy:kept in ${JSON.stringify(names)}`);
   assert.ok(!names.includes('cindy:off'), `disabled skill must be filtered out: ${JSON.stringify(names)}`);
 
-  // A second graph disposed before reconciliation never receives a late registration.
   const graph2 = createHostAgentGraph({
     userDataDir: profile,
     harnessRoot: fixtureHarnessRoot(profile),
@@ -354,7 +354,6 @@ test('createHostAgentGraph registers AcpAgent with Skills/roster/MCP bridge and 
   reconcilePluginHarnesses([]);
   graph2.disposePluginEngines();
   t.after(() => graph2.piPackages.close());
-  // Re-check a fresh graph created while empty and disposed before reconcile:
   const graph3 = createHostAgentGraph({
     userDataDir: profile,
     harnessRoot: fixtureHarnessRoot(profile),
@@ -423,10 +422,10 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   });
   t.after(() => pluginEngines.dispose());
 
-  // Local prefs + remote-use toggle + broadcast.
   await pluginEngines.setPrefs({ key: engineKey, name: 'Host DeepSeek', models: { ids: ['demo-mini'], disabled: true } });
   await pluginEngines.setRemoteUse({ key: engineKey, enabled: true });
   assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_PUSH.CHANGED));
+  assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_CHANGED_CHANNEL && JSON.stringify(p.payload) === '{}'));
 
   const localList = pluginEngines.list();
   assert.equal(localList.length, 1);
@@ -436,7 +435,6 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   assert.deepEqual(localList[0].disabledModels?.map(m => m.id), ['demo-mini']);
   assert.equal(localList[0].remoteUse.enabled, true);
 
-  // Session admission accepts enabled model and rejects turned-off model.
   const admitted = admitPluginEngineSession(
     { agentKind: 'acp', providerId, model: 'demo-pro', effort: 'low' },
     getPluginHarnessRegistry().list(),
@@ -452,7 +450,6 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
     pluginEngineSettingsOf,
   ), /已.*关闭/);
 
-  // Wire through real createHostService + createHostDeviceLink over loopback relay.
   const service = createHostService({ pluginEngines });
   const relay = createMemoryRelay();
   t.after(() => relay.close());
@@ -460,7 +457,7 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
 
   const hostedStarts = [];
   let resolveHostedStart;
-  const hostedStarted = new Promise((resolve) => { resolveHostedStart = resolve; });
+  let hostedStarted;
   const hostLink = createHostDeviceLink({
     profileDir: profile,
     worktree: {},
@@ -511,7 +508,6 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
     await hostLink.stop();
     commitVolatileAppSession('signed-out', null, true);
   });
-  // This test exercises Device Link transport without mounting SQLite.
   setRemoteBotSessionLookup(async () => 'ordinary');
   await hostLink.setEnabled(true);
 
@@ -538,7 +534,6 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   const hostDeviceId = 'host';
   await controller.openLink(hostDeviceId, { controllerName: 'Controller', protocolVersion: PROTOCOL_VERSION, appVersion: '0.9.9' });
 
-  // 1. Remote LIST strips local settings-only fields (`declaredName`, `disabledModels`).
   const listReply = await controller.invoke(hostDeviceId, { channel: PLUGIN_ENGINES_INVOKE.LIST, args: [] });
   assert.equal(listReply.ok, true, JSON.stringify(listReply));
   assert.equal(listReply.result.length, 1);
@@ -547,98 +542,117 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   assert.equal(listReply.result[0].disabledModels, undefined, 'remote view must not expose disabledModels');
   assert.equal(listReply.result[0].remoteUse.enabled, true);
 
-  // 2. Remote REFRESH triggers plugin refresh.
   const refreshReply = await controller.invoke(hostDeviceId, { channel: PLUGIN_ENGINES_INVOKE.REFRESH, args: [] });
   assert.equal(refreshReply.ok, true, JSON.stringify(refreshReply));
   assert.equal(refreshCount, 1);
 
-  // 3. Remote USAGE queries plugin worker usage.
   const usageReply = await controller.invoke(hostDeviceId, { channel: PLUGIN_ENGINES_INVOKE.USAGE, args: [engineKey] });
   assert.equal(usageReply.ok, true, JSON.stringify(usageReply));
   assert.equal(usageCount, 1);
   assert.equal(usageReply.result.balances[0].amount, '5.00');
 
-  // 4. Remote SET_PREFS and SET_REMOTE_USE are refused by Device Link allowlist.
   for (const forbidden of [PLUGIN_ENGINES_INVOKE.SET_PREFS, PLUGIN_ENGINES_INVOKE.SET_REMOTE_USE]) {
     const res = await controller.invoke(hostDeviceId, { channel: forbidden, args: [{ key: engineKey, enabled: false }] });
     assert.equal(res.ok, false, forbidden);
     assert.equal(res.error.code, 'CHANNEL_NOT_ALLOWED', forbidden);
   }
 
-  // 5. Same-account REMOTE_AGENT_CHANNEL caps advertise `pluginEngines: true` and open starts `acp`.
   const capsReply = await controller.invoke(hostDeviceId, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'caps' }] });
   assert.equal(capsReply.ok, true, JSON.stringify(capsReply));
   assert.equal(capsReply.result.pluginEngines, true);
+  assert.equal(capsReply.result.pluginEngineGroupAssigned, true);
   assert.equal(
     capsReply.result.agents.every((a) => a.available === false),
     true,
     `built-in remote agent hosting stays disabled on Node Host: ${JSON.stringify(capsReply.result.agents)}`,
   );
 
-  // Opening a turned-off model is refused; opening an offered model starts hosted `acp`.
-  const openDenied = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{
-      op: 'open',
-      runId: '00000000-0000-4000-8000-000000000011',
-      agentKind: 'acp',
-      payload: {
-        json: {
-          sessionId: 'remote-task-1',
-          virtualWorkspace: true,
-          options: { model: 'demo-mini', providerId },
-          workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
-          projectFiles: [],
-          ancestorFiles: [],
-          personal: { files: [] },
-          mcpServers: [],
+  for (const groupAssigned of [false, true]) {
+    const openDenied = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{
+        op: 'open',
+        runId: groupAssigned ? '00000000-0000-4000-8000-000000000013' : '00000000-0000-4000-8000-000000000011',
+        agentKind: 'acp',
+        payload: {
+          json: {
+            sessionId: groupAssigned ? 'remote-task-group-denied' : 'remote-task-1',
+            virtualWorkspace: true,
+            ...(groupAssigned ? { groupAssigned: true } : {}),
+            options: { model: 'demo-mini', providerId },
+            workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: { files: [] },
+            mcpServers: [],
+          },
         },
-      },
-    }],
-  });
-  assert.equal(openDenied.ok, false, 'disabled model must be refused over remote-agent');
-  assert.match(openDenied.error?.message ?? '', /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|not allowed|disabled|unavailable/i);
+      }],
+    });
+    assert.equal(openDenied.ok, false, 'disabled model must be refused over remote-agent');
+    assert.match(openDenied.error?.message ?? '', /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|not allowed|disabled|unavailable/i);
 
-  const openAllowed = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{
-      op: 'open',
-      runId: '00000000-0000-4000-8000-000000000012',
-      agentKind: 'acp',
-      payload: {
-        json: {
-          sessionId: 'remote-task-2',
-          virtualWorkspace: true,
-          options: { model: 'demo-pro', providerId },
-          workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
-          projectFiles: [],
-          ancestorFiles: [],
-          personal: { files: [] },
-          mcpServers: [],
+    const allowedRunId = groupAssigned ? '00000000-0000-4000-8000-000000000014' : '00000000-0000-4000-8000-000000000012';
+    hostedStarted = new Promise(resolve => { resolveHostedStart = resolve; });
+    const openAllowed = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{
+        op: 'open',
+        runId: allowedRunId,
+        agentKind: 'acp',
+        payload: {
+          json: {
+            sessionId: groupAssigned ? 'remote-task-group-allowed' : 'remote-task-2',
+            virtualWorkspace: true,
+            ...(groupAssigned ? { groupAssigned: true } : {}),
+            options: { model: 'demo-pro', providerId },
+            workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: { files: [] },
+            mcpServers: [],
+          },
         },
-      },
-    }],
-  });
-  assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
-  await hostedStarted;
-  assert.equal(hostedStarts.length, 1);
-  assert.equal(hostedStarts[0].kind, 'acp');
-  assert.equal(hostedStarts[0].opts.providerId, providerId);
-  assert.equal(hostedStarts[0].opts.model, 'demo-pro');
-  const pollReply = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor: 0 }], waitMs: 5000 }],
-  });
-  assert.equal(pollReply.ok, true, JSON.stringify(pollReply));
-  await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'close', runId: '00000000-0000-4000-8000-000000000012', mode: 'close', reason: 'controller-closed' }],
-  });
+      }],
+    });
+    assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
+    let prewarmRequestId;
+    for (let cursor = 0; !prewarmRequestId;) {
+      const polled = await controller.invoke(hostDeviceId, {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: allowedRunId, cursor }], waitMs: 5000 }],
+      });
+      assert.equal(polled.ok, true, JSON.stringify(polled));
+      const run = polled.result.runs[0];
+      cursor = run.cursor;
+      for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+        const item = JSON.parse(line);
+        if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+      }
+    }
+    const prewarmReply = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'reply', runId: allowedRunId, requestId: prewarmRequestId,
+        payload: { json: { type: 'http', status: 404, headers: [] } } }],
+    });
+    assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
+    await hostedStarted;
+    assert.equal(hostedStarts.length, groupAssigned ? 2 : 1);
+    assert.equal(hostedStarts.at(-1).kind, 'acp');
+    assert.equal(hostedStarts.at(-1).opts.providerId, providerId);
+    assert.equal(hostedStarts.at(-1).opts.model, 'demo-pro');
+    const pollReply = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'poll', runs: [{ runId: allowedRunId, cursor: 0 }], waitMs: 5000 }],
+    });
+    assert.equal(pollReply.ok, true, JSON.stringify(pollReply));
+    await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'close', runId: allowedRunId, mode: 'close', reason: 'controller-closed' }],
+    });
+  }
 });
 
-// Review (#13296, Greptile P1): an on-demand plugin that provides an ACP harness does not run a
-// resident node worker, so node.stopAndWait() during disable or desktop hold would leave
-// harnessSpawnBlocked set forever unless startResident() calls node.resumeHarnesses() on recovery.
 test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and desktop pause/resume', { timeout: TEST_TIMEOUT_MS }, async (t) => {
   t = lifoCleanup(t);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ondemand-acp-'));
@@ -667,16 +681,21 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     });
   `);
 
-  let ghost = makeHarnessGhost(pluginDir);
+  let ghost = makeHarnessGhost(pluginDir, { namespace: 'local' });
   const ghostKey = installedGhostStoragePart(ghost);
   const harnessKey = `${ghostKey}:engine`;
   let desktopHeld = false;
+  const packageSha256 = 'a'.repeat(64);
+  const trust = { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false };
   const manager = {
     list: () => [ghost],
     listAsync: async () => [ghost],
     listNotificationCandidatesAsync: async () => [],
     findInstalledInstance: (id) => (id === ghostKey ? ghost : null),
     hasPendingMutationRecovery: () => false,
+    startupUninstallRejection: () => null,
+    readApprovedInstallReceipt: () => ({ id: ghost.manifest.id, namespace: 'local', packageSha256, trust }),
+    update: async () => ({ ghost }),
     setEnabled: async (_relId, next, _token, check) => {
       check?.();
       ghost = { ...ghost, enabled: next };
@@ -699,7 +718,7 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { uiLocale: 'en' } }),
     getSession: () => undefined,
-    requestFileConfirmation: async () => false,
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     publish() {},
     assets: {
       nodeWorker: path.join(profile, 'unused-node-worker.cjs'),
@@ -726,11 +745,37 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     }
   };
 
-  // Baseline spawn works.
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
 
-  // 1. Disable -> blocked; re-enable -> harnessSpawnBlocked lifted and spawn succeeds again.
-  await pluginRuntime.setEnabled(ghostKey, false);
+  const observeStop = async (stop) => {
+    const proc = await getPluginHarnessRegistry().spawn(harnessKey);
+    const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+    try {
+      const ready = new Promise(resolve => transport.onLine(resolve));
+      transport.write(JSON.stringify({ id: 1, method: 'ping' }));
+      await ready;
+      const closed = new Promise(resolve => transport.onClose(resolve));
+      await stop();
+      return await closed;
+    } finally {
+      await transport.close();
+    }
+  };
+  const inspected = { manifest: ghost.manifest, canonicalManifest: ghost.manifest, packageSha256, trust };
+  const consent = await obtainGhostInstallConsent({
+    mode: 'prompt', initiator: 'user', origin: 'local-file', force: true,
+    prompt: async () => true,
+  }, ghost, inspected.manifest, packageSha256);
+  assert.equal(consent.mode, 'confirmed');
+  const updateClose = await observeStop(() => pluginRuntime.updateLocalPackage(
+    path.join(profile, 'synthetic.cindy'), ghost, inspected, consent, () => {},
+  ));
+  assert.equal(updateClose.hostStopReason, 'plugin-update');
+  assert.equal(updateClose.reason, 'peer-exited');
+  assert.deepEqual(await pingHarness(), { id: 1, ok: true });
+
+  const disableClose = await observeStop(() => pluginRuntime.setEnabled(ghostKey, false));
+  assert.equal(disableClose.hostStopReason, undefined);
   assert.equal(getPluginHarnessRegistry().list().length, 0);
   await assert.rejects(getPluginHarnessRegistry().spawn(harnessKey), /not available|stopping/i);
 
@@ -738,7 +783,6 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   assert.equal(getPluginHarnessRegistry().list().length, 1);
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
 
-  // 2. Desktop pause -> blocked; desktop resume -> harnessSpawnBlocked lifted and spawn succeeds again.
   desktopHeld = true;
   pluginRuntime.pauseForDesktop('Desktop is using the profile');
   await assert.rejects(getPluginHarnessRegistry().spawn(harnessKey), /Desktop is using the profile|stopping/i);

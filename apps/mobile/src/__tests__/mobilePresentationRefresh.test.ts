@@ -22,14 +22,16 @@ describe('mobile localized presentation refresh', () => {
 
   it('rebuilds localized session history and tail errors when the language changes', () => {
     const source = read('app/sessions/[sessionId].tsx');
-    const renderWindow = source.slice(
-      source.indexOf('const renderWindow = useMemo'),
-      source.indexOf('// 只在本次 render 真正 commit 后更新 reconcile 基准'),
-    );
-    const tailBanner = source.slice(
-      source.indexOf('const tailBannerState = useMemo'),
-      source.indexOf('// 主按钮(重试 / 继续任务)'),
-    );
+    const renderWindowStart = source.indexOf('const renderWindow = useMemo');
+    const renderWindowEnd = source.indexOf('const renderItems = useMemo', renderWindowStart);
+    expect(renderWindowStart).toBeGreaterThanOrEqual(0);
+    expect(renderWindowEnd).toBeGreaterThan(renderWindowStart);
+    const renderWindow = source.slice(renderWindowStart, renderWindowEnd);
+    const tailBannerStart = source.indexOf('const tailBannerState = useMemo');
+    const tailBannerEnd = source.indexOf('const sendTailContinuation = useCallback', tailBannerStart);
+    expect(tailBannerStart).toBeGreaterThanOrEqual(0);
+    expect(tailBannerEnd).toBeGreaterThan(tailBannerStart);
+    const tailBanner = source.slice(tailBannerStart, tailBannerEnd);
 
     expect(renderWindow).toContain('i18nInstance.language');
     expect(tailBanner).toContain('i18nInstance.language');
@@ -57,32 +59,17 @@ describe('mobile localized presentation refresh', () => {
     expect(source).toContain('[i18nInstance.language, previewLoadState]');
   });
 
-  it('rebuilds bulk-action copy when the language changes', () => {
-    const source = read('app/devices/[deviceId].tsx');
-
-    expect(source).toContain('[i18nInstance.language, selectedSessions]');
-  });
-
   it('rebuilds remote notices when the language changes', () => {
     const source = read('app/sessions/[sessionId].tsx');
 
-    expect(source).toContain('[connectionError, i18nInstance.language]');
-  });
-
-  it('keeps immediate and recovered new-task errors raw until render time', () => {
-    const source = read('app/sessions/new.tsx');
-
-    expect(source).toContain('setError(raw)');
-    expect(source).toContain('return creationError ? { creationError } : null');
-    expect(source).toContain('setError({ creationError: record.error })');
-    expect(source).toContain('<ErrorNotice message={describeNewSessionError(error)} />');
+    expect(source).toContain('[visibleConnectionError, i18nInstance.language]');
   });
 
   it('rebuilds localized session sections when the language changes', () => {
     const source = read('app/devices/[deviceId].tsx');
     const sectionProjection = source.slice(
       source.indexOf('const sections = useMemo'),
-      source.indexOf('const listContext = useMemo'),
+      source.indexOf('const displaySections = useMemo'),
     );
 
     expect(sectionProjection).toContain('i18nInstance.language');
@@ -96,14 +83,22 @@ describe('mobile localized presentation refresh', () => {
 
   it('rebuilds preview-page file metadata when the language changes', () => {
     const source = read('app/files/preview/[sessionId].tsx');
-    const directoryRequest = source.slice(
-      source.indexOf('// 同目录 pager 远端数据:'),
-      source.indexOf('// 同目录 pager 展示投影:'),
+    const directoryRequestStart = source.indexOf(
+      'if (!deviceId || !workdir || !initialRelPath) return undefined;',
     );
-    const siblingProjection = source.slice(
-      source.indexOf('// 同目录 pager 展示投影:'),
-      source.indexOf('const current = siblings?.[pageIndex] ?? null'),
+    const siblingProjectionStart = source.indexOf(
+      'if (!deviceId || !workdir || !initialRelPath || !siblingListing) return undefined;',
+      directoryRequestStart,
     );
+    const siblingProjectionEnd = source.indexOf(
+      'const current = siblings?.[pageIndex] ?? null',
+      siblingProjectionStart,
+    );
+    expect(directoryRequestStart).toBeGreaterThanOrEqual(0);
+    expect(siblingProjectionStart).toBeGreaterThan(directoryRequestStart);
+    expect(siblingProjectionEnd).toBeGreaterThan(siblingProjectionStart);
+    const directoryRequest = source.slice(directoryRequestStart, siblingProjectionStart);
+    const siblingProjection = source.slice(siblingProjectionStart, siblingProjectionEnd);
 
     expect(directoryRequest).not.toContain('i18nInstance.language');
     expect(siblingProjection).toContain('i18nInstance.language');

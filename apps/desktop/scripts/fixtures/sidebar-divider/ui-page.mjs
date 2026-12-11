@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 
-// Regression: ba6b3003ef8 moved the sidebar tint to a child that excluded its
-// parent's 1px border. jsdom and the blur performance specimen cannot detect
-// the resulting bright native-backdrop leak. Exercise the real shell and CSS
-// in Electron, including the minimum failing input: no wallpaper, visibility 0.
 export default {
   name: 'sidebar-divider',
   entry: './fixture.tsx',
@@ -43,8 +39,6 @@ export default {
     const pixel = (column) => Array.from(data.subarray((180 * info.width + column) * info.channels, (180 * info.width + column) * info.channels + 3));
     const border = pixel(x), tint = pixel(x - 8);
     const contrast = Math.max(...border.map((value, index) => Math.abs(value - tint[index])));
-    // A 8–10% ink hairline changes at most 26 levels. Allow raster rounding,
-    // but reject the >90-level untinted stripe on the neutral backdrop.
     assert.ok(contrast > 2 && contrast < 40, `Border must be a subtle line over sidebar tint: border=${border}, tint=${tint}`);
     if (ui.case === 'peek') return;
     const handle = aside.locator('[class*="group/handle"]');

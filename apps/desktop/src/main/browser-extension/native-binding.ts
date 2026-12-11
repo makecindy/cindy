@@ -1,13 +1,3 @@
-/**
- * 浏览器扩展的 Native Messaging 绑定(宿主侧):把插件包内的平台二进制复制到
- * Cindy 的私有目录,向各 Chromium 浏览器注册 host manifest,并在
- * `connections/<port>.json` 写入桥接的私有授权令牌。令牌只给本机的 native host
- * 读,不进扩展、不进插件 KV、不进 /health 结果。
- *
- * 文件布局与插件时期完全相同(`<App Support>/Cindy/browser-native/`),已安装
- * 用户升级后无需重新配对;插件与宿主交错更新期间,两份注册写的是同一份清单。
- */
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -21,24 +11,18 @@ import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 type WindowsManifestReader = (key: string) => string | null;
 
 export interface NativeBindingOptions {
-  /** 注册名(身份卡 browserExtension.nativeHost.name)。 */
   hostName: string;
-  /** 包内平台二进制目录:`<binaryDir>/<platform>-<arch>/cindy-browser-native[.exe]`。 */
   binaryDir: string;
   platform?: NodeJS.Platform;
   arch?: string;
   home?: string;
   env?: NodeJS.ProcessEnv;
-  /** 覆盖私有目录(测试用)。 */
   root?: string;
-  /** Stable owner + installed-instance partition; omitted for the historical binding layout. */
   registrationKey?: string;
-  /** Only an explicit action in the trusted main window may replace another registration. */
   confirmTakeover?(): Promise<boolean>;
   assertCurrent?(): void;
-  /** Undefined selects the portable reader when the desktop addon is unavailable. */
+  admit?(): void;
   loadWindowsManifestReader?(): Promise<WindowsManifestReader | undefined>;
-  /** 覆盖浏览器 profile 目录清单(测试用)。 */
   profiles?: string[];
   run?: (
     file: string,
@@ -49,12 +33,17 @@ export interface NativeBindingOptions {
 
 export type NativeBindingState = 'preparing' | 'ready' | 'unavailable';
 
+interface NativeInstallRequest {
+  takeover?: boolean;
+  admit?(): void;
+}
+
 export interface NativeBinding {
   readonly token: string;
   install(
     port: number,
     extensionIds: readonly string[],
-    options?: { takeover?: boolean },
+    options?: NativeInstallRequest,
   ): Promise<{ ok: true } | { ok: false; error: 'NATIVE_BINDING_UNAVAILABLE'; reason: string }>;
   close(): Promise<void>;
   status(): NativeBindingState;
@@ -91,28 +80,72 @@ export function createNativeBinding(options: NativeBindingOptions): NativeBindin
   let config: string | null = null;
   let state: NativeBindingState = 'preparing';
 
-  async function privateDirectory(dir: string): Promise<void> {
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-    const stat = await fs.lstat(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('NATIVE_PATH_UNSAFE');
-    if (platform !== 'win32') await fs.chmod(dir, 0o700);
+  function assertAdmission(request?: NativeInstallRequest): void {
+    try {
+      options.admit?.();
+      request?.admit?.();
+    } catch (error) {
+      throw new Error('NATIVE_ADMISSION_REFUSED', { cause: error });
+    }
+    options.assertCurrent?.();
   }
 
-  async function atomic(file: string, data: string | Buffer, mode = 0o600): Promise<void> {
-    options.assertCurrent?.();
+  interface CommittedFileIdentity {
+    file: string;
+    dev: bigint;
+    ino: bigint;
+  }
+
+  async function pathExistsNoFollow(file: string): Promise<boolean> {
+    try {
+      await fs.lstat(file, { bigint: true });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+
+  async function privateDirectory(dir: string, admit?: () => void, existingParent = false): Promise<void> {
+    if (existingParent && !(await fs.lstat(path.dirname(dir), { bigint: true })).isDirectory())
+      throw new Error('NATIVE_PATH_UNSAFE');
+    admit?.();
+    try {
+      await fs.mkdir(dir, { recursive: !existingParent, mode: 0o700 });
+    } catch (error) {
+      if (!existingParent || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    admit?.();
+    const stat = await fs.lstat(dir, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('NATIVE_PATH_UNSAFE');
+    if (platform !== 'win32') {
+      admit?.();
+      await fs.chmod(dir, 0o700);
+    }
+  }
+
+  async function atomic(
+    admit: () => void,
+    file: string,
+    data: string | Buffer,
+    mode = 0o600,
+    onCommitted?: (identity: CommittedFileIdentity) => void,
+  ): Promise<void> {
+    admit();
     const tmp = file + '.' + crypto.randomUUID() + '.tmp';
     try {
       await fs.writeFile(tmp, data, { flag: 'wx', mode });
-      options.assertCurrent?.();
+      const staged = await fs.lstat(tmp, { bigint: true });
+      admit();
       await fs.rename(tmp, file);
+      onCommitted?.({ file, dev: staged.dev, ino: staged.ino });
+      admit();
     } finally {
       await fs.rm(tmp, { force: true });
     }
   }
 
   async function queryWindowsManifests(): Promise<string[]> {
-    // reg.exe uses the same failure code for missing keys and failed reads. Read the
-    // actual write targets through Registry.GetValue so access errors cannot look absent.
     const keys = Buffer.from(JSON.stringify(windowsRegistryKeys.map(key =>
       key.replace(/^HKCU/, 'HKEY_CURRENT_USER')))).toString('base64');
     const script = `
@@ -139,7 +172,12 @@ $values = @(foreach ($key in $keys) {
     return values;
   }
 
-  async function registeredBinary(expectedBinary?: string, reader?: WindowsManifestReader): Promise<string | null> {
+  function isProfilePermissionError(error: unknown): boolean {
+    return ['EPERM', 'EACCES', 'EROFS'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+  }
+
+  async function registeredBinary(expectedBinary?: string, reader?: WindowsManifestReader,
+    inaccessible?: Map<string, unknown>, profiles?: string[]): Promise<string | null> {
     const requiredFiles = new Set<string>();
     if (expectedBinary !== undefined && platform === 'win32') {
       let files: readonly string[];
@@ -153,7 +191,7 @@ $values = @(foreach ($key in $keys) {
       for (const file of files) requiredFiles.add(file);
     }
     const files = new Set([registrationFile, ...requiredFiles,
-      ...(platform === 'win32' ? [] : browserProfiles().map(profile =>
+      ...(platform === 'win32' ? [] : (profiles ?? await registrationProfiles()).map(profile =>
         path.join(profile, 'NativeMessagingHosts', options.hostName + '.json')))]);
     let matched: string | null = null;
     for (const file of files) {
@@ -161,14 +199,16 @@ $values = @(foreach ($key in $keys) {
       try { text = (await readBoundedFileNoFollow(file, 65536))?.toString('utf8') ?? ''; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !requiredFiles.has(file)) continue;
+        if (inaccessible && file !== registrationFile && isProfilePermissionError(error)) {
+          inaccessible.set(file, error);
+          continue;
+        }
         throw error;
       }
       const target = (JSON.parse(text) as { path?: unknown }).path;
       if (typeof target !== 'string') throw new Error('NATIVE_PATH_UNSAFE');
-      // Installation must prefer any conflicting browser target over a matching cache.
-      // Closing keeps the historical first-registration ownership check.
-      if (expectedBinary === undefined || target !== expectedBinary) return target;
-      matched = target;
+      if (expectedBinary === undefined || (!inaccessible && target !== expectedBinary)) return target;
+      if (matched === null || matched === expectedBinary) matched = target;
     }
     return matched;
   }
@@ -194,7 +234,30 @@ $values = @(foreach ($key in $keys) {
     );
   }
 
-  /** Whether something answers on the loopback port a connection file names. */
+  async function registrationProfiles(skipped?: Map<string, unknown>): Promise<string[]> {
+    const profiles = browserProfiles();
+    if (platform !== 'darwin') return profiles;
+    const eligible: string[] = [];
+    for (const profile of profiles) {
+      const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
+      try {
+        if ((await fs.lstat(profile, { bigint: true })).isSymbolicLink()) {
+          skipped?.set(file, new Error('NATIVE_PATH_UNSAFE'));
+          continue;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        if (!isProfilePermissionError(error)) throw error;
+        if (skipped) {
+          skipped.set(file, error);
+          continue;
+        }
+      }
+      eligible.push(profile);
+    }
+    return eligible;
+  }
+
   function portListening(port: number): Promise<boolean> {
     return new Promise((resolve) => {
       const socket = net.connect({ host: '127.0.0.1', port });
@@ -208,12 +271,6 @@ $values = @(foreach ($key in $keys) {
     });
   }
 
-  /**
-   * Withdraw the browser registrations once no Cindy still serves a connection. The registration
-   * is shared by every Cindy on this account (release and dev builds, both editions), and each
-   * running one keeps its own `connections/<port>.json`; removing it while another is live would
-   * cut that one off until it restarts.
-   */
   async function unregisterIfUnused(): Promise<void> {
     const ours = path.join(root, 'cindy-browser-native' + (platform === 'win32' ? '.exe' : ''));
     const registered = await registeredBinary();
@@ -221,8 +278,6 @@ $values = @(foreach ($key in $keys) {
     const dir = path.join(root, 'connections');
     const names = await fs.readdir(dir).catch(() => null);
     if (names === null) return;
-    // A crashed Cindy leaves its file behind. A file whose port nothing listens on is stale: clear
-    // it so it cannot keep the registration alive forever. An unreadable name counts as live.
     let anyLive = false;
     for (const name of names) {
       if (!name.endsWith('.json')) continue;
@@ -250,26 +305,27 @@ $values = @(foreach ($key in $keys) {
       await fs.rm(registrationFile, { force: true });
       return;
     }
-    for (const profile of browserProfiles()) {
+    let registrationStillInUse = false;
+    for (const profile of await registrationProfiles()) {
       const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
       const registered = await fs.readFile(file, 'utf8').catch(() => null);
-      // Leave a registration that now points somewhere else (another installer took the name).
       let target: unknown = null;
       try {
         target = registered === null ? null : (JSON.parse(registered) as { path?: unknown }).path;
       } catch {
         target = null;
       }
-      if (target === ours) await fs.rm(file, { force: true });
+      if (target !== ours) continue;
+      try {
+        await fs.rm(file, { force: true });
+      } catch (error) {
+        if (platform !== 'darwin' || !isProfilePermissionError(error)) throw error;
+        registrationStillInUse = true;
+      }
     }
-    await fs.rm(registrationFile, { force: true });
+    if (!registrationStillInUse) await fs.rm(registrationFile, { force: true });
   }
 
-  /**
-   * Extension ids of every running Cindy that shares this registration (release and dev builds, other
-   * plugin versions) plus our own: the shared manifest must keep all of their sources, or the last
-   * installer would cut the others' extensions off from the native host.
-   */
   async function liveExtensionIds(ownPort: number, own: readonly string[]): Promise<string[]> {
     const ids = new Set(own);
     const dir = path.join(root, 'connections');
@@ -286,43 +342,281 @@ $values = @(foreach ($key in $keys) {
           for (const id of saved.extensionIds)
             if (typeof id === 'string' && /^[a-p]{32}$/.test(id)) ids.add(id);
       } catch {
-        // An unreadable file contributes nothing.
       }
     }
     return [...ids];
   }
 
-  async function installLocked(port: number, extensionIds: readonly string[], takeover: boolean, reader?: WindowsManifestReader) {
+  async function hasOtherLiveConnections(): Promise<boolean> {
+    const dir = path.join(root, 'connections');
+    const names = await fs.readdir(dir).catch(() => null);
+    if (names === null) return false;
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const port = Number(name.slice(0, -'.json'.length));
+      if (!Number.isInteger(port) || port <= 0) return true;
+      if (await portListening(port)) return true;
+    }
+    return false;
+  }
+
+  async function removeOwnBinary(entry: CommittedFileIdentity): Promise<void> {
+    const current = await fs.lstat(entry.file, { bigint: true }).catch(() => null);
+    if (!current || !current.isFile() || current.isSymbolicLink()) return;
+    if (current.dev !== entry.dev || current.ino !== entry.ino) return;
+    await fs.rm(entry.file, { force: true }).catch(() => undefined);
+  }
+
+  async function previousBytesOf(file: string): Promise<Buffer | null> {
+    let raw: Buffer | null;
     try {
-      options.assertCurrent?.();
-      await privateDirectory(root);
-      const binaryName = 'cindy-browser-native' + (platform === 'win32' ? '.exe' : '');
-      const binary = path.join(root, binaryName);
-      const registered = await registeredBinary(binary, reader);
+      raw = await readBoundedFileNoFollow(file, 65536);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    const stat = await fs.lstat(file, { bigint: true });
+    if (!raw || !stat.isFile() || stat.isSymbolicLink()) throw new Error('NATIVE_PATH_UNSAFE');
+    return raw;
+  }
+
+  async function restoreFile(
+    file: string, bytes: Buffer, stillOwned: () => Promise<boolean>, mode = 0o600,
+  ): Promise<void> {
+    const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      await fs.writeFile(tmp, bytes, { flag: 'wx', mode });
+      if (!(await stillOwned().catch(() => false))) return;
+      await fs.rename(tmp, file);
+    } finally {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+    }
+  }
+
+  async function writeIfChanged(
+    admit: () => void,
+    file: string,
+    data: string,
+    mode: number,
+    onCommitted?: (identity: CommittedFileIdentity, previousBytes: Buffer | null) => void,
+  ): Promise<void> {
+    const previousBytes = await previousBytesOf(file);
+    if (previousBytes?.toString('utf8') === data) return;
+    await atomic(admit, file, data, mode, identity => onCommitted?.(identity, previousBytes));
+  }
+
+  async function readWindowsRegistryValues(
+    reader?: WindowsManifestReader,
+  ): Promise<Map<string, string | null>> {
+    const values = new Map<string, string | null>();
+    if (reader) {
+      for (const key of windowsRegistryKeys) values.set(key, reader(key));
+      return values;
+    }
+    const keys = Buffer.from(JSON.stringify(windowsRegistryKeys.map(key =>
+      key.replace(/^HKCU/, 'HKEY_CURRENT_USER')))).toString('base64');
+    const script = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$keys = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${keys}')) | ConvertFrom-Json
+$values = @(foreach ($key in $keys) {
+  $value = [Microsoft.Win32.Registry]::GetValue($key, '', $null)
+  if ($null -ne $value -and $value -isnot [string]) { throw 'NATIVE_PATH_UNSAFE' }
+  [pscustomobject]@{ value = $value }
+})
+[Console]::Write((ConvertTo-Json -InputObject $values -Compress))
+`;
+    const powershell = path.join(env.SystemRoot || env.WINDIR || 'C:\\Windows',
+      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const result = await run!(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive',
+      '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { windowsHide: true, timeout: 10000 }) as { stdout: string };
+    const parsed: unknown = JSON.parse(result.stdout.trim());
+    if (!Array.isArray(parsed)) throw new Error('NATIVE_PATH_UNSAFE');
+    if (parsed.length !== windowsRegistryKeys.length) return values;
+    const aligned = parsed.map(entry => {
+      if (entry === null || typeof entry === 'string') return entry;
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)
+          || !('value' in entry)
+          || (entry.value !== null && typeof entry.value !== 'string'))
+        throw new Error('REGISTRY_READ_FAILED');
+      return entry.value as string | null;
+    });
+    windowsRegistryKeys.forEach((key, index) => values.set(key, aligned[index] as string | null));
+    return values;
+  }
+
+  async function installLocked(
+    admit: () => void, port: number, extensionIds: readonly string[], takeover: boolean, reader?: WindowsManifestReader,
+  ) {
+    const binaryName = 'cindy-browser-native' + (platform === 'win32' ? '.exe' : '');
+    const binary = path.join(root, binaryName);
+    let committedConfig: (CommittedFileIdentity & { previousBytes: Buffer | null }) | null = null;
+    let createdBinary: CommittedFileIdentity | null = null;
+    let binaryExistedBefore = false;
+    let committedRegistration: (CommittedFileIdentity & { previousBytes: Buffer | null }) | null = null;
+    const modifiedRegistryKeys: { key: string; previousValue: string | null }[] = [];
+
+    async function fileHasOurToken(file: string): Promise<boolean> {
+      const raw = await readBoundedFileNoFollow(file, 65536).catch(() => null);
+      if (!raw) return false;
+      try {
+        return (JSON.parse(raw.toString('utf8')) as { token?: unknown }).token === token;
+      } catch {
+        return false;
+      }
+    }
+
+    async function connectionStillOurs(entry: CommittedFileIdentity): Promise<boolean> {
+      const stat = await fs.lstat(entry.file, { bigint: true }).catch(() => null);
+      if (!stat || !stat.isFile() || stat.isSymbolicLink()) return false;
+      if (stat.dev !== entry.dev || stat.ino !== entry.ino) return false;
+      return fileHasOurToken(entry.file);
+    }
+
+    async function manifestOwnership(file: string): Promise<{ dev: bigint; ino: bigint; path: unknown } | null> {
+      const stat = await fs.lstat(file, { bigint: true }).catch(() => null);
+      if (!stat || !stat.isFile() || stat.isSymbolicLink()) return null;
+      const raw = await readBoundedFileNoFollow(file, 65536).catch(() => null);
+      if (!raw) return null;
+      try {
+        return { dev: stat.dev, ino: stat.ino, path: (JSON.parse(raw.toString('utf8')) as { path?: unknown }).path };
+      } catch {
+        return null;
+      }
+    }
+
+    async function manifestReferencesBinary(file: string): Promise<boolean> {
+      let raw: Buffer | null;
+      try {
+        raw = await readBoundedFileNoFollow(file, 65536);
+      } catch (error) {
+        return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+      }
+      if (raw === null) return true;
+      try {
+        return (JSON.parse(raw.toString('utf8')) as { path?: unknown }).path === binary;
+      } catch {
+        return true;
+      }
+    }
+
+    async function anyManifestReferencesBinary(): Promise<boolean> {
+      const files = platform === 'win32' ? [registrationFile] : [registrationFile,
+        ...(await registrationProfiles()).map(profile =>
+          path.join(profile, 'NativeMessagingHosts', options.hostName + '.json'))];
+      for (const file of files) {
+        if (await manifestReferencesBinary(file)) return true;
+      }
+      return false;
+    }
+
+    async function rollbackRegistry(): Promise<boolean> {
+      if (platform !== 'win32' || modifiedRegistryKeys.length === 0) return false;
+      const reg = path.join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'reg.exe');
+      for (const entry of [...modifiedRegistryKeys].reverse()) {
+        let current: Map<string, string | null>;
+        try {
+          current = await readWindowsRegistryValues(reader);
+        } catch {
+          return true;
+        }
+        if (current.get(entry.key) !== registrationFile) continue;
+        if (entry.previousValue !== null) {
+          await run!(reg, ['ADD', entry.key, '/ve', '/t', 'REG_SZ', '/d', entry.previousValue, '/f'],
+            { windowsHide: true, timeout: 10000 }).catch(() => undefined);
+        } else {
+          await run!(reg, ['DELETE', entry.key, '/ve', '/f'],
+            { windowsHide: true, timeout: 10000 }).catch(() => undefined);
+        }
+      }
+      const after = await readWindowsRegistryValues(reader).catch(() => null);
+      if (!after) return true;
+      if (windowsRegistryKeys.some(key => !after.has(key))) return true;
+      return windowsRegistryKeys.some(key => after.get(key) === registrationFile);
+    }
+
+    async function anyExternalManifestReferencesBinary(): Promise<boolean> {
+      if (platform === 'win32') return false;
+      for (const profile of await registrationProfiles()) {
+        const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
+        if (await manifestReferencesBinary(file)) return true;
+      }
+      return false;
+    }
+
+    async function rollbackAttempt(): Promise<void> {
+      const stillOurRegistration = async (entry: CommittedFileIdentity): Promise<boolean> => {
+        const current = await manifestOwnership(entry.file);
+        return !!current && current.dev === entry.dev && current.ino === entry.ino
+          && current.path === binary;
+      };
+      const registryStillOurs = await rollbackRegistry();
+      const externalStillReferencesBinary = platform === 'win32'
+        ? registryStillOurs
+        : await anyExternalManifestReferencesBinary();
+      const registration = committedRegistration;
+      if (registration && !registryStillOurs && !externalStillReferencesBinary
+          && await stillOurRegistration(registration)) {
+        if (registration.previousBytes) {
+          await restoreFile(registration.file, registration.previousBytes,
+            () => stillOurRegistration(registration)).catch(() => undefined);
+        } else {
+          await fs.rm(registration.file, { force: true }).catch(() => undefined);
+        }
+      }
+      const restoreConfig = committedConfig;
+      if (restoreConfig && await connectionStillOurs(restoreConfig)) {
+        if (restoreConfig.previousBytes) {
+          await restoreFile(restoreConfig.file, restoreConfig.previousBytes,
+            () => connectionStillOurs(restoreConfig)).catch(() => undefined);
+        } else {
+          await fs.rm(restoreConfig.file, { force: true }).catch(() => undefined);
+        }
+        if (config === restoreConfig.file && !(await fileHasOurToken(restoreConfig.file))) config = null;
+      }
+      if (createdBinary && !binaryExistedBefore && !registryStillOurs &&
+          !(await hasOtherLiveConnections()) && !(await anyManifestReferencesBinary())) {
+        await removeOwnBinary(createdBinary);
+      }
+    }
+
+    try {
+      admit();
+      await privateDirectory(root, admit);
+      admit();
+      const inaccessible = platform === 'darwin' ? new Map<string, unknown>() : undefined;
+      const profiles = platform === 'win32' ? [] : await registrationProfiles(inaccessible);
+      const registered = await registeredBinary(binary, reader, inaccessible, profiles);
       if (registered !== null && registered !== binary) {
         if (!takeover || !await options.confirmTakeover?.())
           return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_HOST_IN_USE' };
-        options.assertCurrent?.();
+        admit();
       }
       const source = path.join(options.binaryDir, platform + '-' + arch, binaryName);
       let content: Buffer;
       try {
         content = await fs.readFile(source);
       } catch (error) {
-        // Only the packaged executable being absent is terminal. ENOENT elsewhere may
-        // be a registration race and must retain its transient recovery behavior.
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')
           return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_BINARY_MISSING' };
         throw error;
       }
-      await privateDirectory(path.join(root, 'connections'));
-      // Claim the connection before touching the shared registration, so a binding closing at the
-      // same time (plugin update, re-approval, account switch) still sees this one in use.
-      config = path.join(root, 'connections', port + '.json');
-      await atomic(config, JSON.stringify({ token, extensionIds: [...extensionIds] }));
-      // 内容相同时不替换正在运行的 Windows 映像。
+      admit();
+      await privateDirectory(path.join(root, 'connections'), admit);
+      admit();
+      const configPath = path.join(root, 'connections', port + '.json');
+      await writeIfChanged(admit, configPath, JSON.stringify({ token, extensionIds: [...extensionIds] }), 0o600,
+        (identity, previousBytes) => { committedConfig = { ...identity, previousBytes }; });
+      config = configPath;
       const old = await fs.readFile(binary).catch(() => null);
-      if (!old?.equals(content)) await atomic(binary, content, 0o700);
+      binaryExistedBefore = old !== null || (await pathExistsNoFollow(binary));
+      admit();
+      if (!old?.equals(content)) {
+        await atomic(admit, binary, content, 0o700, (identity) => {
+          if (!binaryExistedBefore) createdBinary = identity;
+        });
+      }
       const manifest = {
         name: options.hostName,
         description: 'Cindy browser automatic key binding',
@@ -332,13 +626,26 @@ $values = @(foreach ($key in $keys) {
           (id) => 'chrome-extension://' + id + '/',
         ),
       };
-      // The same manifest is the system registration and the ownership fact. There is no
-      // separate permission database; all instances serialize replacement under one lock.
-      await atomic(registrationFile, JSON.stringify(manifest));
+      const manifestJson = JSON.stringify(manifest);
+      await writeIfChanged(admit, registrationFile, manifestJson, 0o600, (identity, previousBytes) => {
+        committedRegistration = { ...identity, previousBytes };
+      });
       if (platform === 'win32') {
-        const file = registrationFile;
         const reg = path.join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'reg.exe');
+        let previousValues: Map<string, string | null>;
+        try {
+          previousValues = await readWindowsRegistryValues(reader);
+        } catch (error) {
+          throw (error as Error)?.message === 'NATIVE_PATH_UNSAFE'
+            ? error : new Error('REGISTRY_READ_FAILED');
+        }
+        if (windowsRegistryKeys.some(key => !previousValues.has(key)))
+          throw new Error('REGISTRY_READ_FAILED');
         for (const key of windowsRegistryKeys) {
+          const previousValue = previousValues.get(key) ?? null;
+          if (previousValue === registrationFile) continue;
+          admit();
+          modifiedRegistryKeys.push({ key, previousValue });
           await run!(
             reg,
             [
@@ -348,26 +655,46 @@ $values = @(foreach ($key in $keys) {
               '/t',
               'REG_SZ',
               '/d',
-              file,
+              registrationFile,
               '/f',
             ],
             { windowsHide: true, timeout: 10000 },
           );
+          admit();
         }
       } else {
-        for (const profile of browserProfiles()) {
+        let installed = false;
+        let profileError = inaccessible?.values().next().value;
+        for (const profile of profiles) {
           const dir = path.join(profile, 'NativeMessagingHosts');
-          await privateDirectory(dir);
-          await atomic(path.join(dir, options.hostName + '.json'), JSON.stringify(manifest));
+          const manifestFile = path.join(dir, options.hostName + '.json');
+          admit();
+          if (inaccessible?.has(manifestFile)) continue;
+          try {
+            await privateDirectory(dir, admit, platform === 'darwin');
+            await writeIfChanged(admit, manifestFile, manifestJson, 0o600);
+            installed = true;
+          } catch (error) {
+            if (platform !== 'darwin') throw error;
+            if (isProfilePermissionError(error)) profileError = error;
+            else if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
+        admit();
+        if (platform === 'darwin' && !installed) {
+          state = 'unavailable';
+          throw profileError ?? Object.assign(new Error('No browser profile available'), { code: 'ENOENT' });
         }
       }
+      admit();
       state = 'ready';
       return { ok: true as const };
     } catch (e) {
-      state = 'unavailable';
+      await rollbackAttempt().catch(() => undefined);
       const code = (e as NodeJS.ErrnoException)?.code;
       const reason =
-        code && ['EACCES', 'EPERM', 'ENOENT', 'EROFS', 'EBUSY'].includes(code)
+        (e as Error)?.message === 'NATIVE_ADMISSION_REFUSED' ? 'ADMISSION_REFUSED'
+          : code && ['EACCES', 'EPERM', 'ENOENT', 'EROFS', 'EBUSY'].includes(code)
           ? code
           : ['NATIVE_PATH_UNSAFE', 'REGISTRY_READ_FAILED', 'REGISTRY_READ_TIMEOUT'].includes((e as Error)?.message)
             ? (e as Error).message
@@ -376,29 +703,51 @@ $values = @(foreach ($key in $keys) {
     }
   }
 
-  async function install(port: number, extensionIds: readonly string[], request?: { takeover?: boolean }) {
+  async function registrationStillOurs(port: number): Promise<boolean> {
+    const binary = path.join(root, 'cindy-browser-native' + (platform === 'win32' ? '.exe' : ''));
     try {
-      await privateDirectory(registrationRoot);
-      // Development builds may need to compile the addon. Only the registry read needs the lock.
+      const registration = await readBoundedFileNoFollow(registrationFile, 65536);
+      if (!registration) return false;
+      if ((JSON.parse(registration.toString('utf8')) as { path?: unknown }).path !== binary) return false;
+      const connection = await readBoundedFileNoFollow(path.join(root, 'connections', port + '.json'), 65536);
+      if (!connection) return false;
+      return (JSON.parse(connection.toString('utf8')) as { token?: unknown }).token === token;
+    } catch {
+      return false;
+    }
+  }
+
+  async function install(port: number, extensionIds: readonly string[], request?: NativeInstallRequest) {
+    const admit = () => assertAdmission(request);
+    const wasReady = state === 'ready';
+    const settleState = async () => {
+      state = wasReady && state === 'ready' && await registrationStillOurs(port) ? 'ready' : 'unavailable';
+    };
+    try {
+      admit();
+      await privateDirectory(registrationRoot, admit);
+      admit();
       const reader = platform === 'win32' ? await options.loadWindowsManifestReader?.() : undefined;
+      admit();
       const result = await withSecurityBoundaryLock(path.join(registrationRoot, options.hostName + '.lock'),
-      { label: 'browser-native-registration' }, async lock => {
+      { label: 'browser-native-registration', beforeAttempt: admit }, async lock => {
         if (!lock.held) return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'REGISTRATION_BUSY' };
-        return installLocked(port, extensionIds, request?.takeover === true, reader);
+        return installLocked(admit, port, extensionIds, request?.takeover === true, reader);
       });
-      if (!result.ok) state = 'unavailable';
+      if (!result.ok) await settleState();
       return result;
     } catch (error) {
-      state = 'unavailable';
+      await settleState();
+      const message = (error as Error).message;
       return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const,
-        reason: (error as Error).message === 'NATIVE_PATH_UNSAFE' ? 'NATIVE_PATH_UNSAFE' : 'INSTALL_FAILED' };
+        reason: message === 'NATIVE_PATH_UNSAFE' ? 'NATIVE_PATH_UNSAFE'
+          : message === 'NATIVE_ADMISSION_REFUSED' ? 'ADMISSION_REFUSED' : 'INSTALL_FAILED' };
     }
   }
 
   async function close(): Promise<void> {
     if (!config) return;
     const data = await fs.readFile(config, 'utf8').catch(() => '');
-    // 只删自己写的授权;同端口被另一实例接管时保留它的令牌。
     let saved: unknown;
     try {
       saved = (JSON.parse(data) as { token?: unknown }).token;

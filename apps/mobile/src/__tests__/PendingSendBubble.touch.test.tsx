@@ -21,10 +21,18 @@ import { DeviceLinkError } from '@cindy/device-link';
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { TFunction } from 'i18next';
 
-const outbox = vi.hoisted(() => ({ records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined) }));
+const outbox = vi.hoisted(() => ({
+  records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
+  discardUnconfirmed: vi.fn(), alert: vi.fn(),
+}));
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
-  mobileDurableOutbox: { update: outbox.update },
+  isDurableOutboxCreationHeld: () => false,
+  mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
 }));
 
 const { handlers, frames, durableThumbs } = vi.hoisted(() => ({
@@ -43,7 +51,7 @@ vi.mock('react-native', async () => {
     return createElement(tag, { 'data-testid': props.testID, onClick: props.disabled ? undefined : props.onPress }, props.children);
   };
   class AnimatedValue { setValue() {} interpolate() { return 0; } }
-  return { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
+  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), TextInput: view('textarea'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
     Platform: { OS: 'ios' }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Animated: { View: view('div'), Value: AnimatedValue, timing: () => ({ start() {}, stop() {} }) },
@@ -58,14 +66,11 @@ vi.mock('@react-native-menu/menu', async () => {
   } };
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
-vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
+vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
   Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null }));
-// The shared atom shell is replaced by a minimal forwarder: it keeps the real
-// bubble's per-text-token renderText call (the symmetric path being verified),
-// while native chips have their own suites.
 vi.mock('@/session/SentInlineAtomBody', async () => {
   const { createElement, Fragment } = await import('react');
   return {
@@ -82,7 +87,8 @@ vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri
   useSentAttachmentThumbsVersion: () => 0 }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key === 'message.queue.deliveryUnconfirmed'
-    || key === 'message.queue.recheckDelivery' ? i18n.t(key) : key }) }));
+    || key === 'message.queue.recheckDelivery'
+    || key === 'message.queue.waitingForPrevious' ? i18n.t(key) : key }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }),
@@ -127,10 +133,11 @@ function show(
   selectedClientId: string | null = null,
   viewerDeviceId: string | null = null,
   busy = false,
+  onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
-    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy };
+    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
   act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
@@ -141,8 +148,25 @@ function touch(type: 'Start' | 'Move' | 'End' | 'Cancel', x = 0, y = 0, count = 
   act(() => handler?.({ nativeEvent: { pageX: x, pageY: y, touches: Array(count).fill({}) } } as unknown as GestureResponderEvent));
 }
 
-// #4841 (unit): the touch cases do not cover a stored Android DNS failure.
-// Render the production outbox projection and check the text the user sees.
+it('edits the original maintenance-refused message without sending it', async () => {
+  const record: DurableOutboxRecord = { version: 1, accountId: 'alice', deviceId: 'mac', createdAt: 1,
+    state: 'failed', error: '[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later', uploads: [],
+    item: buildOutboxItem({ clientId: 'a', sessionId: 's', text: 'original', permissionModeAtSend: 'ask',
+      readyAttachments: [], claimedUploads: [] }) };
+  const save = vi.fn().mockResolvedValue(true);
+  show({ phase: 'failed', maintenanceDraft: record }, null, null, false, save);
+  const click = (key: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-testid="pendingSend.${key}.a"]`)!.click());
+  click('maintenanceEdit');
+  const input = handlers.get('pendingSend.maintenanceText.a')!;
+  expect(input.value).toBe('original');
+  act(() => (input.onChangeText as (text: string) => void)('edited'));
+  click('outboxRetry');
+  expect(retryOutbox).not.toHaveBeenCalled();
+  await act(async () => { click('maintenanceEdit'); });
+  expect(save).toHaveBeenCalledWith(record, 'edited');
+  expect(retryOutbox).not.toHaveBeenCalled();
+});
+
 it('shows a localized reason for a stored Expo Android DNS failure', async () => {
   const previousLanguage = i18n.language;
   await i18n.changeLanguage('zh-CN');
@@ -168,6 +192,30 @@ it('shows a localized reason for a stored Expo Android DNS failure', async () =>
 function flush() {
   act(() => { for (const [id, callback] of [...frames]) { frames.delete(id); callback(0); } });
 }
+it('removes the sending indicator on acceptance without replacing the message body', () => {
+  const snapshot = buildOutboxItem({ clientId: 'a', sessionId: 'session-a', text: 'hello',
+    permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] });
+  const renderDelivery = (deliveryAccepted: boolean, failed = false) => {
+    const [pending] = buildPendingSendItems({ queue: [], settling: [], editingClientId: null,
+      outbox: [{ ...outboxDisplayItem(snapshot), dispatching: true, deliveryAccepted, failed }],
+      hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+      presentationByClientId: new Map() });
+    show(pending);
+  };
+  renderDelivery(false);
+  act(() => { vi.advanceTimersByTime(700); });
+  expect(host.querySelector('progress')).not.toBeNull();
+  const body = host.querySelector('[data-testid="pendingSend.body.a"]');
+  const statusRow = host.querySelector('[data-testid="pendingSend.statusRow.a"]');
+  renderDelivery(true);
+  expect(host.querySelector('progress')).toBeNull();
+  expect(host.querySelector('[data-testid^="pendingSend.badge."]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.body.a"]')).toBe(body);
+  expect(host.querySelector('[data-testid="pendingSend.statusRow.a"]')).toBe(statusRow);
+  renderDelivery(true, true);
+  expect(host.querySelector('[data-testid="pendingSend.badge.failed"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).not.toBeNull();
+});
 it.each([null, 'a'])('toggles the same message for selection %s, allowing finger jitter', (selected) => {
   show({}, selected); touch('Start'); touch('Move', 3, 2); touch('End', 3, 2);
   expect(select).not.toHaveBeenCalled(); flush(); flush();
@@ -188,8 +236,6 @@ it.each(['move', 'end', 'cancel', 'long', 'multi', 'disabled', 'unmount', 'recyc
     flush(); expect(select).not.toHaveBeenCalled();
   },
 );
-// Foreground regression: a missed presence edge used to leave a pending send inert.
-// The real recovery hook and bubble must share one roster read for taps during retry.
 it('rechecks the waiting computer once, backs off, and never resubmits the message', async () => {
   let finish!: (value: { devices: DeviceView[] }) => void;
   const read = vi.fn(() => new Promise<{ devices: DeviceView[] }>(resolve => { finish = resolve; }));
@@ -218,7 +264,6 @@ it('rechecks the waiting computer once, backs off, and never resubmits the messa
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-// Unit: only a locally persisted text still awaiting its receipt offers delivery details.
 it('reveals the pending delivery explanation and drops it after acknowledgement', () => {
   const awaiting = { actions: null, phase: 'sending' as const, queueIndex: null, pendingDelivery: true };
   show(awaiting);
@@ -250,16 +295,43 @@ it('offers retry and delete on a failed send without opening it first, and re-up
   expect(removeOutbox).toHaveBeenCalledWith('a');
   expect(select).not.toHaveBeenCalled();
 });
+it('displays the reason for a rejected send in the current language', async () => {
+  const previousLanguage = i18n.language;
+  try {
+    for (const [language, copy] of [
+      ['zh-CN', '这个任务当前无法接收消息。'],
+      ['en', 'This session cannot receive messages right now.'],
+    ]) {
+      await i18n.changeLanguage(language);
+      show({ actions: null, phase: 'failed', queueIndex: null, errorText: 'session is not active' });
+      expect(host.querySelector('[data-testid="pendingSend.error.a"]')?.textContent).toBe(copy);
+      expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="pendingSend.outboxRecheck.a"]')).toBeNull();
+    }
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
+it('shows a message held behind a local send in the waiting state', async () => {
+  const previousLanguage = i18n.language;
+  try {
+    await i18n.changeLanguage('zh-CN');
+    show({ actions: null, phase: 'waiting', waitingFor: 'previous', queueIndex: null });
+    expect(host.textContent).toContain('等待前一条消息');
+    expect(host.querySelector('[data-testid="pendingSend.reconnect.a"]')).toBeNull();
+    expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).toBeNull();
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
 it('lets a real body link consume the pending tap before the frame commits', () => {
   show(); touch('Start'); touch('End');
   act(() => host.querySelector<HTMLElement>('[data-testid="link"]')!.click());
   flush(); expect(openLink).toHaveBeenCalledOnce(); expect(select).not.toHaveBeenCalled();
 });
 
-// UI unit regression with the real ledger, driver and task-page callback. The wire
-// cases cover Host persistence; this case makes the missing confirmation visible
-// and verifies that a tap changes only the read request for that same message.
-it('keeps a legacy miss under the original message and checks it again on tap', async () => {
+it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout', 'delete-unconfirmed'] as const)(
+  'acts on the original message on %s', async (action) => {
   const previousLanguage = i18n.language;
   await i18n.changeLanguage('zh-CN');
   const storage = new Map<string, string>();
@@ -278,10 +350,16 @@ it('keeps a legacy miss under the original message and checks it again on tap', 
   });
   const first = pending('a', 'original message', 1);
   const next = pending('b', 'later message', 2);
-  await ledger.add({ ...first, state: 'confirming', enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
+  const v1 = action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
+  await ledger.add({ ...first, state: action === 'recheck' ? 'confirming' : 'failed',
+    ...(action === 'delete-unconfirmed' ? { historyConfirmation: 'unconfirmed' } : {}),
+    retrySafe: v1, enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
   await ledger.add(next);
-  const projection = { ...EMPTY_INPUT_PROJECTION, sessionId: task };
+  const projection = { ...EMPTY_INPUT_PROJECTION, sessionId: task, ...(v1 ? { inputDeliveryVersion: 1 as const } : {}) };
   const history = vi.fn(async (_r: DurableOutboxRecord) => {
+    if (action === 'retry-old-failure') throw new DeviceLinkError('NOT_FOUND', 'Message does not exist');
+    if (action === 'retry-v1-legacy-miss') throw Object.assign(new Error('[NOT_FOUND] Message 不存在'), { code: 'IPC_ERROR' });
+    if (action === 'retry-v1-timeout') throw new DeviceLinkError('INVOKE_TIMEOUT', 'read timed out');
     throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'old peer');
   });
   const legacyHistory = vi.fn<(r: DurableOutboxRecord) => Promise<boolean>>()
@@ -296,10 +374,11 @@ it('keeps a legacy miss under the original message and checks it again on tap', 
     retryable: () => false, describe: String, confirmationMessage: 'check receipt', clearedMessage: 'task cleared',
   });
   outbox.update.mockImplementation((r, patch) => ledger.update(r, patch));
+  outbox.discardUnconfirmed.mockImplementation((record) => ledger.discardUnconfirmed(record));
   const clearSelection = () => {};
   function Screen() {
     const records = useSyncExternalStore(ledger.subscribe, ledger.getSnapshot);
-    outbox.records = [...records];
+    outbox.records = records.filter(r => !r.cleanupOutcome);
     const { retryOutboxItem, removeOutboxItem } = usePendingOutboxActions({
       deviceId: 'pc', deviceName: 'Computer', sessionId: task, router: { push: vi.fn() },
       outboxSessionAliveRef: { current: task }, setError: vi.fn(),
@@ -311,7 +390,8 @@ it('keeps a legacy miss under the original message and checks it again on tap', 
       steerQueueItem: steer, removeQueueItem: remove, moveQueueItem: move,
     });
     const items = buildPendingSendItems({
-      outbox: records.map(r => ({ ...outboxDisplayItem(r.item),
+      outbox: outbox.records.map(r => ({ ...outboxDisplayItem(r.state === 'failed'
+        ? outboxItemWithEnqueueFailure(r.item, r.error ?? 'old failure') : r.item),
         historyConfirmation: r.historyConfirmation, canCancel: !r.historyConfirmation })),
       queue: [], settling: [], editingClientId: null, hiddenClientIds: new Set(),
       sendingClientIds: new Set(), steeringClientIds: new Set(), presentationByClientId: new Map(),
@@ -324,9 +404,35 @@ it('keeps a legacy miss under the original message and checks it again on tap', 
     act(() => root.render(<Screen />));
     const messageRow = host.querySelector('[data-testid="pendingSend.row.a"]')!;
     expect(messageRow.textContent).toContain('original message');
+    if (action === 'retry-old-failure' || v1) {
+      expect(enqueue).not.toHaveBeenCalled();
+      const retry = messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRetry.a"]')!;
+      await act(async () => retry.click());
+      expect(enqueue).not.toHaveBeenCalled();
+      await act(async () => delivery.run());
+      expect(history).toHaveBeenLastCalledWith(expect.objectContaining({ item: first.item }), true);
+      expect(legacyHistory).not.toHaveBeenCalled();
+      expect(enqueue.mock.calls.map(([r]) => r.prepared?.clientId)).toEqual(['a']);
+      return;
+    }
     expect(messageRow.textContent).toContain('发送结果未确认');
-    expect(messageRow.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).toBeNull();
+    const deleteButton = messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!;
+    expect(deleteButton).not.toBeNull();
     expect(messageRow.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).toBeNull();
+    if (action === 'delete-unconfirmed') {
+      act(() => deleteButton.click());
+      const [title, body, buttons] = outbox.alert.mock.calls[0]!;
+      expect(title).toBe('删除这条消息？');
+      expect(body).toContain('电脑可能已经收到这条消息。删除只会移除本机的待发消息。');
+      expect(buttons[0].text).toBe('取消');
+      expect(enqueue).not.toHaveBeenCalled();
+      await act(async () => buttons[1].onPress());
+      expect(host.querySelector('[data-testid="pendingSend.row.a"]')).toBeNull();
+      await act(async () => delivery.run());
+      expect(history).not.toHaveBeenCalled();
+      expect(enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['b']);
+      return;
+    }
     expect([...host.querySelectorAll('[data-testid^="pendingSend.row."]')].map(row => row.getAttribute('data-testid')))
       .toEqual(['pendingSend.row.a', 'pendingSend.row.b']);
     expect(enqueue).not.toHaveBeenCalled();
@@ -336,6 +442,7 @@ it('keeps a legacy miss under the original message and checks it again on tap', 
     expect(outbox.update).toHaveBeenCalledWith(expect.objectContaining({ item: first.item }), { historyConfirmation: 'requested' });
     expect(messageRow.textContent).toContain('发送结果未确认');
     expect(handlers.get('pendingSend.outboxRecheck.a')?.disabled).toBe(true);
+    expect(handlers.get('pendingSend.outboxRemove.a')?.disabled).toBe(true);
     await act(async () => delivery.run());
     expect(host.querySelector('[data-testid="pendingSend.outboxConfirmation.a"]')).toBeNull();
     expect(enqueue).not.toHaveBeenCalled();
@@ -351,10 +458,59 @@ it('keeps a legacy miss under the original message and checks it again on tap', 
   }
 });
 
-// #7083 unit regression: the production hooks feed the real bubble. Existing
-// touch tests inject static callbacks, so they cannot catch callback churn or
-// a retry/edit routed to the previous task after a task switch. Minimal input:
-// two tasks with the same client ID, plus an unrelated parent render.
+it.each(['confirming', 'unconfirmed', 'requested'] as const)(
+  'rechecks the latest pending-send state (%s) when the user confirms deletion',
+  async (next) => {
+    const initial: DurableOutboxRecord = {
+      version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'sending',
+      enqueueStarted: true, uploads: [],
+      item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'pending message',
+        readyAttachments: [], claimedUploads: [], permissionModeAtSend: 'plan' }),
+    };
+    outbox.records = [initial];
+    const clearSelection = vi.fn();
+    function Screen() {
+      const { removeOutboxItem } = usePendingOutboxActions({
+        deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+        outboxSessionAliveRef: { current: 'task' }, setError: vi.fn(),
+        setQueueSelectedClientId: clearSelection, t: ((key: string) => key) as TFunction,
+      });
+      return <PendingSendBubble item={{ ...item, phase: 'sending', queueIndex: null, actions: null }}
+        actions={{ selectedClientId: 'a', onSelect: select, onRemove: remove, onBeginEdit: edit,
+          onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutboxItem }}
+        renderText={(body) => <span>{body}</span>} renderFile={() => null} renderImage={() => null} />;
+    }
+    try {
+      act(() => root.render(<Screen />));
+      act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
+      const [, body, buttons] = outbox.alert.mock.calls[0]!;
+      expect(body).toBe('session.outbox.deleteConfirmBody');
+      const latest: DurableOutboxRecord = next === 'confirming'
+        ? { ...initial, state: 'confirming' }
+        : { ...initial, state: 'failed', historyConfirmation: next };
+      outbox.records = [latest];
+      await act(async () => buttons[1].onPress());
+      if (next === 'confirming') {
+        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, { state: 'confirming', cancelRequested: true });
+        expect(outbox.alert).toHaveBeenCalledOnce();
+      } else {
+        expect(outbox.update).not.toHaveBeenCalled();
+        expect(outbox.discardUnconfirmed).not.toHaveBeenCalled();
+        if (next === 'unconfirmed') {
+          const [, latestBody, latestButtons] = outbox.alert.mock.calls[1]!;
+          expect(latestBody).toBe('session.outbox.deleteUnconfirmedBody');
+          await act(async () => latestButtons[1].onPress());
+          expect(outbox.discardUnconfirmed).toHaveBeenCalledExactlyOnceWith(latest);
+        } else {
+          expect(outbox.alert).toHaveBeenCalledOnce();
+        }
+      }
+    } finally {
+      outbox.records = [];
+    }
+  },
+);
+
 it('keeps pending actions stable and routes bubble actions to the current task', async () => {
   outbox.records = ['task-a', 'task-b'].map((sessionId): DurableOutboxRecord => ({
     version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'failed', uploads: [],
@@ -482,9 +638,6 @@ it('shows the source label above the bubble and announces it with the queued mes
   expect(handlers.get('pendingSend.queueStatus.a')?.accessibilityLabel).toBe('message.queue.queuedMessageLabel');
 });
 
-// 用户 2026-10-23 要求排队操作收进带图标的原生菜单。现有触摸用例未覆盖菜单桥接：
-// unit 直接渲染 PendingSendBubble,以一条 queued 消息验证原生 action 协议与目标消息,
-// 并验证不可用操作不会因从行内按钮移进菜单而绕过限制。
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
   show();
   expect(host.textContent).toContain('message.queue.queued');
@@ -502,7 +655,6 @@ it('keeps queue actions inside the native tap menu and routes each choice to its
   expect(remove.mock.calls).toEqual([['a']]);
   expect(select).not.toHaveBeenCalled();
 });
-// 使用生产队列规则覆盖首尾、中间、单条和锁定；验证显示与点击都遵守同一可用性。
 it.each([
   { length: 1, index: 0, locked: false, expected: [] },
   { length: 2, index: 0, locked: false, expected: ['moveDown'] },
@@ -549,24 +701,11 @@ it('labels queued input from another device, hides it on the sending device, and
   const sourceDevice = { deviceId: 'phone-a', name: 'iPhone', platform: 'mobile' as const };
   show({ sourceDevice }, null, 'mac-1');
   expect(host.querySelector('[data-testid="pendingSend.sourceDevice.a"]')?.textContent).toContain('iPhone');
-  // 测试里 t 原样返回 key:读屏提示是设备 ID 文案。
   expect(handlers.get('pendingSend.sourceDevice.a')?.accessibilityHint).toBe('message.renderer.sourceDeviceId');
   show({ sourceDevice }, null, 'phone-a');
   expect(host.querySelector('[data-testid="pendingSend.sourceDevice.a"]')).toBeNull();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 PendingSendBubble 的 measureBody / collapseLatched /
-//   expanded 状态机走一遍收起→点击真实展开按钮，renderText 收到的 longMessage 是
-//   整条 displayBody 的实测判定；普通正文与结构化 atom 两条路径共用同一状态。
-// - Bug／规则依据：iOS 巨型 UITextView 展开后偶发只留空白；完成态正文用
-//   allowIosUITextView / boundTextRuns 规避，排队正文展开必须拿到同样的判定。
-// - 现有覆盖缺口：messageSourceLabelsRender 用替身容器验证 MarkdownBody 的选择根，
-//   不能证明真实气泡展开时透传了判定；本文件既有触摸用例正文恒为 hello。
-// - 最小失败输入：长正文 + queued + 真实展开；若只在普通正文路径透传判定，atoms
-//   分支仍收到 false / undefined，本用例会红。
-// - tier：unit（jsdom，替换的只是原生 chip 壳，状态机与展开按钮均为生产代码）。
-// - 实测耗时：4.84s 单独运行本文件（38 条用例），未超过 5s 预算。
 it.each(['plain', 'atoms'])('forwards the measured long-body state through the real expanded %s path', async (kind) => {
   const text = '排队长正文'.repeat(700);
   const renderText = vi.fn((body: string, _index: number, longMessage: boolean) =>
@@ -577,7 +716,6 @@ it.each(['plain', 'atoms'])('forwards the measured long-body state through the r
   await act(async () => root.render(<PendingSendBubble item={{ ...item, text, sentInlineTokens: tokens as any }}
     actions={actions} onOpenImage={openImage} renderImage={() => null} renderFile={() => null}
     renderText={renderText} />));
-  // 收起态是有界 RN Text，宿主的可选中正文根根本不该挂载。
   expect(renderText).not.toHaveBeenCalled();
   expect(host.textContent).toContain(text);
   const toggle = [...host.querySelectorAll('span')].find(node => node.textContent === 'message.renderer.expand');
@@ -596,4 +734,214 @@ it('forwards a short body as non-long text through the real bubble plain path', 
     onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
   expect(renderText).toHaveBeenCalledExactlyOnceWith('hello', 0, false);
   expect(host.querySelector('[data-long-message="true"]')).toBeNull();
+});
+
+it('keeps the row action object across callback rebuilds and calls the latest callbacks', () => {
+  const seen: PendingSendBubbleActions[] = [];
+  function Probe({ generation, selected }: { generation: number; selected: string | null }) {
+    seen.push(usePendingSendActions({
+      sessionId: 'task', queueBusy: false, queueSelectedClientId: selected,
+      setQueueSelectedClientId: () => {}, beginQueueEdit: () => {}, steerQueueItem: () => {},
+      removeQueueItem: (clientId) => removed.push(`${generation}:${clientId}`),
+      moveQueueItem: () => {}, retryOutboxItem: () => {}, removeOutboxItem: () => {},
+    }));
+    return null;
+  }
+  const removed: string[] = [];
+  act(() => root.render(<Probe generation={1} selected={null} />));
+  act(() => root.render(<Probe generation={2} selected={null} />));
+  expect(seen.at(-1)).toBe(seen[0]);
+  seen.at(-1)!.onRemove('a');
+  expect(removed).toEqual(['2:a']);
+  act(() => root.render(<Probe generation={2} selected="a" />));
+  expect(seen.at(-1)).not.toBe(seen[0]);
+  expect(seen.at(-1)!.selectedClientId).toBe('a');
+});
+
+it('humanizes raw wire error strings on failed bubbles and hides duplicate inline failure UI when hideFailureNotice is set', async () => {
+  const previousLanguage = i18n.language;
+  await i18n.changeLanguage('en');
+  try {
+    const rawError = '[DEVICE_UNRESPONSIVE] target device 11f475869c086c258c678a30a57c2a4c75c7e2d3a8c3e264e03e37fdc817c8dc is unresponsive (circuit open)';
+    show({ actions: null, phase: 'failed', queueIndex: null, errorText: rawError });
+    const shownError = host.querySelector('[data-testid="pendingSend.error.a"]')?.textContent ?? '';
+    expect(shownError).toBe(i18n.t('deviceLink.deviceUnresponsiveHint'));
+    expect(shownError).not.toContain('DEVICE_UNRESPONSIVE');
+    expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).not.toBeNull();
+
+    show({ actions: null, phase: 'failed', queueIndex: null, errorText: rawError, hideFailureNotice: true });
+    expect(host.querySelector('[data-testid="pendingSend.badge.failed"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).toBeNull();
+    expect(host.querySelector('[data-testid="pendingSend.error.a"]')).toBeNull();
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
+
+it('retries failed uncreated-session outbox records in place without navigating back to new.tsx', async () => {
+  const push = vi.fn();
+  const deleted = vi.fn();
+  const uncreated: DurableOutboxRecord = {
+    version: 1,
+    accountId: 'test',
+    deviceId: 'pc',
+    createdAt: 1,
+    state: 'failed',
+    error: 'model unavailable',
+    uploads: [],
+    creation: {
+      deviceName: 'Mac Studio',
+      needsHostCreation: true,
+      failureKind: 'model',
+      planModeArm: false,
+      restorePermissionMode: null,
+      draft: {
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo',
+        model: 'gpt-5',
+        providerId: null,
+        effort: '',
+        permissionMode: 'ask',
+        fastMode: false,
+        firstMessage: 'hi',
+      },
+    },
+    item: buildOutboxItem({
+      sessionId: 'task-uncreated',
+      clientId: 'a',
+      text: 'hi',
+      permissionModeAtSend: 'ask',
+      readyAttachments: [],
+      claimedUploads: [],
+    }),
+  };
+  outbox.records = [uncreated];
+  let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  const alive = { current: 'task-uncreated' };
+  function Harness() {
+    hooks = usePendingOutboxActions({
+      deviceId: 'pc',
+      deviceName: 'Mac Studio',
+      sessionId: 'task-uncreated',
+      router: { push },
+      outboxSessionAliveRef: alive,
+      setError: vi.fn(),
+      setQueueSelectedClientId: select,
+      t: ((key: string) => key) as TFunction,
+      onDeletedUncreatedSession: deleted,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    await act(async () => hooks.retryOutboxItem('a'));
+    expect(push).not.toHaveBeenCalled();
+    expect(outbox.update).toHaveBeenCalledWith(
+      uncreated,
+      expect.objectContaining({
+        state: 'queued',
+        suspended: false,
+        error: undefined,
+        creation: expect.objectContaining({
+          needsHostCreation: true,
+          failureKind: undefined,
+        }),
+      }),
+    );
+
+    act(() => hooks.removeOutboxItem('a'));
+    expect(outbox.alert).toHaveBeenCalledOnce();
+    const [, , buttons] = outbox.alert.mock.calls[0]!;
+    await act(async () => buttons[1].onPress());
+    expect(outbox.update).toHaveBeenLastCalledWith(
+      uncreated,
+      expect.objectContaining({
+        state: 'host-owned',
+        suspended: true,
+        cleanupOutcome: 'cancelled',
+        cancelRequested: true,
+        creation: expect.objectContaining({ cancelled: true }),
+      }),
+    );
+    expect(deleted).toHaveBeenCalledOnce();
+    deleted.mockClear();
+    outbox.update.mockClear();
+    outbox.alert.mockClear();
+    outbox.records = [{ ...uncreated, state: 'queued', creation: { ...uncreated.creation!, hostCreateStarted: true } }];
+    act(() => hooks.removeOutboxItem('a'));
+    expect(outbox.alert).not.toHaveBeenCalled();
+    expect(outbox.update).not.toHaveBeenCalled();
+
+    const failedStarted: DurableOutboxRecord = { ...uncreated, state: 'failed', creation: { ...uncreated.creation!, hostCreateStarted: true } };
+    outbox.records = [failedStarted, { ...uncreated, creation: undefined, item: { ...uncreated.item, clientId: 'follow-up' } }];
+    act(() => hooks.removeOutboxItem('a'));
+    expect(outbox.alert).toHaveBeenCalledOnce();
+    const [, , startedButtons] = outbox.alert.mock.calls[0]!;
+    await act(async () => startedButtons[1].onPress());
+    expect(outbox.update).toHaveBeenCalledWith(
+      failedStarted,
+      expect.objectContaining({
+        state: 'confirming',
+        suspended: false,
+        cancelRequested: true,
+        creation: expect.objectContaining({
+          hostCreateStarted: true,
+          needsHostCreation: undefined,
+        }),
+      }),
+    );
+    expect(outbox.update.mock.calls[0]?.[1]).not.toHaveProperty('cleanupOutcome');
+    expect(outbox.update.mock.calls[0]?.[1]?.creation).not.toHaveProperty('cancelled', true);
+    expect(outbox.update).toHaveBeenCalledOnce();
+    expect(deleted).not.toHaveBeenCalled();
+
+    outbox.update.mockClear();
+    outbox.alert.mockClear();
+    const cleanupInterrupted: DurableOutboxRecord = { ...failedStarted, suspended: true };
+    outbox.records = [cleanupInterrupted];
+    act(() => hooks.removeOutboxItem('a'));
+    const [, , cleanupButtons] = outbox.alert.mock.calls[0]!;
+    const latestCleanup = { ...cleanupInterrupted, error: 'worktree cleanup refused' };
+    outbox.records = [latestCleanup];
+    await act(async () => cleanupButtons[1].onPress());
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latestCleanup, expect.objectContaining({
+      state: 'confirming', suspended: false, cancelRequested: true,
+    }));
+    expect(deleted).not.toHaveBeenCalled();
+
+    const cleanupFailed: DurableOutboxRecord = { ...failedStarted, cancelRequested: true };
+    outbox.records = [cleanupFailed];
+    await act(async () => hooks.retryOutboxItem('a'));
+    expect(outbox.update).toHaveBeenLastCalledWith(cleanupFailed, { state: 'confirming', error: undefined });
+
+    const ordinaryDelete = vi.fn();
+    outbox.alert.mockClear();
+    outbox.update.mockClear();
+    const worktree = { workingDir: '/repo', recoveryKey: 'keep-key', worktreeAccountId: 'test', createStarted: true };
+    const worktreeFailure = { ...uncreated, creation: { ...uncreated.creation!, worktree } };
+    outbox.records = [worktreeFailure];
+    await act(async () => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(worktreeFailure, expect.objectContaining({
+      state: 'confirming', cancelRequested: true, creation: expect.objectContaining({ worktree }),
+    }));
+    expect(outbox.alert).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
+    outbox.records = [{ ...uncreated, creation: undefined }];
+    await act(async () => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    expect(outbox.update).toHaveBeenCalledOnce();
+    expect(ordinaryDelete).not.toHaveBeenCalled();
+    act(() => hooks.deleteConfirmedSession(undefined, ordinaryDelete));
+    expect(ordinaryDelete).toHaveBeenCalledOnce();
+    outbox.records = [uncreated];
+    let finishWrite!: () => void;
+    outbox.update.mockImplementationOnce(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    act(() => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    alive.current = 'different-task';
+    await act(async () => finishWrite());
+    expect(deleted).not.toHaveBeenCalled();
+  } finally {
+    outbox.records = [];
+    remoteSessionStore.clear();
+  }
 });

@@ -1,9 +1,9 @@
 import { createProviderShareInsightsReader } from '../providerShareInsights';
-/**
- * 被控端对供应商分享受邀者(另一个账号)的入口：只建后台链路、只放行远程 Agent 与过滤后的供应商列表，
- * 订阅与其他通道一律拒绝；撤权后迟到的结果不再带出数据；撤权只会命中受邀者对端。
- */
-import { providerShareGuestPeer, PROVIDER_SHARE_RELAY_CAPABILITY, type DeviceLinkClient, type ProviderShareGroupState } from '@cindy/device-link';
+import {
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  PROVIDER_GROUP_CHANGED_CHANNEL, providerShareGuestPeer, PROVIDER_SHARE_RELAY_CAPABILITY,
+  type DeviceLinkClient, type ProviderShareGroupState,
+} from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ access: null as null | { shareId: string; memberId: string; providerId: string } }));
@@ -25,7 +25,12 @@ vi.mock('../settings-store.desktop', async (importOriginal) => ({
 
 import {
   __testing,
+  dropAllControllers,
+  handleControllerOffline,
+  invalidateSharedProviderCatalogCache,
+  notifyProviderShareCatalogChanged,
   providerShareActiveControllers,
+  revalidateRemoteModelAccess,
   revokeProviderShareControllers,
   runInvoke,
   setProviderGroupRemoteHandler,
@@ -34,8 +39,17 @@ import {
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,
 } from '../dispatch.desktop';
+import { createInboundDispatch } from '../dispatch';
 import { readLegacySubscriptionQuota } from '../../subscription-accounts/legacyQuota';
 import { canRetrySharedTaskRecovery, sharedTaskFailureReason } from '../../../shared/sharedTaskRecovery';
+import * as realBroadcastTap from '../broadcast-tap';
+import { hasBroadcastTapListener, tapWindowBroadcast } from '../broadcast-tap';
+import { createBroadcastTap } from '../broadcastTapCore';
+import { MAX_SHARED_TASK_TOPICS } from '../sharedTaskDispatch';
+import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
+import { RECOVERY_CHECKPOINT_MARKER } from '../../maker-ipc/recoveryCoordinator';
+import { TASK_TAG_CHANNEL } from '../../localDb/ipc/taskTagService';
+import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
 
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
 const ACCESS = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
@@ -45,9 +59,14 @@ function fakeClient() {
     sendLinkAccept: vi.fn(),
     closeLink: vi.fn(),
     getConnectionEpoch: () => 1,
+    getPeerLinkGeneration: () => 1,
+    getReliableSendQueueDepth: () => 0,
     getStatus: () => 'online',
     sendInvokeResult: vi.fn(),
-  } as unknown as DeviceLinkClient & { sendLinkAccept: ReturnType<typeof vi.fn>; closeLink: ReturnType<typeof vi.fn> };
+    sendPush: vi.fn(),
+  } as unknown as DeviceLinkClient & {
+    sendLinkAccept: ReturnType<typeof vi.fn>; closeLink: ReturnType<typeof vi.fn>; sendPush: ReturnType<typeof vi.fn>;
+  };
 }
 
 beforeEach(() => {
@@ -62,9 +81,6 @@ afterEach(() => {
   setProviderShareAccess(null);
 });
 
-// Unit regression: old consumers cannot query maker:subscription-pool:quota.
-// Exercise real authorized dispatch with only legacy arguments; a full default
-// account must not hide a second usable account, or expose pool data to guests.
 describe('legacy controller quota compatibility', () => {
   it.each([
     ['maker:usage:claude-subscription', []],
@@ -99,15 +115,60 @@ describe('legacy controller quota compatibility', () => {
   });
 });
 
+describe('provider share Worker project boundary', () => {
+  it('does not inherit the same-account Worker project context channel', async () => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel: 'maker:worker:project-context', args: ['lead'] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+});
+
+describe('task PR reference listing', () => {
+  it('serves same-account controllers only listable tasks and denies provider share guests', async () => {
+    const { __testing: registry } = await import('../invoke-registry');
+    const channel = 'git-context:pr-refs:list-all';
+    const refs = [{ id: 'r1', sessionId: 'task' }, { id: 'r2', sessionId: 'background' }];
+    const list = vi.fn(async () => refs);
+    registry.register(channel, list);
+    setRemoteBotSessionLookup(async (id) => id === 'task' ? 'ordinary' : 'background');
+    try {
+      await expect(runInvoke('same-account-controller', { channel, args: [] }))
+        .resolves.toEqual({ ok: true, result: [refs[0]] });
+      expect(list).toHaveBeenCalledTimes(1);
+      state.access = ACCESS;
+      list.mockClear();
+      await expect(runInvoke(GUEST, { channel, args: [] }))
+        .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      setRemoteBotSessionLookup(null);
+      registry.reset();
+    }
+  });
+});
+
 describe('provider share link admission', () => {
   it('accepts an admitted guest that declares the capability, as a background link only', () => {
     state.access = ACCESS;
     const client = fakeClient();
-    __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
+    __testing.setActiveClient(client);
+    __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [
+      PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    ] } as never, 0, true);
     expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
     expect(client.sendLinkAccept.mock.calls[0][2].capabilities).toContain(PROVIDER_SHARE_RELAY_CAPABILITY);
     expect(client.closeLink).not.toHaveBeenCalled();
     expect(__testing.getActiveControllers()).toEqual([]);
+    __testing.handleLinkOpen(client, 'owner-pc', 'owner-open', { capabilities: [
+      DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    ] } as never);
+    for (const channel of ['maker:model-catalog:changed', PROVIDER_GROUP_CHANGED_CHANNEL]) {
+      tapWindowBroadcast(channel, { refreshProviders: true });
+    }
+    expect(client.sendPush.mock.calls.map(([peer, channel, payload]) => [peer, channel, payload])).toEqual([
+      ['owner-pc', 'maker:model-catalog:changed', {}],
+      ['owner-pc', PROVIDER_GROUP_CHANGED_CHANNEL, {}],
+    ]);
   });
 
   it('logs why a guest is refused, at most once a minute per reason', async () => {
@@ -124,19 +185,85 @@ describe('provider share link admission', () => {
     expect(String(refusals[0][0])).toContain('provider-not-remote');
   });
 
-  it('refuses guests without access or without the capability', () => {
+  it('refuses guests without access with user close and without capability with revoked close', () => {
     const client = fakeClient();
     __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
     state.access = ACCESS;
     __testing.handleLinkOpen(client, GUEST, 'req-2', { capabilities: [] } as never, 0, true);
     expect(client.sendLinkAccept).not.toHaveBeenCalled();
     expect(client.closeLink).toHaveBeenCalledTimes(2);
+    expect(client.closeLink).toHaveBeenNthCalledWith(1, GUEST, 'user', 'inbound');
+    expect(client.closeLink).toHaveBeenNthCalledWith(2, GUEST, 'revoked', 'inbound');
+  });
+
+  it('closes a stale accepted guest link after an ACCESS_REVOKED admission refusal, but not on transient readiness denials', async () => {
+    let denial: string | null = null;
+    setProviderShareAccess({
+      guestAccess: () => state.access,
+      denial: () => denial,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    const client = fakeClient();
+    __testing.setActiveClient(client);
+    state.access = ACCESS;
+    __testing.handleLinkOpen(client, GUEST, 'open-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
+
+    state.access = null;
+    denial = 'snapshot-not-loaded';
+    await __testing.handleInvoke(client, GUEST, 'inv-pending', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
+    expect(client.closeLink).not.toHaveBeenCalled();
+
+    denial = 'delegation-expired';
+    await __testing.handleInvoke(client, GUEST, 'inv-expired', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
+    expect(vi.mocked(client.sendInvokeResult).mock.calls.at(-1)?.[2]).toEqual({
+      ok: false,
+      error: { code: 'ACCESS_REVOKED', message: 'provider share is not available' },
+    });
+    expect(client.closeLink).toHaveBeenCalledExactlyOnceWith(GUEST, 'user', 'inbound');
   });
 });
 
 describe('provider share invoke', () => {
-  // #10848 unit: real dispatch admission, post-handler and send/outbox gates
-  // must retain bounded pending diagnostics without admitting or leaking data.
+  it.each([
+    [{ statusCode: 401 }, 'ACCESS_DENIED'],
+    [{ status: 403 }, 'ACCESS_DENIED'],
+    [{ statusCode: 404 }, 'ACCESS_DENIED'],
+    [{ code: 'PERMISSION_DENIED', statusCode: 503 }, 'ACCESS_DENIED'],
+    [{ code: 'NOT_FOUND' }, 'ACCESS_DENIED'],
+    [{ statusCode: 400 }, 'INVALID'],
+    [{ statusCode: 429 }, 'RATE_LIMITED'],
+    [{ statusCode: 503 }, 'UNAVAILABLE'],
+  ] as const)('keeps handler failure %j as a bounded %s response', async (metadata, expected) => {
+    state.access = ACCESS;
+    const handle = vi.fn(async () => { throw Object.assign(new Error('owner-private-details'), metadata); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringContaining(`[REMOTE_AGENT_${expected}]`) } });
+    expect(JSON.stringify(response)).not.toContain('owner-private-details');
+    if (expected === 'ACCESS_DENIED' && !response.ok) {
+      expect(sharedTaskFailureReason(Object.assign(new Error(response.error.message), { code: response.error.code }))).toBe('denied');
+    }
+  });
+
+  it.each([
+    { thrown: '[REMOTE_AGENT_INVALID] delegation is not active', expectedCode: 'REMOTE_AGENT_INVALID' },
+    { thrown: '[REMOTE_AGENT_ACCOUNT_CHANGED] owner account changed', expectedCode: 'REMOTE_AGENT_ACCOUNT_CHANGED' },
+  ])('preserves explicit bracketed error $expectedCode and logs sanitized delegate refusal', async ({ thrown, expectedCode }) => {
+    state.access = ACCESS;
+    warn.mockClear();
+    const handle = vi.fn(async () => { throw new Error(thrown); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toEqual({ ok: false, error: { code: 'IPC_ERROR', message: thrown } });
+    expect(warn).toHaveBeenCalledWith('remote agent handler failed', expect.objectContaining({
+      op: 'delegate',
+      action: 'grant',
+      wireCode: expectedCode,
+    }));
+  });
+
   it.each(['snapshot-not-loaded', 'member-cleanup-pending'])('keeps %s pending at admission and after the handler', async (denial) => {
     setProviderShareAccess({ guestAccess: () => state.access, denial: () => denial,
       ensureKnown: async () => undefined, hasShares: () => true });
@@ -186,7 +313,6 @@ describe('provider share invoke', () => {
 
   it('allows only the remote agent and the filtered provider list', async () => {
     state.access = ACCESS;
-    // #8010: a shared provider must not expose its owner's other model sources.
     await expect(runInvoke(GUEST, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }))
       .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
     const handle = vi.fn(async () => ({ ok: true }));
@@ -202,9 +328,6 @@ describe('provider share invoke', () => {
       .toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
   });
 
-  // 2026-11-26 linked shares (agent-net-linked-provider-shares.md): an Agent-Net key registers only over the share owner's
-  // own authenticated guest link. Unit, real dispatch gate; minimal failing input: a guest without owner catalog access
-  // (a delegated executor's peer) registering a key, or a link error surfacing as a refusal the guest would retire the share on.
   it('lets only the owner\'s own guest register an Agent-Net key and never turns a link failure into a refusal', async () => {
     const request = { version: 1, signingKey: 'unit-signing', transportKey: 'unit-transport' };
     const payload = { channel: 'provider-share:agent-net-link:v1', args: [request] };
@@ -221,7 +344,6 @@ describe('provider share invoke', () => {
     expect(agentNetLink).toHaveBeenCalledWith(GUEST, request);
     agentNetLink.mockRejectedValueOnce(new Error('service down'));
     await expect(runInvoke(GUEST, payload)).resolves.toEqual({ ok: true, result: { unavailable: 'link-failed' } });
-    // Access ends while this computer is linking: the route never leaves it.
     agentNetLink.mockImplementationOnce(async () => { state.access = null; return route; });
     const late = await runInvoke(GUEST, payload);
     expect(late).toMatchObject({ ok: false });
@@ -265,7 +387,6 @@ describe('provider share invoke', () => {
     try {
       await expect(runInvoke(GUEST, { channel: 'maker:get-capabilities', args: ['claude-code'] })).resolves.toEqual({
         ok: true,
-        // Exact ids: `x[1m]` is a separate catalog model the shared provider does not list.
         result: { availableModels: [{ id: 'claude-opus-5-5' }], permissionModes: [{ id: 'default' }],
           providerContinuity: { stale: false, remainingMs: 30 * 60_000 } },
       });
@@ -273,7 +394,6 @@ describe('provider share invoke', () => {
         .resolves.toMatchObject({ ok: true, result: { availableModels: [] } });
       await expect(runInvoke(GUEST, { channel: 'maker:list-available-agents', args: [] }))
         .resolves.toEqual({ ok: true, result: ['claude-code'] });
-      // Readiness only says whether an agent the share serves is installed (no sign-in, path or identity).
       await expect(runInvoke(GUEST, { channel: 'maker:agent:status', args: ['claude-code'] }))
         .resolves.toEqual({ ok: true, result: { binaryReady: true,
           providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
@@ -282,7 +402,6 @@ describe('provider share invoke', () => {
           providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
       await expect(runInvoke(GUEST, { channel: 'maker:get-capabilities', args: ['../x'] }))
         .resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('INVALID_PARAMS') } });
-      // A failed read of the shared provider is reported, not answered as an empty list.
       registry.register('maker:provider:list', async () => {
         throw new Error('[MODEL_VISIBILITY_NOT_READY] later');
       });
@@ -375,7 +494,6 @@ describe('provider share invoke', () => {
     registry.register('maker:list-plugin-engines', listEngines);
     registry.register('maker:refresh-plugin-engines', refreshEngines);
     try {
-      // Built-in provider shares never enumerate plugin engines.
       state.access = ACCESS;
       await expect(runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] }))
         .resolves.toEqual({ ok: true, result: [] });
@@ -407,7 +525,6 @@ describe('provider share invoke', () => {
       });
       expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('reportsUsage');
 
-      // When all models are filtered out for a member, defaultModelAllowed: false prevents synthesizing default.
       allowedModel = null;
       const emptyRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });
       expect(emptyRes).toMatchObject({
@@ -455,7 +572,6 @@ describe('provider share invoke', () => {
         group: { strategy: 'expiring', autoSwitch: true, members: [{ key: 'device:mini:a', kind: 'device', agentDeviceId: 'mini', providerId: 'a', label: 'Mini' }] },
       }],
     }, 'anthropic') as { providers: Array<Record<string, unknown>> };
-    // 台数只来自本机的组设置，目录里原有的值不算；组内电脑名单照旧不给。
     expect(projected.providers[0]).toEqual({ id: 'anthropic', name: 'Anthropic', remoteInvocationEnabled: true, groupSize: 3 });
     expect(sharedGroupSize).toHaveBeenCalledWith('anthropic');
 
@@ -471,7 +587,6 @@ describe('provider share invoke', () => {
     setRemoteAgentHandler({
       handle: vi.fn(),
       abortAll: vi.fn(),
-      // 同一成员两台电脑各一个在跑；其他受邀者、其他分享与分享者本人(同账号)的都不算。
       turnRunningControllers: () => [
         GUEST,
         otherDevice,
@@ -489,7 +604,6 @@ describe('provider share invoke', () => {
       const listed = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
       expect(listed.result.providers[0]).toMatchObject({ id: 'anthropic', guestRunning: 2 });
 
-      // 远程 Agent 服务较旧、给不出时不带这个字段(目录里原有的值也去掉)。
       setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn() });
       const old = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
       expect(old.result.providers[0]).not.toHaveProperty('guestRunning');
@@ -508,18 +622,15 @@ describe('provider share invoke', () => {
     const provider = { id: 'anthropic', remoteInvocationEnabled: true, groupSize: 2, groupStatus: ['available', 'available'] };
     registry.register('maker:provider:list', async () => ({ providers: [provider, { id: 'private-provider', remoteInvocationEnabled: true }] }));
     try {
-      // Normal directory reads must not recursively query groups or trust injected status.
       const normal = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] });
       expect(normal).toMatchObject({ ok: true, result: { providers: [{ id: 'anthropic', groupSize: 2 }] } });
       expect(JSON.stringify(normal)).not.toContain('groupStatus');
       expect(sharedGroupStatus).not.toHaveBeenCalled();
       const explicit = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [{ includeSharedGroupStatus: true, providerId: 'private-provider' }] });
       expect(explicit).toMatchObject({ ok: true, result: { providers: [{ id: 'anthropic', groupStatus: ['busy', 'needs-update'] }] } });
-      // 带上读状态的受邀者：分享来的组内电脑按它的主人是否同意过这个人显示(转分享，provider-sharing.md §4.3)。
       expect(sharedGroupStatus).toHaveBeenCalledWith('anthropic', GUEST);
       expect(JSON.stringify(explicit)).not.toContain('private-provider');
 
-      // An old host or failed status read still supplies its ordinary model catalog.
       sharedGroupStatus.mockRejectedValueOnce(new Error('status read failed'));
       const failed = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [{ includeSharedGroupStatus: true }] });
       expect(failed.ok).toBe(true);
@@ -570,7 +681,6 @@ describe('provider group channel', () => {
       const listed = await runInvoke('same-account-mac', { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
       expect(listed.result.providers[0]).toMatchObject({ id: 'anthropic', runningTurns: 2 });
 
-      // 受邀者看不到分享者电脑上的总运行数(含分享者本人与其他受邀者的任务)。
       state.access = ACCESS;
       decorateProviderList.mockClear();
       const guest = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
@@ -615,8 +725,6 @@ describe('provider share revoke', () => {
   });
 });
 
-/* 新只读通道的实际发送边界：开关变化不会撤销成员关系，但必须阻止重放旧数据。
- * 原有测试只覆盖关系撤销。unit；注入 reader，无外网或真实等待。 */
 describe('provider share insights delivery', () => {
   function setup() {
     state.access = ACCESS;
@@ -652,5 +760,428 @@ describe('provider share insights delivery', () => {
     await __testing.handleInvoke(client, GUEST, 'same-request', payload);
     expect(vi.mocked(client.sendInvokeResult).mock.calls.at(-1)?.[2]).toMatchObject({ ok: true, result: { capabilities: { quota: false }, quota: null } });
     expect(handle).not.toHaveBeenCalled();
+  });
+});
+
+describe('sharedProviderView catalog coalescing and short-lived cache', () => {
+  const GUEST_A = providerShareGuestPeer('share-a', 'member-a', 'laptop-a');
+  const GUEST_B = providerShareGuestPeer('share-b', 'member-b', 'laptop-b');
+  const ACCESS_A = { shareId: 'share-a', memberId: 'member-a', providerId: 'anthropic' };
+  const ACCESS_B = { shareId: 'share-b', memberId: 'member-b', providerId: 'openai' };
+
+  function openGuestLink(client: ReturnType<typeof fakeClient>, peer: string): void {
+    __testing.setActiveClient(client);
+    __testing.handleLinkOpen(
+      client,
+      peer,
+      `open-${peer}`,
+      { controllerName: 'Guest Laptop', protocolVersion: 1, appVersion: '1.0.0', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] },
+      0,
+      true,
+    );
+  }
+
+  function makeCatalog(options: { anthropicFast?: boolean; openaiFast?: boolean; extraModel?: string } = {}) {
+    return {
+      dataOwnerId: 'owner-1',
+      ownerGeneration: 1,
+      providers: [
+        {
+          id: 'anthropic',
+          name: 'Anthropic',
+          agents: ['claude-code'],
+          remoteInvocationEnabled: true,
+          subscriptionFastPolicy: { allowFast: options.anthropicFast ?? true, groupAllowsFast: true },
+          models: {
+            'claude-code': [
+              { id: 'claude-opus-5-5', supportsFastMode: true, supportsUltrafastMode: true },
+              { id: 'claude-sonnet-5', supportsFastMode: true },
+              ...(options.extraModel ? [{ id: options.extraModel }] : []),
+            ],
+          },
+        },
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          agents: ['codex'],
+          remoteInvocationEnabled: true,
+          subscriptionFastPolicy: { allowFast: true, groupAllowsFast: options.openaiFast ?? false },
+          models: {
+            codex: [
+              { id: 'gpt-5.5', supportsFastMode: true, supportsUltrafastMode: true },
+              { id: 'gpt-5.4', supportsFastMode: true },
+            ],
+          },
+        },
+      ],
+    };
+  }
+
+  async function registerReadHandlers(listHandler: () => Promise<unknown>) {
+    const { __testing: registry } = await import('../invoke-registry');
+    registry.reset();
+    registry.register('maker:provider:list', listHandler);
+    registry.register('maker:get-capabilities', async () => ({
+      hasFastMode: true,
+      availableModels: [
+        { id: 'claude-opus-5-5', supportsFastMode: true, supportsUltrafastMode: true },
+        { id: 'claude-sonnet-5', supportsFastMode: true, supportsUltrafastMode: true },
+        { id: 'claude-haiku-5', supportsFastMode: true, supportsUltrafastMode: true },
+        { id: 'gpt-5.5', supportsFastMode: true, supportsUltrafastMode: true },
+        { id: 'gpt-5.4', supportsFastMode: true, supportsUltrafastMode: true },
+      ],
+    }));
+    registry.register('maker:list-available-agents', async () => ['claude-code', 'codex', 'pi']);
+    registry.register('maker:agent:status', async () => ({
+      binaryReady: true, binaryPath: '/secret/bin', authReady: true,
+    }));
+    return registry;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('coalesces concurrent reads across guests and channels while preserving per-guest model and fast projections', async () => {
+    let resolveList!: (value: unknown) => void;
+    const listProviders = vi.fn(() => new Promise((resolve) => { resolveList = resolve; }));
+    const registry = await registerReadHandlers(listProviders);
+    const accessByPeer = new Map<string, { shareId: string; memberId: string; providerId: string } | null>([
+      [GUEST_A, ACCESS_A],
+      [GUEST_B, ACCESS_B],
+    ]);
+    setProviderShareAccess({
+      guestAccess: (peer) => accessByPeer.get(peer) ?? null,
+      modelAllowed: (peer, providerId, modelId) => (
+        peer === GUEST_A ? providerId === 'anthropic' && modelId === 'claude-opus-5-5'
+          : peer === GUEST_B ? providerId === 'openai' && modelId === 'gpt-5.5'
+          : false
+      ),
+      revision: () => 1,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    try {
+      const reads = Promise.all([
+        runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }),
+        runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] }),
+        runInvoke(GUEST_A, { channel: 'maker:agent:status', args: ['claude-code'] }),
+        runInvoke(GUEST_B, { channel: 'maker:get-capabilities', args: ['codex'] }),
+        runInvoke(GUEST_B, { channel: 'maker:agent:status', args: ['codex'] }),
+      ]);
+      await vi.waitFor(() => expect(listProviders).toHaveBeenCalledTimes(1));
+      resolveList(makeCatalog({ anthropicFast: true, openaiFast: false }));
+
+      const [capA, agentsA, statusA, capB, statusB] = await reads;
+      expect(listProviders).toHaveBeenCalledTimes(1);
+      expect(capA).toMatchObject({
+        ok: true,
+        result: {
+          hasFastMode: true,
+          availableModels: [{ id: 'claude-opus-5-5', supportsFastMode: true, supportsUltrafastMode: true }],
+        },
+      });
+      expect(agentsA).toEqual({ ok: true, result: ['claude-code'] });
+      expect(statusA).toMatchObject({ ok: true, result: { binaryReady: true } });
+      expect(capB).toMatchObject({
+        ok: true,
+        result: {
+          hasFastMode: false,
+          availableModels: [{ id: 'gpt-5.5', supportsFastMode: false, supportsUltrafastMode: false }],
+        },
+      });
+      expect(statusB).toMatchObject({ ok: true, result: { binaryReady: true } });
+    } finally {
+      registry.reset();
+    }
+  });
+
+  it('reuses a short-lived snapshot while a provider-share guest link observes broadcasts and expires after TTL', async () => {
+    vi.useFakeTimers();
+    let extraModel: string | undefined;
+    const listProviders = vi.fn(async () => makeCatalog({ extraModel }));
+    const registry = await registerReadHandlers(listProviders);
+    const client = fakeClient();
+    setProviderShareAccess({
+      guestAccess: (peer) => (peer === GUEST_A ? ACCESS_A : peer === GUEST_B ? ACCESS_B : null),
+      revision: () => 1,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    openGuestLink(client, GUEST_A);
+    expect(hasBroadcastTapListener()).toBe(true);
+    try {
+      await expect(runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
+        .resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] }))
+        .resolves.toEqual({ ok: true, result: ['claude-code'] });
+      await expect(runInvoke(GUEST_A, { channel: 'maker:agent:status', args: ['claude-code'] }))
+        .resolves.toMatchObject({ ok: true, result: { binaryReady: true } });
+      await expect(runInvoke(GUEST_B, { channel: 'maker:get-capabilities', args: ['codex'] }))
+        .resolves.toMatchObject({ ok: true, result: { hasFastMode: false } });
+      expect(listProviders).toHaveBeenCalledTimes(1);
+
+      extraModel = 'claude-haiku-5';
+      vi.advanceTimersByTime(__testing.sharedProviderCatalogCacheTtlMs - 1);
+      await runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      expect(listProviders).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(1);
+      const afterExpiry = await runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      expect(listProviders).toHaveBeenCalledTimes(2);
+      expect(afterExpiry).toMatchObject({
+        ok: true,
+        result: { availableModels: expect.arrayContaining([expect.objectContaining({ id: 'claude-haiku-5' })]) },
+      });
+    } finally {
+      registry.reset();
+    }
+  });
+
+  it.each([
+    ['maker:provider:changed', () => tapWindowBroadcast('maker:provider:changed', {})],
+    ['maker:agents:changed', () => tapWindowBroadcast('maker:agents:changed', {})],
+    ['provider-group:changed', () => tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, {})],
+    ['controlled-model-catalog:changed', () => tapWindowBroadcast(CONTROLLED_MODEL_CATALOG_CHANGED, {})],
+    ['notifyProviderShareCatalogChanged', () => notifyProviderShareCatalogChanged('anthropic')],
+    ['revalidateRemoteModelAccess', () => revalidateRemoteModelAccess()],
+    ['revokeProviderShareControllers', () => revokeProviderShareControllers(() => false, false)],
+    ['setProviderGroupRemoteHandler', () => setProviderGroupRemoteHandler(null)],
+    ['invalidateSharedProviderCatalogCache', () => invalidateSharedProviderCatalogCache()],
+  ])('invalidates the short-lived snapshot immediately on %s (including while activeClient is detached)', async (_label, trigger) => {
+    let anthropicFast = true;
+    const listProviders = vi.fn(async () => makeCatalog({ anthropicFast }));
+    const registry = await registerReadHandlers(listProviders);
+    const client = fakeClient();
+    setProviderShareAccess({
+      guestAccess: (peer) => (peer === GUEST_A ? ACCESS_A : null),
+      revision: () => 1,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    openGuestLink(client, GUEST_A);
+    try {
+      const before = await runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      expect(before).toMatchObject({ ok: true, result: { hasFastMode: true } });
+      expect(listProviders).toHaveBeenCalledTimes(1);
+
+      __testing.setActiveClient(null);
+      anthropicFast = false;
+      await trigger();
+      __testing.setActiveClient(client);
+
+      const after = await runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      expect(listProviders).toHaveBeenCalledTimes(2);
+      expect(after).toMatchObject({ ok: true, result: { hasFastMode: false } });
+    } finally {
+      registry.reset();
+    }
+  });
+
+  it('invalidates on share access revision bump, prevents stale in-flight cache fill, never caches failures, and evicts on disconnect', async () => {
+    let revision = 1;
+    let call = 0;
+    let resolveFirst!: (value: unknown) => void;
+    const listProviders = vi.fn(() => {
+      call += 1;
+      if (call === 1) return new Promise((resolve) => { resolveFirst = resolve; });
+      if (call === 2) return Promise.resolve(makeCatalog({ anthropicFast: false }));
+      if (call === 3) return Promise.reject(new Error('[MODEL_VISIBILITY_NOT_READY] warming'));
+      return Promise.resolve(makeCatalog({ anthropicFast: true }));
+    });
+    const registry = await registerReadHandlers(listProviders);
+    const client = fakeClient();
+    setProviderShareAccess({
+      guestAccess: (peer) => (peer === GUEST_A ? ACCESS_A : null),
+      revision: () => revision,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    openGuestLink(client, GUEST_A);
+    try {
+      const firstRead = runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      await vi.waitFor(() => expect(listProviders).toHaveBeenCalledTimes(1));
+      tapWindowBroadcast('maker:provider:changed', {});
+      resolveFirst(makeCatalog({ anthropicFast: true }));
+      await expect(firstRead).resolves.toMatchObject({ ok: true, result: { hasFastMode: true } });
+
+      const secondRead = await runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      expect(listProviders).toHaveBeenCalledTimes(2);
+      expect(secondRead).toMatchObject({ ok: true, result: { hasFastMode: false } });
+
+      revision = 2;
+      await expect(runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] }))
+        .resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('MODEL_VISIBILITY_NOT_READY') } });
+      expect(listProviders).toHaveBeenCalledTimes(3);
+
+      await expect(runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] }))
+        .resolves.toEqual({ ok: true, result: ['claude-code'] });
+      expect(listProviders).toHaveBeenCalledTimes(4);
+
+      handleControllerOffline(GUEST_A);
+      expect(hasBroadcastTapListener()).toBe(false);
+      await runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] });
+      expect(listProviders).toHaveBeenCalledTimes(5);
+
+      openGuestLink(client, GUEST_A);
+      await runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] });
+      dropAllControllers(client, 'toggle-off');
+      expect(hasBroadcastTapListener()).toBe(false);
+      await runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] });
+      expect(listProviders).toHaveBeenCalledTimes(7);
+    } finally {
+      registry.reset();
+    }
+  });
+
+  it('does not let revoking one coalesced guest poison another authorized guest sharing the same in-flight read', async () => {
+    let resolveList!: (value: unknown) => void;
+    const listProviders = vi.fn(() => new Promise((resolve) => { resolveList = resolve; }));
+    const registry = await registerReadHandlers(listProviders);
+    const accessByPeer = new Map<string, { shareId: string; memberId: string; providerId: string } | null>([
+      [GUEST_A, ACCESS_A],
+      [GUEST_B, ACCESS_B],
+    ]);
+    setProviderShareAccess({
+      guestAccess: (peer) => accessByPeer.get(peer) ?? null,
+      revision: () => 1,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    try {
+      const readA = runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      const readB = runInvoke(GUEST_B, { channel: 'maker:get-capabilities', args: ['codex'] });
+      await vi.waitFor(() => expect(listProviders).toHaveBeenCalledTimes(1));
+
+      accessByPeer.set(GUEST_A, null);
+      resolveList(makeCatalog());
+
+      await expect(readA).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      await expect(readB).resolves.toMatchObject({
+        ok: true,
+        result: { availableModels: expect.arrayContaining([expect.objectContaining({ id: 'gpt-5.5' })]) },
+      });
+    } finally {
+      registry.reset();
+    }
+  });
+
+  it('isolates cached snapshots across owner scope and generation switches', async () => {
+    let activeOwner = { ownerScopeKey: 'account:owner-a:1', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 } };
+    let boundaryPending = false;
+    const customTap = createBroadcastTap({
+      activeOwnerScopeKey: () => activeOwner.ownerScopeKey,
+      getActiveDataOwnerPushStamp: () => ({ ...activeOwner.ownerStamp }),
+      isAppSessionBoundaryPending: () => boundaryPending,
+    });
+    const listProviders = vi.fn(async () => ({
+      dataOwnerId: activeOwner.ownerStamp.dataOwnerId,
+      ownerGeneration: activeOwner.ownerStamp.ownerGeneration,
+      providers: [{
+        id: 'anthropic',
+        name: 'Anthropic',
+        agents: ['claude-code'],
+        remoteInvocationEnabled: true,
+        models: { 'claude-code': [{ id: activeOwner.ownerStamp.dataOwnerId === 'owner-a' ? 'claude-opus-5-5' : 'claude-sonnet-5' }] },
+      }],
+    }));
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '0.0.0-test' } as never,
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: false,
+        keepAwake: false,
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        lastKnownDeviceNames: {},
+      }),
+      noteControllerAccessAllowed: () => {},
+      noteControllerAccessDenied: () => {},
+      syncRemoteControlAccessGeneration: () => 0,
+      dispatchLocalInvoke: async (channel) => {
+        if (channel === 'maker:provider:list') return listProviders();
+        if (channel === 'maker:get-capabilities') {
+          return { availableModels: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5' }] };
+        }
+        throw new Error(`unexpected channel ${channel}`);
+      },
+      assertRemoteBotInvocationAllowed: async () => {},
+      projectRemoteSessionResult: async (_c, r) => r,
+      projectRemoteBotPush: async (_c, p) => p,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: () => {},
+      captureSharedTaskPeer: () => null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => {},
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      MAX_SHARED_TASK_TOPICS,
+      refreshSharedTaskPeer: async () => {},
+      releaseSharedTaskWatchesOnWorkdirChange: () => {},
+      admitSharedTaskFsWatchTopics: async () => ({ topics: [], verified: new Set<string>(), isFresh: () => true }),
+      setBroadcastTapListener: customTap.setBroadcastTapListener,
+      broadcastTap: { ...realBroadcastTap, ...customTap },
+      RECOVERY_CHECKPOINT_MARKER,
+      sanitizeBotAuthorizationMetaForRemote: (v) => v,
+      projectInteractionDismissedForRemote: (v) => v,
+      projectInteractionRequestForRemote: (v) => v,
+      remoteWorkingDirRejectionToIpcError: () => ({ code: 'PERMISSION_DENIED', message: 'rejected' }),
+      executeTaskTags: async () => ({ tags: [], sessions: [] }),
+      TASK_TAG_CHANNEL,
+    });
+    dispatch.setProviderShareAccess({
+      guestAccess: (peer) => (peer === GUEST_A ? ACCESS_A : null),
+      revision: () => 1,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    const client = fakeClient();
+    dispatch.__testing.setActiveClient(client);
+    dispatch.__testing.handleLinkOpen(
+      client,
+      GUEST_A,
+      'open-owner-test',
+      { controllerName: 'Guest Laptop', protocolVersion: 1, appVersion: '1.0.0', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] },
+      0,
+      true,
+    );
+
+    await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
+      .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-opus-5-5' }] } });
+    await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
+      .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-opus-5-5' }] } });
+    expect(listProviders).toHaveBeenCalledTimes(1);
+
+    boundaryPending = true;
+    await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
+      .resolves.toMatchObject({ ok: false });
+    boundaryPending = false;
+
+    activeOwner = { ownerScopeKey: 'account:owner-b:2', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 2 } };
+    await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
+      .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-sonnet-5' }] } });
+    expect(listProviders).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends bounded shutdown link-close only to active remote-agent controllers and does zero work when idle', () => {
+    const closeLink = vi.fn();
+    const client = { closeLink } as unknown as Parameters<typeof dropAllControllers>[0];
+
+    setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn(), activeControllers: () => [] });
+    dropAllControllers(client, 'shutdown');
+    expect(closeLink).not.toHaveBeenCalled();
+
+    const peers = Array.from({ length: 80 }, (_, i) => `ps:share-1:guest-${i}`);
+    let closed = false;
+    const abortAll = vi.fn(() => { closed = true; });
+    setRemoteAgentHandler({
+      handle: vi.fn(),
+      abortAll,
+      activeControllers: () => (closed ? [] : peers),
+    });
+    dropAllControllers(client, 'shutdown');
+    expect(abortAll).toHaveBeenCalledWith('app-quit');
+    expect(closeLink).toHaveBeenCalledTimes(64);
+    expect(closeLink).toHaveBeenCalledWith('ps:share-1:guest-0', 'shutdown', 'inbound');
   });
 });

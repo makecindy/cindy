@@ -1,19 +1,13 @@
 import { Button } from '@/components/ui/button';
-/**
- * NewGoalDialog —— 从 composer 「+」菜单新建目标的弹窗(create 模式)。
- *
- * 只输入目标内容;安全上限走 main 的 getDefaults() 默认(想改用 chip 的 ✏️ 编辑入口)。
- * 保存调 maker.setGoal({sessionId, objective})。视觉与 GoalIndicator 里的「编辑目标」
- * 弹窗一致(confirm-bg / 12px 圆角 / settings-input 输入面 / pill 按钮,全走主题 token)。
- *
- * 受控组件:open / onOpenChange 由父组件(ChatInput)持有,触发器在「+」菜单里。
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { goalApiFor } from '@/lib/makerTransport';
+import { createLogger } from '@/lib/logger';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { isRemoteGoalUnsupported } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { isWritableDirectoryGrantErrorCode } from '../../../shared/writableDirectoryGrantError';
 import { GoalAdvancedLimits, DEFAULT_GOAL_LIMITS, type GoalLimitValues } from './GoalAdvancedLimits';
@@ -22,22 +16,14 @@ import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
+const log = createLogger('NewGoalDialog');
+
 interface NewGoalDialogProps {
-  /** 会话态:有 sessionId → 直接 setGoal。首页草稿态:不传 sessionId,改走 onCreate。 */
   sessionId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /**
-   * 首页草稿态用:没有 sessionId 时由父组件负责"先建会话再 setGoal"。
-   * 提供 objective + limits,父组件 createSession → maker.setGoal → navigate。
-   */
   onCreate?: (objective: string, limits: GoalLimitValues) => Promise<void>;
-  /** 打开时输入框的默认目标内容(点「新建目标」时输入框里已有的文字)。 */
   initialObjective?: string;
-  /**
-   * 目标创建成功后触发(setGoal / onCreate 任一路径成功)。会话内场景用它清空 composer
-   * (目标的默认文字来自 composer,创建成功后原文该清掉)。
-   */
   onCreated?: () => void;
   creationProgress?: ReactNode;
   creationRecovery?: ReactNode;
@@ -70,7 +56,6 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
 
   useEffect(() => {
     if (open) {
-      // 打开时用输入框里已有的文字作默认目标内容(没有则空)。
       setObjective(initialObjective ?? '');
     } else {
       setObjective('');
@@ -80,14 +65,10 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
       setStoppingVoice(false);
       submittingRef.current = false;
     }
-    // initialObjective 只在打开瞬间取一次(打开前父组件已设好),不随后续变化覆盖用户编辑,
-    // 故依赖仅 [open]。
   }, [open]);
 
   useEffect(() => {
     if (creationRecovery) {
-      // The parent can publish recovery after this dialog's async catch ran.
-      // Discard its handled picker error so returning to editing cannot reveal it.
       setError((current) => current?.pickerAuthorization ? null : current);
     }
   }, [creationRecovery, error?.pickerAuthorization]);
@@ -119,19 +100,21 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
     }
     setSaving(true);
     setError(null);
+    const remote = !!sessionId && !!getStickySessionDeviceId(sessionId);
     try {
       if (sessionId) {
         await goalApiFor(sessionId).setGoal({ sessionId, objective: finalTrimmed, limits });
       } else if (onCreate) {
         await onCreate(finalTrimmed, limits);
       }
-      onCreated?.(); // 创建成功 → 通知父组件清空 composer(默认目标文字的来源)
+      onCreated?.();
       onOpenChange(false);
     } catch (err) {
-      // The recovery notice explains the handled picker error. A later retry
-      // can fail for another reason while that notice is still visible.
+      if (remote) log.warn('[goal dialog] remote setGoal failed', err);
       setError({
-        message: err instanceof Error ? err.message : t('goal.newGoalDialog.failed'),
+        message: remote
+          ? t(isRemoteGoalUnsupported(err) ? 'logic.errors.remoteCapabilityUnavailable' : 'goal.newGoalDialog.failed')
+          : err instanceof Error ? err.message : t('goal.newGoalDialog.failed'),
         pickerAuthorization: isWritableDirectoryGrantErrorCode(extractIpcError(err)?.code),
       });
     } finally {
@@ -153,13 +136,10 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
         <AlertDialog.Content
           className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 p-4"
           onOpenAutoFocus={(event) => {
-            // 打开时焦点直接落在目标输入框(否则 radix 默认聚焦取消按钮)。
             event.preventDefault();
             textareaRef.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            // 启动中或听写中不许 Esc 关掉:听写时 Esc 由 useFieldVoiceInput 取消听写;
-            // 启动中与取消按钮同口径禁用 Esc。
             if (busy || voice.isBusy) event.preventDefault();
           }}
         >
@@ -184,7 +164,6 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
                 placeholder={t('goal.newGoalDialog.placeholder')}
                 onChange={(event) => setObjective(event.target.value)}
                 onKeyDown={(event) => {
-                  // 跟聊天输入框一致:Enter 发送,Shift+Enter 换行;IME 组字中的 Enter 不触发。
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     void save();
@@ -197,7 +176,7 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
                 <VoiceInputButton {...voice.buttonProps} testId="new-goal-voice" tipSide="top" />
               </div>
             </div>
-            <FieldVoiceInputNotice error={voice.lastError} speakerFiltered={voice.speakerFiltered} />
+            <FieldVoiceInputNotice {...voice.noticeProps} />
           </div>
           <GoalAdvancedLimits value={limits} onChange={setLimits} />
           {creationProgress}

@@ -73,8 +73,6 @@ beforeEach(async () => {
 });
 
 describe('sentAttachmentThumbStore', () => {
-  // Unit: cache ownership must survive restart without exposing another account's pixels.
-  // Previously the global exact-ref and content-hash indices both ignored the owner.
   it('isolates exact and content-address reads by account, realm and logout', async () => {
     const finalRef = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const ref = buildAttachmentOssRef({ ossKey: 'uploads/alice', sha256: 'a'.repeat(64), size: 1000, mimeType: 'image/png' });
@@ -118,8 +116,6 @@ describe('sentAttachmentThumbStore', () => {
     await ensureSentAttachmentThumbsHydrated(makeFsDeps().deps);
     expect(getSentAttachmentThumbUri(OSS_REF)).toBeNull();
   });
-  // Regression: sent photos became unavailable offline after history replaced the upload URL.
-  // Existing tests only queried the original ref. Unit tier exercises persistence + real lookup.
   it.each(['oss', 'peer'] as const)('keeps a %s upload readable by its final content address after restart', async (transport) => {
     const sha256 = 'a'.repeat(64);
     const metadata = { sha256, size: 1000, mimeType: 'image/png', originalName: 'photo.png' };
@@ -160,7 +156,6 @@ describe('sentAttachmentThumbStore', () => {
 
     const uri = getSentAttachmentThumbUri(OSS_REF);
     expect(uri).toBe(copies[0]?.to);
-    // hydrate + register 各 bump 一次,末次版本与当前一致即可。
     expect(versions.length).toBeGreaterThan(0);
     expect(versions.at(-1)).toBe(getSentAttachmentThumbsVersion());
     unsubscribe();
@@ -178,13 +173,10 @@ describe('sentAttachmentThumbStore', () => {
     expect(parsed[0]?.ossRef).toBe(OSS_REF);
     expect(parsed[0]?.file.startsWith('thumb-')).toBe(true);
     expect(parsed[0]?.file.endsWith('.png')).toBe(true);
-    // iOS 容器路径会随更新变化,持久化的必须是相对文件名。
     expect(parsed[0]?.file.includes('/')).toBe(false);
   });
 
   it('桌面本地媒体引用(粘贴先进媒体总仓)同样留底,不必等远端取件', async () => {
-    // 粘贴图片的字节会先进媒体总仓,附件 url 是 cindy-media://blobs/<指纹>,手机本地没有
-    // 对应文件。原先只认 xdt-oss-attach://,这类图一律不留底 → 发出后气泡只能画空占位格。
     const mediaRef = 'cindy-media://blobs/8ae715a364e0f5ab.png';
     const { deps, copies } = makeFsDeps();
     await registerSentAttachmentThumb(mediaRef, 'file:///cache/pasted.png', deps);
@@ -201,11 +193,9 @@ describe('sentAttachmentThumbStore', () => {
 
     await registerSentAttachmentThumb(OSS_REF, 'file:///cache/a.jpg', deps);
     expect(copies).toHaveLength(1);
-    // 同一引用重复注册 no-op(不重复拷贝)。
     await registerSentAttachmentThumb(OSS_REF, 'file:///cache/other.jpg', deps);
     expect(copies).toHaveLength(1);
 
-    // 大文件通过原生文件拷贝留底,不再按磁盘预算拒绝。
     const big = makeFsDeps({ statSize: async () => 30 * 1024 * 1024 });
     await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/huge.gif', big.deps);
     expect(big.copies).toHaveLength(1);
@@ -245,11 +235,9 @@ describe('sentAttachmentThumbStore', () => {
 
     expect(getSentAttachmentThumbUri(OSS_REF)).toBe(`${THUMB_DIR}/thumb-fresh.jpg`);
     expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(`${THUMB_DIR}/thumb-stale.jpg`);
-    // 仍被引用的旧文件保留。
     expect(removed.sort()).toEqual([
       `${THUMB_DIR}/thumb-orphan.jpg`,
     ]);
-    // 旧映射仍可供重启恢复。
     await __testing.flushPersist();
     const parsed = JSON.parse(storage.get(__testing.storageKey)!) as Array<{ ossRef: string }>;
     expect(parsed.map((entry) => entry.ossRef)).toEqual([OSS_REF, OSS_REF_2]);
@@ -274,7 +262,6 @@ describe('sentAttachmentThumbStore', () => {
     expect(hit.previewable).toBe(true);
     expect(hit.name).toBe('a.jpg');
 
-    // 未命中 / 已可预览 / 非图片 / 非 oss 引用:原样返回(同一引用)。
     const miss = { kind: 'image', name: 'b.jpg', uri: OSS_REF_2, previewable: false };
     expect(applySentAttachmentThumbOverlay(miss)).toBe(miss);
     const already = { kind: 'image', name: 'c.jpg', uri: 'https://x/c.jpg', previewable: true };

@@ -74,7 +74,6 @@ function validateRuntimeFile(
   }
 }
 
-/** Keep the proprietary x64 Runtime out of every non-Windows artifact. */
 export function windowsUpdaterRuntimeExtraResourceForTarget(
   targetPlatform: string,
 ): string | null {
@@ -83,11 +82,6 @@ export function windowsUpdaterRuntimeExtraResourceForTarget(
     : null;
 }
 
-/**
- * Validate the vendored app-local runtime exactly as it will be shipped.
- * Packaging calls this as a fail-closed gate; runtime probing catches the
- * error and can still fall back to a machine-wide VC++ Runtime installation.
- */
 export function validateBundledWindowsUpdaterRuntime(
   resourcesPath: string,
 ): WindowsUpdaterRuntimeManifest {
@@ -144,11 +138,6 @@ function hasVerifiedBundledRuntime(resourcesPath: string | undefined): boolean {
   }
 }
 
-/**
- * Prefer the updater's verified app-local DLLs. A complete machine-wide x64
- * Runtime remains a fallback for damaged/legacy packages so the existing
- * no-retry-loop prompt can still recover the update.
- */
 export function checkWindowsUpdaterPrerequisites(
   systemRoot = process.env.SystemRoot ?? process.env.WINDIR,
   resourcesPath = process.resourcesPath,
@@ -175,12 +164,6 @@ export function checkWindowsUpdaterPrerequisites(
   };
 }
 
-/**
- * Copy the verified app-local Runtime beside the timestamped updater executable.
- * `fallback-safe` means no app-local DLL remains and the caller may separately
- * validate System32. `blocked` means a partial DLL could not be removed, so the
- * updater must not start even when a machine-wide Runtime is installed.
- */
 export function stageBundledWindowsUpdaterRuntime(
   resourcesPath: string,
   destinationDirectory: string,
@@ -200,9 +183,6 @@ export function stageBundledWindowsUpdaterRuntime(
         path.join(destinationDirectory, entry.name),
       );
     }
-    // Verify the actual loader inputs after the copy. Source verification alone
-    // leaves a gap where security software can quarantine or rewrite a target
-    // DLL before the updater is spawned.
     for (const entry of manifest.files) {
       validateRuntimeFile(destinationDirectory, entry);
     }
@@ -216,8 +196,6 @@ export function stageBundledWindowsUpdaterRuntime(
         cleanupFailed = true;
       }
     }
-    // A corrupt app-local DLL shadows a valid System32 copy. Never report a
-    // safe fallback unless every partial target was actually removed.
     const partialRuntimeRemains = WINDOWS_UPDATER_RUNTIME_FILES.some((fileName) =>
       fs.existsSync(path.join(destinationDirectory, fileName)));
     return cleanupFailed || partialRuntimeRemains ? 'blocked' : 'fallback-safe';

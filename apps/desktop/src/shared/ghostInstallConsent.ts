@@ -1,35 +1,21 @@
-/**
- * 插件安装／更新的用户确认判据（docs/dev-rules/plugin-security-and-authoring.md §3.1）。
- *
- * 首次安装一律需要确认；更新只在权限变多时需要确认。「权限」与插件详情页的
- * 权限区同口径：`ghostPermissionItems` 中除 Agent 工具以外的全部条目。新增条目、
- * 同 key 条目内容变化（例如多一个域名、换一组授权范围），或内置 OAuth 客户端
- * 身份变化都算变多；只删除条目不算。
- *
- * Main 用它决定是否挂起安装事务等用户确认；Renderer 用同一份实现给插件页的
- * 更新入口打「需确认新权限」标记。两侧必须同口径，因此住在 shared。
- */
+import { validByokDownloadHosts } from './byokBridgeDownloadHosts.js';
 import {
   diffInstalledGhostPermissionItems,
   ghostInstallApprovalToken,
   ghostPermissionItems,
+  isByokAcpBridgeManifest,
   ghostPermissionProjectionKey,
   type GhostManifest,
   type GhostTrustLevel,
   type GhostPermissionItem,
   type InstalledGhost,
 } from './ghost.js';
+import { isPluginMarketSourceIdentity, type PluginMarketSourceIdentity } from './pluginMarket.js';
 
-/**
- * Agent 发起安装时投给任务的宿主权限确认卡的工具名。桌面卡片据此把首行作为说明、
- * 其余权限清单放进可滚动区域。
- */
 export const GHOST_INSTALL_CONSENT_TOOL_NAME = 'cindy.plugin.install';
 
-/** 谁发起了这次安装（只决定确认卡的来源说明，不参与是否需要确认的判断）。 */
 export type GhostInstallConsentInitiator = 'user' | 'agent';
 
-/** 安装包从哪里来（只决定确认卡的来源说明）。 */
 export type GhostInstallConsentOrigin = 'market' | 'custom-market' | 'local-file' | 'forge';
 
 export function ghostInstallSourceNoticeKey(origin: GhostInstallConsentOrigin | undefined, communityMarket?: true) {
@@ -39,13 +25,104 @@ export function ghostInstallSourceNoticeKey(origin: GhostInstallConsentOrigin | 
   return undefined;
 }
 
-export type GhostInstallConsentFacts =
+export function ghostInstallConsentOriginSourceText(
+  request: Pick<GhostInstallConsentRequest, 'origin' | 'originSource'>,
+  text: (
+    key: 'originRepository' | 'originRepositoryRef' | 'originLocalFolder',
+    args?: Record<string, string>,
+  ) => string,
+): string | null {
+  const source = request.origin === 'custom-market' ? request.originSource : undefined;
+  if (!isPluginMarketSourceIdentity(source)) return null;
+  if (source.kind === 'local') return text('originLocalFolder');
+  return source.ref
+    ? text('originRepositoryRef', { repository: source.repository, ref: source.ref })
+    : text('originRepository', { repository: source.repository });
+}
+
+export interface GhostInstallUiPresentation {
+  conversationPage: boolean;
+  inlineButtons: { id: string; position: 'composer.header' | 'composer.toolbar' }[];
+  backingViews: string[];
+}
+
+const consentRiskConsequences = {
+  'node:execute': 'localProgram',
+  'node:resident': 'residentProgram',
+  harnesses: 'taskEngine',
+  'agent:host-tools:terminal': 'localProgram',
+  'agent:host-tools:ssh': 'remoteCommands',
+  'agent:host-tools:computer': 'computerControl',
+  'agent:host-tools:browser': 'browserControl',
+  'agent:host-tools:files': 'userFiles',
+  'agent:host-tools:control': 'taskControl',
+  'agent:host-tools:scheduler': 'automationControl',
+  'agent:host-tools:settings': 'safetySettings',
+} as const;
+
+type ConsentRiskConsequence = typeof consentRiskConsequences[keyof typeof consentRiskConsequences] | 'unrestrictedTasks';
+
+export interface GhostInstallConsentRisk {
+  permission: GhostPermissionItem;
+  consequence: ConsentRiskConsequence;
+  retained?: true;
+  credentialNames?: string[];
+}
+
+function mayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
+  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
+}
+
+function consentRiskConsequence(item: GhostPermissionItem, unrestrictedDispatch: boolean): ConsentRiskConsequence | undefined {
+  if (Object.hasOwn(consentRiskConsequences, item.key)) {
+    return consentRiskConsequences[item.key as keyof typeof consentRiskConsequences];
+  }
+  if (item.key.startsWith('browser-native-host:')) return 'localProgram';
+  if (item.key === 'browser-extension' && item.detailKey === 'browserExtensionPageControlDetail') return 'browserControl';
+  if (item.key === 'agent:tasks' && unrestrictedDispatch) return 'unrestrictedTasks';
+  return undefined;
+}
+
+function installConsentRisks(
+  manifest: GhostManifest,
+  changed: readonly GhostPermissionItem[],
+  unchanged: readonly GhostPermissionItem[] = [],
+  previous?: GhostManifest,
+): GhostInstallConsentRisk[] {
+  const unrestrictedDispatch = mayStartUnrestrictedTask(manifest);
+  const changedKeys = new Set(changed.map(item => item.key));
+  const addedNativeCredentials = changed.some(item => item.key.startsWith('node:secret:'));
+  const permissions = [...changed, ...unchanged];
+  const credentialNames = [...new Set(permissions.flatMap(item => {
+    const name = item.labelArgs?.name;
+    return item.key.startsWith('node:secret:') && name ? [name] : [];
+  }))];
+  return permissions.flatMap(permission => {
+    const consequence = consentRiskConsequence(permission, unrestrictedDispatch);
+    if (!consequence) return [];
+    const nativeProgram = permission.key === 'node:execute';
+    const scopeExpanded = (nativeProgram && addedNativeCredentials)
+      || (consequence === 'unrestrictedTasks' && !mayStartUnrestrictedTask(previous));
+    const retained = !changedKeys.has(permission.key) && !scopeExpanded;
+    return [{
+      permission,
+      consequence,
+      ...(retained ? { retained: true as const } : {}),
+      ...(nativeProgram && credentialNames.length ? { credentialNames } : {}),
+    }];
+  });
+}
+
+export type GhostInstallConsentFacts = {
+  summary?: string;
+  risks?: GhostInstallConsentRisk[];
+  uiPresentation?: { next?: GhostInstallUiPresentation; previous?: GhostInstallUiPresentation };
+} & (
   | {
       kind: 'install';
       ghostId: string;
       name: string;
       version: string;
-      /** 插件声明的全部权限（不含 Agent 工具）。 */
       permissions: GhostPermissionItem[];
     }
   | {
@@ -54,68 +131,99 @@ export type GhostInstallConsentFacts =
       name: string;
       version: string;
       previousVersion: string;
-      /** 相对当前已装版本新增或变化的权限。 */
       added: GhostPermissionItem[];
-      /** 相对当前已装版本移除或变化前的权限。 */
       removed: GhostPermissionItem[];
-      /** 未变化的权限条数（确认卡折叠展示）。 */
       unchangedCount: number;
-      /** 同一凭证的内置 OAuth 客户端身份变化，可能需要重新授权。 */
+      unchangedPageBrowserFeatures?: GhostPermissionItem['pageBrowserFeatures'];
       builtinOauthClientChanged: boolean;
-    };
+    });
 
-/** Main 投给确认界面的一次确认请求。 */
 export interface GhostInstallConsentRequest {
-  /** Host-selected presentation; capability confirmations do not install/update a package. */
   purpose?: 'task-capability' | 'share-replace' | 'ui-capability';
   requestId: string;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
-  /** Host-verified trust shown on the local installation dialog. */
   trust?: GhostTrustLevel;
   initiator: GhostInstallConsentInitiator;
   origin: GhostInstallConsentOrigin;
-  /** Host-verified public community publisher, used for installation copy. */
   communityMarket?: true;
-  /** 自定义市场名称（用户添加来源时起的名字，按原样展示）。 */
   originLabel?: string;
-  /** Host-generated installation identity and account impact, never package-provided. */
+  originSource?: PluginMarketSourceIdentity;
+  originSourceChanged?: true;
   target?: { namespace: string | null; sourceChanged: boolean; otherCopies: number; organizationIdentityUnavailable?: true };
+  runningEngineTurnCount?: number;
+  allowDeferAfterEngineTurns?: true;
   facts: GhostInstallConsentFacts;
 }
 
-/** 与插件详情页「权限」区同口径：Agent 工具不算权限。 */
+export function validRunningEngineTurnCount(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+const BYOK_BRIDGE_ENGINE_PERMISSIONS = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay', 'confirm']);
+
+export function byokBindingMayDeferNetwork(manifest: GhostManifest): boolean {
+  const network = manifest.network;
+  return isByokAcpBridgeManifest(manifest) && !!network && !network.connections?.length
+    && !network.secrets?.length && validByokDownloadHosts(network.hosts);
+}
+
+export function isByokBindingBasePermission(key: string, manifest: GhostManifest): boolean {
+  return BYOK_BRIDGE_ENGINE_PERMISSIONS.has(key)
+    || (key.startsWith('network:host:') && byokBindingMayDeferNetwork(manifest));
+}
+
+export function byokAcpBridgeHasExtraPermissions(manifest: GhostManifest): boolean {
+  return isByokAcpBridgeManifest(manifest)
+    && ghostPermissionItems(manifest).some(item => item.kind !== 'tool' && !isByokBindingBasePermission(item.key, manifest));
+}
+
+function installConsentItems(items: readonly GhostPermissionItem[], manifest: GhostManifest): GhostPermissionItem[] {
+  const bindingOnly = isByokAcpBridgeManifest(manifest);
+  return items.filter(item => item.kind !== 'tool' && !(bindingOnly && item.key === 'harnesses:byok-model-relay'));
+}
+
 export function ghostConsentPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
-  return ghostPermissionItems(manifest).filter((item) => item.kind !== 'tool');
+  return installConsentItems(ghostPermissionItems(manifest), manifest);
 }
 
-function withoutTools(items: readonly GhostPermissionItem[]): GhostPermissionItem[] {
-  return items.filter((item) => item.kind !== 'tool');
-}
-
-/**
- * 计算把 `next` 装到当前受体上需要用户确认的事实；返回 null 表示无需确认。
- *
- * - 没有已装版本：首次安装，始终需要确认。
- * - 已装版本批准态正常：按权限 diff 判断，只有新增／变化或 OAuth 客户端变化才需要。
- * - 已装版本没有有效批准基线：无法证明旧权限面，按全部权限都是新增处理。
- */
 export function evaluateGhostInstallConsent(
   installed: InstalledGhost | null | undefined,
   next: GhostManifest,
   force = false,
+  deferredDownloadHosts?: readonly string[],
 ): GhostInstallConsentFacts | null {
   if (!installed) {
+    const permissions = ghostConsentPermissionItems(next);
+    const risks = installConsentRisks(next, permissions);
     return {
       kind: 'install',
       ghostId: next.id,
       name: next.name,
       version: next.version,
-      permissions: ghostConsentPermissionItems(next),
+      permissions,
+      ...(risks.length ? { risks } : {}),
     };
   }
   const diff = diffInstalledGhostPermissionItems(installed, next);
-  const added = withoutTools(diff.added);
+  let added = installConsentItems(diff.added, next);
+  let unchangedDownloads = 0;
+  if (deferredDownloadHosts?.length) {
+    const deferred = new Set(deferredDownloadHosts);
+    const previous = new Set(installed.deferredDownloadHosts);
+    added = added.flatMap(item => {
+      const host = item.labelArgs?.host;
+      if (item.labelKey !== 'networkHost' || !host || !deferred.has(host)) return [item];
+      if (previous.has(host)) {
+        unchangedDownloads++;
+        return [];
+      }
+      return [{ ...item, key: `network:download:${host}`, labelKey: 'downloadHost', detailKey: 'downloadHostApproval' }];
+    });
+  }
   if (!force && added.length === 0 && !diff.builtinOauthClientChanged) return null;
+  const unchanged = installConsentItems(diff.unchanged, next);
+  const unchangedPageBrowserFeatures = unchanged.find(item => item.key === 'ui:pages')?.pageBrowserFeatures;
+  const risks = installConsentRisks(next, added, unchanged, installed.manifest);
   return {
     kind: 'update',
     ghostId: next.id,
@@ -123,29 +231,24 @@ export function evaluateGhostInstallConsent(
     version: next.version,
     previousVersion: installed.manifest.version,
     added,
-    removed: withoutTools(diff.removed),
-    unchangedCount: withoutTools(diff.unchanged).length,
+    removed: installConsentItems(diff.removed, next),
+    unchangedCount: unchanged.length + unchangedDownloads,
+    ...(unchangedPageBrowserFeatures ? { unchangedPageBrowserFeatures } : {}),
     builtinOauthClientChanged: diff.builtinOauthClientChanged,
+    ...(risks.length ? { risks } : {}),
   };
 }
 
-/** 更新是否会扩大权限（插件页据此把更新标成「需确认新权限」）。 */
 export function ghostUpdateNeedsConsent(installed: InstalledGhost, next: GhostManifest): boolean {
   return evaluateGhostInstallConsent(installed, next) !== null;
 }
 
-/** 确认时所对照的已装受体 receipt；首装没有受体，记 null。 */
 export function ghostInstallConsentReceiverIdentity(
   installed: InstalledGhost | null | undefined,
 ): string | null {
   return installed ? ghostInstallApprovalToken(installed.approval) : null;
 }
 
-/**
- * 一次确认的规范化指纹。Main 在确认前按它记下用户看到的内容、当时的包摘要，
- * 以及所对照的已装受体 receipt。落位前在安装锁内用真实包、当前受体与现读摘要重算；
- * 候选包字节被换、或受体被另一份同 version／同权限投影的安装换掉，都不能沿用这次确认。
- */
 export function ghostInstallConsentKey(
   facts: GhostInstallConsentFacts,
   packageSha256: string,
@@ -162,4 +265,19 @@ export function ghostInstallConsentKey(
     packageSha256,
     receiverApprovalToken,
   ]);
+}
+
+export function ghostInstallSourceChangedNoticeKey(
+  request: {
+    origin?: GhostInstallConsentRequest['origin'];
+    originSource?: unknown;
+    originSourceChanged?: GhostInstallConsentRequest['originSourceChanged'];
+  },
+): string | null {
+  if (request.originSourceChanged !== true) return null;
+  if (request.origin === 'market') return 'settings.ghosts.installConsent.marketSourceChanged';
+  if (request.origin !== 'custom-market') return null;
+  return isPluginMarketSourceIdentity(request.originSource) && request.originSource.kind === 'git'
+    ? 'settings.ghosts.installConsent.originSourceChanged'
+    : 'settings.ghosts.installConsent.sourceChangedIsolated';
 }

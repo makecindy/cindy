@@ -15,8 +15,6 @@ function Group({ providerId }: { providerId: string }) {
   return <ConfirmDialogProvider><OpenAiAccountGroupSection providerId={providerId} group={group} /></ConfirmDialogProvider>;
 }
 
-// Unit through the standalone API key settings entry: keep the test action
-// without duplicating the provider's identity, and never retry a failed probe automatically.
 it('shows why a standalone key test failed and only retries on another click', async () => {
   const account: OpenAiGroupAccount = { id: 'fixture-key', name: 'Fixture key', kind: 'apiKey', included: true,
     connected: true, checks: [{ agent: 'codex' }] };
@@ -35,8 +33,6 @@ it('shows why a standalone key test failed and only retries on another click', a
   await waitFor(() => expect(command.mock.calls.filter(([input]) => input.action === 'account-test')).toHaveLength(2));
 });
 
-// Unit, real settings component with IPC fixture. An incoming durable pause
-// must replace an earlier displayed success and select the same engine to test.
 it('updates a previously successful credential when its billing hold changes', async () => {
   let checks: NonNullable<OpenAiGroupAccount['checks']> = [{ agent: 'codex', result: { ok: true } }, { agent: 'pi', result: { ok: true } }];
   let notify!: () => void;
@@ -62,8 +58,6 @@ it('updates a previously successful credential when its billing hold changes', a
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-// Unit through the real component and its IPC boundary. A failed read used to
-// leave strategy absent with no way for the member's page to recover.
 it('recovers a failed group read and saves against its target from the member page', async () => {
   const key: OpenAiGroupAccount = { id: 'fixture-key', name: 'Fixture key', kind: 'apiKey', included: true,
     connected: true, checks: [{ agent: 'codex' }] };
@@ -81,12 +75,36 @@ it('recovers a failed group read and saves against its target from the member pa
   fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
   expect(await screen.findAllByTestId('openai-group-account')).toHaveLength(2);
   expect(screen.queryByRole('alert')).toBeNull();
-  // 选法只在「智能路由」里改(2026-11-26)：这里只有现状说明，没有第二个选法控件。
-  expect(screen.getByTestId('route-strategy-note')).toBeTruthy();
-  expect(screen.queryByRole('combobox', { name: 'modelGroups.settings.pick' })).toBeNull();
-  // 每个账号的开关仍在这里，保存到目标组。
+  expect(screen.getByTestId('route-strategy-control')).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'modelGroups.settings.pick' })).toBeTruthy();
   fireEvent.click(screen.getByRole('switch', { name: 'providerGroup.member.assignAria Fixture key' }));
   await waitFor(() => expect(command).toHaveBeenCalledWith({
     action: 'account-allocation', providerId: 'openai', expectedConfig: detail.group?.config, edit: { accountId: key.id, paused: true },
+  }));
+});
+
+it('sets the strategy and the order of a mixed group from this page through the account allocation', async () => {
+  const key: OpenAiGroupAccount = { id: 'fixture-key', name: 'Fixture key', kind: 'apiKey', included: true, connected: true };
+  const subscription: OpenAiGroupAccount = { id: 'openai', name: 'Fixture subscription', kind: 'subscription', included: true, connected: true };
+  const config = { strategy: 'expiring' as const, autoSwitch: true, members: [{ key: 'local', kind: 'local' as const, agentDeviceId: null,
+    providerId: 'openai', weight: 1, limit: 4, paused: false }], localAccountIds: [key.id] };
+  const detail: OpenAiGroupAccountDetail = { accounts: [key], group: { providerId: 'openai', members: [subscription, key], config } };
+  const command = vi.fn(async (input: { action: string }) => input.action === 'account-detail' ? detail : config);
+  Object.assign(window, { electronAPI: { providerGroup: { command }, subscriptionAccounts: { command: async () => ({ accounts: [] }) } } });
+  Element.prototype.scrollIntoView ??= () => undefined;
+  render(<Group providerId="openai" />);
+  expect(await screen.findAllByTestId('openai-group-account')).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: 'modelGroups.settings.moveUp' })).toBeNull();
+
+  await act(async () => { fireEvent.keyDown(screen.getAllByRole('button', { name: /settings\.providers\.order\.handle/ })[0]!, { key: 'ArrowDown' }); });
+  expect(command).toHaveBeenCalledWith({
+    action: 'account-allocation', providerId: 'openai', expectedConfig: config, edit: { order: [key.id, 'openai'] },
+  });
+
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'modelGroups.settings.pick' })).toHaveProperty('disabled', false));
+  fireEvent.click(screen.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.strategy.order.title' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith({
+    action: 'account-allocation', providerId: 'openai', expectedConfig: config, edit: { strategy: 'order' },
   }));
 });

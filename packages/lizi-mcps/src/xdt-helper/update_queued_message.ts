@@ -1,26 +1,20 @@
-/**
- * xdt-helper/update_queued_message.ts —— 修改一条尚未被消费的 lead 排队消息。
- *
- * 只能修改 lead 自己发出的排队条目(send_to_worker / initial_task 排队产生);
- * 整条正文替换,host 会按原派发格式重建消息体,消息在队列中的位置与身份不变。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * update / cancel / merge / steer / move 共用的失败码(与 host WorkerQueuedMessageFailureCode 同构)。
- * NOT_ORCA_MESSAGE 仅在操作调用方自身队列(省略 worker_id)时出现:目标条目不是协同消息。
- */
 export type QueuedMessageControlErrorCode =
+  | 'UNSUPPORTED_CAPABILITY'
   | 'WORKER_NOT_FOUND'
   | 'QUEUED_MESSAGE_NOT_FOUND'
   | 'NOT_LEAD_MESSAGE'
   | 'NOT_ORCA_MESSAGE'
   | 'MESSAGE_CONSUMING'
+  | 'MESSAGE_HELD'
+  | 'QUEUE_HELD_BOUNDARY'
+  | 'QUEUE_HAS_HELD'
+  | 'QUEUE_CHANGED'
   | 'INVALID_ARGS';
 
 export interface UpdateQueuedMessageDeps {
@@ -37,6 +31,9 @@ export interface UpdateQueuedMessageDeps {
   >;
 }
 
+export const REMOTE_WORKER_QUEUE_LIMIT =
+  '目标是远端 Worker 时会返回 UNSUPPORTED_CAPABILITY。请在执行设备上打开已获授权的原任务处理队列，无需重试此调用。';
+
 const DESCRIPTION =
   '修改一条尚未被 worker 消费的排队消息(整条正文替换)。' +
   'queued_message_id 来自 send_to_worker / create_worker 的排队回传或 get_worker_queue_status。' +
@@ -52,7 +49,7 @@ export function registerUpdateQueuedMessageTool(
   registry.register({
     name: 'update_queued_message',
     category: 'control',
-    description: DESCRIPTION,
+    description: DESCRIPTION + REMOTE_WORKER_QUEUE_LIMIT,
     inputShape: {
       worker_id: z
         .string()

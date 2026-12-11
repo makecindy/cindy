@@ -1,7 +1,6 @@
-/** OS-owned login startup setting; only the local desktop may change it. */
 export interface LoginItemState {
   available: boolean;
-  unavailableReason?: 'development' | 'platform';
+  unavailableReason?: 'development' | 'platform' | 'installation';
   enabled: boolean;
   requiresApproval: boolean;
 }

@@ -2,9 +2,10 @@
 import { i18n } from '@/i18n';
 import { act, createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  buildNewSessionProjectOptions,
   buildRecentWorkspaceOptions,
   pickNewSessionDefaultDevice,
   resolveWorkspaceForDeviceSwitch,
@@ -14,8 +15,10 @@ import {
 } from '@/session/newSession';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
-import { useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace } from '@/session/useNewSessionWorkspace';
+import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useStableNewSessionDefaultDeviceOptions, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRefreshProjectsWhenPickerOpens, useRegisteredProjects, type RegisteredProjectsCatalog } from '@/session/useNewSessionWorkspace';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
 
@@ -24,9 +27,6 @@ vi.mock('@/session/newSessionPreferenceStore', () => ({
   saveNewSessionPreferences: vi.fn(async () => {}),
 }));
 
-// Unit: mount production hooks against pending preferences and a visible form.
-// #4103 and mobile-development creation recovery: late defaults must not replace
-// explicit/restored input or borrow another computer's project directory.
 interface WorkspaceState {
   draft: NewSessionDraft;
   firstMessageSelection: { start: number; end: number };
@@ -35,7 +35,6 @@ interface WorkspaceState {
   selectDialogueWorkspace(): void;
   selectRecentProject(path: string): void;
   openProjectBrowse(): void;
-  /** 模拟页面 selectDevice 里与工作区相关的部分:标记用户动过设备、重置初始工作区决策、清空项目目录。 */
   switchDevice(deviceId: string): void;
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -64,7 +63,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       attachments: [], deviceId: 'a', deviceName: 'A', notice: null, collabDraft: options.collabDraft ?? null,
     } : null),
     onRestoreCollab: vi.fn(),
-    loadBrowsePath: vi.fn(async () => {}), setDevicePickerOpen: vi.fn(),
+    loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
     setAttachments: vi.fn(), setAttachmentError: vi.fn(), setBrowseOpen: vi.fn(),
     setBrowseError: vi.fn(), setShowHiddenDirectories: vi.fn(), setWorkspacePickerOpen: vi.fn(),
   };
@@ -101,7 +100,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       restoreNewSessionDraft({ userTouchedWorkspaceRef, userTouchedRuntimeRef, appliedPermissionMemoryRef,
         runtimeActionSeqRef, firstMessageRef, firstMessageSelectionRef, setFirstMessageSelection,
         attachmentsRef, prePlanPermissionModeRef, setAttachments: bindings.setAttachments,
-        setPlanModeDraftOn: () => {}, setRemoteAgentChoice: () => {}, setDraft }, ...args);
+        setPlanModeDraftOn: () => {}, setRemoteAgentChoice: () => {}, setPluginEngineChoice: () => {}, setDraft }, ...args);
     }, []);
     const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
       deviceOptions, preferredDeviceId: newSessionPreferences?.device?.deviceId,
@@ -121,7 +120,8 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       ...bindings, firstMessageRef, setDraft,
     }, patch), []);
     const actions = useNewSessionWorkspaceActions({ ...common, patchDraft });
-    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, selectWorkingDir: actions.selectWorkingDir });
+    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, registeredProjectsSettled: true,
+      selectWorkingDir: actions.selectWorkingDir });
     current = { draft, selectedDeviceId, newSessionPreferencesLoaded, firstMessageSelection, ...actions,
       switchDevice: deviceId => {
         userTouchedDeviceRef.current = true;
@@ -218,8 +218,6 @@ describe('new session workspace page effects', () => {
   });
 
   it.each(['project', 'dialogue'] as const)('preserves a restored %s draft over a late default', async (kind) => {
-    // Creation recovery must restore the associated Worker plan along with the
-    // Lead's input; the former page-literal guard could miss a disconnected hook.
     const collabDraft: OrcaWorkerFormValue = {
       role: 'Worker', agent: 'pi', model: null, permissionMode: 'auto', initialTask: 'review changes',
     };
@@ -244,7 +242,6 @@ describe('new session workspace page effects', () => {
     expect(page.current.draft).toMatchObject({ workspaceKind: kind,
       workingDir: kind === 'project' ? '/manual/project' : '' });
     expect(page.bindings.saveNewSessionPreferences).toHaveBeenCalledWith(kind === 'project'
-      // 显式点选最近项目同时按设备记住目录(#4103)
       ? { workspaceKind: 'project', workingDirForDevice: { deviceId: 'a', workingDir: '/manual/project' } }
       : { workspaceKind: 'dialogue', workspaceKindForDevice: { deviceId: 'a', workspaceKind: 'dialogue' } });
   });
@@ -272,11 +269,9 @@ describe('new session workspace page effects', () => {
 
   it('restores the directory last explicitly chosen on the remembered device instead of the most recent one (#4103)', async () => {
     const page = mountWorkspace();
-    // 用户上次在设备 b 显式选了第三个目录(它甚至不在最近列表里);重进后应恢复它而不是最近首项 /projects/b
     await page.resolvePreferences('project', 'b', { b: '/projects/third', a: '/projects/other' });
     expect(page.current.selectedDeviceId).toBe('b');
     expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/projects/third' });
-    // 自动恢复不算显式选择:不得把它再写回目录记忆
     expect(page.bindings.saveNewSessionPreferences).not.toHaveBeenCalledWith(
       expect.objectContaining({ workingDirForDevice: expect.anything() }),
     );
@@ -287,10 +282,8 @@ describe('new session workspace page effects', () => {
     const page = mountWorkspace();
     await page.resolvePreferences('project', 'a', { a: '/projects/old-a' });
     expect(page.current.draft.workingDir).toBe('/projects/old-a');
-    // 本页内显式换成新目录 → 内存里的设备记忆同步更新(落盘不回写 state)
     act(() => page.current.selectRecentProject('/projects/new-a'));
     expect(page.current.draft.workingDir).toBe('/projects/new-a');
-    // 切到 b(无记忆 → 最近首项),再切回 a:应恢复本页刚选的 new-a,而不是读取时的 old-a
     act(() => page.current.switchDevice('b'));
     expect(page.current.draft.workingDir).toBe('/projects/b');
     act(() => page.current.switchDevice('a'));
@@ -318,11 +311,9 @@ describe('new session workspace page effects', () => {
     act(() => page.current.selectDialogueWorkspace());
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
 
-    // Switching back to device a restores its remembered project instead of staying in dialogue.
     act(() => page.current.switchDevice('a'));
     expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/projects/alpha' });
 
-    // Switching back to device b restores its explicit dialogue choice.
     act(() => page.current.switchDevice('b'));
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
   });
@@ -338,8 +329,6 @@ describe('new session workspace page effects', () => {
 
   it('restores the target device’s own project mode when reopening after another device chose dialogue', async () => {
     const page = mountWorkspace();
-    // Global workspaceKind is still 'dialogue' (written on device b), while remembered device a
-    // has workspaceKindByDevice.a = 'project' and workingDirByDevice.a = '/projects/alpha'.
     await page.resolvePreferences('dialogue', 'a', { a: '/projects/alpha' }, { a: 'project', b: 'dialogue' });
     expect(page.current.selectedDeviceId).toBe('a');
     expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/projects/alpha' });
@@ -350,5 +339,913 @@ describe('new session workspace page effects', () => {
     await page.resolvePreferences('project', 'b', { a: '/projects/old-a', b: '/projects/b' }, { a: 'dialogue', b: 'project' });
     expect(page.current.selectedDeviceId).toBe('a');
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
+  });
+});
+
+describe('new task page reads the host project catalog', () => {
+  async function mountRegisteredProjects(
+    invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
+    initial: { availability?: boolean | null; deviceId?: string } = {},
+  ) {
+    let catalog!: RegisteredProjectsCatalog;
+    let availability = initial.availability ?? null;
+    let deviceId = initial.deviceId ?? 'a';
+    function Harness() {
+      catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness)); });
+    return {
+      get rows() { return catalog.rows; },
+      get allRows() { return catalog.allRows; },
+      get authoritative() { return catalog.authoritative; },
+      get settled() { return catalog.settled; },
+      get incomplete() { return catalog.incomplete; },
+      get refreshing() { return catalog.refreshing; },
+      async refresh() {
+        await act(async () => { catalog.refresh(); });
+      },
+      async refreshOnOpen() {
+        await act(async () => { catalog.refreshOnOpen(); });
+      },
+      async retry() {
+        await act(async () => { catalog.retry(); });
+      },
+      async setAvailability(next: boolean | null) {
+        availability = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+      async setDevice(next: string) {
+        deviceId = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+    };
+  }
+
+  it('surfaces the projects the archived tasks left behind', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('a', 'local-db:recent-workdirs:list', []);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(page.settled).toBe(true);
+  });
+
+  it('drops the registered projects whose directory is gone on the computer', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/gone', lastUsedAt: '2026-09-01T00:00:00Z', exists: false },
+      { path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.rows).toEqual([{ path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
+  it('marks malformed catalog replies non-authoritative instead of retaining stale host rows', async () => {
+    const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValueOnce([
+        { path: '/projects/old', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+      ])
+      .mockResolvedValueOnce([
+        { path: '/projects/next', lastUsedAt: '2026-09-02T00:00:00Z', exists: true },
+        { path: '', lastUsedAt: '2026-09-02T00:00:00Z' },
+      ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.authoritative).toBe(true);
+    expect(page.allRows).toEqual([{ path: '/projects/old', lastUsedAt: '2026-09-01T00:00:00Z', exists: true }]);
+
+    await page.refresh();
+
+    expect(page.settled).toBe(true);
+    expect(page.authoritative).toBe(false);
+    expect(page.allRows).toEqual([]);
+    expect(page.rows).toEqual([{ path: '/projects/next', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it('leaves the session-derived projects in place when the host cannot answer', async () => {
+    const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.rows).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.settled).toBe(true);
+  });
+
+  it('retries a temporary failure instead of dropping the project list', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }))
+        .mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke);
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.runAllTimersAsync(); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the catalog again after the computer comes back', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async (): Promise<unknown> => {
+        throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+      });
+      const page = await mountRegisteredProjects(invoke, { availability: null });
+      await act(async () => { await vi.runAllTimersAsync(); });
+
+      expect(page.rows).toEqual([]);
+      expect(page.settled).toBe(true);
+
+      const callsBeforeRecovery = invoke.mock.calls.length;
+      invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      await page.setAvailability(true);
+
+      expect(invoke.mock.calls.length).toBeGreaterThan(callsBeforeRecovery);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the catalog again after the computer reconnects', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke, { availability: true });
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+
+    await page.setAvailability(false);
+    invoke.mockResolvedValue([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it('reads the catalog again after the unresponsive breaker recovers', async () => {
+    unresponsiveDevicesStore.markUnresponsive('a');
+    try {
+      const invoke = vi.fn(async (): Promise<unknown> => {
+        throw Object.assign(new Error('circuit open'), { code: 'DEVICE_UNRESPONSIVE' });
+      });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).not.toHaveBeenCalled();
+      expect(page.rows).toEqual([]);
+      expect(page.settled).toBe(true);
+
+      invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      await act(async () => { unresponsiveDevicesStore.clearUnresponsive('a'); });
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      unresponsiveDevicesStore.clearUnresponsive('a');
+    }
+  });
+
+  it('stops the abandoned read chain after a presence flap', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }))
+        .mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.setAvailability(false);
+      await page.setAvailability(true);
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      await act(async () => { await vi.runAllTimersAsync(); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not wait for a catalog the computer cannot deliver', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke, { availability: false });
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(page.settled).toBe(true);
+  });
+
+  it('joins the read already in flight instead of asking the host twice', async () => {
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(
+      () => new Promise((resolve) => { resolveCatalog = resolve; }),
+    );
+    const page = await mountRegisteredProjects(invoke, { availability: null });
+
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    });
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(page.settled).toBe(true);
+  });
+
+  it('stops the retry chain once the page is gone', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async () => {
+        throw Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' });
+      });
+      await mountRegisteredProjects(invoke);
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { root!.unmount(); root = undefined; });
+      await act(async () => { await vi.runAllTimersAsync(); });
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('picker refresh pacing', () => {
+    const startedAt = Date.UTC(2026, 11, 10, 0, 0, 0);
+    const catalogOf = (...paths: string[]) => paths.map((path) => ({ path, lastUsedAt: '2026-09-01T00:00:00Z', exists: true }));
+    const hardFailure = () => Object.assign(new Error('host failed'), { code: 'IPC_ERROR' });
+    const advance = async (ms: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(startedAt);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('re-reads in the background when the picker opens, at most once per 30 seconds', async () => {
+      let resolveRead!: (rows: unknown) => void;
+      const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+        .mockResolvedValueOnce(catalogOf('/projects/old'));
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.refreshOnOpen();
+      await advance(29_999);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await advance(1);
+      invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.refreshing).toBe(true);
+      expect(page.allRows.map((row) => row.path)).toEqual(['/projects/old']);
+
+      await act(async () => { resolveRead(catalogOf('/projects/old', '/projects/new')); });
+      expect(page.allRows.map((row) => row.path)).toEqual(['/projects/old', '/projects/new']);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('never runs two catalog reads for the same computer at once', async () => {
+      let resolveRead!: (rows: unknown) => void;
+      const invoke = vi.fn(() => new Promise<unknown>((resolve) => { resolveRead = resolve; }));
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      await advance(10 * 60_000);
+
+      for (let i = 0; i < 5; i += 1) {
+        await page.refreshOnOpen();
+        await page.retry();
+      }
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.refresh();
+      await page.refresh();
+      await act(async () => { resolveRead(catalogOf('/projects/a')); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => { resolveRead(catalogOf('/projects/a')); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('backs automatic re-reads off after consecutive failures and resets after a success', async () => {
+      const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => { throw hardFailure(); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      const gaps = [60_000, 120_000, 240_000, 300_000, 300_000];
+      for (const [index, gap] of gaps.entries()) {
+        await advance(gap - 1);
+        await page.refreshOnOpen();
+        expect(invoke).toHaveBeenCalledTimes(index + 1);
+        await advance(1);
+        await page.refreshOnOpen();
+        expect(invoke).toHaveBeenCalledTimes(index + 2);
+      }
+
+      invoke.mockResolvedValue(catalogOf('/projects/back'));
+      await advance(300_000);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(7);
+      expect(page.incomplete).toBe(false);
+
+      await advance(30_000);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(8);
+    });
+
+    it('lets the retry button skip the backoff but not overlap or be spammed', async () => {
+      const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => { throw hardFailure(); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(page.incomplete).toBe(true);
+
+      await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 10; i += 1) await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      await advance(3_000);
+      let resolveRead!: (rows: unknown) => void;
+      invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+      await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(page.refreshing).toBe(true);
+      expect(page.incomplete).toBe(true);
+      await advance(3_000);
+      await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(3);
+
+      await act(async () => { resolveRead(catalogOf('/projects/back')); });
+      expect(page.incomplete).toBe(false);
+    });
+
+    it('caps one opening at the existing three transient attempts and never polls', async () => {
+      const invoke = vi.fn(async () => { throw Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      await advance(10_000);
+      expect(invoke).toHaveBeenCalledTimes(3);
+
+      await advance(50_000);
+      await page.refreshOnOpen();
+      await page.refreshOnOpen();
+      await advance(10_000);
+      expect(invoke).toHaveBeenCalledTimes(6);
+
+      await advance(60 * 60_000);
+      expect(invoke).toHaveBeenCalledTimes(6);
+    });
+
+    it('sends nothing while the computer is offline or its breaker is open', async () => {
+      const invoke = vi.fn(async () => catalogOf('/projects/a'));
+      const page = await mountRegisteredProjects(invoke, { availability: false });
+      await advance(10 * 60_000);
+      await page.refreshOnOpen();
+      await page.retry();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(page.incomplete).toBe(false);
+
+      await act(async () => { unresponsiveDevicesStore.markUnresponsive('a'); });
+      try {
+        await page.setAvailability(true);
+        await page.refreshOnOpen();
+        await page.retry();
+        expect(invoke).not.toHaveBeenCalled();
+        expect(page.incomplete).toBe(false);
+
+        await act(async () => { unresponsiveDevicesStore.clearUnresponsive('a'); });
+        expect(invoke).toHaveBeenCalledTimes(1);
+      } finally {
+        unresponsiveDevicesStore.clearUnresponsive('a');
+      }
+    });
+
+    it('keeps the last complete list when a re-read fails and records only coarse facts', async () => {
+      const sink = vi.fn();
+      setStructuredDiagnosticSink(sink);
+      try {
+        const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+          .mockResolvedValueOnce(catalogOf('/projects/kept'));
+        const page = await mountRegisteredProjects(invoke, { availability: true });
+        expect(page.incomplete).toBe(false);
+
+        invoke.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          throw Object.assign(new Error('could not read /projects/kept'), { code: 'IPC_ERROR' });
+        });
+        await advance(30_000);
+        await page.refreshOnOpen();
+        await advance(1_500);
+
+        expect(invoke).toHaveBeenCalledTimes(2);
+        expect(page.allRows.map((row) => row.path)).toEqual(['/projects/kept']);
+        expect(page.rows.map((row) => row.path)).toEqual(['/projects/kept']);
+        expect(page.authoritative).toBe(true);
+        expect(page.incomplete).toBe(true);
+        expect(sink).toHaveBeenCalledTimes(1);
+        const event = sink.mock.calls[0]?.[0];
+        expect(event).toMatchObject({
+          category: 'sync-error',
+          code: 'SYNC_FAILED',
+          message: 'project catalog read failed',
+          meta: { source: 'new-session', phase: 'project-catalog', durationMs: 1_500, retryCount: 1 },
+        });
+        expect(JSON.stringify(event)).not.toContain('/projects/kept');
+      } finally {
+        setStructuredDiagnosticSink(null);
+      }
+    });
+
+    it('offers no retry to a computer that cannot list projects', async () => {
+      const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(page.settled).toBe(true);
+      expect(page.incomplete).toBe(false);
+    });
+
+    it('flags a malformed reply as incomplete', async () => {
+      const invoke = vi.fn(async () => [{ path: '', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(page.authoritative).toBe(false);
+      expect(page.incomplete).toBe(true);
+    });
+
+    it('re-reads once per picker opening, not on re-renders or catalog updates', async () => {
+      const invoke = vi.fn(async () => catalogOf('/projects/a'));
+      let open = false;
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useRefreshProjectsWhenPickerOpens(open, catalog.refreshOnOpen);
+        return null;
+      }
+      const render = async () => { await act(async () => { root!.render(createElement(Harness)); }); };
+      root = createRoot(document.createElement('div'));
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await advance(30_000);
+      open = true;
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 5; i += 1) await render();
+      await advance(10 * 60_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      open = false;
+      await render();
+      open = true;
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(3);
+
+      open = false;
+      await render();
+      open = true;
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(3);
+    });
+
+    it('fires the picker refresh only on the closed-to-open transition', async () => {
+      const refreshOnOpen = vi.fn();
+      let open = false;
+      function Harness() {
+        useRefreshProjectsWhenPickerOpens(open, () => refreshOnOpen());
+        return null;
+      }
+      const render = async () => { await act(async () => { root!.render(createElement(Harness)); }); };
+      root = createRoot(document.createElement('div'));
+      await render();
+      expect(refreshOnOpen).not.toHaveBeenCalled();
+      open = true;
+      await render();
+      await render();
+      await render();
+      expect(refreshOnOpen).toHaveBeenCalledTimes(1);
+      open = false;
+      await render();
+      open = true;
+      await render();
+      expect(refreshOnOpen).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('does not read the same computer again after switching back to it', async () => {
+    const invoke = vi.fn((deviceId: string) => deviceId === 'a'
+      ? new Promise<unknown>(() => {})
+      : Promise.resolve([]));
+    const page = await mountRegisteredProjects(invoke, { deviceId: 'a' });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await page.setDevice('b');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await page.setDevice('a');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the catalog before choosing the initial workspace (#13362)', async () => {
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(() => new Promise((resolve) => { resolveCatalog = resolve; }));
+    const selectWorkingDir = vi.fn();
+    const setBrowseOpen = vi.fn();
+    const loadBrowsePath = vi.fn(async () => {});
+    function Harness() {
+      const catalog = useRegisteredProjects('a', invoke, true, 0);
+      const recentWorkspaces = buildNewSessionProjectOptions({
+        sessions: [], deviceId: 'a', registered: catalog.rows,
+      });
+      useNewSessionInitialWorkspace({
+        selectedDeviceId: 'a',
+        draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+        newSessionPreferencesLoaded: true,
+        userTouchedDeviceRef: { current: false },
+        preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+        initialWorkingDir: null,
+        initialWorkspaceKeyRef: { current: null },
+        recentWorkspaces,
+        registeredProjectsSettled: catalog.settled,
+        newSessionPreferences: null,
+        selectWorkingDir,
+        setBrowseOpen,
+        loadBrowsePath,
+      });
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness)); });
+
+    expect(selectWorkingDir).not.toHaveBeenCalled();
+    expect(setBrowseOpen).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    });
+
+    expect(selectWorkingDir).toHaveBeenCalledWith('/projects/archived');
+    expect(setBrowseOpen).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting for a catalog that never arrives (#13362)', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      const initialWorkspaceKeyRef = { current: null as string | null };
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        const recentWorkspaces = buildNewSessionProjectOptions({
+          sessions: [], deviceId: 'a', registered: catalog.rows,
+        });
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef,
+          recentWorkspaces,
+          registeredProjectsSettled: catalog.settled,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      expect(selectWorkingDir).not.toHaveBeenCalled();
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+
+      expect(setBrowseOpen).toHaveBeenCalledWith(true);
+      expect(selectWorkingDir).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-reads the catalog after a project is created on the computer', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+
+    invoke.mockResolvedValue([
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+      { path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' },
+    ]);
+    await page.refresh();
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+      { path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' },
+    ]);
+  });
+
+  it('does not replace an open picker with the directory browser', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      let explicitSelectionOpen = true;
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef: { current: null },
+          recentWorkspaces: buildNewSessionProjectOptions({
+            sessions: [], deviceId: 'a', registered: catalog.rows,
+          }),
+          registeredProjectsSettled: catalog.settled,
+          explicitSelectionOpen,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+      expect(loadBrowsePath).not.toHaveBeenCalled();
+
+      explicitSelectionOpen = false;
+      await act(async () => { root!.render(createElement(Harness)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+      expect(setBrowseOpen).toHaveBeenCalledWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the running catalog read before refreshing', async () => {
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(() => new Promise<unknown>((resolve) => { resolveCatalog = resolve; }));
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await page.refresh();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]); });
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
+  it('does not fall back into the browser after the user leaves project mode', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      let kind: NewSessionWorkspaceKind = 'project';
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: kind },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef: { current: null },
+          recentWorkspaces: buildNewSessionProjectOptions({
+            sessions: [], deviceId: 'a', registered: catalog.rows,
+          }),
+          registeredProjectsSettled: catalog.settled,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      kind = 'dialogue';
+      await act(async () => { root!.render(createElement(Harness)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+      expect(loadBrowsePath).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { entry: 'with route options', hasRoute: true, choosesDevice: false, expectedAfterClose: 'mbp' },
+    { entry: 'without route options', hasRoute: false, choosesDevice: false, expectedAfterClose: 'mbp' },
+    { entry: 'without route options and with a manual choice', hasRoute: false, choosesDevice: true, expectedAfterClose: 'other' },
+  ])('keeps the device picker and selection stable as devices appear $entry', async ({ hasRoute, choosesDevice, expectedAfterClose }) => {
+    vi.mocked(readNewSessionPreferences).mockResolvedValue({
+      workspaceKind: 'project',
+      device: { deviceId: 'studio', name: 'Mac Studio' },
+      agentKind: null,
+      permissionModeByAgent: {},
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    });
+    const initialOptions = [{ deviceId: 'mbp', name: 'MBP' }, { deviceId: 'other', name: 'Other' }];
+    const routeOptions = hasRoute ? initialOptions : [];
+    const routeDevice = routeOptions[0];
+    let current!: { selectedDeviceId: string; devicePickerOpen: boolean; openPicker(): void; closePicker(deviceId?: string): void };
+
+    function Harness({ options }: { options: Array<{ deviceId: string; name: string }> }) {
+      const [selectedDeviceId, setSelectedDeviceId] = useState(routeDevice?.deviceId ?? '');
+      const [, setSelectedDeviceName] = useState(routeDevice?.name ?? '');
+      const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+      const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+      const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
+      const [, setDraft] = useState(DEFAULT_NEW_SESSION_DRAFT);
+      const appliedDefaultDeviceKeyRef = useRef<string | null>(null);
+      const userTouchedDeviceRef = useRef(false);
+      const userTouchedWorkspaceRef = useRef(false);
+      const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
+      const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+      const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+        routeDeviceOptions: routeOptions,
+        deviceOptions: options,
+        newSessionPreferencesLoaded,
+        scopeKey: `self|${routeDevice?.deviceId ?? ''}`,
+      });
+      const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
+        deviceOptions: defaultDeviceOptions,
+        preferredDeviceId: newSessionPreferences?.device?.deviceId,
+        routeDevice,
+        routeDeviceExplicit: false,
+      }), [defaultDeviceOptions, newSessionPreferences?.device?.deviceId]);
+      useNewSessionWorkspacePreferences({
+        selectedDeviceId,
+        newSessionPreferences,
+        setNewSessionPreferences,
+        newSessionPreferencesLoaded,
+        setNewSessionPreferencesLoaded,
+        workingDirPreferenceOverridesRef,
+        workspaceKindPreferenceOverridesRef,
+        initialWorkingDir: null,
+        userTouchedWorkspaceRef,
+        setDraft,
+        userTouchedDeviceRef,
+        routeDeviceId: routeDevice?.deviceId ?? '',
+        routeDeviceName: routeDevice?.name ?? '',
+        routeDeviceExplicit: false,
+        appliedDefaultDeviceKeyRef,
+        preferredDefaultDevice,
+        setSelectedDeviceId,
+        setSelectedDeviceName,
+        devicePickerOpen,
+      });
+      current = {
+        selectedDeviceId,
+        devicePickerOpen,
+        openPicker: () => setDevicePickerOpen(true),
+        closePicker: (deviceId) => {
+          if (deviceId) {
+            userTouchedDeviceRef.current = true;
+            setSelectedDeviceId(deviceId);
+          }
+          setDevicePickerOpen(false);
+        },
+      };
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness, { options: initialOptions })); });
+    expect(current.selectedDeviceId).toBe('mbp');
+    act(() => current.openPicker());
+    expect(current.devicePickerOpen).toBe(true);
+
+    const liveOptions = [...initialOptions, { deviceId: 'studio', name: 'Mac Studio' }];
+    await act(async () => { root!.render(createElement(Harness, { options: liveOptions })); });
+    expect(current.devicePickerOpen).toBe(true);
+    expect(current.selectedDeviceId).toBe('mbp');
+
+    act(() => current.closePicker(choosesDevice ? 'other' : undefined));
+    expect(current.devicePickerOpen).toBe(false);
+    expect(current.selectedDeviceId).toBe(expectedAfterClose);
+  });
+
+  it('defers first live default while picker is open from an empty list and freezes after first non-empty arrival', async () => {
+    vi.mocked(readNewSessionPreferences).mockResolvedValue({
+      workspaceKind: 'project',
+      device: { deviceId: 'studio', name: 'Mac Studio' },
+      agentKind: null,
+      permissionModeByAgent: {},
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    });
+    let current!: { selectedDeviceId: string; devicePickerOpen: boolean; openPicker(): void; closePicker(): void };
+
+    function Harness({ options }: { options: Array<{ deviceId: string; name: string }> }) {
+      const [selectedDeviceId, setSelectedDeviceId] = useState('');
+      const [, setSelectedDeviceName] = useState('');
+      const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+      const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+      const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
+      const [, setDraft] = useState(DEFAULT_NEW_SESSION_DRAFT);
+      const appliedDefaultDeviceKeyRef = useRef<string | null>(null);
+      const userTouchedDeviceRef = useRef(false);
+      const userTouchedWorkspaceRef = useRef(false);
+      const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
+      const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+      const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+        routeDeviceOptions: [],
+        deviceOptions: options,
+        newSessionPreferencesLoaded,
+        scopeKey: 'self|',
+      });
+      const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
+        deviceOptions: defaultDeviceOptions,
+        preferredDeviceId: newSessionPreferences?.device?.deviceId,
+        routeDevice: null,
+        routeDeviceExplicit: false,
+      }), [defaultDeviceOptions, newSessionPreferences?.device?.deviceId]);
+      useNewSessionWorkspacePreferences({
+        selectedDeviceId,
+        newSessionPreferences,
+        setNewSessionPreferences,
+        newSessionPreferencesLoaded,
+        setNewSessionPreferencesLoaded,
+        workingDirPreferenceOverridesRef,
+        workspaceKindPreferenceOverridesRef,
+        initialWorkingDir: null,
+        userTouchedWorkspaceRef,
+        setDraft,
+        userTouchedDeviceRef,
+        routeDeviceId: '',
+        routeDeviceName: '',
+        routeDeviceExplicit: false,
+        appliedDefaultDeviceKeyRef,
+        preferredDefaultDevice,
+        setSelectedDeviceId,
+        setSelectedDeviceName,
+        devicePickerOpen,
+      });
+      current = {
+        selectedDeviceId,
+        devicePickerOpen,
+        openPicker: () => setDevicePickerOpen(true),
+        closePicker: () => setDevicePickerOpen(false),
+      };
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness, { options: [] })); });
+    expect(current.selectedDeviceId).toBe('');
+    act(() => current.openPicker());
+    expect(current.devicePickerOpen).toBe(true);
+
+    await act(async () => { root!.render(createElement(Harness, { options: [{ deviceId: 'mbp', name: 'MBP' }] })); });
+    expect(current.devicePickerOpen).toBe(true);
+    expect(current.selectedDeviceId).toBe('');
+
+    act(() => current.closePicker());
+    expect(current.devicePickerOpen).toBe(false);
+    expect(current.selectedDeviceId).toBe('mbp');
+
+    await act(async () => {
+      root!.render(createElement(Harness, {
+        options: [{ deviceId: 'mbp', name: 'MBP' }, { deviceId: 'studio', name: 'Mac Studio' }],
+      }));
+    });
+    expect(current.selectedDeviceId).toBe('mbp');
   });
 });

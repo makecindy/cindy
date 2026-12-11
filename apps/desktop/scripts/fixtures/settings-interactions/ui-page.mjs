@@ -5,6 +5,7 @@ export default {
   cases: {
     settings: { about: 'Device-bound settings entries', viewport: { width: 560, height: 210 } },
     default: { about: 'Native account connection button' },
+    'slack-file': { about: 'Slack consent on the original attachment task', viewport: { width: 420, height: 330 } },
     waiting: { about: 'Waiting for browser authorization' },
     secret: { about: 'Protected manual credential entry', viewport: { width: 560, height: 420 } },
     'remote-settings': { about: 'Unsupported remote setup action offers the existing remote desktop', viewport: { width: 560, height: 440 } },

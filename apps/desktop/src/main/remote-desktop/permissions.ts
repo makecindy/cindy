@@ -5,7 +5,6 @@ import type {
 } from '@cindy/device-link';
 import { desktopPermissionReady } from '@cindy/device-link';
 
-/** Readiness is independent of the persisted opt-in. Reads never open OS UI. */
 export class RemoteDesktopPermissionsService {
   private reading: Promise<RemoteDesktopPermissions> | null = null;
   private generation = 0;
@@ -25,6 +24,7 @@ export class RemoteDesktopPermissionsService {
       ): Promise<boolean>;
       openSettings(permission: DesktopPermission, separateWindow: boolean): Promise<void>;
       showGuide(): void;
+      guideChanged?(): void;
     },
   ) {}
   read(): Promise<RemoteDesktopPermissions> {
@@ -37,7 +37,6 @@ export class RemoteDesktopPermissionsService {
       try {
         screenRecording = this.deps.screen();
       } catch {
-        /* unknown is not granted */
       }
       if (desktopPermissionReady(screenRecording)) this.openedSettings.delete('screenRecording');
       if (desktopPermissionReady(accessibility)) this.openedSettings.delete('accessibility');
@@ -51,6 +50,7 @@ export class RemoteDesktopPermissionsService {
     if (!this.deps.required || this.guideOpen) return;
     this.guideOpen = true;
     this.deps.showGuide();
+    this.deps.guideChanged?.();
   }
   async showIfNeeded(stillEnabled: () => boolean): Promise<void> {
     const generation = this.generation;
@@ -67,7 +67,9 @@ export class RemoteDesktopPermissionsService {
     this.generation++;
     this.requestAbort?.abort();
     this.openedSettings.clear();
+    if (!this.guideOpen) return;
     this.guideOpen = false;
+    this.deps.guideChanged?.();
   }
   get separateWindowRetries(): DesktopPermission[] {
     return [...this.openedSettings].filter(([, state]) => state === 'standard').map(([permission]) => permission);
@@ -79,14 +81,11 @@ export class RemoteDesktopPermissionsService {
     this.requestAbort = abort;
     this.opening = true;
     try {
-      // A sheet in System Settings can absorb a successful URL dispatch.
-      // The retry button opens that pane directly without another OS prompt.
       if (this.openedSettings.get(permission) === 'standard') {
         this.openedSettings.set(permission, 'separate');
         try {
           await this.deps.openSettings(permission, true);
         } catch {
-          // Keep the usual pane available when System Settings refuses another instance.
           if (generation === this.generation && this.openedSettings.has(permission)) {
             await this.deps.openSettings(permission, false);
           }

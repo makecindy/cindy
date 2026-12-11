@@ -15,7 +15,6 @@ const HASH = 'fc6c86d101689e9a86c27e7b33d19fe059329fe2';
 const zipAvailable = spawnSync('zip', ['--version'], { encoding: 'utf8' }).status === 0;
 const itWithZip = zipAvailable ? it : it.skip;
 
-// 用 zip CLI 把若干 { 条目路径: 内容 } 打成一个 zip,返回 zip 绝对路径(测试完由调用方清理根目录)。
 function makeZip(root: string, entries: Record<string, string>): string {
   for (const [rel, content] of Object.entries(entries)) {
     const abs = join(root, rel);
@@ -37,9 +36,9 @@ describe('normalizeFingerprintHash', () => {
   it('空 / 长度不对 / 非十六进制一律抛错', () => {
     expect(() => normalizeFingerprintHash('')).toThrow();
     expect(() => normalizeFingerprintHash('   ')).toThrow();
-    expect(() => normalizeFingerprintHash('abc123')).toThrow(); // 太短
-    expect(() => normalizeFingerprintHash(`${HASH}ff`)).toThrow(); // 太长
-    expect(() => normalizeFingerprintHash('z'.repeat(40))).toThrow(); // 非十六进制
+    expect(() => normalizeFingerprintHash('abc123')).toThrow();
+    expect(() => normalizeFingerprintHash(`${HASH}ff`)).toThrow();
+    expect(() => normalizeFingerprintHash('z'.repeat(40))).toThrow();
   });
 
   it('错误信息带上 source 便于定位', () => {
@@ -75,7 +74,6 @@ describe('pickIpaFingerprintEntry', () => {
   });
 
   it('不把 app 根裸 fingerprint 当作 iOS 运行时读取处', () => {
-    // app 根的 Payload/<App>.app/fingerprint 不是 iOS 运行时读取位置,不应匹配。
     expect(() => pickIpaFingerprintEntry(['Payload/XDMaker.app/fingerprint'])).toThrow(/未找到/);
   });
 

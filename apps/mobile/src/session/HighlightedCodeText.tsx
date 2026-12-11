@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
@@ -9,8 +9,7 @@ type HighlightedCodeStyles = Record<
   StyleProp<TextStyle>
 >;
 
-/** iOS 可选中代码的子 span 必须同属 UITextView，否则对应字符会消失。 */
-export function HighlightedCodeText({
+export const HighlightedCodeText = memo(function HighlightedCodeText({
   SpanComponent,
   allowIosUITextView,
   language,
@@ -41,4 +40,4 @@ export function HighlightedCodeText({
       )}
     </MarkdownSelectableText>
   );
-}
+});

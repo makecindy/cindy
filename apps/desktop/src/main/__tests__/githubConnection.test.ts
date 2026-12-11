@@ -2,15 +2,47 @@ import { describe, expect, it, vi } from 'vitest';
 import { connectGithubSignInResult, githubConnection } from '../git-context/githubConnection';
 
 describe('GitHub account verification', () => {
-  it('uses App user authorization only after existing gh and PAT credentials', async () => {
+  it('prefers App user authorization over backup PAT after local gh', async () => {
     const readApp = vi.fn(async () => 'synthetic-app');
-    const deps = { readGh: async () => null, readFallback: () => null, readApp,
+    const readFallback = vi.fn(() => 'synthetic-pat');
+    const deps = { readGh: async () => null, readFallback, readApp,
       fetch: vi.fn(async () => Response.json({ login: 'app-user' })) };
     expect(await githubConnection(deps)).toEqual({ status: 'connected', source: 'github-app', login: 'app-user' });
     expect(JSON.stringify(await githubConnection(deps))).not.toContain('synthetic-app');
-    readApp.mockClear();
-    await githubConnection({ ...deps, readFallback: () => 'synthetic-pat' });
-    expect(readApp).not.toHaveBeenCalled();
+    expect(readFallback).not.toHaveBeenCalled();
+    expect(await githubConnection({ ...deps, readApp: async () => null })).toEqual({
+      status: 'connected',
+      source: 'token',
+      login: 'app-user',
+    });
+    expect(readFallback).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to backup PAT when App token refresh throws, and reports network when no PAT exists', async () => {
+    const fetcher = vi.fn(async () => Response.json({ login: 'pat-user' }));
+    await expect(
+      githubConnection({
+        readGh: async () => null,
+        readApp: async () => { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); },
+        readFallback: () => 'synthetic-pat',
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({ status: 'connected', source: 'token', login: 'pat-user' });
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.github.com/user',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer synthetic-pat' }) }),
+    );
+
+    fetcher.mockClear();
+    await expect(
+      githubConnection({
+        readGh: async () => null,
+        readApp: async () => { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); },
+        readFallback: () => null,
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({ status: 'network', source: 'github-app' });
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it('verifies the selected credential without returning secrets or unrelated user data', async () => {
     const fallback = vi.fn(() => 'fake-fallback');
@@ -63,8 +95,6 @@ describe('GitHub account verification', () => {
     expect(await connect()).toMatchObject({ signInOpened: true });
   });
 
-  // Unit regression for PR #11413: a real 429 from /user must not trigger the
-  // transient-network recheck or prompt the user to replace their credential.
   it('reports HTTP 429 after a single credential check', async () => {
     const fetcher = vi.fn(async () => new Response(null, {
       status: 429,
@@ -101,5 +131,84 @@ describe('GitHub account verification', () => {
         fetch: async () => new Response('private server message', { status: code }),
       }),
     ).toEqual({ status, source: 'gh-cli' });
+  });
+
+  it('starts refresh device flow only for IM and opens the refresh dialog for Desktop', async () => {
+    const readConnection = vi.fn(async () => ({ status: 'connected' as const, login: 'octo', source: 'gh-cli' as const }));
+    const openSignIn = vi.fn(() => true);
+    const startDeviceFlow = vi.fn(async () => ({
+      status: 'challenge' as const,
+      userCode: 'WXYZ-5678',
+    }));
+
+    const imResult = await connectGithubSignInResult('cindy-github', true, {
+      readConnection,
+      openSignIn,
+      startDeviceFlow,
+      preferDeviceFlow: true,
+      organization: 'acme',
+    });
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(imResult).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: false,
+      deviceAuthorization: {
+        verificationUrl: 'https://github.com/login/device',
+        userCode: 'WXYZ-5678',
+        mode: 'refresh',
+        organization: 'acme',
+      },
+    });
+    expect(String(imResult.message)).toContain('WXYZ-5678');
+    expect(String(imResult.message)).toContain('acme');
+
+    startDeviceFlow.mockClear();
+    const desktopResult = await connectGithubSignInResult('cindy-github', true, {
+      readConnection,
+      openSignIn,
+      startDeviceFlow,
+      organization: 'acme',
+    });
+    expect(openSignIn).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(desktopResult).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: true,
+    });
+    expect(desktopResult).not.toHaveProperty('deviceAuthorization');
+    expect(startDeviceFlow).not.toHaveBeenCalled();
+  });
+  it('reports a fallback device timeout without reopening the Desktop dialog', async () => {
+    const openSignIn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const startDeviceFlow = vi.fn(async () => ({ status: 'timeout' as const }));
+    const result = await connectGithubSignInResult('cindy-github', true, {
+      readConnection: async () => ({ status: 'missing' }),
+      startDeviceFlow,
+      openSignIn,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'GITHUB_DEVICE_FLOW_TIMEOUT', signInOpened: false });
+    expect(openSignIn).toHaveBeenCalledOnce();
+    expect(startDeviceFlow).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['missing-cli', 'GITHUB_CLI_MISSING'],
+    ['busy', 'GITHUB_DEVICE_FLOW_BUSY'],
+    ['failed', 'GITHUB_DEVICE_FLOW_FAILED'],
+    ['timeout', 'GITHUB_DEVICE_FLOW_TIMEOUT'],
+    ['cancelled', 'SETUP_CANCELLED'],
+    ['unavailable', 'GITHUB_DEVICE_FLOW_UNAVAILABLE'],
+  ] as const)('reports a headless %s result without asking for a device code', async (status, errorCode) => {
+    const openSignIn = vi.fn(() => true);
+    const result = await connectGithubSignInResult('cindy-github', true, {
+      readConnection: async () => ({ status: 'missing' }),
+      startDeviceFlow: async () => ({ status }),
+      preferDeviceFlow: true,
+      openSignIn,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode, signInOpened: false });
+    expect(result).not.toHaveProperty('deviceAuthorization');
+    expect(openSignIn).not.toHaveBeenCalled();
   });
 });

@@ -2,29 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { INDEFINITE_SNOOZE_UNTIL, taskInboxSection, taskSnoozeUntil } from '../liveTaskPriority.js';
 import {
   captureSessionActivityAnchor,
+  createOfflineArchiveIntent,
   createOfflineCompleteIntent,
   evaluateOfflineInboxIntentReplay,
   normalizeOfflineInboxIntents,
   projectSessionWithOfflineInboxIntent,
-  projectTeammateSnoozeWithOfflineInboxIntent,
   resolveOfflineSnoozeIntent,
 } from '../offlineInboxIntent.js';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：@cindy/maker-shared/offline-inbox-intent 的离线意图投影、归一与上线重放判据；
- *   决定收件箱离线点「完成 / 稍后处理」时的分区迁移及电脑重连后的重放/撤销结果。
- * - Bug／规则依据：docs/product-rules/task-inbox.md 离线电脑任务在收件箱无法完成或稍后处理，
- *   且上线重放不得在有新活动、运行中或时钟偏移时误归档或提前唤醒。
- * - 现有覆盖缺口：liveTaskPriority.test.ts 仅覆盖在线会话字段分类，不涉及离线意图投影与重放前置条件。
- * - 最小失败输入：宿主机时钟领先控制端 5 分钟导致离线 snooze 投影被 userSendAt > snoozedAt 立刻唤醒；
- *   或离线期间宿主机产生新消息后重放仍强行归档。
- * - tier：unit（纯函数、无 I/O，node 环境毫秒级完成）。
- */
 describe('offlineInboxIntent', () => {
   const baseSession = {
     id: 'sess-1',
     status: 'active',
+    archivedAt: null as string | null,
     pinnedAt: null as string | null,
     snoozedUntil: null as string | null,
     snoozedAt: null as string | null,
@@ -83,21 +73,6 @@ describe('offlineInboxIntent', () => {
       intent,
     );
     expect(alreadyArchived.archivedAt).toBe('2026-11-26T08:00:00.000Z');
-  });
-
-  it('projects teammate snooze with host clock skew protection', () => {
-    const snooze = { snoozedUntil: null, snoozedAt: null, userSendAt: '2026-11-26T10:05:00.000Z' };
-    const intent = resolveOfflineSnoozeIntent(
-      'dev-1',
-      'bot-sess-1',
-      { userSendAt: snooze.userSendAt, snoozedUntil: null, snoozedAt: null },
-      INDEFINITE_SNOOZE_UNTIL,
-      '2026-11-26T10:00:00.000Z',
-    )!;
-    const projected = projectTeammateSnoozeWithOfflineInboxIntent(snooze, intent);
-    expect(projected?.snoozedUntil).toBe(INDEFINITE_SNOOZE_UNTIL);
-    expect(projected?.snoozedAt).toBe('2026-11-26T10:05:00.000Z');
-    expect(taskSnoozeUntil(projected!)).toBe(Infinity);
   });
 
   it.each([
@@ -192,15 +167,20 @@ describe('offlineInboxIntent', () => {
   it('normalizes, deduplicates by latest createdAt, and drops malformed records', () => {
     const older = resolveOfflineSnoozeIntent('dev-1', 'sess-1', baseSession, '2026-11-26T15:00:00.000Z', '2026-11-26T10:00:00.000Z')!;
     const newer = createOfflineCompleteIntent('dev-1', 'sess-1', baseSession, '2026-11-26T10:05:00.000Z');
+    const archive = createOfflineArchiveIntent('dev-1', 'sess-4', baseSession, '2026-11-26T10:01:00.000Z');
     const result = normalizeOfflineInboxIntents([
       null,
       { deviceId: '', sessionId: 'sess-2', kind: 'complete', createdAt: '2026-11-26T10:00:00.000Z' },
       { deviceId: 'dev-1', sessionId: 'sess-3', kind: 'snooze', snoozedUntil: 'not-a-date', createdAt: '2026-11-26T10:00:00.000Z' },
       older,
       newer,
+      archive,
     ]);
-    expect(result).toHaveLength(1);
+    expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({ deviceId: 'dev-1', sessionId: 'sess-1', kind: 'complete' });
+    expect(result[1]).toEqual(archive);
+    expect(projectSessionWithOfflineInboxIntent({ ...baseSession, pinnedAt: '2026-11-26T09:00:00.000Z' }, archive))
+      .toMatchObject({ status: 'archived', pinnedAt: null });
     expect(captureSessionActivityAnchor(baseSession)).toEqual({
       basedOnActivityAt: '2026-11-26T10:05:00.000Z',
       basedOnUserSendAt: '2026-11-26T10:00:00.000Z',

@@ -12,7 +12,6 @@ export type RecoveryArchiveResult<T extends RecoveryArchiveTask> =
   T extends { operation: 'inventory' } ? Record<string, FileEvidence> :
   T extends { operation: 'create' } ? WorktreeRecoveryArchive & { skipped?: ArchiveSelection['skipped'] } : void;
 
-/** Run only with physical filesystem semantics (Node, or the isolated Electron worker). */
 export async function executeRecoveryArchiveTask(task: RecoveryArchiveTask) {
   try {
     switch (task.operation) {

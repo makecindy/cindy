@@ -51,36 +51,37 @@ describe('TodoListCard flyout interaction', () => {
   });
 
   it('keeps the active row static when the session is idle', () => {
-    // 计划因停止/失败/中断留在屏幕上时会话已空闲:继续转等于谎报"这步还在跑"。
     const { container } = render(<TodoListCard todos={TODOS} animated={false} />);
-
-    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
-    fireEvent.mouseEnter(trigger.parentElement as HTMLElement);
-
-    const wrapper = container.querySelector('span[data-plan-step-active="true"]');
-    expect(wrapper).not.toBeNull();
-    expect(wrapper?.classList.contains('animate-spinner')).toBe(false);
-    expect(wrapper?.querySelector('svg')).not.toBeNull();
+    fireEvent.mouseEnter(screen.getByRole('button').parentElement!);
+    const active = container.querySelector('[data-plan-step-active]');
+    expect(active?.querySelector('[data-plan-step-light-dot]')).not.toBeNull();
+    expect(active?.querySelector('.plan-step-light-breathing')).toBeNull();
   });
 
-  it('spins the active LoaderCircle on an HTML wrapper when the flyout is open', () => {
+  it('breathes only the dot inside the active ring when the flyout opens', () => {
     const { container } = render(<TodoListCard todos={TODOS} animated />);
+    fireEvent.mouseEnter(screen.getByRole('button').parentElement!);
+    const active = container.querySelector('[data-plan-step-active]');
+    const ring = active?.querySelector('svg[data-plan-step-ring="true"]');
+    const dotWrapper = active?.querySelector('span[data-plan-step-light-dot].plan-step-light-breathing');
+    const dotSvg = dotWrapper?.querySelector('svg');
+    const ringCircle = ring?.querySelector('circle');
+    const dotCircle = dotSvg?.querySelector('circle');
 
-    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
-    fireEvent.mouseEnter(trigger.parentElement as HTMLElement);
-
-    // 正在执行的步骤与「正在工作…」同款圆弧 spinner。按 SVG 常驻动画红线,
-    // 旋转必须挂 span wrapper,SVG 本体静态;不用 pulse,不用侧栏呼吸。
-    const wrapper = container.querySelector('span[data-plan-step-active="true"]') as HTMLElement;
-    expect(wrapper?.tagName).toBe('SPAN');
-    expect(wrapper?.classList.contains('animate-spinner')).toBe(true);
-    expect(wrapper?.classList.contains('animate-spin')).toBe(false);
-    const arc = wrapper?.querySelector('svg[data-plan-loader-arc="true"]');
-    expect(arc).not.toBeNull();
-    expect(arc?.querySelector('path')?.getAttribute('d')).toContain('a10 10');
-    expect(container.querySelector('svg.animate-spinner')).toBeNull();
-    expect(container.querySelector('.session-status-breathing')).toBeNull();
-    expect(container.querySelector('.animate-pulse')).toBeNull();
+    expect(ring?.getAttribute('width')).toBe('18');
+    expect(ring?.getAttribute('height')).toBe('18');
+    expect(ring?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(ring?.classList.contains('plan-step-light-breathing')).toBe(false);
+    expect(dotSvg?.getAttribute('width')).toBe('18');
+    expect(dotSvg?.getAttribute('height')).toBe('18');
+    expect(dotSvg?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(dotSvg?.classList.contains('plan-step-light-breathing')).toBe(false);
+    expect(ringCircle?.getAttribute('cx')).toBe('12');
+    expect(ringCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('cx')).toBe('12');
+    expect(dotCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('fill')).toBe('currentColor');
+    expect(container.querySelector('.animate-spinner')).toBeNull();
   });
 
   it('opens transiently on hover and closes when the pointer leaves', () => {
@@ -204,9 +205,11 @@ describe('TodoListCard flyout interaction', () => {
     const positioner = document.getElementById(flyoutId) as HTMLElement;
 
     expect(positioner.dataset.planFlyoutPositioner).toBe('composer');
+    expect(positioner.dataset.wallpaperOpaque).toBe('true');
     expect(positioner.parentElement).toBe(pillAnchor.parentElement);
     expect(positioner.parentElement).not.toBe(pillAnchor);
     expect(pillAnchor.querySelector('.h-3')).not.toBeNull();
+    expect(trigger.closest('[data-wallpaper-opaque="true"]')).toBeNull();
   });
 
   it('hides the flyout from assistive technology while its exit animation remains mounted', () => {
@@ -253,23 +256,12 @@ describe('InlinePlanCard', () => {
     expect(container.querySelector('[data-inline-plan-step-active="true"]')).toBeNull();
   });
 
-  it('spins the active inline LoaderCircle only while the session is running', () => {
+  it('stops breathing when the session becomes idle', () => {
     const view = render(<InlinePlanCard todos={TODOS} animated />);
-    const active = view.container.querySelector(
-      '[data-inline-plan-step-active="true"]',
-    ) as HTMLElement;
-
-    expect(active?.classList.contains('animate-spinner')).toBe(true);
-    expect(active?.classList.contains('animate-spin')).toBe(false);
-    const arc = active?.querySelector('svg[data-plan-loader-arc="true"]');
-    expect(arc).not.toBeNull();
-    expect(arc?.querySelector('path')?.getAttribute('d')).toContain('a10 10');
-    expect(active?.querySelector('svg.animate-spinner')).toBeNull();
-
+    const active = view.container.querySelector('[data-inline-plan-step-active]')!;
+    expect(active.querySelector('.plan-step-light-breathing')).not.toBeNull();
     view.rerender(<InlinePlanCard todos={TODOS} animated={false} />);
-    const idle = view.container.querySelector(
-      '[data-inline-plan-step-active="true"]',
-    ) as HTMLElement;
-    expect(idle?.classList.contains('animate-spinner')).toBe(false);
+    expect(active.querySelector('.plan-step-light-breathing')).toBeNull();
+    expect(active.querySelector('[data-plan-step-light-dot]')).not.toBeNull();
   });
 });

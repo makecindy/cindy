@@ -14,11 +14,6 @@ export interface SegmentedOption<T extends string> {
   'aria-controls'?: string;
 }
 
-/**
- * Scene density presets (owner decision #8, 2026-11-23; final four, 2026-11-28): track / option
- * height in px. xs = compact toolbars beside 24px controls, sm = dense lists and cards,
- * md = settings default, lg = page navigation and large forms.
- */
 export type SegmentedDensity = 'xs' | 'sm' | 'md' | 'lg';
 
 export const SEGMENTED_DENSITY: Readonly<
@@ -32,6 +27,7 @@ export const SEGMENTED_DENSITY: Readonly<
 
 interface SegmentedControlProps<T extends string> {
   'data-setting-id'?: string;
+  'data-settings-search-action'?: string;
   value: T | null;
   options: readonly SegmentedOption<T>[];
   onValueChange: (value: T) => void;
@@ -41,24 +37,17 @@ interface SegmentedControlProps<T extends string> {
   className?: string;
   optionClassName?: string;
   style?: CSSProperties;
-  /** Scene density only; all variants share the same selection and interaction. Default `md`. */
   density?: SegmentedDensity;
-  /**
-   * @deprecated Use `density`. Only underline-styled tabs that restyle the control keep an
-   * explicit size (DESIGN.md §4 Tabs); overrides the preset.
-   */
   height?: number;
-  /** @deprecated Use `density`; see `height`. */
   optionHeight?: number;
   fullWidth?: boolean;
   prefix?: ReactNode;
-  /** Model menus keep mouse focus in their composer; keyboard focus still works. */
   preserveMouseFocus?: boolean;
 }
 
-/** Desktop single selection. Business effects and panel ownership stay with the caller. */
 export function SegmentedControl<T extends string>({
   'data-setting-id': settingId,
+  'data-settings-search-action': searchAction,
   value,
   options,
   onValueChange,
@@ -89,7 +78,6 @@ export function SegmentedControl<T extends string>({
       ? selectedIndex
       : options.findIndex((option) => !option.disabled);
 
-  // Re-measure on selection, label/font changes and container resize (including hidden panels).
   useLayoutEffect(() => {
     const measure = () => {
       const button = value === null ? undefined : buttons.current.get(value);
@@ -121,6 +109,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       data-setting-id={settingId}
+      data-settings-search-action={searchAction}
       ref={root}
       role={role}
       aria-label={ariaLabel}

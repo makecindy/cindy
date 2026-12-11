@@ -7,9 +7,6 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { expect, it, vi } from 'vitest';
 
-// Execute the real callback against React commits: the old history window and
-// the latest window have different heights. A source-string contract would not
-// detect measuring the old DOM before React finishes switching windows.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

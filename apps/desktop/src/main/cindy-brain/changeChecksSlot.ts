@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { hasPluginChecksApproval } from './taskCapability.js';
-import { legacyChangeCheckSource, probeExistingGoogleTools } from './changeCheckToolAdapters.js';
+import {
+  legacyChangeCheckSource,
+  legacyGmailTool,
+  probeExistingGoogleTools,
+} from './changeCheckToolAdapters.js';
 
 export type ChangeCheckState = 'changed' | 'unchanged' | 'unknown';
 export interface ChangeCheck {
@@ -42,7 +46,6 @@ interface Pending {
   finish(state: ChangeCheckState): void;
 }
 
-/** Only source plugins see their accounts. Callers receive a tri-state, never tool output. */
 export class GhostChangeChecksSlot {
   private readonly pending = new Map<string, Pending>();
   private readonly busy = new Set<string>();
@@ -146,7 +149,6 @@ export class GhostChangeChecksSlot {
       });
     }
     const key = JSON.stringify([owner, callerId]);
-    // Bound stale owner generations without retaining account activity indefinitely.
     for (const [oldKey, at] of this.lastAttempt)
       if (now - at >= 30_000) this.lastAttempt.delete(oldKey);
     if (this.busy.has(key) || now - (this.lastAttempt.get(key) ?? -Infinity) < 30_000)
@@ -154,7 +156,6 @@ export class GhostChangeChecksSlot {
     this.lastAttempt.set(key, now);
     this.busy.add(key);
     try {
-      // Same range repeated in one request is one provider call. No cross-account cache.
       const flights = new Map<string, Promise<ChangeCheckResult>>();
       const results = await Promise.all(
         checks.map((check) => {
@@ -184,27 +185,38 @@ export class GhostChangeChecksSlot {
     const legacyProvider = this.get(check.providerId);
     const legacySource = legacyProvider && legacyChangeCheckSource(legacyProvider);
     if (legacySource && legacySource === check.source && this.deps.readTool) {
+      const gmailTool =
+        legacySource === 'mail' ? (legacyGmailTool(legacyProvider) ?? 'gmail_run') : 'gmail_run';
       const token = ghostInstallApprovalToken(legacyProvider.approval);
-      const current = () =>
-        this.authorized(callerId, owner, callerToken) &&
-        legacyChangeCheckSource(this.get(check.providerId) ?? ({} as InstalledGhost)) ===
-          legacySource &&
-        ghostInstallApprovalToken(this.get(check.providerId)?.approval) === token;
+      const current = () => {
+        const latest = this.get(check.providerId) ?? ({} as InstalledGhost);
+        return (
+          this.authorized(callerId, owner, callerToken) &&
+          legacyChangeCheckSource(latest) === legacySource &&
+          (legacySource !== 'mail' || legacyGmailTool(latest) === gmailTool) &&
+          ghostInstallApprovalToken(latest.approval) === token
+        );
+      };
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const state = await Promise.race([
-          probeExistingGoogleTools(legacySource, check, async (tool, args) => {
-            if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
-            const result = await this.deps.readTool!(
-              check.providerId,
-              tool,
-              args,
-              controller.signal,
-            );
-            if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
-            return result;
-          }),
+          probeExistingGoogleTools(
+            legacySource,
+            check,
+            async (tool, args) => {
+              if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
+              const result = await this.deps.readTool!(
+                check.providerId,
+                tool,
+                args,
+                controller.signal,
+              );
+              if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
+              return result;
+            },
+            gmailTool,
+          ),
           new Promise<'unknown'>((resolve) => {
             timer = setTimeout(() => {
               controller.abort();
@@ -265,7 +277,6 @@ export class GhostChangeChecksSlot {
       void this.deps
         .wake(ghost)
         .then(() => {
-          // Wake may finish after timeout, owner switch, update or disable. Do not send then.
           if (!this.pending.has(requestId)) return;
           if (
             !current() ||

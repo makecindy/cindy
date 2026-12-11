@@ -17,6 +17,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import {
   knownNonOrcaSessionIds,
   readOrcaRoleFromVendorOptions,
+  rememberOrcaSessionRole,
 } from './orcaMcpHydrationCache.js';
 
 type OrcaRole = 'lead' | 'worker';
@@ -45,10 +46,6 @@ const defaultDeps: OrcaSessionStartOptionsDeps = {
   warn: (message, meta) => log.warn(message, meta),
 };
 
-/**
- * 从持久化 role/link 恢复 Orca session 启动参数。所有 dormant resume 入口必须在
- * maker.createSession 前调用，避免普通后台恢复抢先创建出缺 Orca MCP context 的 handle。
- */
 export async function synthesizeOrcaVendorOptionsFromDb(
   sessionId: string,
   o: MakerSessionCreateOpts,
@@ -104,8 +101,10 @@ export async function synthesizeOrcaVendorOptionsFromDb(
   if (!hasExplicitRole) {
     const lead = await deps.getRemoteLead?.(sessionId);
     if (lead && lead.releasedAt === undefined) {
-      // Enable the bridge for Claude too, without inventing a local Worker/team role.
       o.vendorOptions = { ...(o.vendorOptions ?? {}), orcaRemoteWorker: true, orcaRemoteLead: lead };
+      if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId && !o.deviceHosted &&
+          !o.reviewMode && !o.botRuntimeProfile && !o[LOCAL_AGENT_CLIENT])
+        o.pluginEngineTrustedCaller = true;
       return true;
     }
     knownNonOrcaSessionIds.add(sessionId);
@@ -118,8 +117,6 @@ const orcaDiscoveryPrompt =
   'When the user asks to start a collaboration team or to use Orca Workers, use start_team on cindy_orca. ' +
   'When they ask for a subagent, use the engine’s native subagent capability; if unavailable, tell the user.';
 
-// Only the interactive create-session handler can assert a new ordinary task
-// before Maker has persisted its row. Never infer this from a database error.
 export const ORCA_DIRECT_TASK_CREATE = Symbol('orca-direct-task-create');
 
 type OrcaDiscoveryStartOptions = Pick<MakerSessionCreateOpts,
@@ -128,14 +125,12 @@ type OrcaDiscoveryStartOptions = Pick<MakerSessionCreateOpts,
   'userPrompt' | 'bindPluginEngineOrcaDiscoveryBriefing' | 'resumeSessionId' | 'id' | typeof LOCAL_AGENT_CLIENT
 > & { [ORCA_DIRECT_TASK_CREATE]?: true };
 
-/** ACP discovery is local; a native resume can only use an existing handoff. */
 export function isLocalAcpOrcaDiscoveryStartup(opts: OrcaDiscoveryStartOptions): boolean {
   return opts.agentKind === 'acp' && !opts.remoteHostId && !opts.agentDeviceId &&
     !opts.deviceHosted && !opts.reviewMode && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&
     !opts.orcaRole && !opts.vendorOptions?.orcaRole && !opts.vendorOptions?.orcaRemoteWorker;
 }
 
-/** Like the Lead handoff, this is owner-scoped, in memory and consumed only at a known boundary. */
 export function createAcpOrcaDiscoveryHandoff(currentOwner: () => string | null) {
   let owner: string | null = null;
   const pending = new Map<string, { nativeId: string }>();
@@ -162,8 +157,6 @@ export function createAcpOrcaDiscoveryHandoff(currentOwner: () => string | null)
         return () => {
           if (scope() !== capturedOwner || pending.get(id) !== entry) return;
           return {
-            // Still consume on the first ordinary write if this replacement
-            // cannot expose the note; a later resume is no longer a new task.
             text: eligible && hasOrca ? orcaDiscoveryPrompt : '',
             onSent: () => { if (pending.get(id) === entry) pending.delete(id); },
           };
@@ -177,7 +170,6 @@ export const acpOrcaDiscoveryHandoff = createAcpOrcaDiscoveryHandoff(
   () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
 );
 
-/** Runs on the startup copy of options, after resolving the persisted role. */
 export function appendOrcaDiscoveryPrompt(
   opts: OrcaDiscoveryStartOptions,
   row: Pick<SessionRowSnapshot, 'workingDir' | 'workspaceKind' | 'remoteHostId' | 'agentDeviceId' |
@@ -195,8 +187,6 @@ export function appendOrcaDiscoveryPrompt(
     delete opts.bindPluginEngineOrcaDiscoveryBriefing;
     if (sessionId && (opts.orcaRole || opts.vendorOptions?.orcaRole || row?.orcaRole)) discoveryHandoff.consume(sessionId);
     if (row === undefined && sessionId && opts.resumeSessionId && isLocalAcpOrcaDiscoveryStartup(opts)) {
-      // An unreadable task row cannot authorize text. Keep only the write
-      // receipt for an existing handoff, so a later restore cannot add it late.
       opts.bindPluginEngineOrcaDiscoveryBriefing = discoveryHandoff.forStart(sessionId, false, false);
     }
   }
@@ -213,21 +203,16 @@ export function appendOrcaDiscoveryPrompt(
   const projectUnavailable = collabProjectUnavailableReason(context, isPluginEnabled, isManagedDialogueWorkspace);
   if (acp) {
     const eligible = !projectUnavailable && isPluginEnabled('collab');
-    // The composer updates userSendAt before starting the engine, even for
-    // its first input. Only native history makes this a non-fresh start.
     if (sessionId) opts.bindPluginEngineOrcaDiscoveryBriefing = discoveryHandoff.forStart(
       sessionId, eligible, eligible && !opts.resumeSessionId && !row.sdkSessionId,
     );
     return;
   }
   if (projectUnavailable) return;
-  // The Pi MCP bridge serves Pi, local ACP and device-hosted engines; it also
-  // requires the global switch when a local project overrides the user default.
   if ((opts.agentKind === 'pi' || opts.agentDeviceId) && !context.remoteHostId && !isPluginEnabled('collab')) return;
   opts.userPrompt = opts.userPrompt ? `${opts.userPrompt}\n\n${orcaDiscoveryPrompt}` : orcaDiscoveryPrompt;
 }
 
-/** The role-specific Orca instructions for this session, or null when it has no complete role. */
 export function renderOrcaRoleInstructions(o: MakerSessionCreateOpts): string | null {
   const vendorOptions = o.vendorOptions;
   if (!vendorOptions) return null;
@@ -266,8 +251,6 @@ export function renderOrcaRoleInstructions(o: MakerSessionCreateOpts): string | 
   return prompt;
 }
 
-/** A live promotion is not in native history yet. Share its pending state
- * between the old runtime and a replacement without replaying old teams. */
 export function createAcpLeadBriefingHandoff(deps: {
   currentOwner(): string | null;
   readActiveTeamId(sessionId: string): Promise<string | undefined>;
@@ -309,7 +292,6 @@ export function createAcpLeadBriefingHandoff(deps: {
 
 type AcpLeadBriefingHandoff = ReturnType<typeof createAcpLeadBriefingHandoff>;
 
-// One pending promotion per task, shared by IPC promotion and every Desktop start.
 export const acpLeadBriefings = createAcpLeadBriefingHandoff({
   currentOwner: () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
   readActiveTeamId: async id => (await getActiveTeamByLead(id))?.id,
@@ -332,7 +314,6 @@ export async function applyLeadVendorOptions(
     ...(workerId && workerSessionId ? { initialWorker: { workerId, sessionId: workerSessionId } } : {}),
   };
   if (live?.agentKind === 'acp' && live.agentDeviceId) {
-    // Keep the legacy remote RPC; only the local runtime uses the handoff.
     const briefing = renderOrcaRoleInstructions({
       id: leadSessionId, agentKind: 'acp', workingDir: live.workDir, model: '', vendorOptions: patch,
     });
@@ -346,10 +327,12 @@ export async function applyLeadVendorOptions(
     const read = handoff.stage(leadSessionId, teamId, briefing ?? undefined);
     if (read) patch.pluginEngineRoleBriefing = read;
   }
-  await live?.setVendorOptions(patch);
+  if (live) {
+    await live.setVendorOptions(patch);
+    rememberOrcaSessionRole(leadSessionId, 'lead');
+  }
 }
 
-/** Bind the pending promotion to the current runtime route, without serializing its reader. */
 export async function prepareAcpRoleBriefingForStart(o: MakerSessionCreateOpts, handoff: AcpLeadBriefingHandoff) {
   delete o.readPluginEngineRoleBriefing;
   if (o.agentKind !== 'acp' || o.reviewMode === true) return;
@@ -363,7 +346,6 @@ export async function prepareAcpRoleBriefingForStart(o: MakerSessionCreateOpts, 
   return read;
 }
 
-/** Inject the role-specific Orca instructions into the stable session startup prompt. */
 export async function applyOrcaInstructions(
   o: MakerSessionCreateOpts,
   deps: OrcaSessionStartOptionsDeps = defaultDeps,
@@ -381,7 +363,6 @@ export async function applyOrcaInstructions(
       const soleWorker = team.length === 1 ? team[0] : undefined;
       const target = initial ? team.find(w => w.id === initial.workerId && w.sessionId === initial.sessionId) : soleWorker;
       if (target) {
-        // Roles and labels can change while this Lead's startup prompt remains cached.
         route = parseOrcaInitialWorkerRef({ workerId: target.id, sessionId: target.sessionId });
       }
     } catch {
@@ -402,9 +383,6 @@ export async function preparePersistedOrcaSessionStart(
 ): Promise<boolean> {
   await synthesizeOrcaVendorOptionsFromDb(sessionId, o, deps);
   const injected = await applyOrcaInstructions(o, deps);
-  // Dormant starts such as Goal restore do not pass through bootstrapSession.
-  // Reuse its reader when present; otherwise attach only an undelivered local
-  // promotion. Neither the role nor the options alone can authorize a replay.
   if (injected && o.agentKind === 'acp' && o.vendorOptions?.orcaRole === 'lead'
     && !o.agentDeviceId && !o.remoteHostId && !o.deviceHosted && !o.reviewMode
     && !o.readPluginEngineRoleBriefing && handoff.hasPending(sessionId)) {

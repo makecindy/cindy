@@ -22,13 +22,11 @@ export interface LlamaCppDownloadState {
   input: LlamaCppDownloadInput;
   progress: DownloadProgress;
   failed?: boolean;
-  /** Failure text shown in the meter. */
   error?: string;
 }
 export const sameLlamaCppDownload = (a: LlamaCppDownloadInput, b: LlamaCppDownloadInput) =>
   a.repo === b.repo && a.file === b.file;
 
-/** Transport adapter only: Ollama owns the shared catalog/card/download presentation. */
 export function LlamaCppCandidates({
   catalog,
   models,
