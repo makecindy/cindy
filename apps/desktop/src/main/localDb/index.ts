@@ -94,6 +94,9 @@ export function getCurrentUserId(): string | null {
 }
 
 function dbPath(userId: string): string {
+  if (path.win32.basename(userId) !== userId || userId.includes(':') || userId.includes('\0')) {
+    throw new Error('Invalid database owner');
+  }
   if (_currentUserId === userId && _currentDbPath) return _currentDbPath;
   const configured = userDataPath();
   const selected = fs.statSync(configured, { bigint: true });

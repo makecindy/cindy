@@ -37,7 +37,13 @@ describe('Desktop database startup with workspace moves', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it.each(['missing', 'empty'] as const)('opens the account database through a relocated profile with a %s journal directory', async journal => {
+  it.each(['account/child', 'account\\child'])('rejects a non-component database owner %s before opening SQLite', async invalidOwner => {
+    const before = await fs.readdir(root);
+    await expect(ensureReady(invalidOwner)).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    await expect(fs.readdir(root)).resolves.toEqual(before);
+  });
+
+  it.each(['missing', 'empty'] as const)('opens the account database through a relocated profile when the journal directory is %s', async journal => {
     const physical = path.join(root, 'physical', 'profile');
     const alias = path.join(root, 'alias');
     await fs.mkdir(physical, { recursive: true });
