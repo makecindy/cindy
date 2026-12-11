@@ -354,10 +354,11 @@ describe('plugin engine account pool', () => {
     const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
     try {
       probe.mockImplementationOnce(async (_key, _dir, options) => {
+        const startedAtMs = Date.now();
         await Promise.resolve();
         options?.onPreview?.(initial);
         await catalog;
-        options?.onProbeResult?.(final);
+        options?.onProbeResult?.(final, startedAtMs);
         return final;
       });
       const selected = { ...command, refreshUsageAccountId: B };
