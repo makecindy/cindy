@@ -29,7 +29,7 @@ export async function enqueueChatMessage(
   after: number,
   quote?: BotGroupQuoteView,
   afterServerSequence?: string,
-  retained?: { uploads: DurableUpload[]; item: MobileOutboxItem },
+  retained?: { uploads: DurableUpload[]; item: MobileOutboxItem; beforePublish?: (record: DurableOutboxRecord) => void },
 ): Promise<DurableOutboxRecord> {
   if (!accountId || store.getAccountId() !== accountId) throw new Error('OUTBOX_OWNER_CHANGED');
   const record: DurableOutboxRecord = {
@@ -57,7 +57,8 @@ export async function enqueueChatMessage(
       claimedUploads: [],
     }),
   };
-  await store.add(record);
+  const beforePublish = retained?.beforePublish;
+  await store.add(record, beforePublish ? () => beforePublish(record) : undefined);
   return record;
 }
 

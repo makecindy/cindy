@@ -7187,7 +7187,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            const saved = record;
+            await mobileDurableOutbox.add(saved, handoff ? () => handoff.release(true, {
+              adopt: (localId) => {
+                const slot = item.slotByLocalId[localId];
+                if (slot === undefined) return null;
+                return {
+                  key: outboxUploadAdoptionKey(saved, slot),
+                  prefix: outboxUploadAdoptionPrefix(saved),
+                };
+              },
+            }) : undefined);
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -7198,16 +7208,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
-          handoff?.release(true, {
-            adopt: (localId) => {
-              const slot = item.slotByLocalId[localId];
-              if (!record || slot === undefined) return null;
-              return {
-                key: outboxUploadAdoptionKey(record, slot),
-                prefix: outboxUploadAdoptionPrefix(record),
-              };
-            },
-          });
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);

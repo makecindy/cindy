@@ -197,7 +197,7 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     ]);
   });
 
-  it('adopts in-flight picker pre-upload on handoff commit without aborting it across composer unmount', async () => {
+  it('keeps an adopted picker upload alive across composer-wide removal and unmount', async () => {
     let resolveUpload!: (attachment: RemoteSerializedAttachment) => void;
     let markUploadStarted!: () => void;
     const uploadStarted = new Promise<void>((resolve) => { markUploadStarted = resolve; });
@@ -266,8 +266,11 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
         : null,
     });
 
+    controller.removeAll();
+    expect(uploadSignal?.aborted).toBe(false);
     controller.dispose();
     expect(uploadSignal?.aborted).toBe(false);
+    expect(controller.isRetainingUri('file:///picked-1.jpg')).toBe(true);
 
     const adoptedPromise = uploadRetainedAttachment(
       record,

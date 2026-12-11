@@ -1009,6 +1009,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(input.division ? { division: true } : {}),
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
         ...(input.pendingUploads?.length ? { pendingUploads: input.pendingUploads } : {}),
+        ...(input.attachmentOrder ? { attachmentOrder: input.attachmentOrder } : {}),
         ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
       });
       if (separate) showLatestWindow();

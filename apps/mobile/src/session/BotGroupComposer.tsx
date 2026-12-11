@@ -58,6 +58,7 @@ import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
 import { useIncomingShareComposer } from './useIncomingShareComposer';
 import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
+import { incomingShareSlotOrder } from './mobileLocalAttachmentUpload';
 import type {
   MobileAttachmentHandoff,
   MobileAttachmentHandoffReleaseOptions,
@@ -76,6 +77,7 @@ export interface BotGroupSendInput {
   division: boolean;
   attachments: RemoteSerializedAttachment[];
   pendingUploads?: PreparedOutboxAttachment[];
+  attachmentOrder?: number[];
   onUploadsCommitted?: (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => void;
   alsoSendToMain?: true;
 }
@@ -417,7 +419,14 @@ export function BotGroupComposer({
         clientId: attempt.clientId,
         division: attempt.division,
         attachments,
-        ...(pendingUploads.length > 0 ? { pendingUploads, onUploadsCommitted: commitHandoff } : {}),
+        ...(pendingUploads.length > 0 ? {
+          pendingUploads,
+          attachmentOrder: incomingShareSlotOrder([
+            ...attachments.map((attachment) => tray.getUploadedSource(attachment.id)?.incomingShareOrder),
+            ...pendingUploads.map(({ source }) => source.incomingShareOrder),
+          ]),
+          onUploadsCommitted: commitHandoff,
+        } : {}),
         ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
       });
       if (handoff && !handoffCommitted) commitHandoff();

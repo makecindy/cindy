@@ -31,7 +31,13 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-file-system', () => ({ Directory: class {} }));
-vi.mock('expo-file-system/legacy', () => ({ documentDirectory: 'file:///fixtures/', deleteAsync: vi.fn(async () => {}) }));
+vi.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///fixtures/',
+  deleteAsync: vi.fn(async () => {}),
+  makeDirectoryAsync: vi.fn(async () => {}),
+  copyAsync: vi.fn(async () => {}),
+  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: 42 }),
+}));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppRegistry: {}, AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useIsFocused: () => h.focused, useFocusEffect: (fn: any) => useEffect(() => h.focused ? fn() : undefined, [fn, h.focused]) }; });
@@ -61,6 +67,8 @@ import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRea
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
+import { incomingShareSlotOrder, type MobileAttachmentHandoffReleaseOptions } from '@/session/mobileLocalAttachmentUpload';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
 const room = { id, name: 'Discussion', kind: 'group', state: 'joined', revision: 1, archived: false,
@@ -1084,6 +1092,64 @@ it('clears a group when the upload prepare rejects its membership', async () => 
   });
   expect(chat.state.kind).toBe('missing');
   expect(h.put).not.toHaveBeenCalled();
+});
+
+it('registers the in-flight attachment before delivery sees the row and sends the original share order', async () => {
+  const firstId = '00000000-0000-4000-8000-000000000031';
+  const secondId = '00000000-0000-4000-8000-000000000032';
+  const image = { name: 'shared.jpg', mimeType: 'image/jpeg', size: 42, path: '', ext: '.jpg', category: 'image' as const };
+  const first = { ...image, id: firstId, name: 'first.jpg' };
+  const second = { ...image, id: secondId, name: 'second.jpg' };
+  const sent = vi.fn();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      sent(options.body.content);
+      return { id: self, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' },
+        content: options.body.content, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id);
+    return null;
+  }
+  const onUploadsCommitted = vi.fn((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
+    const target = adopt?.('first');
+    expect(target).toBeDefined();
+    registerAdoptedInFlightUpload(target!.key, target!.prefix, {
+      promise: Promise.resolve(first), abort() {}, discard() {},
+    });
+  });
+  const seen = vi.fn();
+  const unsubscribe = mobileDurableOutbox.subscribe(() => {
+    const row = mobileDurableOutbox.getSnapshot().find(candidate => candidate.item.clientId === 'share-order');
+    if (row && !seen.mock.calls.length) seen(onUploadsCommitted.mock.calls.length);
+  });
+  try {
+    await render(Mounted);
+    const firstOrder = { batchId: 'share', index: 0 };
+    await act(async () => {
+      await chat.act('send', {
+        clientId: 'share-order', text: '', mentions: { all: false, botIds: [] },
+        attachments: [second],
+        attachmentOrder: incomingShareSlotOrder([{ ...firstOrder, index: 1 }, firstOrder]),
+        pendingUploads: [{ localId: 'first', source: { ...first, kind: 'image', uri: 'file:///picked.jpg', incomingShareOrder: firstOrder } }],
+        onUploadsCommitted,
+      });
+    });
+    expect(seen).toHaveBeenCalledExactlyOnceWith(1);
+    expect(sent).toHaveBeenCalledExactlyOnceWith([
+      { type: 'media', mediaId: firstId, caption: 'first.jpg' },
+      { type: 'media', mediaId: secondId, caption: 'second.jpg' },
+    ]);
+    expect(h.put).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    clearAdoptedInFlightUploadsForTests();
+  }
 });
 
 it('refuses a late PUT result after account changes before media completion', async () => {

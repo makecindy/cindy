@@ -1420,6 +1420,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         text: sendInput.text,
         permissionModeAtSend: 'default',
         readyAttachments: [...readyAttachments],
+        attachmentOrder: input.attachmentOrder as number[] | undefined,
         claimedUploads: pendingUploads.map(({ localId, source }) => ({
           localId,
           failed: false,
@@ -1444,7 +1445,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           if (slot === undefined) continue;
           uploads.push(await retainOutboxFile(draftRecord, slot, source));
         }
-        const saved = await enqueueChatMessage(
+        await enqueueChatMessage(
           mobileDurableOutbox,
           owner.accountKey,
           groupId,
@@ -1452,16 +1453,19 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           latest.page.messages.length,
           input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
           afterSeq,
-          { uploads, item },
+          {
+            uploads,
+            item,
+            beforePublish: (saved) => onUploadsCommitted?.((localId) => {
+              const slot = item.slotByLocalId[localId];
+              if (slot === undefined) return null;
+              return {
+                key: outboxUploadAdoptionKey(saved, slot),
+                prefix: outboxUploadAdoptionPrefix(saved),
+              };
+            }),
+          },
         );
-        onUploadsCommitted?.((localId) => {
-          const slot = item.slotByLocalId[localId];
-          if (slot === undefined) return null;
-          return {
-            key: outboxUploadAdoptionKey(saved, slot),
-            prefix: outboxUploadAdoptionPrefix(saved),
-          };
-        });
       } catch (error) {
         if (uploads.length > 0) {
           void removeOutboxFiles({ ...draftRecord, uploads }).catch(() => undefined);

@@ -386,7 +386,7 @@ object CindyBackgroundUploadManager {
     if (!dir.exists()) dir.mkdirs()
     initializedDir = dir
     loadPersistedResultsLocked(dir)
-    pruneStaleLocked(dir)
+    pruneStaleLocked(dir, reclaimOrphanedTemps = true)
     dir
   }
 
@@ -414,20 +414,23 @@ object CindyBackgroundUploadManager {
       else -> throw IOException("INVALID_FILE_URI")
     }
     val temp = File(target.parentFile, "${target.name}.tmp")
-    input.use { src ->
-      FileOutputStream(temp).use { dst ->
-        val buffer = ByteArray(STREAM_CHUNK_BYTES)
-        while (true) {
-          val read = src.read(buffer)
-          if (read <= 0) break
-          dst.write(buffer, 0, read)
+    try {
+      input.use { src ->
+        FileOutputStream(temp).use { dst ->
+          val buffer = ByteArray(STREAM_CHUNK_BYTES)
+          while (true) {
+            val read = src.read(buffer)
+            if (read <= 0) break
+            dst.write(buffer, 0, read)
+          }
+          dst.flush()
         }
-        dst.flush()
       }
-    }
-    if (target.exists()) target.delete()
-    if (!temp.renameTo(target)) {
-      temp.copyTo(target, overwrite = true)
+      if (target.exists()) target.delete()
+      if (!temp.renameTo(target)) {
+        temp.copyTo(target, overwrite = true)
+      }
+    } finally {
       temp.delete()
     }
   }
@@ -477,7 +480,7 @@ object CindyBackgroundUploadManager {
     }
   }
 
-  private fun pruneStaleLocked(dir: File) {
+  private fun pruneStaleLocked(dir: File, reclaimOrphanedTemps: Boolean = false) {
     val cutoff = System.currentTimeMillis() - RESULT_TTL_MS
     var changed = false
     val iterator = results.entries.iterator()
@@ -492,10 +495,14 @@ object CindyBackgroundUploadManager {
     val files = dir.listFiles() ?: return
     for (file in files) {
       val name = file.name
-      if (!name.startsWith("upload-") || !name.endsWith(".bin")) continue
-      val transferId = name.removePrefix("upload-").removeSuffix(".bin")
+      if (!name.startsWith("upload-")) continue
+      val temporary = name.endsWith(".bin.tmp")
+      val suffix = if (temporary) ".bin.tmp" else ".bin"
+      if (!name.endsWith(suffix)) continue
+      val transferId = name.removePrefix("upload-").removeSuffix(suffix)
+      if (!isValidTransferId(transferId)) continue
       if (pendingActive.contains(transferId) || activeCalls.containsKey(transferId)) continue
-      if (file.lastModified() < cutoff) {
+      if ((temporary && reclaimOrphanedTemps) || file.lastModified() < cutoff) {
         file.delete()
       }
     }

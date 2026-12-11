@@ -394,7 +394,7 @@ export function createMobileLocalAttachmentUploadController(
       await Promise.all([...tasks.values()].filter((task) => task.delivering).map((task) => task.outcome));
     },
     isRetainingUri(uri) {
-      return [...tasks.values()].some((task) => task.handoff && task.localUris.has(uri));
+      return [...tasks.values()].some((task) => (task.handoff || task.adopted) && task.localUris.has(uri));
     },
     beginHandoff() {
       if ([...tasks.values()].some((task) => task.delivering)) throw new Error('ATTACHMENT_DELIVERING');
@@ -520,7 +520,7 @@ export function createMobileLocalAttachmentUploadController(
 
     removeAll() {
       for (const task of tasks.values()) {
-        if (task.claimed) continue;
+        if (task.claimed || task.adopted) continue;
         if (task.state === 'queued' || task.state === 'failed') {
           tasks.delete(task.localId);
           cleanupTaskLocalUris(task, false);
@@ -614,11 +614,7 @@ export function createMobileLocalAttachmentUploadController(
     dispose() {
       disposed = true;
       for (const task of tasks.values()) {
-        if (task.adopted) {
-          tasks.delete(task.localId);
-          task.resolveOutcome('discarded');
-          continue;
-        }
+        if (task.adopted) continue;
         if (task.state === 'queued' || task.state === 'failed') {
           tasks.delete(task.localId);
           cleanupTaskLocalUris(task, false);

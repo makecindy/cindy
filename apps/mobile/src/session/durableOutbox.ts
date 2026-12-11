@@ -483,6 +483,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     change: DurableOutboxRecord | null | ((current: DurableOutboxRecord) => DurableOutboxRecord | null),
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
+    beforePublish?: () => void,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -506,6 +507,11 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
       if (record.accountId !== accountId || epoch !== generation) return next;
+      try {
+        beforePublish?.();
+      } catch {
+        console.warn('[outbox] attachment handoff failed after save');
+      }
       if (!next) records = records.filter(r => r !== current);
       else if (adding) records = [...records, next].sort(compareOutboxRecords);
       else {
@@ -588,13 +594,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord) {
+    async add(record: DurableOutboxRecord, beforePublish?: () => void) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true);
+      await mutate(record, record, true, [], beforePublish);
     },
     update: (
       record: DurableOutboxRecord,
