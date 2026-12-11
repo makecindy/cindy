@@ -1796,11 +1796,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const botId = this.#epoch?.credentials.ilinkBotId ?? 'wechat';
     const companion = runtime.runner.companionBotIdFor?.(botId);
     const target = companion ? await runtime.runner.resolveRouteTarget(botId, message.senderId) : null;
-    const session = target?.row ?? await (async () => {
+    let session = target?.row ?? await runtime.repo.findActiveSession(botId, message.senderId);
+    if (!session) {
       const prepared = await runtime.repo.prepareNewSession(botId, message.senderId);
-      return await runtime.repo.findActiveSession(botId, message.senderId)
-        ?? await runtime.repo.createSession(botId, message.senderId, undefined, prepared);
-    })();
+      session = await runtime.repo.createSession(botId, message.senderId, undefined, prepared);
+    }
     const epoch = await this.#requireStore().getConversationEpoch(bindingEpoch, message.senderId);
     const taskId = randomUUID();
     const staged = await stageWechatTaskMedia({

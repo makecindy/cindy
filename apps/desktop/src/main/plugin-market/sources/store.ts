@@ -45,11 +45,11 @@ function validConfig(value: unknown): value is MarketSourceConfig {
 }
 
 export class MarketSourceStore {
-  constructor(private readonly filePathSource: string | (() => string)) {}
+  constructor(private readonly filePathSource: string | (() => string), private readonly assertCurrent?: () => void) {}
 
   bind(filePath: string): MarketSourceStore {
     return typeof this.filePathSource === 'function'
-      ? new MarketSourceStore(filePath)
+      ? new MarketSourceStore(filePath, this.assertCurrent)
       : this;
   }
 
@@ -95,6 +95,7 @@ export class MarketSourceStore {
   }
 
   private read(): MarketSourcesData {
+    this.assertCurrent?.();
     const text = readAtomicFileSync(this.filePath());
     if (text === null) return emptySources();
     let raw: unknown;
@@ -111,6 +112,7 @@ export class MarketSourceStore {
   }
 
   private write(data: MarketSourcesData): void {
+    this.assertCurrent?.();
     atomicWriteFileSync(this.filePath(), `${JSON.stringify(data, null, 2)}\n`);
   }
 }

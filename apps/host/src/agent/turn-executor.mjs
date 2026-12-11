@@ -290,12 +290,16 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  function startGitBaseline(sessionId, signal, prepareSnapshot) {
+  function startGitBaseline(sessionId, signal, prepareSnapshot, options) {
     const turn = turns.get(sessionId);
     const snapshot = deps.getGitSnapshot?.();
     if (!turn || !snapshot) return;
     turn.gitBaseline = { aborted: false, ended: false };
-    return prepareSnapshot ? prepareSnapshot(snapshot) : snapshot.onTurnStart(sessionId, signal);
+    return prepareSnapshot
+      ? prepareSnapshot(snapshot)
+      : options
+        ? snapshot.onTurnStart(sessionId, signal, options)
+        : snapshot.onTurnStart(sessionId, signal);
   }
 
   async function refreshListPreview(sessionId) {
@@ -857,9 +861,10 @@ export function createTurnExecutor(deps) {
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
             const quietArchive = settled.quietArchive;
             const turnToken = settled.turnToken;
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
               if (!deps.isCurrent()) return;
-              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken);
+              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken, excludeRunId);
             }, () => {
               deps.onSilentTurnSettled?.(sessionId, turnToken);
             });
@@ -1488,7 +1493,12 @@ export function createTurnExecutor(deps) {
         turn.changeRecordStarted = true;
       }
       turn.check();
-      await startGitBaseline(id, signal, prepareSnapshot);
+      await startGitBaseline(
+        id,
+        signal,
+        prepareSnapshot,
+        typeof item?.clientId === 'string' && item.clientId.length > 0 ? { anchor: item.clientId } : undefined,
+      );
     },
     onUndispatchedUserTurn(id) {
       const turn = turns.get(id);

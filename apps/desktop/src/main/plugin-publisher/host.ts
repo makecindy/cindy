@@ -144,6 +144,10 @@ export function trackPublisherConfirmRequester(contents: WebContents): void {
   });
 }
 
+export function readOwnedPublisherTransfer(id: string, owner: Parameters<PluginPublisherOrchestrator['snapshotForOwner']>[1]) {
+  return orchestratorSingleton?.snapshotForOwner(id, owner) ?? null;
+}
+
 export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
   if (!orchestratorSingleton) {
     orchestratorSingleton = createPluginPublisherOrchestrator({

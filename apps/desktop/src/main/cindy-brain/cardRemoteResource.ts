@@ -1,3 +1,5 @@
+import { decodeText, stripStyleAndScript, readAttr, readTaskArchiveButton } from './cardHtmlRead.js';
+export { readTaskArchiveButton } from './cardHtmlRead.js';
 import { cardPrSlotKey as prSlotKey, cardPrLinkKey as githubPrKey } from '@cindy/maker-shared';
 import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, isGhostCardModelSelection, isGhostCardStatus, parseGhostCardProgress, type GhostCardIconName, type GhostCardModelSelection, type GhostCardStatus } from '../../shared/ghost.js';
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
@@ -44,14 +46,6 @@ export function findGhostForRemotePluginIdentity<T extends { manifest: { id: str
   }
 }
 
-function decodeText(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (full, entity: string) => {
-    const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-    if (named[entity.toLowerCase()]) return named[entity.toLowerCase()];
-    const code = entity[1]?.toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
-    return Number.isInteger(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : full;
-  });
-}
 
 function projectCardText(html: string, tagText: (tag: string) => string): string {
   let stripped = html;
@@ -73,15 +67,6 @@ function cardText(html: string, inlineLinks: boolean): string {
   }).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function stripStyleAndScript(html: string): string {
-  let stripped = html;
-  let previous: string;
-  do {
-    previous = stripped;
-    stripped = stripped.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
-  } while (stripped !== previous);
-  return stripped;
-}
 
 export function projectGhostCardBlocks(html: string, options: { inlineLinks?: boolean; textHtml?: string; omitFormPreview?: boolean } = {}): RemoteResourceBlock[] {
   const prepare = (markup: string) => stripStyleAndScript(options.omitFormPreview ? omitGhostCardFormPreview(markup) : markup);
@@ -120,10 +105,6 @@ function markedElements(html: string, marker: RegExp, accept?: (index: number, a
   return found;
 }
 
-function readAttr(attrs: string, name: string): string | undefined {
-  const value = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs)?.[1];
-  return value === undefined ? undefined : decodeText(value);
-}
 
 function cardLines(fragment: string): string[] {
   return cardText(fragment, true).split('\n').map((line) => line.trim()).filter(Boolean);
@@ -445,13 +426,6 @@ export function projectRichCardParts(html: string, options: { structured?: boole
   };
 }
 
-export function readTaskArchiveButton(html: string): { key: string; auto: boolean } | undefined {
-  for (const match of stripStyleAndScript(html).matchAll(/<button\b([^>]*)>/gi)) {
-    const key = prSlotKey(readAttr(match[1], 'data-ghost-task-archive') ?? '');
-    if (key) return { key, auto: /(?:^|\s)data-ghost-task-archive-auto(?:=|\s|$)/.test(match[1]) };
-  }
-  return undefined;
-}
 
 export interface RemotePluginCardAction {
   id: string; label: string; prompt?: string; url?: string; disabled: boolean; submit?: boolean;
