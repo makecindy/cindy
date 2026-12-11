@@ -1,5 +1,5 @@
 import { memberWriter, assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
-import { updateOrcaIdentity, markOrcaMemberRole } from '../worker/opHandlers/orcaMemberTx.js';
+import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
@@ -54,6 +54,7 @@ import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from '.
 const WORKER_CODE = `
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
+const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
 const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
 const commitGoalEdit = ${commitGoalEdit.toString()};
 const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
@@ -556,6 +557,7 @@ function dispatchTransaction(readyDb, payload) {
       return orcaUpsertWorker(readyDb, request.args);
     case 'orca.updateWorkerIdentity': return updateOrcaIdentity(readyDb, request.args);
     case 'orca.markMemberRole': return markOrcaMemberRole(readyDb, request.args);
+    case 'orca.promoteSideChatLead': return promoteOrcaSideChatLead(readyDb, request.args);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(readyDb, request.args);
     case 'orca.removeWorker':
@@ -3100,7 +3102,8 @@ export class WorkerThreadTransport implements DbTransport {
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
     const transaction = (item.req.args as { name?: string } | undefined)?.name;
     const member = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
-      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole');
+      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
+      transaction === 'orca.promoteSideChatLead');
     const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     if (state) item.req.memberAdmission = state;
     this.pending.set(id, {

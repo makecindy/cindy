@@ -36,3 +36,28 @@ it('blocks within a bounded drain when a hook exits but its pipes never close', 
     vi.useRealTimers();
   }
 });
+
+it('checks both fire authority and process scope before spawning a hook', async () => {
+  const spawner = vi.fn(() => { throw new Error('unexpected spawn'); });
+  configurePreRunNodeScriptSpawner(spawner);
+  const scope = new SchedulerProcessScope();
+  const input = {
+    command: 'cindy-node-script "check.cjs"',
+    stdinPayload: { event: 'schedule-pre-run' as const, runId: 'run', scheduleId: 'id', scheduleName: 'name', firedAt: 0 },
+  };
+  const revoked = new Error('owner changed');
+  const assertRevoked = vi.fn().mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw revoked; });
+  await expect(scope.run(() => executePreRunHook({
+    ...input,
+    assertCurrent: assertRevoked,
+  }))).rejects.toBe(revoked);
+  expect(assertRevoked).toHaveBeenCalledTimes(2);
+  await scope.shutdown();
+  const assertCurrent = vi.fn();
+  await expect(scope.run(() => executePreRunHook({ ...input, assertCurrent }))).resolves.toMatchObject({
+    status: 'failed', decision: 'block', spawnError: 'Scheduler process scope is closed',
+  });
+  expect(assertCurrent).toHaveBeenCalledTimes(2);
+  expect(spawner).not.toHaveBeenCalled();
+  expect(scope.hasChildren).toBe(false);
+});
