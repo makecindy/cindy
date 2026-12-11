@@ -104,18 +104,19 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
       const threshold = height > 0 ? GROUP_MENTION_VISIBLE_FRACTION * Math.min(height, viewHeight()) / height : GROUP_MENTION_VISIBLE_FRACTION;
       const next = new IntersectionObserver(entries => {
         if (observer !== next || done) return;
-        const entry = entries.find(value => value.target === element);
-        if (!entry || !entry.isIntersecting || entry.intersectionRect.width <= 0
-          || !hasReadableGroupMention(entry.intersectionRect.height, entry.boundingClientRect.height, entry.rootBounds?.height || viewHeight())
-          || !foreground() || !exposed() || !latest.current.unread) { cancel(); return; }
-        if (timer !== undefined) return;
-        timer = setTimeout(() => {
-          timer = undefined;
-          if (!foreground() || !exposed() || !latest.current.unread) return;
-          done = true;
-          next.disconnect();
-          latest.current.history?.markMentionsRead([messageId]);
-        }, GROUP_MENTION_READ_MS);
+        for (const entry of entries.filter(value => value.target === element).sort((a, b) => a.time - b.time)) {
+          if (!entry.isIntersecting || entry.intersectionRect.width <= 0
+            || !hasReadableGroupMention(entry.intersectionRect.height, entry.boundingClientRect.height, entry.rootBounds?.height || viewHeight())
+            || !foreground() || !exposed() || !latest.current.unread) { cancel(); continue; }
+          if (timer !== undefined) continue;
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (!foreground() || !exposed() || !latest.current.unread) return;
+            done = true;
+            next.disconnect();
+            latest.current.history?.markMentionsRead([messageId]);
+          }, GROUP_MENTION_READ_MS);
+        }
       }, { root: viewport, threshold: [0, threshold] });
       observer = next;
       next.observe(element);

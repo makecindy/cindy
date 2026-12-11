@@ -80,7 +80,7 @@ import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupCompose
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupThreadHint } from './BotGroupThreadHint';
-import { useGroupMentionPaneFocus } from './useGroupMentionPaneFocus';
+import { claimGroupMentionPaneReading, useGroupMentionPaneFocus } from './useGroupMentionPaneFocus';
 import { findThreadMessageElement, flashThreadTarget } from './BotGroupThreadViews';
 import {
   BotGroupHeaderStatusText,
@@ -1728,6 +1728,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     mentionPositionLocked.current = personalMention;
     if (personalMention) {
       if (!locateGroupMessage(scroller, target)) { mentionPositionLocked.current = false; return; }
+      claimGroupMentionPaneReading(target);
     } else {
       const targetRect = target.getBoundingClientRect();
       const scrollRect = scroller.getBoundingClientRect();

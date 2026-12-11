@@ -16,6 +16,7 @@ import { GroupMaskIndicator } from '../GroupMaskControls';
 import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useReadVisibleMention, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { claimGroupMentionPaneReading, useGroupMentionPaneFocus } from '../useGroupMentionPaneFocus';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -509,9 +510,10 @@ describe('chat interaction controls', () => {
       <Original id="reply" topic="thread" /><Original id="other" topic="other-topic" active={false} />
     </GroupMaskContext.Provider>);
     const main = screen.getByTestId('questionmain'), offscreen = screen.getByTestId('offscreenmain'), reply = screen.getByTestId('replythread');
-    const intersect = (target: Element, callback: IntersectionObserverCallback, visible: boolean) => act(() => callback([
-      { target, isIntersecting: visible, intersectionRect: { height: visible ? 40 : 0, width: 100 }, boundingClientRect: { height: 60 }, rootBounds: { height: 200 } } as IntersectionObserverEntry,
-    ], {} as IntersectionObserver));
+    const intersect = (target: Element, callback: IntersectionObserverCallback, ...visibility: boolean[]) => act(() => callback(
+      visibility.map((visible, time) => ({ target, time, isIntersecting: visible, intersectionRect: { height: visible ? 40 : 0, width: 100 }, boundingClientRect: { height: 60 }, rootBounds: { height: 200 } }) as IntersectionObserverEntry),
+      {} as IntersectionObserver,
+    ));
     expect(observers.size).toBe(0);
     focus.mockReturnValue(true);
     fireEvent.focus(window);
@@ -525,7 +527,12 @@ describe('chat interaction controls', () => {
     expect(read).not.toHaveBeenCalled();
     intersect(main, staleMain, true);
     expect(read).not.toHaveBeenCalled();
+    intersect(main, observers.get(main)!, true, false);
+    act(() => { vi.advanceTimersByTime(800); });
+    expect(read).not.toHaveBeenCalled();
     intersect(main, observers.get(main)!, true);
+    act(() => { vi.advanceTimersByTime(500); });
+    intersect(main, observers.get(main)!, false, true);
     act(() => { vi.advanceTimersByTime(799); });
     expect(read).not.toHaveBeenCalled();
     act(() => { vi.advanceTimersByTime(1); });
@@ -542,6 +549,39 @@ describe('chat interaction controls', () => {
     expect(read.mock.calls).toEqual([[['question']], [['reply']]]);
     intersect(offscreen, observers.get(offscreen)!, false);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('claims the located timeline from a portal without moving keyboard focus', () => {
+    function Pane({ pane }: { pane: 'main' | 'aside' }) {
+      const ref = useRef<HTMLDivElement>(null);
+      const reading = useGroupMentionPaneFocus(ref, pane, 'topic');
+      const Tag = pane;
+      return <Tag><div ref={ref} data-testid={pane} data-reading={reading}>
+        <button type="button">original</button><textarea aria-label={pane + ' draft'} />
+      </div></Tag>;
+    }
+    render(<><Pane pane="main" /><Pane pane="aside" /><button type="button">portal mention</button></>);
+    const main = screen.getByTestId('main'), aside = screen.getByTestId('aside');
+    const draft = screen.getByLabelText('main draft');
+    act(() => draft.focus());
+    fireEvent.change(draft, { target: { value: 'Keep drafting' } });
+    expect(main.dataset.reading).toBe('true');
+    expect(aside.dataset.reading).toBe('false');
+    fireEvent.pointerDown(screen.getByText('portal mention'));
+    expect(main.dataset.reading).toBe('false');
+    expect(aside.dataset.reading).toBe('false');
+    act(() => claimGroupMentionPaneReading(within(main).getByText('original')));
+    expect(main.dataset.reading).toBe('true');
+    expect(aside.dataset.reading).toBe('false');
+    expect(document.activeElement).toBe(draft);
+    expect((draft as HTMLTextAreaElement).value).toBe('Keep drafting');
+    act(() => claimGroupMentionPaneReading(within(aside).getByText('original')));
+    expect(main.dataset.reading).toBe('false');
+    expect(aside.dataset.reading).toBe('true');
+    expect(document.activeElement).toBe(draft);
+    fireEvent.pointerDown(main);
+    expect(main.dataset.reading).toBe('true');
+    expect(aside.dataset.reading).toBe('false');
   });
 
   it('keeps the original single followed-thread shortcut', () => {

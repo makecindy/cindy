@@ -1,7 +1,7 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
-import { useGroupMentionPaneFocus } from './useGroupMentionPaneFocus';
+import { claimGroupMentionPaneReading, useGroupMentionPaneFocus } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -629,6 +629,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     mentionPositionLocked.current = Boolean(personalMention);
     if (personalMention) {
       if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return; }
+      claimGroupMentionPaneReading(target);
     } else flashThreadTarget(target);
     setMentionReading(true);
   }, [focus?.personalMention, mentionHistory, rootId]);
