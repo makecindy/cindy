@@ -181,7 +181,7 @@ export function useUnreadPluginPageIds(sessions: readonly Pick<Session, 'id' | '
 }
 
 export function useAgentIslandActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
-  return useSyncExternalStore(subscribe, getActivityMap, getActivityMap);
+  return useSyncExternalStore(subscribe, getAgentIslandActivitySnapshot, getAgentIslandActivitySnapshot);
 }
 
 export function useAgentIslandActivitySelection<T>(
@@ -225,7 +225,7 @@ export function useAgentIslandActivitiesFor(
   return useAgentIslandActivitySelection(select, sameActivityEntries);
 }
 
-function getActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
+export function getAgentIslandActivitySnapshot(): ReadonlyMap<string, AgentIslandSessionActivity> {
   return activityMap;
 }
 
