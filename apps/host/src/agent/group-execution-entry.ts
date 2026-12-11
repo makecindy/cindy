@@ -128,10 +128,12 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
   }, executor.core.cancelLocalRun);
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
-  const createAssistantSessionIdsLookup = (getRevision?: () => number): ((roomId: string) => string[]) => {
+  const createAssistantSessionIdsLookup = (getRevision?: () => number): (((roomId: string) => string[]) & { trackedRoomIds?: () => Set<string> }) => {
     if (!current()) return () => [];
     let cardsLoaded = false;
     let cachedCards: ReturnType<typeof local.taskCardStore> | undefined;
+    let cachedAssistantSessions: ReturnType<ReturnType<typeof local.assistantSessionStore>['read']> | undefined;
+    let cachedCardEntries: ReturnType<ReturnType<typeof local.taskCardStore>['read']> | undefined;
     const taskCards = () => {
       if (!cardsLoaded) {
         cardsLoaded = true;
@@ -139,20 +141,70 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
       }
       return cachedCards;
     };
+    const readAssistantSessions = () => (cachedAssistantSessions ??= local.assistantSessionStore().read());
+    const readTaskCards = () => (cachedCardEntries ??= taskCards()?.read() ?? {});
     const lookup = createGroupAssistantSessionIdsLookup({
       assistantActorId: assistant,
       selfDeviceId: deviceId,
       isLocalBot: (botId) => Boolean(localBot(botId)),
-      readAssistantSessions: () => local.assistantSessionStore().read(),
-      readTaskCards: () => taskCards()?.read() ?? {},
+      readAssistantSessions,
+      readTaskCards,
       readPendingCards: () => taskCards()?.readPendingCards() ?? {},
       readPrivateOpeners: () => taskCards()?.readPrivateOpeners() ?? {},
       getRevision,
     });
-    return (roomId: string) => (current() ? lookup(roomId) : []);
+    const fn: ((roomId: string) => string[]) & { trackedRoomIds?: () => Set<string> } = (roomId: string) => (current() ? lookup(roomId) : []);
+    fn.trackedRoomIds = () => {
+      const ids = new Set<string>();
+      for (const roomId of Object.keys(readAssistantSessions())) ids.add(roomId);
+      for (const card of Object.values(readTaskCards())) {
+        if (chatId.safeParse(card.roomId).success) ids.add(card.roomId);
+      }
+      return ids;
+    };
+    return fn;
   };
+  async function cleanupDetachedRoom(roomId: string) {
+    if (!current()) return;
+    await executor.core.abortRoomRuns(roomId).catch(() => undefined);
+    local.workspaces().remove?.(roomId);
+    local.taskCardStore().removeRoom?.(roomId);
+    const removedAssistantSessions = local.assistantSessionStore().remove?.(roomId) ?? [];
+    const archivedLaneSessions = await local.archiveGroupLanes?.(roomId).catch(() => []) ?? [];
+    const sessionsToClose = [...new Set([...removedAssistantSessions, ...archivedLaneSessions])];
+    if (sessionsToClose.length) void runtime.closeLanes?.(sessionsToClose).catch(() => {});
+    changed(roomId);
+  }
+  async function reconcileRooms(
+    joinedRoomIds: ReadonlySet<string>,
+    dissolvedRoomIds: ReadonlySet<string>,
+    isHidden: (roomId: string) => boolean,
+    cachedRooms?: ReadonlySet<string>,
+  ) {
+    if (!current()) return;
+    const tracked = new Set<string>([
+      ...executor.core.activeRooms(),
+      ...local.workspaces().listRooms(),
+      ...(cachedRooms ?? []),
+      ...(await local.listActiveCloudLaneRoomIds?.().catch(() => []) ?? []),
+    ]);
+    if (!cachedRooms) {
+      for (const roomId of Object.keys(local.assistantSessionStore().read())) tracked.add(roomId);
+      for (const card of Object.values(local.taskCardStore().read())) {
+        if (chatId.safeParse(card.roomId).success) tracked.add(card.roomId);
+      }
+    }
+    for (const roomId of tracked) {
+      if (!current()) return;
+      if (dissolvedRoomIds.has(roomId) || (!joinedRoomIds.has(roomId) && !isHidden(roomId))) {
+        await cleanupDetachedRoom(roomId);
+      }
+    }
+  }
   return {
     current, refreshOwnership: executor.refreshOwnership,
+    cleanupDetachedRoom,
+    reconcileRooms,
     sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessage,
     continueRound: (id: string) => action(() => control.continueRound(id)),
     stopRound: (id: string, scope?: unknown) => action(async () => {

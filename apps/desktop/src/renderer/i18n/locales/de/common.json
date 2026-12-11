@@ -14829,7 +14829,14 @@
           "topicPostPermissionManagers": "Nur Besitzer und Admins",
           "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
           "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
-          "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
+          "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat.",
+          "leaveAndDissolveHint": "Keine weiteren Mitglieder; löst die Gruppe auf und entfernt sie aus der Liste",
+          "transferLeaveTitle": "Inhaberschaft übertragen und verlassen",
+          "transferLeaveDescription": "Wähle eine neue Gruppenleitung aus, bevor du gehst. Deine Freunde verlassen diese Gruppe ebenfalls.",
+          "transferLeaveLabel": "Neue Gruppenleitung",
+          "transferLeaveConfirm": "Übertragen und verlassen",
+          "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
+          "hideQuiet": "Nur aus meiner Liste ausblenden"
         },
         "edit": {
           "bannerTitle": "Nachricht bearbeiten",
@@ -14854,7 +14861,7 @@
       },
       "lifecycle": {
         "dissolve": "Gruppe auflösen",
-        "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
+        "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Aufgaben werden für alle beendet, Einladungen verfallen und die Gruppe wird automatisch aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar.",
         "hide": "Aus meiner Liste entfernen",
         "hiddenGroups": "Ausgeblendete Gruppenchats",
         "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
@@ -14867,7 +14874,9 @@
         "unavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
         "dissolved": "Diese Gruppe wurde aufgelöst. Du kannst den verfügbaren Verlauf weiterhin lesen.",
         "failed": "Diese Aktion konnte nicht abgeschlossen werden. Versuche es erneut.",
-        "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt."
+        "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
+        "leaveAndDissolve": "Verlassen und Gruppe auflösen",
+        "leaveAndDissolveNote": "Es gibt keine weiteren Mitglieder. Beim Verlassen wird die Gruppe aufgelöst und aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar."
       },
       "externalBadge": "Extern",
       "links": {

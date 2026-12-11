@@ -774,6 +774,7 @@ export interface BotGroupsDeleteArgs {
 
 export interface BotGroupsArchiveLanesArgs {
   routeKey: string;
+  routeKeyPrefix?: string | null;
   botIds: string[] | null;
   now: number;
 }

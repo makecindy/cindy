@@ -14760,7 +14760,14 @@
           "topicPostPermissionManagers": "唯群長與管事",
           "topicPostPermissionAllHint": "合群皆可啟新題。",
           "topicPostPermissionManagersHint": "唯群長與管事可啟新題，餘者仍可於既成之題內答議。",
-          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。"
+          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。",
+          "leaveAndDissolveHint": "群中別無他人，退出即解散並自錄移出",
+          "transferLeaveTitle": "讓渡群主並退出",
+          "transferLeaveDescription": "擇一新群主執掌群議，定奪後即完成讓渡並退出，君之同伴亦隨之離席。",
+          "transferLeaveLabel": "將群主讓渡予",
+          "transferLeaveConfirm": "讓渡並退出",
+          "transferLeaveRowHint": "擇新群主一步讓渡並退出",
+          "hideQuiet": "僅自吾錄隱去"
         },
         "edit": {
           "bannerTitle": "改訂此言",
@@ -14785,7 +14792,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群議",
-        "dissolveNote": "解散之後不可復原。全體成員將不能遣訊，進行中之役將止，邀請皆失效。成員仍可覽原有權存取之舊訊。",
+        "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
         "hide": "自我列表移除",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
@@ -14798,7 +14805,9 @@
         "unavailable": "當前伺服器或電腦尚不支此操作。",
         "dissolved": "群議已散，仍可覽有權存取之舊訊。",
         "failed": "操作未竟，請再試。",
-        "lastOwner": "請先轉讓群主或解散群議，再退出。"
+        "lastOwner": "請先轉讓群主或解散群議，再退出。",
+        "leaveAndDissolve": "退出並解散群議",
+        "leaveAndDissolveNote": "群中別無他人，退出即解散此群議並自君錄移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。"
       },
       "externalBadge": "外部",
       "links": {

@@ -578,7 +578,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const desktopCapabilities = chatGroupCapabilities(person.me);
     const visibility = createConversationListState();
     if (desktopCapabilities.supportsListRemoval) await visibility.sync(read);
-    return { person, desktopCapabilities, rooms: await listRooms(read, room => !visibility.hidden(room.id), true) };
+    const joinedRoomIds = new Set<string>();
+    const dissolvedRoomIds = new Set<string>();
+    const rooms = await listRooms(read, room => {
+      joinedRoomIds.add(room.id);
+      if (room.dissolved_at) dissolvedRoomIds.add(room.id);
+      return !visibility.hidden(room.id);
+    }, true);
+    return { person, desktopCapabilities, rooms, joinedRoomIds, dissolvedRoomIds, isHidden: (roomId: string) => visibility.hidden(roomId) };
   }
 
   async function readDesktopList(): Promise<DesktopGroupList> {
@@ -603,7 +610,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       desktopSummaryReads.clear();
       return readDesktopRoster(read);
     }, failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; })).promise;
-    const { person, desktopCapabilities, rooms } = await roster;
+    const { person, desktopCapabilities, rooms, joinedRoomIds, dissolvedRoomIds, isHidden } = await roster;
     const activeExec = execution?.current() ? execution : undefined;
     const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
@@ -620,6 +627,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           : sharedAssistantIds(room.id);
         return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat, assistantIds), cursor };
       }));
+    if (activeExec?.current() && execution === activeExec) {
+      const tracked = sharedAssistantIds?.trackedRoomIds?.();
+      void activeExec.reconcileRooms(joinedRoomIds, dissolvedRoomIds, isHidden, tracked).catch(() => {});
+    }
     const deferred = desktopRateLimit;
     if (deferred?.current() && now() < deferred.retryAt) throw new ChatResponseError('RATE_LIMITED', 429, deferred.retryAt);
     return { self: person.self, rooms: settledValues(projected) };
@@ -714,15 +725,40 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       manage: input => safe(async () => {
         const id = chatId.parse(input.groupId);
         const action = groupActionInput.parse(input.action);
-        const operations = management(await identity());
+        const person = await identity();
+        const operations = management(person);
         switch (action.type) {
           case 'read': case 'notifications':
             await operations.manage(id, action);
             break;
-          case 'archive': case 'dissolve': case 'member':
-            await operations.manage(id, action);
+          case 'hide':
+            if (!chatGroupCapabilities(person.me).supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
+            await personalList.setHidden(request, id, true, randomUUID());
+            clearGroupReads();
+            emitChanged('');
+            return { listState: personalList.get(id) };
+          case 'archive': case 'dissolve': case 'member': {
+            const managed = await operations.manage(id, action);
+            if (action.type === 'dissolve') {
+              let mergedHidden = false;
+              if (managed && typeof managed === 'object' && 'listState' in managed && (managed as { listState?: unknown }).listState) {
+                try {
+                  personalList.merge((managed as { listState?: unknown }).listState);
+                  mergedHidden = personalList.hidden(id);
+                } catch {}
+              }
+              if (!mergedHidden && chatGroupCapabilities(person.me).supportsListRemoval) {
+                await personalList.setHidden(request, id, true, randomUUID()).catch(() => {});
+              }
+              clearGroupReads();
+              if (execution?.current()) void execution.cleanupDetachedRoom(id).catch(() => {});
+            } else if (action.type === 'member' && action.action === 'leave' && action.actorId === person.self) {
+              clearGroupReads();
+              if (execution?.current()) void execution.cleanupDetachedRoom(id).catch(() => {});
+            }
             emitChanged(action.type !== 'member' || action.action === 'leave' ? '' : id);
             break;
+          }
           case 'assistantDevice':
             activeExecution();
             await request(`/conversations/${id}/assistant-device`, 'POST', { operationId: randomUUID(), deviceId: action.deviceId });
