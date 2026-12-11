@@ -1,7 +1,7 @@
-import { useGroupFailurePaneFocus } from './useGroupFailurePaneFocus';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
+import { useGroupMentionPaneFocus } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -197,7 +197,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
   const { resumeFollow } = processScroll;
   const panelRef = useRef<HTMLElement>(null);
-  const threadFailurePaneFocused = useGroupFailurePaneFocus(panelRef, 'aside', visible ? rootId : null);
+  const threadMentionPaneFocused = useGroupMentionPaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
   const [mentionReading, setMentionReading] = useState(false);
   const pauseMentionReading = useCallback((event: import('react').SyntheticEvent<HTMLElement>) => {
@@ -770,9 +770,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
-        mentionReadGroupId={mentionReading && !editingMessageId && paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        mentionReadGroupId={mentionReading && !editingMessageId && paneFocused && visible && threadMentionPaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         mentionReadThreadRootId={isRoot ? undefined : rootId}
-        failureReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         firstRow={isRoot}
         presentation="thread"
         pluginUi={pluginUi}

@@ -744,14 +744,14 @@ jobs:
   host-regressions:
     needs: changes
     if: needs.changes.outputs.host == 'true'
-    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/3)
+    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -816,7 +816,7 @@ jobs:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/3
+        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.
       - name: Run Host companion integration
@@ -828,7 +828,7 @@ jobs:
       # Module import graph is platform independent: running once on Linux saves ~5 min of
       # macOS + Windows runner time per PR without reducing coverage.
       - name: Load Host acceptance scripts (imports only)
-        if: matrix.os == 'ubuntu-latest' && matrix.shard == 3
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 4
         working-directory: apps/host
         run: node scripts/check-e2e-imports.mjs
       # These acceptances use isolated profiles with no real account or vendor calls.
@@ -840,7 +840,7 @@ jobs:
         if: matrix.shard == 3
         run: pnpm --filter @cindy/host test:scheduler
       - name: Host acceptance - IPC route
-        if: matrix.shard == 2
+        if: matrix.shard == 4
         run: pnpm --filter @cindy/host test:ipc-route
       # Not on Windows: stopping the background Host is refused there (ECONNREFUSED in the
       # final stop), a recorded baseline gap (docs/host/personal-migration-release-table.md).

@@ -26,6 +26,7 @@ import { withoutScheduleReplyOrigin } from '../replyOrigin.js';
 import { oauthSecureStorageAvailable } from '../../plugin-oauth/identityStore.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile.js';
 import { createWebhookIngress, type WebhookDeliveryOutcome } from './ingress.js';
+import { manualWebhookStatusProblem } from './webhookEndpointCore.js';
 import type { GithubAppStatus } from './github';
 import {
   pluginEventSourceStatus,
@@ -419,10 +420,12 @@ export class ScheduleWebhookHost {
     const serverReceivedAt = view?.lastReceivedAt ? Date.parse(view.lastReceivedAt) : undefined;
     const lastReceivedAt = Math.max(serverReceivedAt ?? 0, counters.lastReceivedAt ?? 0);
     const quota = this.remote.quota();
-    const problem = this.remote.isSuspended() || view?.status === 'suspended'
-      ? 'suspended'
-      : this.remote.problem(schedule.id) === 'released' ? 'released'
-      : quota ? 'quota' : this.remote.problem(schedule.id);
+    const problem = manualWebhookStatusProblem({
+      suspended: this.remote.isSuspended(),
+      view,
+      endpointProblem: this.remote.problem(schedule.id),
+      quotaExhausted: !!quota,
+    });
     return {
       receiver,
       ...(view ? { url: view.url } : {}),

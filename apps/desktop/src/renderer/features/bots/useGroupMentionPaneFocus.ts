@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
 
-export function useGroupFailurePaneFocus(anchor: RefObject<HTMLElement | null>, pane: 'main' | 'aside', panelKey: string | null) {
+export function useGroupMentionPaneFocus(anchor: RefObject<HTMLElement | null>, pane: 'main' | 'aside', panelKey: string | null) {
   const [active, setActive] = useState(pane === 'aside');
   useLayoutEffect(() => {
     if (!panelKey) return;

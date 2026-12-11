@@ -109,8 +109,8 @@ function guardInstallCompatibilityLink(alias: string, target: string) {
   };
 }
 
-function hasDistinguishableIdentity(dev: string, ino: string): boolean {
-  return !((dev === '0' || dev === '') && (ino === '0' || ino === ''));
+function hasDistinguishableIdentity(ino: string): boolean {
+  return ino !== '0' && ino !== '';
 }
 
 function scannedCatalogKeys(grants: SkillScanGrants): Set<string> {
@@ -678,8 +678,10 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     check();
     const result = await writeSkillFile(params, check, commit => {
       if (!file) return;
-      if (!hasDistinguishableIdentity(commit.dev, commit.ino)) {
-        grants.files = grants.files.filter(item => item !== file);
+      if (!hasDistinguishableIdentity(commit.ino)) {
+        for (const scan of scans.values()) {
+          if (scan.grants) scan.grants.files = scan.grants.files.filter(item => item.source !== file.source);
+        }
         return;
       }
       const committed = physicalIdentityFromDevIno(commit.realPath, commit.dev, commit.ino);
@@ -695,18 +697,40 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return result;
   }
 
-  function renamedGrantScope(record: SkillScanGrants['records'][number], snapshots: ReadonlySet<SkillScanGrants>) {
+  function renamedGrantScope(record: SkillScanGrants['records'][number], snapshots: ReadonlySet<SkillScanGrants>,
+    destination: string) {
     const roots = new Set([record.skill.absolutePath]);
+    const [oldRealPath, , ino] = identityParts(record.physicalIdentity);
+    const revokeDestination = !hasDistinguishableIdentity(ino);
+    const destinations = new Set<string>();
+    if (revokeDestination) {
+      roots.add(oldRealPath);
+      destinations.add(path.resolve(destination));
+      try { destinations.add(fs.realpathSync.native(destination)); }
+      catch { destinations.add(path.join(path.dirname(oldRealPath), path.basename(destination))); }
+    }
+    const matchesDestination = (root: string, value: string) => {
+      if (isPathWithin(root, value)) return true;
+      const folded = root.toLowerCase();
+      let ancestor = path.resolve(value);
+      if (!isPathWithin(folded, ancestor.toLowerCase())) return false;
+      while (ancestor.toLowerCase() !== folded) ancestor = path.dirname(ancestor);
+      try { return fs.realpathSync.native(ancestor) === fs.realpathSync.native(root); }
+      catch { return true; }
+    };
+    const destinationRoots = [...destinations];
+    const atDestination = (value: string) => destinationRoots.some(root => matchesDestination(root, value));
     for (const snapshot of snapshots) {
       for (const item of snapshot.records) {
-        if (item.physicalIdentity !== record.physicalIdentity) continue;
+        if (item.physicalIdentity !== record.physicalIdentity && !atDestination(item.skill.absolutePath)
+          && !(revokeDestination && atDestination(identityParts(item.physicalIdentity)[0]))) continue;
         roots.add(item.skill.absolutePath);
         roots.add(item.skill.discoveredPath);
         for (const source of item.skill.discoveryPaths ?? []) roots.add(source);
       }
     }
     const affectedRoots = [...roots];
-    return (value: string) => affectedRoots.some(root => isPathWithin(root, value));
+    return (value: string) => atDestination(value) || affectedRoots.some(root => isPathWithin(root, value));
   }
 
   function identityParts(identity: string): [string, string, string] {
@@ -730,7 +754,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       const candidate = scan.grants ?? scan.pendingPublicationGrants;
       return candidate ? [candidate] : [];
     })]);
-    const affected = renamedGrantScope(record, snapshots);
+    const affected = renamedGrantScope(record, snapshots, newAbsolutePath);
     const sameSkill = (item: SkillScanGrants['records'][number]) => item.physicalIdentity === record.physicalIdentity;
     const affectedRecord = (item: SkillScanGrants['records'][number]) => sameSkill(item) || affected(item.skill.absolutePath);
     const revoke = (keep?: SkillScanGrants) => {
@@ -743,11 +767,14 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     };
     try {
       const [oldRealPath, oldDev, oldIno] = identityParts(record.physicalIdentity);
+      if (!hasDistinguishableIdentity(oldIno)) {
+        revoke();
+        return;
+      }
       const physical = fs.realpathSync.native(newAbsolutePath);
       const expected = path.join(path.dirname(oldRealPath), path.basename(newAbsolutePath));
       const stat = fs.lstatSync(newAbsolutePath, { bigint: true });
       if (path.relative(expected, physical) !== '' || stat.isSymbolicLink() || !stat.isDirectory()
-        || !hasDistinguishableIdentity(oldDev, oldIno)
         || String(stat.dev) !== oldDev || String(stat.ino) !== oldIno
         || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(newAbsolutePath)
         || isPluginManagedSkillPath(newAbsolutePath, ports.getManagedSkillRoots())) {
@@ -838,11 +865,13 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       }
     };
     checkSource();
-    const result = await renameLocalSkill(params, check, checkSource);
+    const canMigrate = hasDistinguishableIdentity(identityParts(record.physicalIdentity)[2]);
+    const updateGrants = (destination: string) => migrateGrantsAfterRename(ctx, revision, record, destination);
+    const result = await renameLocalSkill(params, check, checkSource, canMigrate ? undefined : updateGrants);
     assertCurrent(ctx);
     if (!result.success) checkSource();
     else if (result.newAbsolutePath !== params.absolutePath) {
-      migrateGrantsAfterRename(ctx, revision, record, result.newAbsolutePath);
+      if (canMigrate) updateGrants(result.newAbsolutePath);
       ports.onLocalStateChanged(ctx.owner);
     }
     return result;
