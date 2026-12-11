@@ -299,10 +299,6 @@ function GhostCardCanvas({
     let timer: number | null = null;
     let animatedFill: HTMLElement | null = null;
     let animation: Animation | undefined;
-    let lastStatusEl: Element | null = null;
-    let lastStatusText: string | null = null;
-    let lastButtonEl: Element | null = null;
-    let lastAriaLabel: string | null = null;
 
     const clearTimer = () => {
       if (timer !== null) {
@@ -325,10 +321,8 @@ function GhostCardCanvas({
       const statusText = mailCardStatus(mail, now);
       const doc = iframeRef.current?.contentDocument;
       const status = doc?.querySelector('body > div:last-child > div:last-child > span') ?? null;
-      if (status && (status !== lastStatusEl || statusText !== lastStatusText)) {
+      if (status && status.textContent !== statusText) {
         status.textContent = statusText;
-        lastStatusEl = status;
-        lastStatusText = statusText;
       }
       const track = doc?.querySelector('[data-mail-progress]');
       const fill = track?.firstElementChild as HTMLElement | null;
@@ -336,19 +330,20 @@ function GhostCardCanvas({
         const progress = 1 - mailSendRemainingFraction(mail, now);
         const button = track.closest('button');
         const ariaLabel = `${pendingSend.sendNowLabel}, ${statusText}`;
-        if (button && (button !== lastButtonEl || ariaLabel !== lastAriaLabel)) {
+        if (button && button.getAttribute('aria-label') !== ariaLabel) {
           button.setAttribute('aria-label', ariaLabel);
-          lastButtonEl = button;
-          lastAriaLabel = ariaLabel;
         }
+        const targetTransform = `scaleX(${progress})`;
         if (remainingMs <= 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
           stopAnimation();
-          fill.style.transform = `scaleX(${progress})`;
+          if (fill.style.transform !== targetTransform) {
+            fill.style.transform = targetTransform;
+          }
         } else if (animatedFill !== fill) {
           stopAnimation();
-          fill.style.transform = `scaleX(${progress})`;
+          fill.style.transform = targetTransform;
           animatedFill = fill;
-          animation = fill.animate([{ transform: `scaleX(${progress})` }, { transform: 'scaleX(1)' }],
+          animation = fill.animate([{ transform: targetTransform }, { transform: 'scaleX(1)' }],
             { duration: remainingMs, fill: 'forwards' });
         }
       }

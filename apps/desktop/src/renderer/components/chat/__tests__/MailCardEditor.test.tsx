@@ -11,8 +11,9 @@ import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } fro
 import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
+const themeVarsState = vi.hoisted(() => ({ value: '' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
-vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => '' }));
+vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
     instanceKey: 'xd-sites',
@@ -27,7 +28,7 @@ vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => 
   usePrStatuses: () => ({ statuses: prStatuses }) }));
 vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }));
 vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); themeVarsState.value = ''; vi.unstubAllGlobals(); });
 const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
 
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
@@ -619,31 +620,31 @@ it('updates mail countdown on second boundaries, pauses while hidden, and stops 
     expect(status()).toBe('5 秒后发送');
     expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 5 秒后发送');
     expect(animateCalls).toEqual([{ duration: 4_300 }]);
-    const ariaWritesAfterLoad = setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label').length;
-    expect(ariaWritesAfterLoad).toBe(1);
+    await act(async () => { vi.advanceTimersByTime(1); });
+    setAttrSpy.mockClear();
 
-    await act(async () => { vi.advanceTimersByTime(299); });
+    await act(async () => { vi.advanceTimersByTime(298); });
     expect(status()).toBe('5 秒后发送');
-    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(1);
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(0);
 
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(status()).toBe('4 秒后发送');
     expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 4 秒后发送');
-    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(2);
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(1);
 
     await act(async () => { vi.advanceTimersByTime(999); });
     expect(status()).toBe('4 秒后发送');
-    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(2);
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(1);
 
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(status()).toBe('3 秒后发送');
-    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(3);
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(2);
     expect(animateCalls).toHaveLength(1);
 
     await act(async () => { emitHidden?.(true); });
     expect(cancelAnim).toHaveBeenCalledTimes(1);
     await act(async () => { vi.advanceTimersByTime(1_500); });
-    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(3);
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(2);
 
     await act(async () => { emitHidden?.(false); });
     expect(status()).toBe('2 秒后发送');
@@ -664,6 +665,77 @@ it('updates mail countdown on second boundaries, pauses while hidden, and stops 
     disposeGate();
   } finally {
     setVisibility('visible');
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it('preserves zero-second countdown text and aria-label when theme switches after reaching zero', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(2_000_000);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    vi.stubGlobal('electronAPI', {
+      ghosts: { dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }), ...hostReports },
+    });
+    const mail: MailCardData = {
+      accountId: 'account',
+      draftId: 'draft',
+      key: '70000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+      attachments: [],
+      state: 'sending',
+      status: '5 秒后发送',
+      sendLabel: 'Send',
+      fromLabel: 'From',
+      pendingSend: {
+        deadline: Date.now() + 5_000,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    const cardHtml = renderMailCard(mail);
+    const props = {
+      callId: 'countdown-theme-card',
+      ghostId: 'xd-sites',
+      toolName: 'gmail',
+      toolInput: {},
+      height: 96,
+      running: false,
+      sessionId: 'countdown-theme-session',
+      html: cardHtml,
+    };
+    const view = render(<GhostToolCard {...props} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open();
+    frame.contentDocument!.write(frame.srcdoc);
+    frame.contentDocument!.close();
+    fireEvent.load(frame);
+
+    const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!;
+    const nowBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:now:${mail.key}"]`)!;
+    const fill = () => frame.contentDocument!.querySelector<HTMLElement>('[data-mail-progress]')!.firstElementChild as HTMLElement;
+
+    expect(status().textContent).toBe('5 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 5 秒后发送');
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(status().textContent).toBe('0 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 0 秒后发送');
+    expect(fill().style.transform).toBe('scaleX(1)');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const buttonBeforeTheme = nowBtn();
+    themeVarsState.value = '--surface-bg:#111;';
+    view.rerender(<GhostToolCard {...props} />);
+
+    expect(nowBtn()).toBe(buttonBeforeTheme);
+    expect(status().textContent).toBe('0 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 0 秒后发送');
+    expect(fill().style.transform).toBe('scaleX(1)');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
     vi.restoreAllMocks();
     vi.useRealTimers();
   }
