@@ -46,8 +46,9 @@ export function modelGroupAlignmentFitsContext(
 }
 
 export function alignmentTargets(sources: readonly AlignmentSource[], total: number, strategy: 'weighted' | 'rotate'): number[] {
-  const weights = sources.map(source => strategy === 'rotate' ? 1 : source.weight);
+  const weights = sources.map(source => strategy === 'rotate' ? 1 : Math.max(0, source.weight));
   const denominator = weights.reduce((sum, weight) => sum + weight, 0);
+  if (!denominator) return weights.map(() => 0);
   const targets = weights.map(weight => Math.floor(weight * total / denominator));
   const remainders = weights.map((weight, index) => ({ index, remainder: (weight * total) % denominator }))
     .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
@@ -101,7 +102,7 @@ export function planModelGroupAlignment(
   strategy: string,
   now: number,
 ): AlignmentPlan {
-  const recent = tasks.filter(task => task.activeAt >= now - MODEL_GROUP_ALIGNMENT_WINDOW_MS);
+  const recent = tasks.filter(task => task.activeAt > now - MODEL_GROUP_ALIGNMENT_WINDOW_MS);
   const sourceIndex = new Map(sources.map((source, index) => [source.key, index]));
   const actual = sources.map(() => 0);
   let unassigned = 0;
@@ -111,7 +112,7 @@ export function planModelGroupAlignment(
     else actual[index]++;
   }
   const projected = [...actual];
-  const targets = sources.length && (strategy === 'weighted' || strategy === 'rotate')
+  const targets = sources.length && (strategy === 'rotate' || (strategy === 'weighted' && sources.some(source => source.weight > 0)))
     ? alignmentTargets(sources, recent.length - unassigned, strategy) : null;
   const aligned = targets ? withinTarget(actual, targets) : null;
   const moves: AlignmentPlan['moves'] = [];
@@ -170,12 +171,14 @@ export function planModelGroupAlignment(
     }
   }
 
+  const infeasible = targets && !withinTarget(projected, targets);
+  if (infeasible && !blocked.size) blocked.add('unavailable');
   return {
     total: recent.length,
     unassigned,
     sources: sources.map((source, index) => ({ key: source.key, actual: actual[index], target: targets?.[index] ?? null, projected: projected[index] })),
     aligned,
     moves,
-    blocked: targets && !withinTarget(projected, targets) ? [...blocked] : [],
+    blocked: infeasible ? [...blocked] : [],
   };
 }

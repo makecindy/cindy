@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, gte, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import {
   expandMergedSources, findModelGroupRoute, modelGroupCandidateAccountId, modelGroupCandidateKey, modelGroupCandidateRowKey,
   modelGroupSourceKey, modelGroupWeight, promptCacheTtlMsForProvider,
@@ -59,7 +59,7 @@ async function readRows(ids: string[], since: number) {
     or(inArray(sessions.id, ids), isNotNull(sessions.pendingModelChoice)),
     eq(sessions.status, 'active'), isNull(sessions.archivedAt),
     isNull(sessions.agentDeviceId), isNull(sessions.remoteHostId),
-    or(gte(sessions.lastTurnEndedAt, since), gte(sessions.lastActivityAt, since)),
+    or(gt(sessions.lastTurnEndedAt, since), gt(sessions.lastActivityAt, since)),
   ));
 }
 
@@ -94,6 +94,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const rows = await readRows([...selected.keys()], now - MODEL_GROUP_ALIGNMENT_WINDOW_MS);
     assertScope(scope);
     const live = ports.running();
+    const effectiveRoutes = new Map<string, ModelGroupRoute>();
     const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
     const tasks = await Promise.all(rows.filter(row => isModelGroupRecoverySource(row.source)).map(async (row): Promise<AlignmentTask | null> => {
       const binding = selected.get(row.id);
@@ -116,6 +117,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       let reading = factsByRoute.get(resolved.route.id);
       if (!reading) {
         const local = { ...resolved.route, candidates: resolved.route.candidates.filter(candidate => !candidate.agentDeviceId) };
+        effectiveRoutes.set(local.id, local);
         reading = ports.candidateFacts(local, { cachedQuota: true }).then(facts => ({ route: local, facts }));
         factsByRoute.set(resolved.route.id, reading);
       }
@@ -163,7 +165,8 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const plan = planModelGroupAlignment(route.sources, tasks.filter(task => task !== null), route.strategy, now);
     const views = new Map(rows.map(row => [row.id, row.title]));
     const planId = createHash('sha256').update(JSON.stringify([
-      routeId, plan, plan.moves.map(move => selected.get(move.sessionId)),
+      routeId, route.strategy, route.sources, [...effectiveRoutes].sort(([a], [b]) => a.localeCompare(b)),
+      plan, plan.moves.map(move => selected.get(move.sessionId)),
     ])).digest('hex');
     return {
       plan: { ...plan, planId, moves: plan.moves.map(move => ({ ...move, title: views.get(move.sessionId) ?? '' })) },
