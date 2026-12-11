@@ -35,8 +35,10 @@ export async function prepareState(state: unknown, context: EvaluationContext, m
       maxEdge: 1568, qualities: [85, 70, 55, 40], hardCap: 8 * 1024 * 1024,
       allowedMediaTypes: ['image/png', 'image/jpeg'] });
     if (!image) throw new EvaluationError('INVALID_INPUT', '图片无法解码');
-    const normalized = await sharp(Buffer.from(image.data, 'base64')).metadata();
-    if (requiresMinEdge && Math.min(normalized.width ?? 0, normalized.height ?? 0) < 256) throw new EvaluationError('INVALID_INPUT', '图片缩放后短边不足 256 像素，请裁剪后重试');
+    if (requiresMinEdge) {
+      const normalized = await sharp(Buffer.from(image.data, 'base64')).metadata();
+      if (Math.min(normalized.width ?? 0, normalized.height ?? 0) < 256) throw new EvaluationError('INVALID_INPUT', '图片缩放后短边不足 256 像素，请裁剪后重试');
+    }
     result.push({ ...item, image_url: { ...item.image_url, url: `data:${image.mediaType};base64,${image.data}` } });
   }
   return result;
