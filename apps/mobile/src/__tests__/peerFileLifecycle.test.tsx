@@ -32,7 +32,7 @@ const state = vi.hoisted(() => ({
   log: vi.fn(),
   written: [] as number[],
   uploadBytes: null as Uint8Array | null,
-  invokeHandler: null as ((payload: any) => unknown) | null,
+  invokeHandler: null as ((payload: any, body?: string, timeoutMs?: number) => unknown | Promise<unknown>) | null,
 }));
 vi.mock("@/debug/mobileDebugLog", () => ({
   mobileDebugEnabled: () => state.debug,
@@ -66,28 +66,64 @@ vi.mock("react-native-webview", async () => {
           const message = JSON.parse(match[1]);
           state.commands.push(message);
           if (message.action === "receive" && state.holdReceive) return;
+          const reply = (value: string) => {
+            props.onMessage({
+              nativeEvent: {
+                data: JSON.stringify({
+                  type: "reply",
+                  id: message.id,
+                  ok: true,
+                  result: value,
+                }),
+              },
+            });
+          };
+          if (message.action === "invoke" && state.invokeHandler) {
+            const failReply = () => {
+              props.onMessage({
+                nativeEvent: {
+                  data: JSON.stringify({
+                    type: "reply",
+                    id: message.id,
+                    ok: false,
+                  }),
+                },
+              });
+            };
+            try {
+              const handled = state.invokeHandler(
+                JSON.parse(message.args[1]),
+                message.args[3],
+                message.args[2],
+              );
+              if (handled && typeof (handled as Promise<unknown>).then === "function") {
+                void (handled as Promise<unknown>).then(
+                  (resolved) => {
+                    reply(JSON.stringify({ ok: true, result: resolved }));
+                  },
+                  () => {
+                    failReply();
+                  },
+                );
+                return;
+              }
+              reply(JSON.stringify({ ok: true, result: handled }));
+            } catch {
+              failReply();
+            }
+            return;
+          }
           const result =
             message.action === "invoke"
               ? JSON.stringify({
                   ok: true,
-                  result: state.invokeHandler
-                    ? state.invokeHandler(JSON.parse(message.args[1]))
-                    : (state.rangeFile ?? "preview"),
+                  result: state.rangeFile ?? "preview",
                 })
               : message.action === "stats"
                 ? state.stats()
                 : "v=0";
           if (result === undefined) return;
-          props.onMessage({
-            nativeEvent: {
-              data: JSON.stringify({
-                type: "reply",
-                id: message.id,
-                ok: true,
-                result,
-              }),
-            },
-          });
+          reply(result);
         },
       }));
       return null;
@@ -181,7 +217,6 @@ const message = (value: unknown) =>
   state.props.onMessage({ nativeEvent: { data: JSON.stringify(value) } });
 const read = () =>
   state.read("device", "file-browser:remote-op", [{ op: "readFile" }]);
-// Exercise setup only: this peer supports downloads/RPC but declines attachment uploads.
 const connect = () =>
   state.upload("device", "/unused", { size: 1, sha256: "a".repeat(64) });
 const offers = () =>
@@ -234,10 +269,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit regression: the business WebView can freeze as soon as Android
-// backgrounds. Existing file-transfer tests advance timers and miss this window.
-// Exercise the mounted production component and real bridge without firing timers:
-// pending work must be released to DeviceLink's existing relay fallback immediately.
 it("releases the business direct path on background before any timer can run", async () => {
   const bridge = createDirectRuntimeBridge();
   act(() => root.render(createElement(DirectLinkTransport, { bridge, enabled: true, owner: "a" })));
@@ -313,7 +344,6 @@ it.each(["idle", "offer", "receive"])("disposes on relay loss during %s and reco
     args[2][0].action === "offer" ? new Promise(resolve => { answer = resolve; }) : normal(...args));
   state.holdReceive = phase === "receive";
   const operation = phase === "receive" ? state.download("device", "url") : connect();
-  // Observe rejection immediately, including the intentionally failing old implementation.
   const result = operation.then(() => "completed", (error: Error) => error.message);
   await vi.advanceTimersByTimeAsync(0);
   const oldProps = state.props;
@@ -454,14 +484,11 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
     : normal(...args));
   const controller = new AbortController();
   let settled = false;
-  // Production receiver callback must report written bytes with Debug off, and a UI
-  // observer failure must not turn an acknowledged write into a failed transfer.
   const progress = vi.fn(() => { throw new Error('observer'); });
   const transfer = state.download("device", "url", controller.signal, undefined, undefined, progress).then((result: unknown) => {
     settled = true;
     return result;
   });
-  // Cleanup can reject the intentionally unfinished old implementation.
   void transfer.catch(() => {});
   try {
     await vi.advanceTimersByTimeAsync(0);
@@ -474,7 +501,6 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
       act(() => message({ type: "write", id: `write-${offset}`, args: [receive.args[0], offset, "YQ=="] }));
       expect(progress).toHaveBeenLastCalledWith(offset + 1, 100_000);
       await vi.advanceTimersByTimeAsync(1000);
-      // Neither an unknown/changing route nor a long total duration ends a live transfer.
       expect(settled).toBe(false);
     }
     await vi.advanceTimersByTimeAsync(15_000);
@@ -493,13 +519,6 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：PeerFileTransport 的下载入口。电脑在 caps 里声明 streamTransport、这次调用走 Agent-Net 会话时，
- *   不起 WebRTC（不发 offer、WebView 不收命令），字节经 stream-read 按顺序写进文件，最后一次 0 字节读让电脑关掉源文件。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-net-file-stream.md，手机原来只有 WebRTC。
- * - 现有覆盖缺口：本文件其余用例都走 WebRTC 运行时。
- * - 最小失败输入：一个 300 KiB 的文件（一整块加一小块，再加结束读）；去掉会话分支时会去取 ICE、发 offer。
- * - tier：unit（jsdom，假计时器）。 */
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {
   const off = installPeerStreamTransport((device) => device === "device");
   const size = 300 * 1024, block = 256 * 1024;
@@ -529,8 +548,134 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
   } finally { off(); }
 });
 
-// #10142, unit through mounted transport/WebView boundary. Range callbacks were
-// previously discarded. Minimal failure: one held receive, then a queued range.
+it.each([
+  ["relay" as const, 2],
+  ["direct" as const, 4],
+])("caps mobile stream-read pipelining on %s path to %d in-flight blocks", async (routePath, expectedMaxInFlight) => {
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => routePath,
+  );
+  const block = 256 * 1024;
+  const size = 5 * block;
+  let activeReads = 0;
+  let maxInFlight = 0;
+  let gateOpen = false;
+  const pendingReads: Array<() => void> = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true, rangeReads: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "video/mp4", version: "a".repeat(64) };
+    if (request.action === "stream-read") {
+      activeReads += 1;
+      maxInFlight = Math.max(maxInFlight, activeReads);
+      try {
+        if (!gateOpen) {
+          await new Promise<void>((resolve) => {
+            pendingReads.push(resolve);
+          });
+        }
+        const length = request.offset >= size ? 0 : Math.min(request.maxBytes, size - request.offset);
+        return Buffer.alloc(length, request.offset % 251).toString("base64");
+      } finally {
+        activeReads -= 1;
+      }
+    }
+    return { ok: true };
+  });
+  try {
+    const download = state.download("device", "cindy-file://unit/pipelined.mp4");
+    await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
+    await Promise.resolve();
+    expect(pendingReads.length).toBe(expectedMaxInFlight);
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    const result = await download;
+    expect(result).toMatchObject({ size, mimeType: "video/mp4" });
+    expect(maxInFlight).toBe(expectedMaxInFlight);
+  } finally {
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    off();
+  }
+});
+
+it("adjusts mobile stream-read pipelining dynamically when route switches between direct and relay", async () => {
+  let routePath: "direct" | "relay" = "direct";
+  let pathReads = 0;
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => {
+      pathReads += 1;
+      return routePath;
+    },
+  );
+  const block = 256 * 1024;
+  const blocks = 10;
+  const size = blocks * block;
+  let gateOpen = false;
+  const pendingReads: Array<() => void> = [];
+  const issuedOffsets: number[] = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true, rangeReads: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "video/mp4", version: "a".repeat(64) };
+    if (request.action === "stream-read") {
+      issuedOffsets.push(request.offset);
+      if (!gateOpen) {
+        await new Promise<void>((resolve) => {
+          pendingReads.push(resolve);
+        });
+      }
+      const length = request.offset >= size ? 0 : Math.min(request.maxBytes, size - request.offset);
+      return Buffer.alloc(length, request.offset % 251).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const download = state.download("device", "cindy-file://unit/pipelined-switch.mp4");
+    await vi.waitFor(() => expect(pendingReads.length).toBe(4));
+    expect(pathReads).toBe(1);
+    expect(issuedOffsets).toEqual([0, block, 2 * block, 3 * block]);
+
+    routePath = "relay";
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(2));
+    expect(pendingReads.length).toBe(3);
+    expect(issuedOffsets.length).toBe(4);
+    expect(state.written).toEqual([block]);
+
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(3));
+    expect(pendingReads.length).toBe(2);
+    expect(issuedOffsets.length).toBe(4);
+    expect(state.written).toEqual([block, block]);
+
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(4));
+    expect(pendingReads.length).toBe(2);
+    expect(issuedOffsets).toEqual([0, block, 2 * block, 3 * block, 4 * block]);
+    expect(state.written).toEqual([block, block, block]);
+
+    routePath = "direct";
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(5));
+    expect(pendingReads.length).toBe(4);
+    expect(issuedOffsets).toEqual([0, block, 2 * block, 3 * block, 4 * block, 5 * block, 6 * block, 7 * block]);
+
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    const result = await download;
+    expect(result).toMatchObject({ size, mimeType: "video/mp4" });
+    expect(issuedOffsets).toEqual([...Array.from({ length: blocks }, (_, i) => i * block), size]);
+    expect(state.written).toEqual(Array.from({ length: blocks }, () => block));
+  } finally {
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    off();
+  }
+});
+
 it('starts range activity only after dequeue and reports actual acknowledged file bytes', async () => {
   state.holdReceive = true;
   const stalled = new AbortController();
@@ -544,7 +689,6 @@ it('starts range activity only after dequeue and reports actual acknowledged fil
   const outcome = expect(pending).resolves.toMatchObject({ size: 2 });
   await vi.advanceTimersByTimeAsync(0);
   expect(started).not.toHaveBeenCalled();
-  // The earlier operation settles, releasing the production connection queue.
   const firstReceive = state.commands.find(c => c.action === 'receive');
   act(() => message({ type: 'reply', id: firstReceive.id, ok: true, result: null }));
   await first; await vi.advanceTimersByTimeAsync(0);
@@ -557,8 +701,6 @@ it('starts range activity only after dequeue and reports actual acknowledged fil
   await outcome;
 });
 
-// Direct peer attachment upload: verifies chunked Base64 encoding across multiple 8 KiB slices
-// and a non-multiple-of-3 binary tail through the real mounted PeerFileTransport upload path.
 it("encodes multi-slice binary attachment chunks losslessly over peer upload", async () => {
   const payload = new Uint8Array(8192 * 2 + 137);
   for (let i = 0; i < payload.length; i += 1) payload[i] = i & 0xff;
@@ -591,4 +733,314 @@ it("encodes multi-slice binary attachment chunks losslessly over peer upload", a
   expect(ref).toMatch(/^cindy-peer-attach:\/\//);
   expect(writtenBase64).toHaveLength(1);
   expect(Buffer.from(writtenBase64[0]!, "base64").equals(Buffer.from(payload))).toBe(true);
+});
+
+it("streams peer attachment uploads with a 3-chunk window, separate body, and ordered progress over WebRTC when desktop supports streamAttachments", async () => {
+  const chunk = 1024 * 1024;
+  const payload = new Uint8Array(chunk * 4 + 123);
+  for (let i = 0; i < payload.length; i += 4096) payload[i] = (i / 4096) & 0xff;
+  state.uploadBytes = payload;
+  const ticket = "22222222-2222-4222-8222-222222222222";
+  state.rpc.mockImplementation(async (_device, _channel, [request]) =>
+    request.action === "caps"
+      ? { version: 1, streaming: true, attachments: true, streamAttachments: true, idleMs: 300_000, sessionBound: true }
+      : { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" },
+  );
+  let activeWrites = 0;
+  let maxInFlight = 0;
+  let gateOpen = false;
+  const pendingWrites: Array<() => void> = [];
+  const receivedChunks = new Map<number, Buffer>();
+  const writeTimeouts: Array<number | undefined> = [];
+  state.invokeHandler = async (rpc, body, timeoutMs) => {
+    const req = rpc.args?.[0]?.request;
+    if (req?.op === "begin") return { ticket };
+    if (req?.op === "write") {
+      expect(req.data).toBeUndefined();
+      expect(typeof body).toBe("string");
+      writeTimeouts.push(timeoutMs);
+      activeWrites += 1;
+      maxInFlight = Math.max(maxInFlight, activeWrites);
+      try {
+        if (!gateOpen) {
+          await new Promise<void>((resolve) => { pendingWrites.push(resolve); });
+        }
+        receivedChunks.set(req.offset, Buffer.from(body!, "base64"));
+        return { ok: true };
+      } finally {
+        activeWrites -= 1;
+      }
+    }
+    if (req?.op === "finish") return { ok: true };
+    return { ok: true };
+  };
+
+  const progress = vi.fn();
+  const upload = state.upload(
+    "device",
+    "file:///cache/stream.mp4",
+    {
+      size: payload.length,
+      sha256: "b".repeat(64),
+      mimeType: "video/mp4",
+      originalName: "stream.mp4",
+    },
+    undefined,
+    progress,
+  );
+  await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+  await Promise.resolve();
+  expect(pendingWrites.length).toBe(3);
+  gateOpen = true;
+  for (const release of pendingWrites.splice(0)) release();
+
+  const ref = await upload;
+  expect(ref).toMatch(/^cindy-peer-attach:\/\//);
+  expect(maxInFlight).toBe(3);
+  expect(writeTimeouts).toEqual([45_000, 45_000, 45_000, 45_000, 45_000]);
+  expect(progress.mock.calls).toEqual([
+    [chunk, payload.length],
+    [chunk * 2, payload.length],
+    [chunk * 3, payload.length],
+    [chunk * 4, payload.length],
+    [payload.length, payload.length],
+  ]);
+  const reassembled = Buffer.concat(
+    [...receivedChunks.entries()].sort((a, b) => a[0] - b[0]).map(([, bytes]) => bytes),
+  );
+  expect(reassembled.equals(Buffer.from(payload))).toBe(true);
+});
+
+it("forwards separate body and 3-chunk window over Agent-Net stream-rpc and aborts cleanly mid-upload", async () => {
+  const off = installPeerStreamTransport((device) => device === "device");
+  const chunk = 1024 * 1024;
+  const payload = new Uint8Array(chunk * 3 + 64);
+  state.uploadBytes = payload;
+  const ticket = "33333333-3333-4333-8333-333333333333";
+  let activeWrites = 0;
+  let maxInFlight = 0;
+  let gateOpen = false;
+  const pendingWrites: Array<() => void> = [];
+  const seenBodies: number[] = [];
+  const cancelledTickets: string[] = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        streamAttachments: true,
+        streamTransport: true,
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "stream-open") return { connection: "dddddddd-dddd-dddd-dddd-dddddddddddd" };
+    if (request.action === "stream-rpc") {
+      const parsed = JSON.parse(request.payload);
+      const req = parsed.args?.[0]?.request;
+      if (req?.op === "begin") return JSON.stringify({ ok: true, result: { ticket } });
+      if (req?.op === "cancel") {
+        cancelledTickets.push(req.ticket);
+        return JSON.stringify({ ok: true, result: { ok: true } });
+      }
+      if (req?.op === "write") {
+        expect(req.data).toBeUndefined();
+        expect(typeof request.body).toBe("string");
+        seenBodies.push(Buffer.from(request.body, "base64").length);
+        activeWrites += 1;
+        maxInFlight = Math.max(maxInFlight, activeWrites);
+        try {
+          if (!gateOpen) {
+            await new Promise<void>((resolve) => { pendingWrites.push(resolve); });
+          }
+          return JSON.stringify({ ok: true, result: { ok: true } });
+        } finally {
+          activeWrites -= 1;
+        }
+      }
+      if (req?.op === "finish") return JSON.stringify({ ok: true, result: { ok: true } });
+      return JSON.stringify({ ok: true, result: { ok: true } });
+    }
+    return { ok: true };
+  });
+
+  try {
+    const progress = vi.fn();
+    const upload = state.upload(
+      "device",
+      "file:///cache/agent-net-stream.mp4",
+      { size: payload.length, sha256: "c".repeat(64), mimeType: "video/mp4" },
+      undefined,
+      progress,
+    );
+    await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+    gateOpen = true;
+    for (const release of pendingWrites.splice(0)) release();
+    const ref = await upload;
+    expect(ref).toMatch(/^cindy-peer-attach:\/\//);
+    expect(maxInFlight).toBe(3);
+    expect(seenBodies).toEqual([chunk, chunk, chunk, 64]);
+    expect(progress.mock.calls).toEqual([
+      [chunk, payload.length],
+      [chunk * 2, payload.length],
+      [chunk * 3, payload.length],
+      [payload.length, payload.length],
+    ]);
+
+    gateOpen = false;
+    pendingWrites.length = 0;
+    const abort = new AbortController();
+    const cancelled = state.upload(
+      "device",
+      "file:///cache/agent-net-stream.mp4",
+      { size: payload.length, sha256: "c".repeat(64), mimeType: "video/mp4" },
+      abort.signal,
+    );
+    await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+    abort.abort();
+    await expect(cancelled).rejects.toThrow("FILE_PEER_CANCELLED");
+    await vi.waitFor(() => expect(cancelledTickets).toEqual([ticket]));
+  } finally {
+    gateOpen = true;
+    for (const release of pendingWrites.splice(0)) release();
+    off();
+  }
+});
+
+it("shares the 4-RPC per-connection budget across cancelled streamed uploads, queued uploads, and concurrent ordinary peer invokes", async () => {
+  const chunk = 1024 * 1024;
+  const payload = new Uint8Array(chunk * 4);
+  state.uploadBytes = payload;
+  let ticketSeq = 0;
+  let activeRpcs = 0;
+  let maxActiveRpcs = 0;
+  let blockWrites = true;
+  let blockCancels = true;
+  let blockReads = true;
+  const pendingWrites: Array<() => void> = [];
+  const pendingCancels: Array<() => void> = [];
+  const pendingReads: Array<() => void> = [];
+  const cancelledTickets: string[] = [];
+
+  state.rpc.mockImplementation(async (_device, _channel, [request]) =>
+    request.action === "caps"
+      ? {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          largeAttachments: true,
+          streamAttachments: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        }
+      : { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" },
+  );
+
+  state.invokeHandler = async (rpc) => {
+    if (activeRpcs >= 4) throw new Error("FILE_PEER_UNAVAILABLE");
+    activeRpcs += 1;
+    maxActiveRpcs = Math.max(maxActiveRpcs, activeRpcs);
+    try {
+      const req = rpc.args?.[0]?.request;
+      if (req?.op === "begin") {
+        ticketSeq += 1;
+        return { ticket: `44444444-4444-4444-8444-44444444440${ticketSeq}` };
+      }
+      if (req?.op === "write") {
+        if (blockWrites) {
+          await new Promise<void>((resolve) => { pendingWrites.push(resolve); });
+        }
+        return { ok: true };
+      }
+      if (req?.op === "cancel") {
+        cancelledTickets.push(req.ticket);
+        if (blockCancels) {
+          await new Promise<void>((resolve) => { pendingCancels.push(resolve); });
+        }
+        return { ok: true };
+      }
+      if (req?.op === "finish") return { ok: true };
+      if (rpc.channel === "file-browser:remote-op") {
+        if (blockReads) {
+          await new Promise<void>((resolve) => { pendingReads.push(resolve); });
+        }
+        return "preview";
+      }
+      return { ok: true };
+    } finally {
+      activeRpcs -= 1;
+    }
+  };
+
+  try {
+    const firstAbort = new AbortController();
+    const firstUpload = state.upload(
+      "device",
+      "file:///cache/first.bin",
+      { size: payload.length, sha256: "d".repeat(64), mimeType: "application/octet-stream" },
+      firstAbort.signal,
+    );
+    const queuedUpload = state.upload(
+      "device",
+      "file:///cache/second.bin",
+      { size: payload.length, sha256: "e".repeat(64), mimeType: "application/octet-stream" },
+    );
+
+    await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+    firstAbort.abort();
+    await expect(firstUpload).rejects.toThrow("FILE_PEER_CANCELLED");
+    await vi.waitFor(() => expect(pendingCancels.length).toBe(1));
+    expect(activeRpcs).toBe(4);
+    expect(maxActiveRpcs).toBe(4);
+
+    blockWrites = false;
+    blockCancels = false;
+    for (const release of pendingWrites.splice(0)) release();
+    for (const release of pendingCancels.splice(0)) release();
+
+    const secondRef = await queuedUpload;
+    expect(secondRef).toMatch(/^cindy-peer-attach:\/\//);
+    expect(cancelledTickets).toEqual(["44444444-4444-4444-8444-444444444401"]);
+    expect(offers()).toHaveLength(1);
+    expect(closes()).toHaveLength(0);
+
+    blockWrites = true;
+    blockReads = true;
+    const read1 = read();
+    const read2 = read();
+    await vi.waitFor(() => expect(pendingReads.length).toBe(2));
+
+    const thirdUpload = state.upload(
+      "device",
+      "file:///cache/third.bin",
+      { size: payload.length, sha256: "f".repeat(64), mimeType: "application/octet-stream" },
+    );
+    await vi.waitFor(() => expect(pendingWrites.length).toBe(2));
+    const read3 = read();
+    await Promise.resolve();
+    expect(activeRpcs).toBe(4);
+    expect(maxActiveRpcs).toBe(4);
+
+    blockReads = false;
+    for (const release of pendingReads.splice(0)) release();
+    await expect(read1).resolves.toEqual({ ok: true, result: "preview" });
+    await expect(read2).resolves.toEqual({ ok: true, result: "preview" });
+
+    blockWrites = false;
+    for (const release of pendingWrites.splice(0)) release();
+    await expect(read3).resolves.toEqual({ ok: true, result: "preview" });
+    const thirdRef = await thirdUpload;
+    expect(thirdRef).toMatch(/^cindy-peer-attach:\/\//);
+    expect(maxActiveRpcs).toBe(4);
+    expect(offers()).toHaveLength(1);
+    expect(closes()).toHaveLength(0);
+  } finally {
+    blockWrites = false;
+    blockCancels = false;
+    blockReads = false;
+    for (const release of pendingWrites.splice(0)) release();
+    for (const release of pendingCancels.splice(0)) release();
+    for (const release of pendingReads.splice(0)) release();
+  }
 });

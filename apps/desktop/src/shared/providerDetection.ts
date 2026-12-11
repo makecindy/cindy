@@ -12,7 +12,6 @@ export interface DeploymentDetectionResult {
   reason: 'matched' | 'conflict' | 'insufficient_evidence' | 'budget_exhausted';
   catalog?: DetectionCatalog;
 }
-/** In-memory handoff only. Never persisted or logged. */
 export interface DetectedProviderDraft {
   preset: ProviderPreset;
   agent: AgentKind;

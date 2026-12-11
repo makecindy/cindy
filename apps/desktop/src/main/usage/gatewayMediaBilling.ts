@@ -27,7 +27,6 @@ export type GatewayMediaBillingRecorder = ((response: Response) => Promise<void>
   finish(): void;
 };
 
-/** Capture the account, database and settlement currency before the paid dispatch. */
 export async function prepareGatewayMediaBilling(input: {
   model: string;
   sessionId?: string;
@@ -68,8 +67,6 @@ export async function prepareGatewayMediaBilling(input: {
     }
     try {
       const now = Date.now();
-      // Called only for the original submit response; body reading may proceed in parallel.
-      // Polling and recovery of persisted results never reapply this delta.
       const { session, turnCost } = await enqueueDurableWrite('media-billing', async () => {
         const session = await db.tx('usage.recordMediaSpend', {
           day: localDayKey(now),
@@ -108,7 +105,6 @@ export async function prepareGatewayMediaBilling(input: {
       }
       await rebroadcastTodaySpend(ownerScope);
     } catch (error) {
-      // Never retry a paid request because local accounting failed.
       log.warn(
         'Failed to record Gateway media billing',
         error instanceof Error ? error.message : String(error),

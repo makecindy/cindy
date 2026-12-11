@@ -1,13 +1,3 @@
-/**
- * remoteExecutionTracker —— 被控端区分「查看本机」与「正在本机执行命令/任务」的纯状态机。
- * ---------------------------------------------------------------------------
- * 背景：仅订阅 `session:<id>` 只代表远端窗口打开了该任务页面（可能在看，甚至只是停在后台）；
- * 只有当远端确实向本机发起了执行类命令且该任务/操作正在本机运行，或远端正通过远程桌面操控本机时，
- * 才属于高提示强度的 `executing` 状态；其余受控订阅归为温和的 `viewing`。
- *
- * 本模块无 Electron / socket 依赖，Desktop 与 Node Host 共用且易于单测。
- */
-
 import { DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';

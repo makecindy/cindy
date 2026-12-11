@@ -17,7 +17,6 @@ export function isSshWindowRequest(value: unknown): value is SshWindowRequest {
     && (request.previous === null || fingerprint(request.previous));
 }
 
-/** An opt-in platform operation. Older window executors cannot answer it. */
 export interface SshWindowConfirmation {
   method: 'ssh.window-confirmation';
   nonce: string;

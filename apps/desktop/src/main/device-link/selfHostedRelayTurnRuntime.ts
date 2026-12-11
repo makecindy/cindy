@@ -1,6 +1,3 @@
-// The previous directory preserved archive owners. Its .verified marker and
-// everything beneath it are untrusted. Publish into a new root-owned generation
-// so an upgrade never executes or copies files from that tree.
 export const ETURNAL_RELEASE_DIR = '/opt/cindy-relay/eturnal-1.12.3-r2';
 
 export const ETURNAL_SHA256 = {
@@ -8,9 +5,6 @@ export const ETURNAL_SHA256 = {
   arm64: '2760d8fe578f60a068fe1ddf161046c580e9d3b2fa7f3675ac64e0d2305cb644',
 };
 
-// Package hashes from Ubuntu's signed jammy InRelease -> main/binary-*/Packages.
-// The fixed release pocket remains available independently of the guest's distro
-// and package indexes. Nothing is installed into the system loader's search path.
 export const stageTurnRuntime = `
 set -eu
 if [ ! -x /usr/lib/systemd/systemd-socket-proxyd ] && [ ! -x /lib/systemd/systemd-socket-proxyd ]; then exit 0; fi

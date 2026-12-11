@@ -19,7 +19,6 @@ import type {
 } from '../../shared/worktreeBranchSync';
 
 const localOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C' } };
-// Never interrupt a local write halfway through checkout; disable interactive prompts instead.
 const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const MAX_DIVERGED_CONFLICT_FILES = 6;
 const GIT_IN_PROGRESS_MARKERS = [
@@ -31,12 +30,6 @@ const GIT_IN_PROGRESS_MARKERS = [
   'REVERT_HEAD',
 ] as const;
 
-/**
- * Options for the Host's browse channels. `readOnly` forbids every repository mutation:
- * optional locks stay off, ownership/config repair is disabled, and the diverged preflight
- * writes its tree objects into a temporary object store instead of the user's repository.
- * Desktop callers omit it and keep the historical behaviour.
- */
 export interface BranchSyncReadOptions {
   readOnly?: boolean;
   signal?: AbortSignal;
@@ -45,7 +38,6 @@ export interface BranchSyncReadOptions {
   resolveAuthorizedCheckout?: (checkout: string) => Promise<string>;
 }
 
-/** One request's Git access. Write paths use the default context and never change. */
 interface SyncGit {
   readOnly: boolean;
   budget: ReturnType<typeof createReadOnlyGitBudget>;
@@ -84,7 +76,6 @@ export function branchSyncReadOptions(
   return { ...options, readOnly: true };
 }
 
-/** Desktop write path: the historical bounded helpers. */
 async function git(cwd: string, ...args: string[]): Promise<string> {
   return (await gitExec(args, cwd, localOpts)).stdout.trim();
 }
@@ -111,16 +102,11 @@ async function hasGitOperationInProgressWith(git: SyncGit, checkoutPath: string)
       await access(path.join(gitDir, marker));
       return true;
     } catch {
-      // Marker absent; continue.
     }
   }
   return false;
 }
 
-/**
- * Parse repo-relative conflict file paths from `git merge-tree --write-tree --name-only --no-messages`.
- * Line 0 is the synthetic tree OID; subsequent non-empty lines are conflicting paths.
- */
 export function parseMergeTreeConflictFiles(stdout: string): string[] {
   const lines = stdout
     .split(/\r?\n/)
@@ -142,13 +128,6 @@ export function parseMergeTreeConflictFiles(stdout: string): string[] {
 
 const MERGE_TREE_ARGS = ['merge-tree', '--write-tree', '--name-only', '--no-messages'] as const;
 
-/**
- * Zero-mutation conflict preflight between local and remote refs via `git merge-tree --write-tree`.
- * A read-only caller runs it against a disposable object store so the tree object never lands in
- * the repository; if that store cannot be prepared, or a merge driver or renormalization would run
- * an external program, the result stays conservative (conflict).
- * Fail-closed: if git is too old or the command fails unexpectedly, report conflict=true.
- */
 export async function preflightDivergedMergeTree(
   baseRepo: string,
   localRef: string,
@@ -173,7 +152,6 @@ export async function preflightDivergedMergeTree(
   }
 }
 
-/** Local refs only: a dangling origin/HEAD must not hide the main/master fallback. */
 export async function readOriginDefaultBranch(
   cwd: string,
   options?: BranchSyncReadOptions,
@@ -207,7 +185,6 @@ function overlaps(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-/** Validate refs even for direct main callers; never pass an option-shaped ref to Git. */
 async function validate(req: BranchSyncRequest, git: SyncGit = syncGit()): Promise<void> {
   if (
     !req ||
@@ -226,7 +203,6 @@ async function validate(req: BranchSyncRequest, git: SyncGit = syncGit()): Promi
   );
 }
 
-/** The conservative answer when a read could only be completed by touching the repository. */
 function unknownBranchSyncStatus(req: BranchSyncRequest): BranchSyncStatus {
   return {
     branch: req.branch,
@@ -247,7 +223,6 @@ export async function readBranchSyncStatus(
   await validate(req, git);
   if (git.readOnly) {
     try {
-      // A partial clone with an old Git would fetch missing objects during the read.
       await assertReadOnlyGitReady(req.baseRepo, git.budget);
     } catch (error) {
       if (error instanceof ReadOnlyGitUnavailableError) return unknownBranchSyncStatus(req);
@@ -285,7 +260,6 @@ async function readBranchSyncStatusWithin(
       remote = configuredRemote;
       remoteBranch = configuredRef.slice('refs/heads/'.length);
     }
-    // -z preserves checkout paths containing newlines and non-ASCII characters.
     const worktrees = (await git.run(['worktree', 'list', '--porcelain', '-z'], baseRepo)).stdout;
     const checkouts: string[] = [];
     for (const block of worktrees.split('\0\0')) {
@@ -299,7 +273,6 @@ async function readBranchSyncStatusWithin(
     let checkout = checkouts[0];
     if (git.readOnly && checkout) {
       if (options?.resolveAuthorizedCheckout) checkout = await options.resolveAuthorizedCheckout(checkout);
-      // A checkout is only readable when Git proves it belongs to this repository's common dir.
       const baseCommon = await git.text(baseRepo, 'rev-parse', '--path-format=absolute', '--git-common-dir');
       const checkoutCommon = await git.text(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir');
       if (path.resolve(checkoutCommon) !== path.resolve(baseCommon)) {
@@ -328,7 +301,6 @@ async function readBranchSyncStatusWithin(
     remoteBranch,
     remoteRef: `refs/remotes/${remote}/${remoteBranch}`,
   });
-  // A missing local tracking ref is unknown, not evidence the remote branch is absent.
   if (!(await git.optional(baseRepo, 'rev-parse', '--verify', `${status.remoteRef}^{commit}`)))
     return status;
   if (remoteOnly) return status;
@@ -369,9 +341,7 @@ async function readBranchSyncStatusWithin(
 }
 
 
-// Serialize this UI's mutations per repository; no coupling to task creation or sends.
 const syncing = new Set<string>();
-/** Shared by checkout and branch refresh so neither can move HEAD under the other's preflight. */
 export async function withBranchMutation<T>(baseRepo: string, run: () => Promise<T>): Promise<T> {
   const key = await realpath(
     await git(baseRepo, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
@@ -388,7 +358,6 @@ export async function syncBranch(req: BranchSyncRequest): Promise<BranchSyncResu
   await validate(req);
   return withBranchMutation(req.baseRepo, () => syncBranchOnce(req));
 }
-/** Fetch-only preparation inside the checkout's shared mutation lock. Never moves a local branch. */
 export async function fetchCheckoutSource(req: BranchSyncRequest): Promise<BranchSyncResult> {
   await validate(req);
   if (!req.branch.startsWith('refs/remotes/origin/')) throw new Error('Expected an origin ref');
@@ -415,9 +384,6 @@ async function fetchTrackingRef(
   try {
     await gitExec(
       [
-        // Small fetches otherwise use unpack-objects, which can receive one
-        // large blob without reporting any bytes. index-pack reports throughput
-        // while reading, so the inactivity budget also works for that case.
         '-c',
         'fetch.unpackLimit=1',
         'fetch',
@@ -511,8 +477,6 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
     }
   } else {
     try {
-      // Local fetch refuses non-fast-forwards and branches checked out in any
-      // worktree at write time. update-ref has no checkout guard.
       await gitExec(
         ['fetch', '--no-tags', '--recurse-submodules=no', '.', `${next}:refs/heads/${req.branch}`],
         req.baseRepo,
@@ -533,11 +497,6 @@ export type AutoFastForwardResult =
   | { status: 'updated'; branch: string; updated: number }
   | { status: 'skipped'; reason: string };
 
-/**
- * Zero-token automatic fast-forward of the local default branch after a PR merges.
- * Strictly read-only/no-op whenever the checkout is dirty, mid-operation, diverged,
- * ahead of remote, or locked by another branch mutation.
- */
 export async function tryFastForwardDefaultBranchAfterMerge(
   baseRepo: string,
   hasRunningTaskInCheckout: (checkoutPath: string) => Promise<boolean> = async () => false,

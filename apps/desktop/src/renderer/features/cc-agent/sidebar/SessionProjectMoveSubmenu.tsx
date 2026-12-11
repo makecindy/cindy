@@ -14,7 +14,6 @@ export interface SessionProjectMoveSubmenuProps {
   isDialogue: boolean;
   onSelectProject: (workingDir: string) => void;
   onBrowseProject?: () => void;
-  /** Create a folder under the projects root and move this task (and its dialogue files) there. */
   onNewProject?: () => void;
   onMoveToDialogue?: () => void;
 }
@@ -54,7 +53,6 @@ export function SessionProjectMoveSubmenu({
                 key={project.path}
                 disabled={isCurrent}
                 onSelect={() => onSelectProject(project.path)}
-                // Two-line rows; px-3 lines the text up with the px-3 heading above.
                 className="h-auto min-h-9 px-3 py-2"
               >
                 <Folder size={16} className="mr-2 shrink-0 text-[var(--folder-item-icon)]" />

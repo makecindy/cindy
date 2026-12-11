@@ -9,10 +9,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-05
-verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
+verified: 2026-12-09
+verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -26,6 +27,10 @@ verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 飞书话题提示启动失败怎么办？
+
+在 Cindy 桌面端打开这个话题对应的任务，查看消息记录里的错误。如果任务已经打开，错误保存后就会显示在当前对话里。如果已有可公开的原因，例如订阅账号用量已达上限，话题提示和任务记录都会显示它。
 
 ## 微信提示消息排队已过期怎么办？
 

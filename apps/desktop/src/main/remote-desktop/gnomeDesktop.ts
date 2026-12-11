@@ -7,28 +7,17 @@ import { promisify } from 'node:util';
 import { resolveLinuxCaptureBinary } from './linuxCapture';
 import { isWaylandDesktop } from './waylandCapture';
 
-/**
- * GNOME Shell on Wayland (Ubuntu's default session) through Mutter's own
- * ScreenCast/RemoteDesktop D-Bus APIs: unattended capture of one monitor with
- * cursor metadata, and keyboard/mouse control, without the portal picker.
- * GNOME shows its own screen-sharing/remote-control indicators meanwhile.
- * The existing remote-control opt-ins, peer checks and leases authorize each
- * connection, exactly as for Hyprland's native capture.
- */
 const exec = promisify(execFile);
 const binaryName = 'cindy-linux-gnome-capture';
 export const GNOME_DISPLAY = /^gnome:[A-Za-z0-9_.-]{1,80}$/;
 
 export interface GnomeMonitor {
-  /** Mutter connector, e.g. `eDP-1`. Only helper-validated names reach arguments. */
   id: string;
   name: string;
   x: number;
   y: number;
-  /** Logical size (desktop points). */
   width: number;
   height: number;
-  /** Stream pixels per desktop point. */
   scale: number;
   primary: boolean;
 }
@@ -44,19 +33,14 @@ export function isGnomeWaylandSession(env: Record<string, string | undefined> = 
 export async function resolveGnomeCaptureBinary(): Promise<string> {
   if (app.isPackaged)
     return path.join(process.resourcesPath, 'tools', 'remote-desktop', binaryName);
-  // Development builds compile it next to the main capture helper.
   return path.join(path.dirname(await resolveLinuxCaptureBinary()), binaryName);
 }
 
 let ready = false;
 let probing: Promise<boolean> | null = null;
-/** Synchronous view of the last probe, for routing decisions made per frame. */
 export function gnomeDesktopReady(): boolean {
   return ready && isGnomeWaylandSession();
 }
-/** Interfaces present, PipeWire and JPEG usable. Creates no session, so it
- * never shows GNOME's sharing indicator. A positive result is kept for the
- * run; a failed probe is retried by the next caller. */
 export function readGnomeDesktopSupport(): Promise<boolean> {
   if (!isGnomeWaylandSession()) return Promise.resolve(false);
   if (ready) return Promise.resolve(true);

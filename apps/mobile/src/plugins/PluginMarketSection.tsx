@@ -18,10 +18,6 @@ import { pluginMarketOrigin } from "./pluginMarketCatalog";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
 import type { PluginMarketModel } from "./usePluginMarket";
 
-/**
- * Android market list inside the plugin directory's ScrollView. iOS renders the
- * same model with SwiftUI rows (`PluginMarketRows.ios.tsx`).
- */
 export function PluginMarketSection({ market, onConnectComputer }: {
   market: PluginMarketModel;
   onConnectComputer(): void;
@@ -30,8 +26,6 @@ export function PluginMarketSection({ market, onConnectComputer }: {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const device = market.target?.deviceName ?? "";
-  // Android system alerts show at most three buttons; the choices use the same bottom sheet and rows as
-  // the new-task computer picker, so every option, Back and the backdrop work.
   const [picker, setPicker] = useState<"device" | "filter" | null>(null);
   const [snap, setSnap] = useState<ContextSheetSnap>("half");
   const insets = useSafeAreaInsets(), { height } = useWindowDimensions();
@@ -53,7 +47,6 @@ export function PluginMarketSection({ market, onConnectComputer }: {
           <NewTaskSelectionRow key={option.value} testID={`plugins.market.filter.${option.value}`}
             title={t("plugins.market.filter." + option.value)}
             value={option.count !== undefined ? String(option.count) : undefined} selected={option.value === market.filter}
-            // Unselected rows reserve the check mark's width so the counts line up in one column.
             trailing={option.value === market.filter ? undefined : <View style={styles.checkSpace} />}
             onPress={() => { close(); market.setFilter(option.value); }} />
         )) : null}
@@ -124,19 +117,13 @@ export function PluginMarketSection({ market, onConnectComputer }: {
           onPress={() => market.openDetail(item)} style={styles.rowMain}>
           <PluginMarketIcon item={item} variant="row" />
           <View style={styles.rowText}>
-            {/* The name may take two lines; the source label follows it, or wraps below it when a long label (German
-                "Benutzerdefiniert") would otherwise squeeze the name. */}
             <View style={styles.titleRow}>
               <Text numberOfLines={2} style={styles.rowTitle}>{item.name}</Text>
               {origin ? <Text style={styles.badge}>{t("plugins.market.filter." + origin)}</Text> : null}
             </View>
-            {/* Every changing state keeps the same two-line description slot, so rows never change height while an install
-                moves on. A plugin that cannot be installed from the phone stays so: its note takes all the lines it needs,
-                so a long translation is never cut (dispatcher N-5, P-4). */}
             {state.kind === "sourceUnverified" ? (
               <Text testID={`plugins.market.line.${item.pluginId}`} style={styles.note}>{line}</Text>
             ) : <View testID={`plugins.market.line.${item.pluginId}`}>
-              {/* Two invisible lines of the taller description style reserve the height at any font scale. */}
               <View style={styles.reserve} pointerEvents="none" accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants">
                 <Text style={styles.preview}>{"\u00a0\n\u00a0"}</Text>
@@ -227,7 +214,6 @@ const makeStyles = (c: ThemeColors) =>
     badge: {
       fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.semibold, color: c.textSecondary,
       backgroundColor: c.surfaceChip, borderRadius: radius.pill, paddingHorizontal: spacing.sm, overflow: "hidden",
-      // Centre the 16pt label on the 26pt first title line.
       marginTop: (lineHeight.subtitle - lineHeight.micro) / 2,
     },
     preview: {
@@ -235,7 +221,6 @@ const makeStyles = (c: ThemeColors) =>
     },
     note: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textSecondary },
     meta: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textTertiary },
-    // Same footprint as the install button in every state, so the text column keeps its width.
     progress: { minWidth: 64, minHeight: 36, alignItems: "center", justifyContent: "center" },
     pill: {
       minHeight: 36, minWidth: 64, paddingHorizontal: spacing.lg, borderRadius: radius.pill,

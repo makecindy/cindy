@@ -39,21 +39,8 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/**
- * Non-secret per-target settings: the exact host key pinned at setup, the binding of the
- * current secret and the biometric preference. Mirrors `SavedUnlockSettings` on iOS.
- */
 internal class SavedUnlockSettings(val targetPublicKey: JSONObject?, val binding: JSONObject, val biometric: Boolean)
 
-/**
- * Only native credential transactions use this vault; read/store are never Expo functions.
- * Secrets are AES-GCM encrypted with a non-exportable Android Keystore key whose AAD is the
- * full binding. Every key requires the secure screen lock, so removing it destroys the secret.
- * A biometric secret uses a key bound to strong biometrics and invalidated by new enrollment
- * (iOS `biometryCurrentSet`); the successful prompt unlocks the actual cipher. Otherwise a
- * recent screen unlock authorizes the key, and an expired window asks for the screen lock.
- * Files live in `noBackupFilesDir`, so a restored or new installation never adopts them.
- */
 internal class CredentialVault(private val context: Context, private val installation: CredentialInstallation,
   private val activity: () -> FragmentActivity?) {
   private var dialog: AlertDialog? = null
@@ -86,7 +73,6 @@ internal class CredentialVault(private val context: Context, private val install
       "biometric" to value.biometric)).toByteArray(Charsets.UTF_8))
   }
 
-  /** A presentation hint only; the protected read still decides. */
   fun contains(binding: String) = file(binding).baseFile.isFile && runCatching { store.containsAlias(alias(binding)) }.getOrDefault(false)
 
   fun forget(binding: String) {
@@ -114,7 +100,6 @@ internal class CredentialVault(private val context: Context, private val install
     return catalog.getJSONObject(language)
   }
 
-  /** Strong biometrics only, matching iOS Face ID; device-credential fallback would weaken the setting. */
   private suspend fun authenticate(cipher: Cipher, locale: String): Cipher {
     requireCredential(biometricAvailable(), "CREDENTIAL_SAVED_READ_DENIED")
     val unlocked = showPrompt(locale, BiometricManager.Authenticators.BIOMETRIC_STRONG, BiometricPrompt.CryptoObject(cipher))
@@ -122,19 +107,12 @@ internal class CredentialVault(private val context: Context, private val install
     return if (unlocked === cipher) unlocked else throw CredentialFailure("CREDENTIAL_SAVED_READ_FAILED")
   }
 
-  /**
-   * Refreshes the lock-screen window of a non-biometric key with the system PIN, pattern,
-   * password or strong biometric. Before API 30 the support library cannot combine strong
-   * biometrics with the device credential; if a weak biometric does not authorize the key,
-   * the retried operation fails closed.
-   */
   private suspend fun confirmDeviceLock(locale: String) {
     showPrompt(locale, if (Build.VERSION.SDK_INT >= 30)
       BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
       else BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL, null)
   }
 
-  /** Runs a Keystore cipher initialization, asking for the screen lock once when its window has expired. */
   private suspend fun initialize(locale: String, init: () -> Unit) {
     try { init(); return } catch (_: UserNotAuthenticatedException) { }
     confirmDeviceLock(locale)
@@ -168,7 +146,6 @@ internal class CredentialVault(private val context: Context, private val install
       prompt = value
       val builder = BiometricPrompt.PromptInfo.Builder().setTitle(labels.getString("biometric"))
         .setAllowedAuthenticators(authenticators)
-      // A device-credential prompt supplies its own cancel action and rejects a negative button.
       if (authenticators and BiometricManager.Authenticators.DEVICE_CREDENTIAL == 0) builder.setNegativeButtonText(labels.getString("cancel"))
       continuation.invokeOnCancellation { current.runOnUiThread { value.cancelAuthentication() } }
       if (crypto == null) value.authenticate(builder.build()) else value.authenticate(builder.build(), crypto)
@@ -176,7 +153,6 @@ internal class CredentialVault(private val context: Context, private val install
   }
 
   suspend fun read(binding: String, locale: String): ByteArray {
-    // Fast path only; the key itself is what makes a removed screen lock permanent.
     if (!deviceSecure) throw CredentialFailure("CREDENTIAL_SAVED_PASSWORD_MISSING")
     val raw = try { readBounded(file(binding)) }
       catch (_: FileNotFoundException) { throw CredentialFailure("CREDENTIAL_SAVED_PASSWORD_MISSING") }
@@ -185,7 +161,6 @@ internal class CredentialVault(private val context: Context, private val install
       val value = JSONObject(String(raw, Charsets.UTF_8))
       val key = store.getKey(alias(binding), null) as? SecretKey
         ?: throw CredentialFailure("CREDENTIAL_SAVED_PASSWORD_MISSING")
-      // Every saved secret uses a lock-screen-bound key; anything else is not ours to trust.
       val window = authenticationWindow(key) ?: run {
         runCatching { forget(binding) }
         throw CredentialFailure("CREDENTIAL_SAVED_PASSWORD_MISSING")
@@ -193,13 +168,10 @@ internal class CredentialVault(private val context: Context, private val install
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
       try { initialize(locale) { cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, decode64(value.getString("iv")))) } }
       catch (_: KeyPermanentlyInvalidatedException) {
-        // The screen lock was removed or reset, or a biometric key saw a new enrollment:
-        // the secret is gone for good, like an iOS passcode-protected item.
         runCatching { forget(binding) }
         throw CredentialFailure("CREDENTIAL_SAVED_PASSWORD_MISSING")
       }
       cipher.updateAAD(binding.toByteArray())
-      // The successful CryptoObject operates on the real secret, not a boolean gate.
       val unlocked = if (window <= 0) authenticate(cipher, locale) else cipher
       return unlocked.doFinal(decode64(value.getString("ciphertext"))).also {
         requireCredential(it.isNotEmpty() && it.size <= 4096, "CREDENTIAL_SAVED_READ_FAILED")
@@ -211,7 +183,6 @@ internal class CredentialVault(private val context: Context, private val install
       catch (_: Exception) { throw CredentialFailure("CREDENTIAL_SAVED_READ_FAILED") }
   }
 
-  /** Writes a fresh binding. The previous secret stays readable until the caller replaces settings. */
   suspend fun store(secret: ByteArray, binding: String, biometric: Boolean, locale: String) {
     requireCredential(secret.isNotEmpty() && secret.size <= 4096 && deviceSecure &&
       (!biometric || biometricAvailable()), "CREDENTIAL_UNAVAILABLE")
@@ -223,9 +194,6 @@ internal class CredentialVault(private val context: Context, private val install
         val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
           .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
           .setKeySize(256)
-        // Both keys require a secure screen lock, so removing or resetting it invalidates them
-        // irreversibly (iOS `WhenPasscodeSetThisDeviceOnly`). Without biometric verification a
-        // recent screen unlock authorizes the key for a short window and no prompt appears.
         builder.setUserAuthenticationRequired(true)
         if (biometric) {
           builder.setInvalidatedByBiometricEnrollment(true)
@@ -252,14 +220,12 @@ internal class CredentialVault(private val context: Context, private val install
     }
   }
 
-  /** Null without user authentication; zero or less when every use needs biometrics. */
   private fun authenticationWindow(key: SecretKey): Int? {
     val info = SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java) as KeyInfo
     return if (info.isUserAuthenticationRequired) info.userAuthenticationValidityDurationSeconds else null
   }
 
   private companion object {
-    /** How long a screen unlock authorizes a non-biometric secret before the system asks again. */
     const val LOCK_WINDOW_SECONDS = 600
   }
 
@@ -280,7 +246,6 @@ internal class CredentialVault(private val context: Context, private val install
     catch (_: Exception) { target.failWrite(stream); throw CredentialFailure("CREDENTIAL_UNAVAILABLE") }
   }
 
-  /** Setup always saves after verification, so the optional "remember" switch is hidden. */
   suspend fun enter(account: String, target: String, locale: String, theme: String, saveRequired: Boolean): Pair<ByteArray, Boolean> {
     val current = activity() ?: throw CredentialFailure("CREDENTIAL_UNAVAILABLE")
     requireCredential(dialog == null && prompt == null, "CREDENTIAL_AUTHENTICATION_BUSY")

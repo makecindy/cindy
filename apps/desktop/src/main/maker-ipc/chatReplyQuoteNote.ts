@@ -5,21 +5,10 @@ import { privateMessageParts, type PrivateChatContext } from './privateChatConte
 import { messages } from '../localDb/schema.js';
 import { readChatReplyQuote } from '../../shared/chatReplyQuote.js';
 
-/**
- * Main-only send option for same-turn steer: the queued message's persisted content, so the steer
- * path can add the same `[引用说明]` as an ordinary send. A Symbol key never crosses IPC.
- */
 export const REPLY_QUOTE_SOURCE_CONTENT: unique symbol = Symbol('cindy.replyQuoteSourceContent');
 
-/** Long originals are cut here; the reply only needs to know what it answers. */
 const QUOTED_TEXT_LIMIT = 4_000;
 
-/**
- * 伙伴私聊引用回复的 `[引用说明]`（docs/product-rules/cindy-bots-runtime.md「私聊引用回复」）：
- * 用户消息信封里带 `replyQuote` 时，把被引用的原消息作为背景前置在这一条 wire 消息上。
- * 只进发给模型的内容，不进落库与显示的原话；原文按 clientId 从同一任务的库里重读，不信渲染端的摘要。
- * 原消息已回滚或不存在时如实说明不可用。
- */
 export async function readReplyQuoteNote(sessionId: string, persistedContent: string | undefined): Promise<PrivateChatContext | null> {
   if (typeof persistedContent !== 'string' || !persistedContent.startsWith('{')) return null;
   let quote;

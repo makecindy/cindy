@@ -95,11 +95,6 @@ export function htmlImgToImageNode(node: Html): Image | null {
   return imageNodeFromAttrString(match[1], node.position);
 }
 
-/**
- * Convert a standalone raw HTML `<img>` or an image-only `<p><img ... /></p>`
- * block (common in READMEs and Markdown docs) into safe mdast Image nodes.
- * Rejects arbitrary HTML tags, mixed text, or unsafe schemes.
- */
 export function htmlNodeToImageNodes(node: Html): { images: Image[]; wrappedInParagraph: boolean } | null {
   const single = htmlImgToImageNode(node);
   if (single) return { images: [single], wrappedInParagraph: false };

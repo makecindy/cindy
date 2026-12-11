@@ -49,16 +49,11 @@ async function drain(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): Pr
   return events;
 }
 
-/** issue #2518 实测的类 B 形态:invoke 开标签缺失前导 `<`,parameter 标签完好。 */
 const CLASS_B_LEAK =
   'invoke name="Bash">\n<parameter name="command">python -c "import re; print(re.sub(r\'(\\d{4})\', lambda m: m.group(1), \'x\'))"</parameter>\n';
 
 const NON_EMPTY_USAGE = { input_tokens: 1200, output_tokens: 340 };
 
-/**
- * issue #5304 实测的 DSML 形态(DeepSeek 原生工具调用分隔符经自定义中转泄漏为正文):
- * 双全角竖线 U+FF5C×2,`DSML` 与标签名之间有一个空格;样本按报告者提供的原始字节还原。
- */
 const B = '\uFF5C\uFF5C';
 const DSML_LEAK_SINGLE_PARAM =
   ` <${B}DSML${B} calls>\n<${B}DSML${B} invoke name="Bash">\n<${B}DSML${B} parameter name="command" string="true">cd <WORKDIR> && ls -la</${B}DSML${B} parameter>\n</${B}DSML${B} invoke>\n</${B}DSML${B} calls>`;
@@ -66,10 +61,8 @@ const DSML_LEAK_WITH_PROSE =
   ` 我看看 <PROJECT> Web 端现在是怎么部署的,才能给出靠谱的自动更新方案。\n\n<${B}DSML${B} calls>\n<${B}DSML${B} invoke name="Skill">\n<${B}DSML${B} parameter name="skill" string="true">claude-api</${B}DSML${B} parameter>\n</${B}DSML${B} invoke>\n</${B}DSML${B} calls>`;
 const DSML_LEAK_MULTI_PARAM =
   `证书替换那步已经完成了。中断在**dry-run 验证**这一步。\n\n<${B}DSML${B} calls>\n<${B}DSML${B} invoke name="exec">\n<${B}DSML${B} parameter name="command" string="true">ssh -o ConnectTimeout=20 <HOST> 'cat /tmp/dryrun.log 2>&1 | tail -40' 2>&1</${B}DSML${B} parameter>\n<${B}DSML${B} parameter name="cwd" string="true"><WORKDIR></${B}DSML${B} parameter>\n</${B}DSML${B} invoke>\n</${B}DSML${B} calls>`;
-/** 样本 4:泄漏标记被拆到多条消息,本条正文只剩闭标记尾段。 */
 const DSML_LEAK_CLOSING_TAIL =
   `No output — maybe network blocked for api.github.com, or python parsing failed silently. Let's check raw output.</${B}DSML${B} parameter>\n</${B}DSML${B} invoke>\n</${B}DSML${B} calls>`;
-/** 单全角竖线、无空格的早期 codex 形态。 */
 const DSML_LEAK_SINGLE_BAR =
   '<\uFF5CDSML\uFF5Ctool_calls>\n<\uFF5CDSML\uFF5Cinvoke name="exec">\n<\uFF5CDSML\uFF5Cparameter name="input" string="true">ls</\uFF5CDSML\uFF5Cparameter>\n</\uFF5CDSML\uFF5Cinvoke>\n</\uFF5CDSML\uFF5Ctool_calls>';
 
@@ -105,10 +98,6 @@ function pushResult(
   );
 }
 
-// 收窄版检测器(维护者 2026-08-13 review 方向):只认已观测协议特征 ——
-// 行首裸 invoke 开标记(缺失前导 `<`,即损坏签名)+ 其后的行首 parameter
-// 开标记;不做任何 Markdown 结构解析。触发限定(零 tool_use 轮)由
-// translator 层测试覆盖。
 describe('detectLeakedToolCallMarkup (#2518, narrowed)', () => {
   it('hits on class B: line-start bare invoke opener followed by a parameter line', () => {
     expect(detectLeakedToolCallMarkup(CLASS_B_LEAK)).toEqual({ category: 'invoke-with-parameter' });
@@ -121,8 +110,6 @@ describe('detectLeakedToolCallMarkup (#2518, narrowed)', () => {
   });
 
   it('does not hit on the complete "<invoke" form (SDK-parseable, outside observed class B)', () => {
-    // 收窄:完整的 `<invoke …>` 是 SDK 能正常解析的形态,不属于已观测的
-    // 损坏签名,不再纳入检测。
     expect(
       detectLeakedToolCallMarkup('<invoke name="Bash">\n<parameter name="command">ls</parameter>'),
     ).toBeNull();
@@ -151,7 +138,6 @@ describe('detectLeakedToolCallMarkup (#2518, narrowed)', () => {
   });
 
   it('does not hit on mid-line mentions (inline code span demos)', () => {
-    // 行首要求:反引号 / 正文里的 `invoke name="…">` 不在行首,不构成命中。
     expect(
       detectLeakedToolCallMarkup(
         '标记形如 `invoke name="Bash">` 与 `<parameter name="command">`,注意顺序。',
@@ -165,7 +151,6 @@ describe('detectLeakedToolCallMarkup (#2518, narrowed)', () => {
   });
 
   it('does not hit on escaped demonstrations (\\invoke / &lt;invoke)', () => {
-    // 行首要求天然排除转义演示:这些行以 `\` / `&` 开头。
     expect(
       detectLeakedToolCallMarkup('\\invoke name="Bash">\n<parameter name="command">ls</parameter>'),
     ).toBeNull();
@@ -187,8 +172,6 @@ describe('detectLeakedToolCallMarkup (#2518, narrowed)', () => {
   });
 
   it('does not hit when a bare invoke word and a name= fragment sit on separate lines (Codex review)', () => {
-    // 行首孤立的 `invoke` / `parameter` 词，与下一行的 `name="…">` 片段拼在一起
-    // 不是一个标记：签名必须整体落在同一行，`\s` 跨行就会把它们缝成误报。
     const split = [
       'Two words to know here:',
       'invoke',
@@ -210,7 +193,6 @@ describe('detectLeakedToolCallMarkup (#2518, narrowed)', () => {
     expect(detectLeakedToolCallMarkup(tabbed)).toEqual({ category: 'invoke-with-parameter' });
   });
 
-  // #5304: DSML 分隔符泄漏(DeepSeek 原生工具调用标记经中转直出为正文)。
   it.each([
     ['single parameter, double fullwidth bar', DSML_LEAK_SINGLE_PARAM],
     ['leading prose before the block', DSML_LEAK_WITH_PROSE],
@@ -264,13 +246,10 @@ describe('Claude Code translator leaked tool markup guard (#2518)', () => {
     const events = await drain(queue);
     const err = events.find((e) => e.type === 'error');
     expect(err?.data).toMatchObject({ reason: 'malformed-tool-markup', isTerminal: true });
-    // 与 empty-response 不同:本轮有真实用量,必须保留 status Done + done 保住记账
-    // (is_error 失败序列同构:error → status Done → done)。
     expect(events.some((e) => e.type === 'done')).toBe(true);
     expect(
       events.some((e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done'),
     ).toBe(true);
-    // 匿名命中统计:日志不携带正文,只有类别与长度。
     const warn = (ctx.log.warn as ReturnType<typeof vi.fn>).mock.calls.find(([m]) =>
       String(m).includes('leaked malformed tool-call markup'),
     );
@@ -347,9 +326,6 @@ describe('Claude Code translator leaked tool markup guard (#2518)', () => {
   });
 
   it('does not flag any turn that carried a structured tool_use (narrowed trigger)', async () => {
-    // 收窄(维护者 review 方向):只在没有任何结构化 tool_use 事件的回合触发。
-    // 即使 tool_use 前后出现泄漏形状的文本,有 tool_use 的回合一律不判 ——
-    // 已执行过工具的回合按成功收口,重发风险大于漏检代价。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -414,9 +390,6 @@ describe('Claude Code translator leaked tool markup guard (#2518)', () => {
   });
 
   it('flags a leak only present in a mismatched result body on a zero-tool turn (Greptile review)', async () => {
-    // mismatch 分支:result.result 与已流式正文前缀对不上(fallbackTail 为空、
-    // full 不展示),但泄漏只在 full 里时「工具没执行却按成功收口」的伤害不变
-    // —— 零 tool 轮补扫 full。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -430,7 +403,6 @@ describe('Claude Code translator leaked tool markup guard (#2518)', () => {
     pushResult(queue, ctx, `完全错位的最终正文:\n${CLASS_B_LEAK}`);
 
     const events = await drain(queue);
-    // mismatch 保守不补推正文(既有截断兜底语义不变)。
     expect(
       events.some((e) => e.type === 'text' && String((e.data as { text?: string }).text).includes('invoke')),
     ).toBe(false);
@@ -441,8 +413,6 @@ describe('Claude Code translator leaked tool markup guard (#2518)', () => {
   });
 
   it('flags a leak that only exists in the unstreamed result tail (Greptile review)', async () => {
-    // 流式只推过正常旁白,泄漏标记只在 result.result 兜出的尾段里(该尾段上方
-    // 刚补推给 UI)—— 检测必须覆盖「用户实际看到的全文」,不能只扫 emitted。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -457,7 +427,6 @@ describe('Claude Code translator leaked tool markup guard (#2518)', () => {
     pushResult(queue, ctx, `${preamble}${CLASS_B_LEAK}`);
 
     const events = await drain(queue);
-    // 尾段先按流式截断兜底补推给 UI,再触发泄漏判定。
     expect(
       events.some((e) => e.type === 'text' && (e.data as { text?: string }).text === CLASS_B_LEAK),
     ).toBe(true);

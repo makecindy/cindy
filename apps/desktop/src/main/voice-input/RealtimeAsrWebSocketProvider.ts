@@ -27,14 +27,12 @@ import {
 export type RealtimeAsrWebSocketProviderOptions = {
   accessTokenProvider: () => Promise<string | null>;
   connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
-  /** Optional WS origin hint so system proxy resolution can overlap connectionProvider(). */
   proxyHintUrl?: string;
   sourceLanguage?: string;
   recognitionHints?: AsrRecognitionHints;
   model?: string;
   realtimeUrl?: string;
   extraHeaders?: Record<string, string>;
-  /** Non-secret identity used to prevent warm-socket reuse across credentials. */
   credentialCacheKey?: string;
   pcmSampleRate?: number;
   protocolProfile?: VoiceInputRealtimeProtocolProfile;
@@ -42,12 +40,7 @@ export type RealtimeAsrWebSocketProviderOptions = {
   connectTimeoutMs?: number;
   missingCredentialMessage?: string;
   errorFallbackMessage?: string;
-  /** Replace upstream application error text with errorFallbackMessage. */
   redactUpstreamErrors?: boolean;
-  /**
-   * Called with the token from accessTokenProvider when the WebSocket handshake is
-   * rejected with HTTP 401. Only the Cindy AI key (gateway proxy) path passes it.
-   */
   onAuthorizationRejected?: (accessToken: string) => void;
 };
 
@@ -59,35 +52,12 @@ const FLUSH_TIMEOUT_MS = 4_000;
 const MIN_COMMIT_AUDIO_MS = 100;
 const QWEN_SERVER_VAD_THRESHOLD = 0.0;
 const QWEN_SERVER_VAD_SILENCE_DURATION_MS = 400;
-// Throttle how often we report appendAudio queueing to keep dev logs readable
-// when the transport is reconnecting and chunks arrive every ~40ms.
 const APPEND_QUEUE_LOG_THROTTLE_MS = 2_000;
-// Cap on the unacknowledged-audio replay buffer used during transport
-// recover(). 60s of 24 kHz mono PCM16 is ~2.88 MB — well within
-// main-process budget — and long enough to cover reconnect windows while
-// bounded enough to not pile up indefinitely if the upstream transport stays
-// unavailable.
 const MAX_REPLAY_BUFFER_MS = 60_000;
 const RECOVER_TIMEOUT_MS = 8_000;
-// Send a WebSocket ping every 25s. Many corporate NATs / Wi-Fi APs silently
-// reap idle TCP connections after 30-60s; a 25s ping keeps the upstream
-// firewall map fresh and gives us a way to detect a dead peer that is not
-// otherwise surfacing as a close event.
 const KEEPALIVE_PING_INTERVAL_MS = 25_000;
 const KEEPALIVE_PONG_TIMEOUT_MS = 8_000;
-// When a partial arrives, audio sent more than this many milliseconds ago is
-// almost certainly already processed on the server side and safe to drop from
-// the replay buffer. Audio newer than this might still be in the server's
-// pre-partial pipeline and would be LOST when the socket closes — keeping it
-// in the replay buffer means a transport recovery re-sends those last frames
-// into the fresh session instead of leaving a gap. The cost is a small amount
-// of duplicate text at the recovery seam (typically <1 character of overlap),
-// which is far less surprising to the user than silently swallowed syllables.
 const PARTIAL_CONFIRMATION_LATENCY_MS = 1_500;
-// Diagnostic summary cadence. We emit a single "transport_health" debug line
-// every N ms while a session is active so post-mortem log inspection can
-// answer "were we sending audio? was the server responding?" without having
-// to enable the full recorder. Cheap (one log line per interval).
 const TRANSPORT_HEALTH_LOG_INTERVAL_MS = 5_000;
 const log = createLogger('voice-input:realtime-asr-websocket');
 
@@ -103,12 +73,6 @@ type WarmRealtimeSession = {
   createdAt: number;
   ready: boolean;
   promptFallbackActive: boolean;
-  // Resolves when session.updated has been received (so the socket is
-  // actually usable for transcription), rejects on handshake error / close.
-  // Stored so a second prewarm call with matching config awaits the existing
-  // handshake instead of returning Promise.resolve() while the socket is
-  // still in CONNECTING — which used to mislead benchmark + production paths
-  // into thinking prewarm was complete when it wasn't.
   readyPromise: Promise<void>;
   detach: () => void;
   close: () => void;
@@ -123,16 +87,7 @@ type TakenWarmRealtimeSession = {
 
 let warmRealtimeSession: WarmRealtimeSession | null = null;
 let warmRealtimeSessionGeneration = 0;
-// Same-key in-flight dedup: a second prewarm for the SAME (model, language)
-// returned the same in-flight promise immediately. Kept for callers that
-// want fast same-config short-circuit before the chain serializer below.
 const inFlightWarmPrewarms = new Map<string, Promise<void>>();
-// Different-key serializer: all createWarmRealtimeSession calls are
-// queued through this chain so two concurrent prewarms with different
-// configs (e.g. user toggles language inside 200ms) cannot both open a
-// socket and race to assign warmRealtimeSession. Each link re-checks the
-// world after its turn — if a previously queued prewarm already settled a
-// matching warm session, the later link returns without creating another.
 let warmPrewarmChain: Promise<void> = Promise.resolve();
 
 export function invalidatePrewarmedRealtimeAsrWebSocketSession(): void {
@@ -240,7 +195,6 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
     protocolProfile,
   );
 
-  // Fast-path 1: an existing warm session already matches.
   if (isExistingWarmMatch(
     warmRealtimeSession,
     connection.connectionKey,
@@ -251,22 +205,13 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
     pcmSampleRate,
     protocolProfile,
   )) {
-    // Return the existing readiness promise — if the socket is still mid-
-    // handshake, callers wait for session.updated before treating the warm
-    // session as usable. Treat readyPromise rejections as "not warmed" so
-    // the caller's broader prewarm flow can fall through gracefully.
     return warmRealtimeSession!.readyPromise.catch(() => undefined);
   }
-  // Fast-path 2: a same-key prewarm is already queued — share its promise.
   const inFlightSameKey = inFlightWarmPrewarms.get(configKey);
   if (inFlightSameKey) return inFlightSameKey;
 
-  // Queue on the global chain so any different-key prewarm finishes (and
-  // potentially supersedes our need) before we create another socket.
   const next = warmPrewarmChain.then(async () => {
     if (generation !== warmRealtimeSessionGeneration) return;
-    // Re-check after the wait — a prior queued prewarm may have created
-    // exactly the warm session we wanted, in which case we're done.
     if (isExistingWarmMatch(
       warmRealtimeSession,
       connection.connectionKey,
@@ -279,9 +224,6 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
     )) {
       return;
     }
-    // Otherwise tear down whatever's there (different config) and create
-    // ours. createWarmRealtimeSession returns a promise that settles when
-    // session.updated arrives; awaiting here keeps the chain serialized.
     warmRealtimeSession?.close();
     await createWarmRealtimeSession(
       options,
@@ -363,20 +305,12 @@ function createWarmRealtimeSession(
   pcmSampleRate: number,
   protocolProfile: VoiceInputRealtimeProtocolProfile,
 ): Promise<void> {
-  // Capture the readiness promise here so the warm session object can store
-  // a reference to it (see WarmRealtimeSession.readyPromise). A subsequent
-  // prewarm call with matching config can then await this exact handshake
-  // instead of returning Promise.resolve() while the socket is still in
-  // CONNECTING / pre-session.updated state.
   const readyPromise: Promise<void> = (async (): Promise<void> => {
     const accessToken = await options.accessTokenProvider();
     if (!accessToken) return;
     if (generation !== warmRealtimeSessionGeneration) return;
 
-    // `ws` 不吃系统代理;直连时 agent 为 undefined,行为与不传一致。
     const wsAgent = await createOutboundHttpAgent(connection.realtimeUrl);
-    // 代理解析是一次异步往返,期间预热世代可能已经翻篇(用户开录 / 换配置),
-    // 那就别再建这条预热连接 —— 它不会被任何人回收。
     if (generation !== warmRealtimeSessionGeneration) return;
 
     await new Promise<void>((resolve, reject) => {
@@ -435,12 +369,7 @@ function createWarmRealtimeSession(
         settled = true;
         if (warmRealtimeSession?.socket === socket) warmRealtimeSession = null;
         cleanup();
-        // A readiness failure can happen after the upgrade succeeds. Do not
-        // leave that unauthenticated/idle socket alive after its promise has
-        // rejected; it can otherwise linger until the upstream closes it.
         if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-          // ws aborts a pending handshake with an asynchronous error, after
-          // cleanup removed onError. Keep it handled until the socket is gone.
           if (socket.readyState === WebSocket.CONNECTING) socket.on('error', () => undefined);
           socket.terminate();
         }
@@ -450,9 +379,6 @@ function createWarmRealtimeSession(
         if (settled) return;
         settled = true;
         cleanup();
-        // Keep the socket and its keepalive alive for reuse, but remove the
-        // one-shot readiness listeners. `detach()` later clears keepalive when
-        // the provider takes ownership.
         socket.on('pong', onPong);
         socket.on('close', onClose);
         socket.on('error', onError);
@@ -623,13 +549,6 @@ export function buildSessionUpdateMessage(
   const language = openAiLanguageCode(sourceLanguage);
   if (protocolProfile === 'qwen-asr-server-vad') {
     const corpusText = buildQwenAsrCorpusText(recognitionHints);
-    // DashScope realtime ASR is not wire-compatible with OpenAI's nested
-    // transcription session schema. It also uses DashScope's audio format
-    // label (`pcm`) rather than OpenAI's `pcm16`; LiteLLM passes this value
-    // through and Qwen rejects `pcm16`. The service runs in server-VAD mode:
-    // it emits speech_started/speech_stopped and commits audio on its own, so
-    // this profile deliberately does not use client-side
-    // input_audio_buffer.commit on stop.
     return {
       event_id: buildRealtimeEventId('session_update'),
       type: 'session.update',
@@ -701,15 +620,6 @@ function buildRealtimeEventId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
-/**
- * Realtime transcription provider for OpenAI-compatible ASR sockets.
- *
- * The renderer still owns microphone capture. This main-process provider keeps
- * credentials private, converts 16 kHz PCM to the upstream-required sample
- * rate, and emits aggregate transcript drafts as realtime deltas arrive. The
- * protocol profile decides whether stop finalizes by client commit (OpenAI) or
- * by server-VAD session finish (Qwen/DashScope).
- */
 export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private readonly accessTokenProvider: () => Promise<string | null>;
   private readonly connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
@@ -747,35 +657,16 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private partialsByItem = new Map<string, string>();
   private finalsByItem = new Map<string, string>();
   private intentionalClose = false;
-  // Diagnostics: appendAudio is called every ~40ms. If the socket is not OPEN
-  // we still keep the chunk in the replay buffer, but it did not leave on the
-  // live WebSocket. Track that queued-not-sent-live amount so logs don't make
-  // replayable audio look like lost audio.
   private queuedAppendCount = 0;
   private queuedAppendMs = 0;
   private lastQueueLogAt = 0;
-  // Application-level keepalive. Even with TCP keepalive, intermediate NATs
-  // sometimes drop the connection without the kernel noticing. A periodic WS
-  // ping (and a pong deadline) lets us actively confirm the peer is reachable.
   private keepAliveTimer?: ReturnType<typeof setInterval>;
   private pongTimeoutTimer?: ReturnType<typeof setTimeout>;
-  // Audio that we have shipped to the server but the server has not yet
-  // acknowledged with a partial/completed transcription event. Used by
-  // recover() to replay into a fresh session after an explicit transport
-  // failure, without treating ordinary partial gaps as failures.
-  //
-  // Stored in the same encoding we send (provider-specific PCM mono format) to
-  // avoid re-resampling on replay.
   private unconfirmedAudio: Array<{ pcm: Buffer; durationMs: number; addedAt: number }> = [];
   private unconfirmedAudioMs = 0;
-  // Set during recover(); blocks resetTranscriptState from clearing the
-  // replay buffer when the helper start() inside recover runs.
   private inRecovery = false;
   private recoveryPromise?: Promise<void>;
   private stopRequested = false;
-  // Diagnostic counters reset on every fresh start() (live + recover). Used
-  // by the periodic transport_health summary so we can tell post-hoc whether
-  // we were sending audio and whether the upstream was responding.
   private sentChunkCount = 0;
   private sentAudioMs = 0;
   private inboundMsgCount = 0;
@@ -785,8 +676,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private serverVadFinishRequested = false;
   private healthLogTimer?: ReturnType<typeof setInterval>;
   private inboundTypesSeenThisSession = new Set<string>();
-  // Optional full-fidelity recording of audio + WS messages, gated by
-  // XDT_VOICE_INPUT_RECORD. One recorder per provider instance.
   private readonly recorder: VoiceInputSessionRecorder | null;
 
   constructor(options: RealtimeAsrWebSocketProviderOptions) {
@@ -904,7 +793,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     const wsAgent = canReuseHint
       ? await hintedAgentPromise
       : await createOutboundHttpAgent(realtimeUrl);
-    // 代理解析期间可能已停录:复查后再建连,不留没人回收的 socket。
     if (this.stopRequested) throw new Error('Realtime ASR connection stopped.');
     const socket = new WebSocket(realtimeUrl, {
       headers: realtimeHeaders(accessToken, {
@@ -941,7 +829,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     });
     socket.on('pong', () => {
       if (this.socket !== socket) return;
-      // Pong cleared the in-flight timeout. The next ping arms a fresh one.
       this.clearPongTimeout();
     });
     socket.on('close', (code, reason) => {
@@ -957,10 +844,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
         queuedAppendMs: Math.round(this.queuedAppendMs),
       });
       if (isStale) {
-        // recover()/restart() already replaced this socket. The instance
-        // fields (intentionalClose, startReject, connected, sessionReady) now
-        // belong to the new session — touching them or emitting a disconnect
-        // would tear down the live session that just superseded us.
         return;
       }
       const wasIntentional = this.intentionalClose;
@@ -977,10 +860,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       const isStale = this.socket !== socket;
       log.warn('connection error', { error: error.message, isStale });
       if (isStale) return;
-      // Force the session into a disconnected shape so appendAudio stops
-      // pretending to send and the controller surfaces the failure. Without
-      // this, an errored-but-still-OPEN socket would keep accepting appendAudio
-      // calls that only pile up in the replay buffer until the user gives up.
       this.connected = false;
       this.sessionReady = false;
       this.stopKeepAlive();
@@ -1021,10 +900,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
         }
         reject(error);
       };
-      // All OpenAI-compatible realtime ASR providers wait for the same
-      // start barrier: socket open + session.updated. Surface a precise start
-      // failure here instead of letting renderer watchdogs show the generic
-      // "did not finish starting" message.
       const connectTimer = setTimeout(() => {
         log.warn('realtime asr connection timed out before ready', {
           providerKind: this.providerKind,
@@ -1045,9 +920,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
           return;
         }
         const statusMessage = response.statusMessage ? ` ${response.statusMessage}` : '';
-        // Include the dialed host/path + gateway trace id: a handshake 404
-        // against a gateway missing the ASR passthrough route is otherwise
-        // indistinguishable from an upstream failure (issue #220).
         const traceId = describeAsrHandshakeTraceId(response.headers);
         const target = describeAsrWebSocketTarget(this.activeRealtimeUrl);
         fail(new Error(
@@ -1073,23 +945,13 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     const inputRate = trace?.sampleRate ?? 16_000;
     const durationMs = trace?.durationMs ?? estimatePcmDurationMs(chunk.byteLength, inputRate);
 
-    // Mirror the original input chunk to disk before any resampling so the
-    // recording captures exactly what the mic produced. Cheap when recorder
-    // is null; never throws upstream.
     if (this.recorder) {
       this.recorder.recordAudio(Buffer.from(chunk), inputRate);
     }
 
-    // Resample once. We need the provider-specific PCM form for both the live
-    // send and the replay buffer, so doing it here avoids a second resample on
-    // recover.
     const pcmForProvider = resamplePcm16(Buffer.from(chunk), inputRate, this.pcmSampleRate);
     if (pcmForProvider.length === 0) return;
 
-    // Always retain audio in the unconfirmed-replay buffer, even when the
-    // socket is currently down. Transport recovery will dial a fresh session
-    // and replay this buffer; chunks captured during the brief reconnect
-    // window would otherwise be lost.
     this.bufferUnconfirmedAudio(pcmForProvider, durationMs);
 
     if (!this.connected || !this.sessionReady || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
@@ -1117,9 +979,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.lastSendAt = Date.now();
   }
 
-  // Single send path so the recorder + per-message logging see EVERY outbound
-  // message (sessionUpdate, append, commit) without each call site having to
-  // remember to record. Returns true if the message left the socket.
   private sendWs(message: Record<string, unknown>): boolean {
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -1145,11 +1004,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.unconfirmedAudioMs = 0;
   }
 
-  // Drop chunks whose `addedAt` is older than `cutoffMs`. Used after a partial
-  // event: audio sent more than ~PARTIAL_CONFIRMATION_LATENCY_MS ago is almost
-  // certainly already inside the server's transcription pipeline. Newer audio
-  // might still be queued and would be lost on socket close, so we keep it in
-  // the replay buffer for recover().
   private trimUnconfirmedAudioOlderThan(cutoffMs: number): void {
     while (this.unconfirmedAudio.length > 0 && this.unconfirmedAudio[0].addedAt < cutoffMs) {
       const dropped = this.unconfirmedAudio.shift();
@@ -1224,10 +1078,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       ]);
       this.teardownRecoveredSocketAfterStop();
     }
-    // Recovery also tears down the socket between re-dials; keep the recorder
-    // open across that boundary so the WS log captures the full lifetime of
-    // the run including replay. Final flush + WAV happens when the controller
-    // is done with this provider, signalled by dispose().
   }
 
   private teardownRecoveredSocketAfterStop(): void {
@@ -1245,13 +1095,7 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     }
   }
 
-  // Called by the IPC handler when the run truly ends (after stop() and any
-  // pending refines). Ensures the recorder flushes its WAV/meta before the
-  // provider is GC'd.
   async dispose(): Promise<void> {
-    // Fallback candidates can be disposed directly when their start attempt
-    // times out or loses a hedge. Make dispose self-contained so a provider
-    // cannot leave a connecting websocket alive when the wrapper skips it.
     if (!this.stopRequested) await this.stop();
     this.stopHealthLog();
     if (this.recorder) {
@@ -1344,11 +1188,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       return;
     }
     if (!isRecord(event) || typeof event.type !== 'string') return;
-    // Record EVERY inbound message before dispatching. The recorder strips
-    // bulky payloads (transcript text included for delta events because it's
-    // small enough to keep) so the JSONL stays inspectable. Diagnostic
-    // counters are updated in lockstep so the periodic health log can answer
-    // "is the server actually responding right now?".
     if (this.recorder) {
       this.recorder.recordWs('inbound', event);
     }
@@ -1357,9 +1196,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.lastInboundAt = Date.now();
     if (!this.inboundTypesSeenThisSession.has(event.type)) {
       this.inboundTypesSeenThisSession.add(event.type);
-      // First time seeing each type per session: log once at debug. delta
-      // events are noisy if logged every time but the FIRST one is the most
-      // valuable signal post-mortem ("did transcription start at all?").
       log.debug('inbound message type seen', {
         type: event.type,
         sinceConnectMs: this.lastInboundAt - (this.lastSendAt || this.lastInboundAt),
@@ -1446,14 +1282,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     const next = `${this.partialsByItem.get(event.item_id) ?? ''}${event.delta}`;
     this.partialsByItem.set(event.item_id, next);
     this.segmentCallback?.({ id: event.item_id, order: this.itemOrder.indexOf(event.item_id), text: next, final: false });
-    // Trim — not clear — the replay buffer. The partial event reflects audio
-    // that the server's transcription pipeline has already consumed, but we
-    // don't know exactly which frames; the safe assumption is "anything older
-    // than the typical pipeline latency". Audio newer than that may still be
-    // queued inside the server and would be lost on a transport-recovery
-    // socket close. Keeping it in the buffer means recover() re-sends those
-    // last frames into the fresh session, at the cost of <1 character of
-    // duplicate text at the seam — which is fine, dropping syllables is not.
     this.trimUnconfirmedAudioOlderThan(Date.now() - PARTIAL_CONFIRMATION_LATENCY_MS);
     this.callback({ type: 'partial', text: this.aggregateTranscript(), at: Date.now() });
   }
@@ -1461,12 +1289,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private handleText(event: Record<string, unknown>): void {
     if (typeof event.item_id !== 'string' || typeof event.text !== 'string') return;
     this.registerItem(event.item_id);
-    // DashScope qwen3-asr-flash-realtime sends `.text` as the current full
-    // hypothesis and `.stash` as the unstable preview tail for the item, while
-    // OpenAI sends `.delta` as append-only chunks. Store text + stash as a
-    // replaceable partial so realtime display tracks upstream corrections
-    // without duplicating text on every event; completed.transcript remains the
-    // final source of truth.
     const preview = `${event.text}${typeof event.stash === 'string' ? event.stash : ''}`;
     this.partialsByItem.set(event.item_id, preview);
     this.segmentCallback?.({ id: event.item_id, order: this.itemOrder.indexOf(event.item_id), text: preview, final: false });
@@ -1478,12 +1300,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     if (this.protocolProfile !== 'qwen-asr-server-vad') return false;
     if (!this.serverVadFinishRequested) return false;
     if (!this.aggregateTranscript()) return false;
-    // Official DashScope/Qwen realtime ASR server-VAD mode disables manual
-    // input_audio_buffer.commit; stop is finalized with session.finish. Some
-    // LiteLLM/DashScope passthrough responses can still surface a late commit
-    // buffer error after finish even though transcription text has already
-    // arrived. Treat that specific stop-time error as non-fatal so the
-    // controller can keep waiting for refinement instead of pasting raw ASR.
     return /input_audio_buffer|commit/i.test(message);
   }
 
@@ -1505,10 +1321,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.itemEndpoints.delete(event.item_id);
     this.partialsByItem.delete(event.item_id);
     if (this.pendingCommitCount > 0) this.pendingCommitCount -= 1;
-    // A completed item means the server consumed that utterance, not
-    // necessarily audio already sent for the next utterance in server-VAD mode.
-    // Keep the same short latency tail as partial updates so recover() can
-    // replay newer audio if the transport drops right after completion.
     this.trimUnconfirmedAudioOlderThan(Date.now() - PARTIAL_CONFIRMATION_LATENCY_MS);
     const aggregateTranscript = this.aggregateTranscript();
     log.debug('transcription completed', {
@@ -1565,10 +1377,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.inboundTypesSeenThisSession = new Set();
     this.stopKeepAlive();
     this.stopHealthLog();
-    // Brand-new external session: drop everything. Replay buffer AND already-
-    // delivered transcript text must survive recover()'s internal start() call,
-    // so the new session's items append to the same itemOrder and the user
-    // sees one continuous transcription instead of a hard reset.
     if (!this.inRecovery) {
       this.itemOrder = [];
       this.partialsByItem = new Map();
@@ -1799,12 +1607,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.inRecovery = true;
     const startedAt = Date.now();
     const replayMs = this.unconfirmedAudioMs;
-    // Freeze any in-progress item before tearing the session down. Its partial
-    // text was already delivered to the controller (and on to the renderer),
-    // so dropping it here would make the visible draft suddenly shrink. The
-    // audio that would have extended this item lives in the unconfirmed
-    // replay buffer; the new session will assign NEW item_ids to that audio,
-    // which simply append to itemOrder and produce a continuous transcript.
     let frozenPartialItems = 0;
     for (const [itemId, partialText] of this.partialsByItem) {
       if (partialText && !this.finalsByItem.has(itemId)) {
@@ -1822,9 +1624,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     try {
       await this.stopSocket({ forRecovery: true });
       if (this.stopRequested) return;
-      // Internal recovery intentionally closes the old socket. Its close
-      // handler checks socket identity before touching instance state, so the
-      // reconnect cannot emit a stale disconnect into the controller.
       const startPromise = this.start({ recovering: true });
       const startResult = await Promise.race<'ok' | 'timeout'>([
         startPromise.then(() => 'ok' as const),
@@ -1842,15 +1641,8 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       if (!socket || socket.readyState !== WebSocket.OPEN || !this.sessionReady) {
         throw new Error('recover: socket not ready after reconnect');
       }
-      // Replay every unacknowledged chunk into the new session, in order. We do
-      // not finalize here: OpenAI/manual sessions are committed by flush(), and
-      // Qwen/server-VAD sessions are finished by flush(). The next
-      // partial/completed event drains the replay buffer.
       let replayedMs = 0;
       for (const { pcm, durationMs } of this.unconfirmedAudio) {
-        // Don't double-count replay against sentChunkCount/sentAudioMs — the
-        // health summary tracks original mic flow, replay is a separate signal.
-        // Recorder still gets the message so the WS log captures the replay.
         socket.send(JSON.stringify(buildAppendAudioMessage(pcm.toString('base64'), this.protocolProfile)));
         if (this.recorder) {
           this.recorder.recordWs('outbound', { type: 'input_audio_buffer.append', audio_b64_len: Math.ceil(pcm.length * 4 / 3), replay: true });
@@ -1867,12 +1659,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     }
   }
 
-  // Periodic transport_health log: cheap, always-on debug line that gives
-  // post-mortem visibility into "did we send audio in the last 5s? did the
-  // server send anything?". The original symptom was a long no-delta window
-  // with ZERO log lines from the provider — making it impossible to tell
-  // whether the upstream stopped responding or our send path stopped firing.
-  // This closes that gap without requiring full XDT_VOICE_INPUT_RECORD recording.
   private startHealthLog(): void {
     this.stopHealthLog();
     let prevSent = this.sentChunkCount;
@@ -1944,9 +1730,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       log.warn('keepalive pong timeout, terminating socket', {
         timeoutMs: KEEPALIVE_PONG_TIMEOUT_MS,
       });
-      // terminate() bypasses the close handshake. We treat pong-timeout as a
-      // dead transport: graceful close would just stall waiting for a peer
-      // that already proved it cannot answer.
       socket.terminate();
     }, KEEPALIVE_PONG_TIMEOUT_MS);
   }

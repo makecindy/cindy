@@ -49,8 +49,6 @@ import {
   readContributionInstallation,
 } from './prepared.js';
 
-// Only a commit that may have reached the server needs to survive this process.
-// Preparing a ticket and uploading bytes do not create a review submission.
 const pendingCommitSchema = z.object({
   operationId: z.string(),
   request: wire.contributionRequest,
@@ -146,7 +144,6 @@ function assertClientPublishingTarget(plugin: Pick<wire.MyPluginSummary, 'publis
     throwIpcError('OFFICIAL_PLUGIN_GITHUB_REQUIRED', 'Submit official public plugins through GitHub to keep repository source complete and maintainable');
 }
 
-/** Resolve an existing public target only through a server-authorized identity, never package authorship. */
 export async function prepareContribution(
   instanceId: string,
   source: 'manual' | 'ai',
@@ -157,7 +154,6 @@ export async function prepareContribution(
   const initial = readContributionInstallation(instanceId, expected);
   const binding = { directory: initial.ghost.dir, approvalToken: ghostInstallApprovalToken(initial.ghost.approval) };
   const targetId = initial.source.kind === 'public-market' ? initial.source.pluginId : null;
-  // A downloaded package needs current publishing ACL BEFORE reading its bytes.
   if (targetId) {
     const target = await api.detail(targetId);
     assertClientPublishingTarget(target.plugin);
@@ -169,7 +165,6 @@ export async function prepareContribution(
     if (JSON.stringify(current.source) !== JSON.stringify(initial.source))
       throwIpcError('PRECONDITION_FAILED', 'Publishing source changed');
   }
-  // Also bind callers without a Renderer-supplied binding across asynchronous pruning.
   const prepared = await prepareInstalledContribution(instanceId, source, binding);
   const entry = getPreparedContribution(prepared.preparedId);
   try {
@@ -204,7 +199,6 @@ export async function prepareContribution(
 
 export async function discardContribution(preparedId: string): Promise<void> {
   const entry = getPreparedContribution(preparedId);
-  // A running submission owns its bytes until the current action finishes.
   if (entry.pinned) return;
   await releasePreparedContribution(preparedId);
 }
@@ -231,8 +225,6 @@ export async function submitContribution(
     if (active) return view(active);
     throwIpcError('PRECONDITION_FAILED', 'This submission is already starting');
   }
-  // Take ownership before validation yields, so closing the preview cannot
-  // discard the bytes that this submission is about to send.
   entry.pinned = true;
   let active: Submission | undefined;
   try {
@@ -273,8 +265,6 @@ export async function submitContribution(
   }).finally(() => {
     value.stage = 'complete';
     void releasePreparedContribution(preparedId);
-    // A short-lived result lets the current UI/tool finish reading its progress.
-    // Published versions and history are read from the server, never this map.
     const timer = setTimeout(() => {
       if (submissions.get(preparedId) === value) submissions.delete(preparedId);
     }, 30 * 60_000);
@@ -368,8 +358,6 @@ async function submit(value: Submission, assertCaller?: () => Promise<void>): Pr
           onBytes: () => { try { assertCurrent(); } catch { controller.abort(); } },
         });
       } catch (error) {
-        // The uploader may have sent the bytes despite losing the response.
-        // Commit this same operation; never upload the package a second time.
         if (!(error instanceof Error) || !('disposition' in error) || error.disposition !== 'commit_same_upload') throw error;
       } finally {
         await handle.close();
@@ -378,8 +366,6 @@ async function submit(value: Submission, assertCaller?: () => Promise<void>): Pr
   }
   assertCurrent();
   const operationId = value.operation!.operationId;
-  // No local package history is needed: after PUT, any ambiguous commit can be
-  // reconciled using this server operation alone. Never re-upload on that path.
   const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
   values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
     installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
@@ -428,8 +414,6 @@ function releaseView(
           description: content.manifest.description ?? '',
           iconUrl: content.icon?.url ?? null,
           permissions: parsed?.ok ? ghostPermissionItems(parsed.manifest) : [],
-          // Preserve the complete server projection, including capabilities unknown to
-          // this client, without inventing current content for historical submissions.
           manifestView: content.manifestView,
         }
       : null,
@@ -528,8 +512,6 @@ export async function myPluginDetail(
 ): Promise<MyPluginDetailView> {
   const api = new ContributionApi();
   const result = await api.detail(pluginId);
-  // A later history page has its own read timestamp; never replace the detail
-  // market/latest snapshot with fields reconstructed from that event stream.
   const history = cursor ? await api.history(pluginId, cursor) : null;
   return {
     plugin: pluginView(result.plugin, result.latestSubmissionContent),

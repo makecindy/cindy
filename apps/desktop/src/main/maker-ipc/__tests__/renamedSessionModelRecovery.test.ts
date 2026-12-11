@@ -12,7 +12,6 @@ vi.mock('../../localDb/client/current.js', () => ({
   }) }) }) } }),
 }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => landing.catalog }));
-// Only the other landing factories use harness selection; do not load its host graph here.
 vi.mock('../sessionRuntimeHarnessSelection.js', () => ({ pendingHarnessRuntimeMutation: vi.fn() }));
 
 const route = {
@@ -87,15 +86,6 @@ describe('recoverRenamedSessionModelBeforeSend', () => {
 });
 
 describe('send-time renamed-model recovery', () => {
-  // Unit regression: neither a cold empty pool nor an unavailable retained list
-  // proves there is no rename. Exercise the production factory and provider
-  // projection with the retired ID still present after discovery failed; an
-  // empty-only fallback misses it. Native discovery owns retries: a failed
-  // refresh is read once, and a suspended provider is never revived. Alias
-  // metadata is presentation, not evidence of readiness. Claude's async probe
-  // must settle before reading the recovery view. Keep every unrelated native
-  // reader pending: neither OpenAI -> Claude nor Claude -> OpenAI may delay
-  // recovery, and neither account display nor media readiness is queried.
   it.each([
     { providerId: 'openai', unavailable: false, suspended: false, retainedFailure: false },
     { providerId: 'openai-sub-cold', unavailable: false, suspended: false, retainedFailure: false },
@@ -150,8 +140,6 @@ describe('send-time renamed-model recovery', () => {
           if (!claude) return options.snapshotOnly ? false : otherDiscovery;
           if (options.snapshotOnly) return loaded || unavailable;
           const probing = discover();
-          // Match the production reader: ordinary lists start Claude discovery
-          // in the background; routing must explicitly wait for its result.
           return options.waitForDiscovery ? probing : true;
         },
         openai: options => claude ? options.snapshotOnly ? false : otherDiscovery
@@ -179,8 +167,6 @@ describe('send-time renamed-model recovery', () => {
       releaseDiscovery();
       await vi.advanceTimersByTimeAsync(0);
       expect(completed).toBe(true);
-      // Native Claude ids are not bridge-prefix renames. Its observable contract
-      // is waiting for discovery, without inventing an unsupported replacement.
       if (claude || suspended || retainedFailure) expect(apply).not.toHaveBeenCalled();
       else expect(apply.mock.calls[0]?.slice(0, 3)).toEqual(['cold-send', renamed, providerId]);
       expect(readAccount).not.toHaveBeenCalled();
@@ -199,10 +185,6 @@ describe('send-time renamed-model recovery', () => {
     }
   });
 
-  // Unit regression: the production send-time factory used a live provider read, so an
-  // unrelated stalled account/model refresh delayed even an unchanged route. The existing
-  // pure recovery tests do not exercise that read. Keep discovery pending and require the
-  // send check (including a real rename) to finish using the provider service's snapshot.
   it.each([
     { model: 'gpt-6-luna', renamed: false },
     { model: 'chatgpt/gpt-6-luna', renamed: true },
@@ -255,9 +237,6 @@ describe('send-time renamed-model recovery', () => {
     }
   });
 
-  // Unit regression: Node Host callers may return minimal provider views without
-  // an `auth` descriptor when a route has no models for the target agent yet
-  // (e.g. after switching engines). Recovery must fall back without throwing.
   it('handles a partial provider view without auth metadata during recovery fallback', async () => {
     landing.row = { ...route, providerId: 'prov-a' };
     landing.catalog = { version: 'test', providers: [] };

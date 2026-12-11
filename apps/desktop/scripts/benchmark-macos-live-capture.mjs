@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Explicit interactive macOS benchmark. Covers one display with generated
-// pixels, runs real pre/post capture helpers, then closes all owned processes.
-// Images stay in memory; no clipboard access or screenshot upload.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -62,7 +59,7 @@ try {
   const fixture=connection(path.join(temp,'pattern'),[]);
   report.display=JSON.parse(await fixture.read());
   console.log(JSON.stringify({display:report.display}));
-  await delay(300); // Explicit live integration: wait for WindowServer composition.
+  await delay(300);
   await request(fixture,'moving\n');
   for(const side of ['before','after','after','before']) {
     const client=connection('/usr/bin/time',['-l',path.join(temp,side),String(report.display.display),
@@ -80,10 +77,8 @@ try {
       await delay(Math.max(0,100-(performance.now()-tick)));
     }
     const sampleMs=performance.now()-start;
-    // Pause while the source keeps changing, then request another frame.
     await delay(1000);
     const resumed=JSON.parse(await request(client,'f'));assert(resumed.jpeg);
-    // A truly static display remains available without waiting for a new update.
     await request(fixture,'static\n');await delay(150);
     const staticA=JSON.parse(await request(client,'f'));
     const staticB=JSON.parse(await request(client,'f'));

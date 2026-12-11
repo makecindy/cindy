@@ -22,7 +22,6 @@ async function fixture(kind: NativeHistoryManifest['kind'], content: string): Pr
   return { file, manifest: { kind, nativeId, bytes: Buffer.byteLength(content), sha256: await nativeHistoryDigest(file) } };
 }
 
-// Standard regression: native-history transfer must locate a secondary profile before restoring it.
 it.each([false, true])('restores Claude messages, compaction and tool output under a new native identity without changing the source (secondary=%s)', async (secondary) => {
   const rows = [
     { type: 'user', sessionId: nativeId, uuid: 'user-message', message: { content: 'Keep the exact original requirements' } },
@@ -54,7 +53,6 @@ it('restores all Codex rollout records and rewrites the native state identity to
   const restored = await nativeHistoryStorage(mocks.root).restore(file, manifest, '/target/project', () => {});
   expect(restored).not.toBe(nativeId);
   expect(await fs.readFile(target, 'utf8')).toBe(content.replace(nativeId, restored));
-  // Real app-server thread/resume rejects noncanonical names even when the state row exists.
   const filename = mocks.importThread.mock.calls[0][0].rolloutFilename;
   expect(filename).toMatch(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[a-f0-9-]{36}\.jsonl$/);
   expect(filename.endsWith(`-${restored}.jsonl`)).toBe(true);
@@ -72,8 +70,6 @@ it('relocates the Pi header while preserving history and refusing source paths o
   await expect(storage.locate('pi', file)).rejects.toThrow('NATIVE_HISTORY_INVALID_ID');
   const restored = await storage.restore(file, manifest, '/target/project', () => {});
   expect(await storage.locate('pi', restored)).toEqual({ file: await fs.realpath(restored) });
-  // A live backup must read only the sessions directory, even for a .jsonl
-  // configuration artifact inside the same Pi home.
   const outsideSessions = path.join(mocks.root, 'pi-agent-home', 'config-fixture.jsonl');
   await fs.writeFile(outsideSessions, '{"synthetic":true}\n');
   await expect(storage.locate('pi', outsideSessions, true)).rejects.toThrow('NATIVE_HISTORY_INVALID_ID');

@@ -28,9 +28,6 @@ function connectionKind(id: string) {
 export async function mergeOpenAiPoolConnections(source: string, target: string, assertCurrent: () => void) {
   await withProviderGroupMutation(async () => {
     assertCurrent();
-    // The catalog was checked before waiting for the management lock. A source
-    // already moved elsewhere, or a destination that became an alias, cannot be
-    // used by this now-stale operation.
     if (readMergedProviderAccount(source) || readMergedProviderAccount(target)) {
       throw new Error('Providers cannot be merged');
     }
@@ -64,7 +61,6 @@ export async function mergeOpenAiPoolConnections(source: string, target: string,
   });
 }
 
-/** The legacy flat group is an import source only. The canonical pool controls local, owner and guest picks. */
 export async function migrateLegacyOpenAiPool(providerId: string, previous: ProviderGroupConfig) {
   const assertOwner = captureProviderManagementScope();
   await withProviderGroupMutation(async () => {
@@ -98,8 +94,6 @@ export async function migrateLegacyOpenAiPool(providerId: string, previous: Prov
     });
     const native = sources.flatMap(source => source.native);
     const byId = new Map(sources.flatMap(({ member, native }) => native.map(id => [id, member] as const)));
-    // First record the destination and its keys. Replaying an interrupted import
-    // repeats only metadata writes, never auth, quota or task dispatch.
     const keys = sources.filter(source => !source.native.length).map(({ member }) => ({
       connectionId: member.providerId, weight: member.weight, limit: member.limit,
       limitSet: member.limitSet, paused: member.paused,

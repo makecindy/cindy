@@ -1,6 +1,3 @@
-// Protects the release harness selection used by scripts/build.mjs: which agent
-// runtimes a standalone Host bundles, and that a bad selection fails before the
-// build instead of shipping a release without an agent. Unit tier, no I/O.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 

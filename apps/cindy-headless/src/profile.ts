@@ -238,8 +238,6 @@ export async function readProfile(profilePath: string, bundleRoot?: string): Pro
     if (activeLock.agentBinaryVersion !== profile.agentBinaryVersion) throw new Error('profile Agent version does not match profile.lock.json');
     if (activeLock.cindyUpstreamCommit !== CINDY_UPSTREAM_COMMIT) throw new Error('profile lock Cindy upstream commit is stale');
   }
-  // Profiles may travel with a release or checkout. Resolve relative binaries
-  // beside the profile instead of depending on the caller's current directory.
   profile.agentBinaryPath = resolveProfileResource(profile.agentBinaryPath, path.dirname(absolutePath), bundleRoot);
   const endpointOverride = profile.agentBackend === 'claude-code' || profile.agentBackend === 'pi'
     ? process.env.CINDY_HEADLESS_BASE_URL ?? process.env.ANTHROPIC_BASE_URL

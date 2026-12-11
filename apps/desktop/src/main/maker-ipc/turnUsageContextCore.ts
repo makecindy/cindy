@@ -14,9 +14,6 @@ import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import type { UsageBillingSource } from '@cindy/maker-shared/usage-cost-details';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 
-/** Non-secret billing identity captured with the existing product-turn metadata.
- * Deleting or editing a connection must not reclassify requests already sent.
- */
 export function captureTurnUsageContext(
   sessionId: string,
   providerId = getSessionProvider(sessionId),
@@ -81,8 +78,6 @@ export function turnBillingSource(context: TurnUsageContext, route: string): Usa
   };
 }
 
-/** Keep native subscription account aliases in local configuration. The ledger
- * needs the provider family and the billing method, never the account name. */
 export function tokenAttribution(billing: UsageBillingSource, context: TurnUsageContext) {
   const family = context.subscriptionKind === 'claude' ? 'anthropic'
     : context.subscriptionKind === 'codex' ? 'openai' : context.subscriptionKind;

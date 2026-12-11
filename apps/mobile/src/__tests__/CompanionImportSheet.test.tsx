@@ -244,7 +244,6 @@ it('advertises the bots category and shows bots with the handover note, owner al
   await click('Ada · OpenClaw');
   expect(container.textContent).toContain('devices.companionImport.botsNote OpenClaw');
   await click('devices.companionImport.bots');
-  // A short list needs no search field.
   expect(container.querySelector('input:not([type="checkbox"])')).toBeNull();
   expect(container.textContent).toContain('devices.companionImport.botOwner 222222222222222222');
   expect(container.textContent).not.toContain('devices.companionImport.botOwner ou_fixture');

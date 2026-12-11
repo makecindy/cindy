@@ -5,6 +5,7 @@
   "openInstallFailedBody": "インストール先のアドレスを手動でコピーし、Safari で開いてください。",
   "bundleAvailableBody": "新しいバージョンがあります。フルパッケージをダウンロードしてインストールし、更新してください。",
   "testFlightAvailableBody": "新しい TestFlight ビルド（{{version}}）があります。TestFlight を開いて更新してください。",
+  "testFlightNativeAvailableBody": "新しい TestFlight ビルド（{{version}}）にはネイティブ更新が含まれます。TestFlight を開いて更新してください。",
   "releaseNotes": "\n更新内容:\n{{notes}}",
   "forcedTitle": "更新が必要です",
   "goUpdate": "更新する",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "更新履歴を読み込めませんでした",
     "loadFailedBody": "通信状況を確認して再度お試しください。",
     "retry": "再試行"
+  },
+  "testFlight": {
+    "drawerTitle": "TestFlight の新バージョン",
+    "nativeUpdateSubtitle": "{{version}} · ネイティブ更新あり",
+    "viewAction": "表示",
+    "dismiss": "更新のお知らせを閉じる",
+    "updateAvailableBadge": "新版"
   }
 }

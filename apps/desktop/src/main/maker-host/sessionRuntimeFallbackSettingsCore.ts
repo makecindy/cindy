@@ -14,7 +14,6 @@ export interface SessionRuntimeFallbackSettings {
 
 const DEFAULTS: SessionRuntimeFallbackSettings = { enabled: false };
 
-/** The settings file in the profile root (the desktop's userData) given by the caller. */
 export function createSessionRuntimeFallbackSettingsFile(
   userDataDir: () => string,
 ): OverrideSettingsFile<SessionRuntimeFallbackSettings> {

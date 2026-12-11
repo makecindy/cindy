@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 一个供应商连接的订阅额度卡按「哪台电脑 + 哪个供应商」读(供应商组展开看每台的额度用)：
- *   - deviceId 为 null 读本机账号，不读任何远端镜像；
- *   - 指定电脑时经 device-link 查询那台的额度，按那台的供应商 id 读，不借用本机同名账号；
- *   - 没有受支持额度来源的连接两边都不读；Kimi 沿用自己的额度入口。
- */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { InvokeScheduler } from '../../../../../../../packages/device-link/src/invokeScheduler';
@@ -86,8 +80,6 @@ vi.mock('@/hooks/useProviderAccountUsage', async (importOriginal) => {
     useProviderAccountUsage: (...args: Parameters<typeof actual.useProviderAccountUsage>) => {
       const [source, agent, deviceId = null, options] = args;
       mocks.providerAccountUsageCalls.push([source?.id, deviceId]);
-      // Keep Kimi's real lifecycle coverage; only the upstream OpenCode Go card
-      // fixture supplies a snapshot, without enabling another account read.
       const mocked = source?.id === 'opencode-go' && mocks.providerAccountUsage !== null;
       const value = actual.useProviderAccountUsage(mocked ? undefined : source, agent, deviceId, options);
       return mocked ? mocks.providerAccountUsage : value;
@@ -190,8 +182,6 @@ afterEach(() => {
 const remaining = (card: ReturnType<typeof useDeviceProviderSubscriptionCard>) =>
   card?.windows.map((window) => [window.key, window.window.utilization]);
 
-// Unit r4480725235: both structured sources must use the actual card/account
-// lifecycle; OpenCode Go's upstream snapshot fixture did not cover live reads.
 const structuredQuotaCases = [
   { source: 'kimi', title: 'Kimi Code', upstream: 'https://api.kimi.com/coding/v1',
     kind: 'kimi-coding-quota', window: 'limit_7d', channel: 'maker:usage:kimi-coding' },
@@ -213,9 +203,6 @@ function openCodeLiveFixture(deviceId: string | null) {
 }
 
 describe('useDeviceProviderSubscriptionCard', () => {
-  // #15145 r4781495016, unit: real picker usage + real optional auth reader.
-  // Existing null/remote-device cases missed an explicit self ID in B's catalog
-  // outside AuthProvider. It must show local quota and never invoke itself.
   it('reads explicit self quota locally outside AuthProvider while retaining foreign device routing', () => {
     setCurrentAuthDeviceId('self-a');
     const hook = renderHook(({ deviceId }) => useProviderUsageSnapshots(claude, { deviceId }), {
@@ -228,10 +215,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(hook.result.current.claude?.fiveHour?.utilization).toBe(13);
     expect(mocks.remoteClaude.at(-1)).toEqual(['mini', 'anthropic-1a2b']);
   });
-  // Unit regression: the live group card's native Codex query omitted the
-  // default-account scope, so the real legacy handler returned the usable pool
-  // account's quota. Existing mocks returned identical data for scoped and pool
-  // reads. Also check Claude's equivalent path against the same pool boundary.
   it.each(['openai', 'anthropic'] as const)('keeps the exhausted %s default account separate from usable pool quota', async providerId => {
     mocks.realRemoteSubscription = true;
     const now = Date.now();
@@ -259,12 +242,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(result.current?.windows.every(item => item.window.utilization === 100)).toBe(true);
   });
 
-  // Unit / upstream 94b7271fc9 + provider-settings §4: Kimi's new quota source
-  // shares this entry with live group cards. Existing OAuth cases cannot detect
-  // the old catch-all xAI refresh. A remote Kimi card must render its own result
-  // without sending an xAI query. Unit r4421724529 / §10: the earlier case
-  // incorrectly kept the minute interval for live cards too. Separate ordinary
-  // minute reads from live 15s reads, including a pending periodic request.
   it.each(structuredQuotaCases.flatMap(source => [false, true].map(live => ({ ...source, live }))))(
     'keeps $source reads on its endpoint with live=$live cadence', async ({ live, ...source }) => {
     const kimi = Object.assign(provider('kimi-code', { method: 'apiKey' }), {
@@ -289,8 +266,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     invoke.mockResolvedValue(quota(76));
     await act(async () => vi.advanceTimersByTime(1));
     expect(remaining(card.result.current)).toEqual([[source.window, live ? 76 : 38]]);
-    // The host keeps successful snapshots for five minutes. Live polling must
-    // request fresh data via its existing throttled path; ordinary reads cache.
     expect(invoke.mock.calls.at(-1)?.[2]).toEqual([{ providerId: kimi.id, forceRefresh: live }]);
     if (live) {
       let finish!: (value: ReturnType<typeof quota>) => void;
@@ -298,7 +273,7 @@ describe('useDeviceProviderSubscriptionCard', () => {
       await act(async () => vi.advanceTimersByTime(15_000));
       expect(invoke).toHaveBeenCalledTimes(3);
       await act(async () => vi.advanceTimersByTime(45_000));
-      expect(invoke).toHaveBeenCalledTimes(3); // Periodic ticks share the pending read.
+      expect(invoke).toHaveBeenCalledTimes(3);
       await act(async () => finish(quota(84)));
       expect(remaining(card.result.current)).toEqual([[source.window, 84]]);
       invoke.mockResolvedValue(quota(91));
@@ -317,10 +292,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(invoke).toHaveBeenCalledTimes(reads);
   });
 
-  // Unit r4421282213 / provider-groups §10: OAuth visibility cases do not
-  // exercise the separate Kimi reader. Through the real card/account hook and
-  // host gate, initial hiding must prevent reads, hiding must stop its polling
-  // timer, and restoration must immediately show the newly queried quota.
   it.each(structuredQuotaCases.flatMap(source => (['document', 'native'] as const).flatMap(mode =>
     (source.source === 'opencode-go' ? [null, 'mini'] : ['mini']).map(deviceId => ({ ...source, mode, deviceId })))))(
     'pauses $source live reads on $deviceId while $mode visibility is hidden', async ({ mode, deviceId, ...source }) => {
@@ -378,9 +349,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     } finally { disposeGate(); }
   });
 
-  // Unit r4421407152 / provider-groups §10: the Kimi reader has its own
-  // request lifecycle. Settled visibility coverage missed recovery during a
-  // pending read, lost peer-only reconnects, and cancellation of that reread.
   it.each(structuredQuotaCases.flatMap(source => (['foreground', 'reconnect'] as const).map(recovery => ({ ...source, recovery }))))(
     'retains pending $source quota through $recovery recovery', async ({ recovery, ...source }) => {
     const kimi = Object.assign(provider('kimi-pending', { method: 'apiKey' }), {
@@ -468,9 +436,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     if (change !== 'unmount') expect(remaining(hook.result.current)).toEqual([[source.window, 76]]);
   });
 
-  // Unit r4480935567 / §10: a row unmount loses its hook-local pending read.
-  // Reopening must share the first RPC and own exactly one cancellable reread;
-  // initial simultaneous observers, explicit invalidation and manual reads differ.
   it.each([null, 'mini'].flatMap(deviceId => [true, false].map(succeeds => ({ deviceId, succeeds }))))(
     'retains a remounted OpenCode read on $deviceId with first success=$succeeds', async ({ deviceId, succeeds }) => {
     const { quota, mount } = openCodeLiveFixture(deviceId);
@@ -557,10 +522,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
-  // Unit r4389934308 / §10: another ordinary subscriber keeps the mirror alive
-  // while the group card hides or collapses. Global firstObserver missed this
-  // gap. Exercise all three real fallback mirrors, and cancel only this card's
-  // pending reread when it leaves again before the old request settles.
   it.each(['claude', 'xai', 'codex'] as const)('recovers the shared %s mirror across the live card observation gap', async source => {
     mocks.realRemoteSubscription = true;
     const id = source === 'claude' ? 'anthropic' : source === 'xai' ? 'xai' : 'openai';
@@ -569,7 +530,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     const value = source === 'claude' ? snapshot(82) : source === 'xai' ? {
       creditUsagePercent: 82, planLabel: 'SuperGrok', updatedAt: Date.now(), resetsAt: Date.now() / 1000 + 3600,
     } : { primary: { usedPercent: 82, windowMinutes: 300 } };
-    // Repeat distinct lifecycle outcomes with fresh account entries via owner reset.
     for (const mode of ['foreground', 'reopen', 'cancel'] as const) {
       setDataOwnerGeneration(`shared-${source}-${mode}`);
       let reject!: (error: Error) => void;
@@ -587,7 +547,7 @@ describe('useDeviceProviderSubscriptionCard', () => {
       const renderCard = () => renderHook(() => useDeviceProviderSubscriptionCard(account, 'mini', { live: true }));
       let card = renderCard();
       await act(async () => {});
-      expect(reads).toBe(1); // First expansion shares the ordinary consumer's RPC.
+      expect(reads).toBe(1);
       if (mode === 'reopen') {
         card.unmount();
         card = renderCard();
@@ -610,10 +570,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     }
   });
 
-  // Unit r4390277632 / provider-groups §10: reconnect queued a global read
-  // that survived closing the card while an ordinary subscriber remained.
-  // Drive the real live card/mirror through peer-reopened with an old RPC pending;
-  // the open card refreshes immediately, but collapse/hide cancel only its work.
   it.each(['claude', 'xai', 'codex'] as const)('owns and cancels the shared %s reconnect reread', async source => {
     mocks.realRemoteSubscription = true;
     const id = source === 'claude' ? 'anthropic' : source === 'xai' ? 'xai' : 'openai';
@@ -665,10 +621,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     }
   });
 
-  // Unit r4391177398 / §10: live fallback recovery reused the native mirror's
-  // negative capability TTL, so upgrading/reopening a peer stayed unread for 15m.
-  // Real card/mirrors must probe on recovery, including a late unsupported reply,
-  // while periodic reads keep their backoff and a closed card cancels its probe.
   it.each(['claude', 'xai', 'codex'] as const)('reprobes unsupported %s live quota on recovery', async source => {
     mocks.realRemoteSubscription = true;
     const id = source === 'claude' ? 'anthropic' : source === 'xai' ? 'xai' : 'openai';
@@ -701,13 +653,13 @@ describe('useDeviceProviderSubscriptionCard', () => {
       if (mode === 'settled') {
         await act(async () => reject(unsupported()));
         await act(async () => { vi.advanceTimersByTime(30_000); });
-        expect(reads).toBe(1); // Ordinary live polling keeps the 15-minute TTL.
+        expect(reads).toBe(1);
       }
       act(() => { for (const listener of mocks.reopened) listener({ deviceId: 'unrelated' }); });
       expect(reads).toBe(1);
       await act(async () => { for (const listener of mocks.reopened) listener({ deviceId: 'mini' }); });
       if (mode === 'settled') {
-        expect(reads).toBe(2); // Retry promptly, then back off if still unsupported.
+        expect(reads).toBe(2);
         await act(async () => { vi.advanceTimersByTime(30_000); });
         expect(reads).toBe(2);
         await act(async () => { for (const listener of mocks.reopened) listener({ deviceId: 'mini' }); });
@@ -721,7 +673,7 @@ describe('useDeviceProviderSubscriptionCard', () => {
           expect(other.result.current[source]).toBeNull();
           card = renderCard();
           await act(async () => {});
-          expect(reads).toBe(2); // Reopening explicitly retries the capability.
+          expect(reads).toBe(2);
         }
       }
       expect(card.result.current?.windows[0]?.window.utilization).toBe(82);
@@ -731,9 +683,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     }
   });
 
-  // Unit r4389409976 / §10: prior local pending/resume coverage used Codex;
-  // Claude/xAI were mocked. Exercise the real subscription cache through the
-  // live card: keep the first success across hide/resume and a failed reread.
   it.each(['claude', 'xai'] as const)('retains pending local %s quota across resume before a failed reread', async (source) => {
     mocks.realLocalSubscription = true;
     const reader = source === 'claude' ? mocks.readClaude : mocks.readXai;
@@ -759,9 +708,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  // Unit r4389193568 / §10: existing resume tests started the live card's own
-  // read. First expansion alongside an ordinary consumer must share its pending
-  // RPC without queuing, including a second simultaneous live card.
   it('shares an ordinary pending local read on first expansion without a trailing RPC', async () => {
     const native = { account: { planType: 'plus' }, rateLimits: { primary: { usedPercent: 91, windowMinutes: 300 } } };
     let resolve!: (value: typeof native) => void;
@@ -777,8 +723,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(mocks.readLocal).toHaveBeenCalledTimes(1);
   });
 
-  // A collapsed card loses its hook instance while an ordinary subscriber can
-  // keep the request alive. Reopening must still queue exactly one recovery read.
   it('queues a local reread on reexpansion while an ordinary consumer keeps the old request alive', async () => {
     const native = (usedPercent: number) => ({ account: { planType: 'plus' }, rateLimits: { primary: { usedPercent, windowMinutes: 300 } } });
     let resolve!: (value: ReturnType<typeof native>) => void;
@@ -793,9 +737,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(remaining(reopened.result.current)).toEqual([['primary', 96]]);
   });
 
-  // Unit r4388718323: a native capability denial must retain its ordinary 15m
-  // backoff, but an actual reconnect probes once per shared device/account.
-  // Cover both a settled denial and a pre-reconnect request rejecting late.
   it.each(['settled', 'pending', 'remount'] as const)('reprobes native quota on reconnect after a %s unsupported response', async (phase) => {
     const native = (usedPercent: number) => ({ account: { planType: 'plus' }, rateLimits: { primary: { usedPercent, windowMinutes: 300 } } });
     const oldMirror = { primary: { usedPercent: 50, windowMinutes: 300 } };
@@ -829,7 +770,7 @@ describe('useDeviceProviderSubscriptionCard', () => {
     if (phase === 'remount') {
       first.unmount(); second.unmount();
       await reopen('mini');
-      expect(reads).toBe(1); // Closed cards observe no events and send nothing.
+      expect(reads).toBe(1);
       first = renderHook(() => useDeviceProviderSubscriptionCard(codex, 'mini', { live: true }));
       second = renderHook(() => useDeviceProviderSubscriptionCard(codex, 'mini', { live: true }));
       await act(async () => {});
@@ -851,9 +792,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(reads).toBe(previous);
   });
 
-  // Unit r4388718335: an already-online card's first routine presence
-  // snapshot is not a reconnect. Existing recovery tests only emit peer reopen.
-  // A pending mount returning 91 must survive a would-be failing duplicate read.
   it('keeps the pending first expansion read on routine initial online snapshots', async () => {
     const native = (usedPercent: number) => ({ account: { planType: 'plus' }, rateLimits: { primary: { usedPercent, windowMinutes: 300 } } });
     let finish!: (value: ReturnType<typeof native>) => void;
@@ -879,8 +817,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(reads).toBe(1);
     mocks.invoke.mockImplementation(async (_device, channel) => channel === 'maker:usage:account'
       ? { primary: { usedPercent: 50, windowMinutes: 300 } } : (reads++, native(96)));
-    // A real relay transition still recovers; its following online presence
-    // belongs to the same recovery rather than another native read.
     await act(async () => mocks.status.forEach(listener => listener({ status: 'connecting' })));
     await act(async () => mocks.status.forEach(listener => listener({ status: 'online' })));
     await act(async () => mocks.presence.forEach(listener => listener(presence(true))));
@@ -891,10 +827,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(reads).toBe(3);
   });
 
-  // Unit regression r4388475446 / provider-groups.md §10: document-only
-  // visibility cases missed native hide/minimize with throttling disabled.
-  // Through the real live hook + host gate, both local/remote cards must avoid
-  // reads while initially hidden, pause polling, and reread once when restored.
   it.each(['local', 'remote'] as const)('pauses the %s live quota card while the native window is hidden', async (location) => {
     let nativeHidden!: (hidden: boolean) => void;
     window.electronAPI.onWindowHiddenChange = callback => { nativeHidden = callback; return () => {}; };
@@ -930,15 +862,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     } finally { disposeGate(); }
   });
 
-  // Unit regression r4355497194 / remote-and-mobile-adaptation.md: six expanded
-  // accounts produce twelve slow periodic reads. Existing polling coverage had
-  // only one account. Run the real admission scheduler at the preload boundary:
-  // at most four automatic reads may start, and opening another card must work
-  // immediately without waiting for any of those reads to finish.
-  // r4421913789 adds Kimi's separate reader: twelve slow accounts would fill
-  // foreground capacity. Keep the same visible-result/admission regression.
-  // Custom account-scoped readers must also preserve background scheduling;
-  // Claude has one read per account and previously escaped this coverage.
   it.each(['codex', 'claude', 'kimi', 'opencode-go'] as const)('keeps periodic quota reads in background slots for %s so another account opens', async source => {
     mocks.realRemoteSubscription = true;
     const scheduler = new InvokeScheduler();
@@ -988,16 +911,11 @@ describe('useDeviceProviderSubscriptionCard', () => {
     await act(async () => { releases.forEach(resolve => resolve()); });
   });
 
-  // Unit regression (provider-groups.md §10): the remote card used only a stale mirror.
-  // Existing cases cover account location, not native RPC results or visible-card refreshes.
-  // Minimal input: mirror says 50%, native account says 73%, with no usage push/local panel.
-  // Single-file command wall time: 3.96s (2026-10-22).
   it('shows native quota on opening, polls only while visible, and refreshes on return/reconnect', async () => {
     const openai = provider('openai-extra', { method: 'oauth', native: 'codex' });
     const native = (usedPercent: number) => ({
       providerId: openai.id,
       account: { planType: 'plus', email: null, accountId: null },
-      // A model-specific latest bucket must not replace the generic account quota.
       rateLimits: { primary: { usedPercent: 99 }, limitId: 'spark' },
       rateLimitsByLimitId: { codex: { primary: { usedPercent, windowMinutes: 300 } } },
     });
@@ -1046,11 +964,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(remaining(hook.result.current)).toEqual([['primary', 50]]);
   });
 
-  // Unit regression: PR #6752 r4355398578. Recovery coverage only kept an old
-  // request pending. With no old request, the mount already starts a fresh read;
-  // queuing another read can clear its successful native quota on a second error.
-  // Minimal input: 73% before hiding/offline, then native 91%, with any duplicate
-  // native request failing. The real card must keep 91% with one recovery read.
   it.each(['foreground', 'member-online'] as const)('keeps fresh native quota after one %s recovery read', async (resume) => {
     const openai = provider('openai-extra', { method: 'oauth', native: 'codex' });
     let nativeReads = 0;
@@ -1084,10 +997,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'maker:usage:account')).toHaveLength(2);
   });
 
-  // Unit regression: PR #6752 review r4344705884. Existing reconnect coverage used
-  // a completed/mocked mirror. r4344881854 adds foreground/member-online recovery:
-  // those paths temporarily unmount the epoch listener, so they must also queue
-  // one read behind the old pending request. No timer advance is needed for 82%.
   it.each([
     { resume: 'reconnect', native: false },
     { resume: 'foreground', native: true },
@@ -1130,10 +1039,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(reads).toBe(2);
   });
 
-  // Unit regression: PR #6752 r4344811616. A native snapshot can outlive a missed
-  // account-switch clear. Existing cases start without a cached native snapshot.
-  // A fresh B mirror must replace A after the native reread fails, on either
-  // remount or link reopen; a later successful native read must become primary.
   it.each(['remount', 'reconnect'] as const)('discards stale native quota after a missed account clear and failed %s read', async (mode) => {
     const openai = provider('openai-switched', { method: 'oauth', native: 'codex' });
     const native = (accountId: string, usedPercent: number) => ({
@@ -1163,10 +1068,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(remaining(hook.result.current)).toEqual([['primary', 91]]);
   });
 
-  // Unit r4421585003 / §10: inverse of the stale-native regression above.
-  // A succeeds with credits, then B's native read succeeds while its mirror
-  // reread fails; absent or different native identity must not borrow A's data.
-  // r4421913783 adds a windowless B response: quota and plan need the same fence.
   it.each([
     { mode: 'remount', accountId: null, usedPercent: 91 },
     { mode: 'reconnect', accountId: 'account-b', usedPercent: 91 },
@@ -1199,7 +1100,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(remaining(hook.result.current)).toEqual(usedPercent === null ? [] : [['primary', 91]]);
     expect(hook.result.current?.planLabel).not.toBe('Pro');
     expect(hook.result.current?.details).not.toContain('todaySpend.codex.creditsLine');
-    // Once both sources name B, window/plan/credit fallback is safe again.
     invoke.mockImplementation(async (_deviceId, channel) => channel === 'maker:usage:account'
       ? account('account-b') : native('account-b', null));
     await act(async () => vi.advanceTimersByTime(15_000));
@@ -1208,10 +1108,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(hook.result.current?.details).toContain('todaySpend.codex.creditsLine');
   });
 
-  // Unit r4422091216 / §10: previous fixtures used raw IDs in both replies.
-  // Use the actual host read façade's masked identity through both card paths:
-  // same-account window/plan/credits fallback works, while a failed A mirror
-  // cannot supply B; recovering B's mirror restores the visible fallback.
   it.each([null, 'mini'])('matches the host Codex display identity on %s', async deviceId => {
     mocks.realLocalAccount = true;
     const providerId = 'openai-masked-identity';
@@ -1252,9 +1148,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(card.result.current?.details).toContain('todaySpend.codex.creditsLine');
   });
 
-  // Unit r4391955043 / §10: native-only recovery mocked the local account
-  // mirror away. A pending fallback/credits read must survive hide/resume;
-  // a failed follow-up must retain that first successful account payload.
   it.each(['foreground', 'reopen'] as const)('retains the pending local Codex account fallback and credits across %s recovery', async resume => {
     mocks.realLocalAccount = true;
     const id = 'openai-account-live';
@@ -1280,7 +1173,7 @@ describe('useDeviceProviderSubscriptionCard', () => {
       act(() => document.dispatchEvent(new Event('visibilitychange')));
     }
     await act(async () => { vi.advanceTimersByTime(15_000); });
-    expect(readAccount).toHaveBeenCalledTimes(1); // Polling also shares the pending warm start.
+    expect(readAccount).toHaveBeenCalledTimes(1);
     await act(async () => finish(value));
     expect(remaining(card.result.current)).toEqual([['primary', 73]]);
     expect(card.result.current?.details).toContain('todaySpend.codex.creditsLine');
@@ -1291,9 +1184,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  // Unit regression r4362108215 / provider-groups.md §10: remote recovery tests
-  // did not cover the local native hook. Hide/resume during its first pending
-  // read, then fail the queued reread: the first successful quota must remain.
   it('keeps a pending local quota result across foreground resume and queues one reread', async () => {
     const openai = provider('openai', { method: 'oauth', native: 'codex' });
     const native = { account: { planType: 'plus' }, rateLimits: { primary: { usedPercent: 73, windowMinutes: 300 } } };
@@ -1329,8 +1219,6 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  // Unit regression: the real card hook used a day-old snapshot because remote reads
-  // never reached app-server. Existing account routing mocks did not exercise IPC.
   it('reads live remote Codex quota and timestamps the generic account window', async () => {
     let finish!: (value: ReturnType<typeof liveQuota>) => void;
     invoke.mockImplementation((_device, channel) => channel === 'maker:usage:account'
@@ -1423,7 +1311,7 @@ describe('useDeviceProviderSubscriptionCard', () => {
     expect(remaining(result.current)).toEqual([['secondary', 26]]);
     invoke.mockImplementation(async (_device, channel) => {
       if (channel === 'maker:usage:codex-rate-limits') throw new Error(error);
-      return null; // The host cleared its account after logout, not a transport failure.
+      return null;
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(result.current).toBeNull();

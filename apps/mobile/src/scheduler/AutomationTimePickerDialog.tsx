@@ -21,10 +21,6 @@ export interface AutomationTimePickerDialogProps {
   onDismiss(): void;
 }
 
-/**
- * Cross-platform / Web fallback inline hour & minute selector used when native Android
- * Material 3 TimePickerDialog is not available. Android uses `AutomationTimePickerDialog.android.tsx`.
- */
 export function AutomationTimePickerDialog({
   visible,
   clock,

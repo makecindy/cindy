@@ -1,19 +1,10 @@
 import path from 'node:path';
 import os from 'node:os';
-/**
- * codex-model-discovery mapper 单测 —— 用真实 codex models_cache.json 的字段形状,
- * 验证筛选(visibility/supported_in_api)+ 规范化映射 + capability 字段。
- */
 import fsp from 'node:fs/promises';
 import type { CodexModelListItem } from '@cindy/maker-core';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// codex-model-discovery 顶层 import electron(readCodexDiscoveredModels 用 app.getPath);
-// 本套件只测纯 mapper,但按 main 侧测试惯例显式 mock,避免依赖 Node 下 electron 包的
-// 「名导出恰好是 undefined 不炸」这种脆弱行为。
-// Catalog parsing exercises OAuth/cache reads; account binding is covered by
-// codexAuthBindingClaim/Invalidation, so keep this fixture explicitly authorized.
 vi.mock('../nativeProviderAuthBinding.js', () => ({ isNativeProviderAuthBound: () => true }));
 vi.mock('electron', () => ({ app: { getPath: () => path.join(os.tmpdir(), 'cindy-codex-model-discovery-test') } }));
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => path.join(os.tmpdir(), 'cindy-codex-model-discovery-test'), userDataPath: (...parts: string[]) => path.join(os.tmpdir(), 'cindy-codex-model-discovery-test', ...parts) }));
@@ -28,7 +19,6 @@ import {
   readCodexDiscoveredModelsForAuthRefresh,
 } from '../codex-model-discovery.js';
 
-// 取自本机 ~/.codex/models_cache.json 的真实结构(裁剪到关键字段)。
 const SAMPLE = {
   models: [
     {
@@ -64,7 +54,6 @@ const SAMPLE = {
       ],
       service_tiers: [],
     },
-    // 未来新模型:应被自动纳入(这正是 live 发现要解决的"下周出 5.6")
     {
       slug: 'gpt-5.6',
       display_name: 'GPT-5.6',
@@ -81,7 +70,6 @@ const SAMPLE = {
         { effort: 'ultra' },
       ],
     },
-    // 隐藏 / 非 api 的内部货:应被过滤
     {
       slug: 'gpt-5.3-codex-spark',
       display_name: 'Spark',
@@ -190,7 +178,6 @@ describe('mapCodexModelsToCatalog', () => {
   it('只留 visibility:list && supported_in_api:true,保留规范 slug', () => {
     const out = mapCodexModelsToCatalog(SAMPLE);
     expect(out.map((m) => m.id)).toEqual(['gpt-5.5', 'gpt-5.4', 'gpt-5.6']);
-    // spark(api:false)与 auto-review(hide)被过滤
     expect(out.find((m) => m.id.includes('spark'))).toBeUndefined();
     expect(out.find((m) => m.id.includes('auto-review'))).toBeUndefined();
   });
@@ -268,7 +255,6 @@ describe('mapCodexModelsToCatalog', () => {
   it('display name 保持纯净,保留模型自报的全部合法 effort(含 max/ultra),sortOrder 直接取 priority(账号顺序)', () => {
     const out = mapCodexModelsToCatalog(SAMPLE);
     expect(out.every((m) => !m.name.includes('订阅'))).toBe(true);
-    // issue #352:max/ultra 是合法 Codex 档,不再被 CODEX_EFFORTS 白名单过滤掉。
     expect(out.find((m) => m.id === 'gpt-5.6')?.efforts).toEqual([
       'low',
       'high',
@@ -333,7 +319,6 @@ describe('mapCodexModelsToCatalog', () => {
 });
 
 describe('mapCodexAppServerModelsToCatalog', () => {
-  // Account access must survive discovery without inferring it from a GPT model ID.
   it('only exposes Ultrafast when the account advertises that tier', () => {
     const base = {
       id: 'gpt-6-astra', model: 'gpt-6-astra', displayName: 'GPT-6 Astra',
@@ -433,8 +418,6 @@ describe('mapCodexAppServerModelsToCatalog', () => {
     });
     expect(out[1].defaultEnabled).toBe(true);
     expect(out[1].sortOrder).toBe(3);
-    // live 协议不给 context_window,这 272k 是统一兜底 → 一律不得标记为已核实。
-    // 标了它就会被拿去收敛运行期上报的窗口,把真实更大的窗口压成 272k。
     expect(out.every((model) => model.contextWindowVerified === undefined)).toBe(true);
   });
 });
@@ -469,7 +452,6 @@ describe('readCodexDiscoveredModels', () => {
 });
 
 describe('isCodexModelsCacheStale', () => {
-  // 10 月写下的 cache 没有 gpt-6.2:很旧或由更旧 Codex 写的 cache 不能挡住启动补拉。
   const now = Date.parse('2026-12-03T00:00:00Z');
   const cache = (clientVersion: unknown, fetchedAt: unknown) => ({
     client_version: clientVersion,

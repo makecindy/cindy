@@ -1,10 +1,3 @@
-/**
- * xdt-helper/end_team.ts —— 结束整个 workflow, 归档所有 worker 并关闭 Lead 协同模式。
- *
- * 与旧粗粒度入口不同: 本工具只负责 workflow 级别操作;
- * 单个 worker 归档走 archive_worker。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';

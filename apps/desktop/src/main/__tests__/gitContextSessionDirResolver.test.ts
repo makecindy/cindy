@@ -1,13 +1,7 @@
-/**
- * git-context/sessionDirResolver 单测 — 候选目录解析(纯函数)+ 三级回退编排。
- * 依赖全注入(recentToolUseContents / probeGitDir),零 DB 零 fs。
- */
-
 import path from 'node:path';
 
 import { describe, it, expect, vi } from 'vitest';
 
-// The injected resolver never opens Electron's persistent store.
 vi.mock('electron-store', () => ({ default: class {} }));
 
 import type { GitHeadInfo } from '../git-context/headReader';
@@ -21,7 +15,6 @@ import {
   type ResolveSessionGitDirDeps,
 } from '../git-context/sessionDirResolver';
 
-/** 造一条 tool-use content(JSON 文本),模拟持久化形状。 */
 function toolUse(toolName: string, input: Record<string, unknown>): string {
   return JSON.stringify({ toolUseId: 'x', toolName, input });
 }
@@ -48,7 +41,6 @@ describe('extractDirCandidate', () => {
   });
 
   it('cwd 只认 toolName==="exec":非 exec 工具带 cwd 字段 → null', () => {
-    // 防御未来某个 input 恰好带 cwd 字段的工具被误当工作目录(Greptile review P2)。
     expect(extractDirCandidate(toolUse('some_future_tool', { cwd: '/Users/x/wt-a' }))).toBeNull();
     expect(extractDirCandidate(toolUse('exec', { command: 'ls', cwd: '/Users/x/wt-a' }))).toBe(
       '/Users/x/wt-a',
@@ -118,7 +110,7 @@ describe('posixDriveToWin32', () => {
 
   it('win32:已是 Win32 路径 / 非盘符 POSIX 路径不动', () => {
     expect(posixDriveToWin32('E:\\AIWork\\x', 'win32')).toBe('E:\\AIWork\\x');
-    expect(posixDriveToWin32('/Users/x/wt', 'win32')).toBe('/Users/x/wt'); // 多字符首段,非单盘符
+    expect(posixDriveToWin32('/Users/x/wt', 'win32')).toBe('/Users/x/wt');
   });
 
   it('非 win32:no-op(Mac/Linux POSIX 路径原样)', () => {
@@ -132,7 +124,7 @@ describe('resolveSessionGitDir', () => {
 
   function deps(opts: {
     contents: string[];
-    gitDirs: Record<string, string>; // dir → branch(返回 head);不在表里 = 非 git(null)
+    gitDirs: Record<string, string>;
     linkedWorktrees?: string[];
   }): ResolveSessionGitDirDeps {
     return {
@@ -230,7 +222,6 @@ describe('resolveSessionGitDir', () => {
     const res = await resolveSessionGitDir(
       { sessionId: 's', ...FALLBACKS },
       deps({
-        // 倒序:最近的在最前
         contents: [
           toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' }),
           toolUse('exec', { command: 'sed', cwd: '/Users/x/main' }),
@@ -250,8 +241,8 @@ describe('resolveSessionGitDir', () => {
       { sessionId: 's', ...FALLBACKS },
       deps({
         contents: [
-          toolUse('Read', { file_path: '/Users/x/wt-a/z.ts' }), // 最近,但 Read 不算
-          toolUse('Edit', { file_path: '/Users/x/wt-b/src/y.ts' }), // 最近的编辑
+          toolUse('Read', { file_path: '/Users/x/wt-a/z.ts' }),
+          toolUse('Edit', { file_path: '/Users/x/wt-b/src/y.ts' }),
         ],
         gitDirs: { '/Users/x/wt-b/src': 'feat/b' },
       }),
@@ -265,8 +256,8 @@ describe('resolveSessionGitDir', () => {
       { sessionId: 's', ...FALLBACKS },
       deps({
         contents: [
-          toolUse('exec', { command: 'x', cwd: '/Users/x/wt-gone' }), // 最近,但已删
-          toolUse('exec', { command: 'x', cwd: '/Users/x/main' }), // 更早的主 checkout 不该被翻出来
+          toolUse('exec', { command: 'x', cwd: '/Users/x/wt-gone' }),
+          toolUse('exec', { command: 'x', cwd: '/Users/x/main' }),
         ],
         gitDirs: { '/Users/x/main': 'main', '/Users/x/app-wt': 'feat/app' },
         linkedWorktrees: ['/Users/x/app-wt'],
@@ -361,8 +352,6 @@ describe('findLiveLinkedWorktree', () => {
         return branchHead('feat/a');
       },
     });
-    // Resolving can expand a nested candidate to a repository root; that root is what the caller
-    // would receive, so the account boundary is applied to it and to nothing else.
     expect(res).toEqual({ workdir: path.resolve('/Users/x/wt-a'), branch: 'feat/a' });
     expect(probed).toEqual([path.resolve('/Users/x/wt-a')]);
   });
@@ -407,7 +396,6 @@ describe('findLiveLinkedWorktree', () => {
       },
       signal: controller.signal,
     })).rejects.toThrow();
-    // The queued worktree:get-for-session RPC is cancelled mid-scan: no later candidate is probed.
     expect(visited).toEqual([path.resolve('/Users/x/wt-a')]);
   });
 
@@ -433,7 +421,6 @@ describe('collectTouchedDirs', () => {
   });
 
   it('separates edited directories from command-only ones across Codex, Claude and Pi', () => {
-    // Rows arrive newest first, like the telemetry query.
     const dirs = collectTouchedDirs([
       row(60, 'exec', { cwd: server }),
       row(50, 'file_change', { changes: [{ path: path.join(client, 'src', 'panel.tsx') }, { path: 'relative.ts' }] }),
@@ -451,7 +438,6 @@ describe('collectTouchedDirs', () => {
   });
 
   it('records Pi bash and Codex exec directories as command-only', () => {
-    // Shell commands carry POSIX paths on every platform (Git Bash on Windows).
     const piShellDir = '/work/pi-repo';
     expect(collectTouchedDirs([
       row(2, 'bash', { command: `cd '${piShellDir}' && ls`, timeout: 30 }),
@@ -463,9 +449,6 @@ describe('collectTouchedDirs', () => {
   });
 });
 
-// Test value: Worker inheritance is stricter than the header's directory badge.
-// Existing resolver tests accept any valid repository; a different common-dir is the minimal
-// unsafe input. Unit tier uses injected probes (no Git processes or disk writes).
 describe('Worker same-repository inheritance', () => {
   const recorded = {directory: '/repo', realDirectory: '/repo', checkoutRoot: '/repo', baseRepo: '/repo', commonDir: '/repo/.git',
     branch: 'main', exists: true, dirty: false, isWorktree: false};
@@ -497,8 +480,6 @@ describe('Worker same-repository inheritance', () => {
     });
     expect(result.directory).toBe(expected);
   });
-  // Regression: Edit telemetry identifies a file's parent, not the desired Worker cwd.
-  // The previous implementation submitted that subdirectory; retain checkout/subproject scope.
   it.each([
     ['/repo', '/repo/src', '/repo', true, '/repo'],
     ['/alias/repo', '/repo/src', '/repo', true, '/alias/repo'],

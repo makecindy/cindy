@@ -1,10 +1,8 @@
-/** One-shot pre-send preparation for queued scheduler prompts. */
 export interface SchedulerQueuedPreparation {
   onPreparing: () => Promise<void>;
   onPreparationFailed?: (error: unknown) => void;
 }
 
-/** This scheduled run has already failed; its unpersisted prompt must not retry. */
 export class SchedulerQueuedPreparationError extends Error {
   constructor(cause: unknown) {
     super('Scheduled prompt preparation failed', { cause });
@@ -24,7 +22,7 @@ export async function runSchedulerQueuedPreparation(
     await preparation.onPreparing();
   } catch (error) {
     onFailure();
-    try { preparation.onPreparationFailed?.(error); } catch { /* Preserve the preparation error. */ }
+    try { preparation.onPreparationFailed?.(error); } catch { }
     throw new SchedulerQueuedPreparationError(error);
   }
 }

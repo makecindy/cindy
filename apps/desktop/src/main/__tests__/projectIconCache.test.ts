@@ -113,7 +113,6 @@ describe('createProjectIconCache', () => {
     expect(second).toBe(first);
     expect(h.fetchRemoteImage).toHaveBeenCalledTimes(1);
 
-    // Even 7 days later (and with fetch: false / offline), local cache serves immediately with zero RPCs.
     h.advance(7 * 24 * 60 * 60_000);
     const cached = await h.cache.resolveImage({
       deviceId: 'mac-1',
@@ -124,7 +123,6 @@ describe('createProjectIconCache', () => {
     expect(cached).toBe(first);
     expect(h.fetchRemoteImage).toHaveBeenCalledTimes(1);
 
-    // A new hash fetches the updated icon once.
     const nextBlob = `cindy-media://blobs/${createHash('sha256').update(PNG_BYTES_2).digest('hex')}.png`;
     const nextRequest = { deviceId: 'mac-1', projectKey: 'local:/repo', icon: nextBlob, fetch: true };
     expect(await h.cache.resolveImage(nextRequest)).toBeNull();
@@ -205,7 +203,6 @@ describe('createProjectIconCache', () => {
     expect(first?.cacheExpiresAt).toBe(h.now() + PROJECT_AUTO_ICON_HIT_TTL_MS);
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(1);
 
-    // Within 24h: zero network calls.
     h.advance(23 * 60 * 60_000);
     const warm = await h.cache.resolveAutoIcon({
       deviceId: 'mac-1',
@@ -215,7 +212,6 @@ describe('createProjectIconCache', () => {
     expect(warm).toEqual(first);
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(1);
 
-    // After 24h while remote is offline: returns previous cached icon immediately and retains it.
     h.advance(PROJECT_AUTO_ICON_HIT_TTL_MS);
     h.fetchRemoteAutoIcon.mockRejectedValueOnce(new Error('offline'));
     const staleWhileOffline = await h.cache.resolveAutoIcon({
@@ -227,7 +223,6 @@ describe('createProjectIconCache', () => {
     expect(await h.cache.resolveAutoIcon({ deviceId: 'mac-1', projectKey: 'local:/app' })).toBeNull();
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(2);
 
-    // Still backed off for 60s, then succeeds and updates disk cache.
     const duringBackoff = await h.cache.resolveAutoIcon({
       deviceId: 'mac-1',
       projectKey: 'local:/app',
@@ -269,7 +264,6 @@ describe('createProjectIconCache', () => {
     expect(await pending).toBeNull();
     expect(h.autoEntries.size).toBe(0);
 
-    // Populate on user-b, then clearDevice removes only mac-1.
     h.fetchRemoteAutoIcon.mockResolvedValue({
       image: PNG_DATA_URL,
       source: 'local',

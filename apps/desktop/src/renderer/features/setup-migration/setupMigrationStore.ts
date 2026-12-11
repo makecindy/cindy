@@ -1,7 +1,3 @@
-/**
- * Window-local open state of the new-computer setup dialog. Settings, the first sign-in check
- * and the checklist open the same dialog; nothing here is persisted.
- */
 import { useSyncExternalStore } from 'react';
 
 import type {
@@ -10,17 +6,13 @@ import type {
 } from '../../../shared/setupMigration';
 
 export interface SetupMigrationOpenOptions {
-  /** Pre-selected source device id (e.g. from the get-started guide's detected source). */
   initialDeviceId?: string;
-  /** Display name of `initialDeviceId` so the reading/error state never flashes an empty name. */
   initialSourceName?: string;
-  /** Skip the source picker and read/review `initialDeviceId` immediately. */
   autoPreview?: boolean;
 }
 
 export interface SetupMigrationDialogState {
   open: boolean;
-  /** Bumps on every open so the dialog restarts from a clean state. */
   session: number;
   initialDeviceId?: string;
   initialSourceName?: string;
@@ -64,7 +56,6 @@ export function useSetupMigrationDialog(): SetupMigrationDialogState {
   return useSyncExternalStore(subscribeSetupMigration, getSetupMigrationState);
 }
 
-/** Settings and the dialog re-read the persisted checklist after either changes it. */
 const stateListeners = new Set<() => void>();
 
 export function notifySetupMigrationStateChanged(): void {
@@ -78,14 +69,8 @@ export function subscribeSetupMigrationStateChanged(listener: () => void): () =>
   };
 }
 
-/**
- * "Go through the list": this window walks the checklist one item at a time, opening each item's
- * Settings page. Window-local; the persisted checklist stays the source of truth for done items.
- */
 export interface SetupMigrationWalkthroughState {
-  /** Item ids in list order, captured when the walkthrough started. */
   ids: readonly string[];
-  /** Index into `ids` of the item shown now; equals `ids.length` once the list is finished. */
   index: number;
 }
 
@@ -101,7 +86,6 @@ export function startSetupMigrationWalkthrough(ids: readonly string[]): void {
   emitWalkthrough(ids.length > 0 ? { ids: [...ids], index: 0 } : null);
 }
 
-/** Moves past the current item, skipping ids that `isDone` reports finished meanwhile. */
 export function advanceSetupMigrationWalkthrough(isDone: (id: string) => boolean): void {
   if (!walkthrough) return;
   let index = walkthrough.index + 1;
@@ -129,16 +113,9 @@ export function useSetupMigrationWalkthrough(): SetupMigrationWalkthroughState |
   );
 }
 
-/**
- * Non-intrusive bottom offer banner used when:
- * - sign-in detection finishes while the user is already typing/working elsewhere;
- * - a previously unreachable old computer comes online on a later launch (`pending-offer`);
- * - the window just reloaded after applying interface preferences while checklist items remain.
- */
 export type SetupMigrationOfferBannerState =
   | {
       kind: 'returning-offer';
-      /** True when triggered from a deferred pending-offer check (dismiss persists to Main). */
       persistent: boolean;
       guide: SetupMigrationFirstRunGuide;
     }

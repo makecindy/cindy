@@ -213,7 +213,6 @@ export function parseOllamaPullLine(line: string): OllamaPullEvent | null {
   }
 }
 
-/** 走 Node http，避免 Electron fetch 把 18GB 流缓冲完才回调。 */
 export function streamOllamaPull(
   name: string,
   onEvent: (event: OllamaPullEvent) => void,

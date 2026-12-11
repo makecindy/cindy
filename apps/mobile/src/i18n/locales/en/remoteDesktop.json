@@ -85,6 +85,7 @@
   "connecting": "Connecting…",
   "reconnecting": "Reconnecting…",
   "connectionTimeout": "Connection timed out. Check your network and that the computer is online, then reconnect.",
+  "lockScreenServiceRequired": "The Windows computer is locked and Lock screen control is not enabled (it needs to be re-authorized after Cindy updates or restarts). Unlock the computer first, then re-authorize Lock screen control in Cindy under Settings → Remote Connection → Remote desktop and reconnect.",
   "screenNotRunning": "The device is off. Start it on the computer, then reconnect.",
   "liveScreenTitle": "Device screen",
   "liveScreenConnecting": "Connecting to device screen…",

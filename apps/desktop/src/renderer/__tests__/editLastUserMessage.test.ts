@@ -1,19 +1,6 @@
-/**
- * editLastUserMessage.test.ts
- * ---------------------------------------------------------------------------
- * edit-last-message 提交编排(commitEditAndResend)的契约测试。
- *
- * 编辑最后一条 user 消息 = rewindCommit(后端软删 + 文件回滚)→ sidebar patch
- * → 内存裁剪 → 立即重发。步骤顺序与参数透传是这里唯一的业务逻辑,全部经
- * DI 假件断言;真实 IPC / store 行为分别由 rewind IPC 测试与 store 测试覆盖。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
-// commitEditAndResend 的默认 deps 会拉起 sessionService / makerChatStore 的
-// 模块链(window.electronAPI 依赖)。测试全部走显式 deps,模块 mock 只为让
-// import 不炸。
 vi.mock('@/lib/sessionService', () => ({
   rewindCommit: vi.fn(),
 }));
@@ -30,8 +17,6 @@ vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: vi.fn(),
   plainTextToTiptapDoc: vi.fn((s: string) => ({ type: 'doc', text: s })),
 }));
-// httpClient 顶层 import '@/i18n'(初始化重、依赖 window),mock 成等价的
-// ApiError 壳 —— lib 与本测试拿到同一个 class,instanceof 判定保持成立。
 vi.mock('@/lib/httpClient', () => ({
   ApiError: class ApiError extends Error {
     code: string;
@@ -136,13 +121,12 @@ describe('commitEditAndResend', () => {
     const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
     expect(sendArgs[0]).toBe(SESSION_ID);
     expect(sendArgs[1]).toBe('edited text');
-    expect(sendArgs[2]).toBe('claude-sonnet-4-6'); // model
-    expect(sendArgs[3]).toBe('high'); // effort
-    expect(sendArgs[4]).toBe('default'); // permissionMode
-    expect(sendArgs[5]).toBe('/repo/from-session'); // workingDir 来自 session 行
-    expect(sendArgs[6]).toBeUndefined(); // 无附件
+    expect(sendArgs[2]).toBe('claude-sonnet-4-6');
+    expect(sendArgs[3]).toBe('high');
+    expect(sendArgs[4]).toBe('default');
+    expect(sendArgs[5]).toBe('/repo/from-session');
+    expect(sendArgs[6]).toBeUndefined();
 
-    // sidebar patch:token 归零 + sdkSessionId 透传
     const patchArgs = (deps.emitPatch as unknown as Mock).mock.calls[0];
     expect(patchArgs[0]).toBe(SESSION_ID);
     expect(patchArgs[1]).toMatchObject({
@@ -377,9 +361,6 @@ describe('commitEditAndResend', () => {
   });
 
   it('排队消息非空:在 rewindCommit 之前拦下(EDIT_QUEUE_NOT_EMPTY),整体未发生', async () => {
-    // 回归 P1:paused 队列非空时重发会追加到陈旧消息之后,Continue 后重放
-    // 顺序反转;必须在回退历史之前整体拒绝,而不是裁完历史再把编辑内容
-    // 塞进队尾。
     const { deps } = makeDeps();
     (deps.hasPendingQueue as unknown as Mock).mockReturnValue(true);
     await expect(
@@ -394,8 +375,6 @@ describe('commitEditAndResend', () => {
   });
 
   it('DB 真值校验:目标不是最新 user 消息时拦下(EDIT_NOT_LAST_MESSAGE),不 rewind', async () => {
-    // 回归 bot review(实为数据丢弃级):搜索/深链的中间窗口期,切片最后一条
-    // 可能不是会话真实最后一条,若不拦,rewind 会把窗口外更新的轮次一并软删。
     const { deps } = makeDeps();
     (deps.fetchLatestUserMessageClientId as unknown as Mock).mockResolvedValue('msg-newer-99');
     await expect(
@@ -464,25 +443,19 @@ describe('fetchLatestUserMessageClientIdViaDb', () => {
   });
 
   it('工具密集长 turn:最新一页全是非 user 行时向老页翻页,不误判(bot review 回归)', async () => {
-    // 第一页:50 行 tool(工具密集 turn 的尾部);第二页才出现真实最后一条 user。
     const page1 = Array.from({ length: 50 }, (_, i) => tool(`t${i}`, 1000 - i));
     const page2 = [tool('t99', 900), user('u-latest', 890), user('u-old', 880)];
     listMock.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
     await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-latest');
-    // 第二次调用带 before 游标(第一页最旧行的 id)
     expect(listMock.mock.calls[1][1]).toMatchObject({ before: 'row-t49' });
   });
 
   it('翻尽所有页都没有 user 行 → null(调用方 fail-closed)', async () => {
     listMock.mockResolvedValueOnce(Array.from({ length: 50 }, (_, i) => tool(`a${i}`, 500 - i)));
-    listMock.mockResolvedValueOnce([tool('b1', 10)]); // 不足一页 → 到底了
+    listMock.mockResolvedValueOnce([tool('b1', 10)]);
     await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBeNull();
   });
 
-  // 测试价值：验证重试/自动续跑/异步提问回复/子代理内部 user 行排在最后一条可见用户消息之后时，
-  // 编辑重发不会误报 EDIT_NOT_LAST_MESSAGE；此前仅过滤 role==='user'，会把隐藏 [UI_ACTION_TRIGGER]
-  // 续跑行当成「更新的消息」；生产入口 fetchLatestUserMessageClientIdViaDb；
-  // 最小失败输入为可见 user 之后紧跟隐藏续跑/自动续跑/提问回复/子代理 user 行；tier: unit。
   it.each([
     ['[UI_ACTION_TRIGGER] plain text', { id: 'row-syn', clientId: 'syn-1', role: 'user', createdAt: 300, content: '[UI_ACTION_TRIGGER] Continue.' }],
     ['[UI_ACTION_TRIGGER] object content', { id: 'row-syn-obj', clientId: 'syn-2', role: 'user', createdAt: 300, content: { text: '[UI_ACTION_TRIGGER] Continue.' } }],
@@ -543,7 +516,7 @@ describe('commitEditAndResendWithRunningRetry', () => {
     await expect(
       commitEditAndResendWithRunningRetry(OPTS, deps, { attempts: 2, sleep: async () => {} }),
     ).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
-    expect(deps.rewindCommit).toHaveBeenCalledTimes(3); // 首次 + 2 次重试
+    expect(deps.rewindCommit).toHaveBeenCalledTimes(3);
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -576,7 +549,6 @@ describe('意识发送期展开(ghost-summon-card:编辑重发不叠双份指令
 
     const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
     expect(sendArgs[1]).toBe('$画图 一只猫\n\n[意识指令] fake-directive');
-    // 派发失败 → 草稿兜底必须是未展开原文(草稿重发经 ChatInput 再展开)
     const draftArgs = (deps.saveDraftFallback as unknown as Mock).mock.calls[0];
     expect(draftArgs[1]).toEqual({ type: 'doc', text: '$画图 一只猫' });
   });

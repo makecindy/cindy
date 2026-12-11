@@ -1,4 +1,3 @@
-/** Desktop binding of the shared auto-cleanup policy store (electron-store). */
 import Store from 'electron-store';
 import {
   configureWorktreeAutoCleanupPolicyStore,

@@ -41,10 +41,6 @@ export interface BotCapabilityServiceDeps {
   markOfficialSkills?: <T extends { path?: string }>(skills: readonly T[], remoteHostId?: string) => Promise<Array<T & { cindyOfficial: boolean }>>;
   readConversationConnections?(botId: string): Promise<NonNullable<BotControlState['conversations']>['connections']>;
   getMaker: () => Pick<Maker, 'listAgentSkills'>;
-  /**
-   * Joins the shared Skill preparation before the Skill catalog is listed. Creation and
-   * settings read it before any Agent launches; startup only warms the preparation up.
-   */
   prepareSharedSkills?: () => Promise<void>;
   resolveBotAgentKind: (sessionId: string, modelChain?: BotModelRoute[]) => Promise<EngineKind | null>;
   getPluginRegistry: () => Pick<PluginRegistry, 'getPlugins' | 'getEnableState'>;
@@ -62,7 +58,6 @@ const fields: Record<Kind, { list: string; mode: string }> = {
   mcp: { list: 'mcpServers', mode: 'mcpMode' },
   toolset: { list: 'toolsets', mode: 'toolsetMode' },
 };
-/** `kind=feature`: this teammate's own switches (only memory; the V1 system Skills were removed). */
 const FEATURES: { id: 'memory'; name: string; description: string }[] = [
   { id: 'memory', name: '记忆', description: '记住用户的偏好与背景；关闭后不读也不存记忆。' },
 ];
@@ -72,7 +67,6 @@ function featureEntries(config: Record<string, unknown>): Entry[] {
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 
-/** Any of the teammate's own chats manages it, like a task in its project; no caller-supplied Bot or connection config. */
 async function context(callerSessionId: string, opts?: { allowPaused?: boolean }) {
   const owner = activeOwnerScopeKey();
   const dbClient = getDbClient();
@@ -163,7 +157,6 @@ async function catalog(input: { callerSessionId: string; kind: Kind }, ctx: Pick
     (id) => input.kind !== 'toolset' || !BOT_BASELINE_PLUGIN_IDS.has(id),
   ));
   const { getMaker, getPluginRegistry, isBotToolsetAvailable } = deps;
-  // Grants apply next turn, so use the same preview as settings and send-time reconciliation.
   const resolvedKind = options?.agentKind ?? await deps.resolveBotAgentKind(input.callerSessionId, options?.modelChain);
   ctx.assertOwner();
   if (!resolvedKind) throw new Error('Bot next-turn route is unavailable');
@@ -179,8 +172,6 @@ async function catalog(input: { callerSessionId: string; kind: Kind }, ctx: Pick
     });
     const skills = deps.markOfficialSkills
       ? await deps.markOfficialSkills(result.skills, ctx.remoteHostId ?? undefined) : result.skills;
-    // Resolve namesakes like the runtime: the last entry wins, except that an
-    // active Cindy official Skill keeps the name.
     const byName = new Map<string, Omit<Entry, 'joined'>>();
     for (const skill of skills) {
       const entry = {
@@ -203,9 +194,6 @@ async function catalog(input: { callerSessionId: string; kind: Kind }, ctx: Pick
       .filter((entry) => entry.source === 'custom' && entry.available !== false)
       .map((entry) => entry.name));
     const harness = runtimeCatalog.filter((entry) => entry.source === 'harness');
-    // Legacy collisions remain in custom settings, but cannot replace or duplicate
-    // the engine-owned capability in this selection list.
-    // Project only display metadata. URLs, headers and tokens never enter tool results.
     items = (await listCustomMcpServers()).filter((mcp) => !harness.some((entry) => entry.name === mcp.id)).map((mcp) => ({
       id: mcp.id,
       name: mcp.name,
@@ -240,11 +228,9 @@ async function catalog(input: { callerSessionId: string; kind: Kind }, ctx: Pick
     );
   }
   ctx.assertOwner();
-  // V2: every session of the teammate has everything here; there is no selection.
   const inherit = readBotProjectMode(ctx.config)
     || (input.kind !== 'skill' && ctx.config[fields[input.kind].mode] === 'inherit');
   const result = items.map((item) => ({ ...item, joined: item.cindyOfficial ? item.available : joined.has(item.id) || (inherit && item.available) }));
-  // Uninstalled references remain removable, instead of silently disappearing.
   for (const id of joined)
     if (!result.some((item) => item.id === id))
       result.push({ id, name: id, description: '', available: false, joined: true });
@@ -315,7 +301,6 @@ async function selectBotCapability(input: Input & { id: string; joined: boolean 
         return {
           ok: false as const,
           errorCode: 'CAPABILITY_UNAVAILABLE',
-          // Weaker models guess kind=skill for memory; point them at the right switch.
           message: !item && FEATURES.some((feature) => feature.id === input.id)
             ? `${input.id} 是伙伴自己的功能开关，请改用 kind=feature`
             : '该能力未安装、已停用或当前运行引擎不可用',
@@ -340,7 +325,6 @@ async function selectBotCapability(input: Input & { id: string; joined: boolean 
   }
 }
 
-/** Host callbacks are bound at initialization, without importing the host singleton. */
 export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
   return {
     async models(input: { callerSessionId: string; agentDeviceId?: string | null; preSend?: () => void }) {
@@ -575,8 +559,6 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
         }
         ctx.assertOwner();
         await updateBotProfile({ id: ctx.botId,
-          // Supplying a model selection explicitly accepts it even when its
-          // value is unchanged; unrelated profile edits retain automation state.
           ...(modelChain !== undefined ? { acceptSavedModelSelectionVersion: input.expectedVersion } : {}),
           ...(input.avatar !== undefined ? { avatar: input.avatar, expectedAvatar: input.expectedAvatar } : {}),
           ...(input.userContextSource !== undefined ? { userContextSource: input.userContextSource } : {}),
@@ -594,7 +576,6 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
           message: '伙伴资料已变化，或所选模型及档位不可用；请重新读取伙伴状态和可用型号后重试' };
       }
     },
-    /** Read the same metadata before a profile exists; this never joins or executes a capability. */
     async forCreation(input: { botId: string; workingDir: string; agentKind: EngineKind; assertOwner: () => void }) {
       const ctx = { ...input, remoteHostId: null, config: normalizeBotToolCapabilities({}) };
       const result = {} as Record<Kind, Entry[]>;
@@ -603,13 +584,11 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
       return result;
     },
     list: (input: Input & { query?: string }) => findBotCapabilities(input, deps),
-    /** Settings use the complete catalog, including removable unavailable references. */
     async forSettings(input: { callerSessionId: string; kind: Kind }) {
       const ctx = await context(input.callerSessionId, { allowPaused: true });
       return catalog(input, ctx, deps);
     },
     select: (input: Input & { id: string; joined: boolean }) => selectBotCapability(input, deps),
-    /** Renderer saves may contain stale selections; validate only new references before persistence. */
     async validateAdditions(update: BotCapabilityUpdate): Promise<void> {
       const additions = (Object.keys(fields) as Kind[]).map((kind) => {
         const field = fields[kind].list;
@@ -619,7 +598,6 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
       if (additions.length === 0) return;
       try {
         if (!update.canonicalSessionId) throw new Error('Missing canonical task');
-        // Settings remain editable while paused; model-initiated list/select stay active-only.
         const ctx = await context(update.canonicalSessionId, { allowPaused: true });
         if (ctx.botId !== update.botId) throw new Error('Canonical task owner mismatch');
         const modelChain = await readEffectiveBotModelChain(update.next);

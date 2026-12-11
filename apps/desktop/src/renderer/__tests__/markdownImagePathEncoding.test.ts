@@ -1,10 +1,3 @@
-/**
- * Regression coverage for local Markdown images whose paths contain spaces
- * or literal percent characters. The renderer must retain the original mdast
- * destination before react-markdown URL serialization makes those cases
- * ambiguous.
- */
-
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
@@ -87,8 +80,6 @@ describe('Markdown local image path encoding', () => {
     );
   });
 
-  // #8951: exercise Markdown serialization as well as the URL bridge. These
-  // URI paths have stable '/' separators on every host (unit tier).
   it.each([
     ['xdt-image:///C:/My Pictures/shot (100%).png', 'C:/My Pictures/shot (100%).png'],
     ['xdt-image:///tmp/My Pictures/shot (100%).png', '/tmp/My Pictures/shot (100%).png'],
@@ -108,8 +99,6 @@ describe('Markdown local image path encoding', () => {
     );
   });
 
-  // #11607 review: the same normalization feeds Markdown images and rich
-  // audio/video. An SSH task must never route an outside path to this host.
   it.each(['xdt-image', 'xdt-file'].flatMap(scheme =>
     ['png', 'mp3', 'mp4'].map(extension => [scheme, extension])))('keeps hostless SSH %s %s media on its source host', (scheme, extension) => {
     const origin = { kind: 'ssh' as const, remoteHostId: 'remote', workdir: '/repo' };
@@ -119,7 +108,6 @@ describe('Markdown local image path encoding', () => {
     expect(normalizeMarkdownImageSrc(`${scheme}:///repo/100%.${extension}`, '/repo', true, origin)).toBe(
       `xdt-file://local/?path=${encodeURIComponent(`/repo/100%.${extension}`)}`,
     );
-    // Local and device-backed tasks still resolve their own absolute paths.
     expect(normalizeMarkdownImageSrc(`${scheme}:///tmp/100%.${extension}`, '/repo', true)).toContain('xdt-file://local/');
     expect(normalizeMarkdownImageSrc(`${scheme}:///tmp/100%.${extension}`, '/repo', true,
       { kind: 'device', deviceId: 'source-device' })).toContain('xdt-file://local/');
@@ -132,8 +120,6 @@ describe('Markdown local image path encoding', () => {
     );
   });
 
-  // Hostless compatibility must not turn a previously rejected cache URL into
-  // an automatic Windows SMB/WebDAV/device access via the local-file protocol.
   it.each([
     'xdt-image:////attacker/share/a.png',
     'xdt-image:///%2Fattacker/share/a.png',
@@ -162,7 +148,6 @@ describe('Markdown local image path encoding', () => {
     );
   });
 
-  // file://host used to lose its host and load <task folder>/nas/share/a.png.
   it('maps a file://host image src to its share path, not to a task-folder file', () => {
     expect(normalizedImageSrc('![unc](<file://nas/share/My%20Pictures/a.png>)', 'C:\\repo')).toBe(
       `xdt-file://local/?path=${encodeURIComponent('\\\\nas\\share\\My Pictures\\a.png')}`,

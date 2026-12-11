@@ -18,7 +18,6 @@ type Config = ReturnType<Transport['getConfigState']>;
 type Status = ReturnType<Transport['getStatus']>;
 type Options = Parameters<typeof createPersonalTelegramTransport>[1];
 
-// The Bot API puts its credential in the request path. Proxy selection only needs its origin.
 const telegramOutbound = createOutboundTransport(url => resolveHostOutboundProxy(new URL(url).origin),
   createLogger('host:telegram-outbound'));
 
@@ -35,7 +34,6 @@ export interface HostTelegramPorts {
   files: ImHost['files'];
   onDisconnect?(): void;
   onStatusInvalidated?(): void;
-  /** Test seam: direct the same Bot API requests to a loopback HTTP fixture. */
   fetch?: typeof fetch;
 }
 
@@ -109,7 +107,6 @@ export function createHostTelegram(ports: HostTelegramPorts) {
   const source: TelegramRemoteSource = {
     getStatus() {
       const status = transport.getStatus();
-      // Bot API descriptions can contain arbitrary provider text.
       return status.kind === 'error' ? { ...status, reason: 'Telegram connection failed' } : status;
     },
     goOffline: (expectedAppId, assertAllowed) => mutate(async () => {

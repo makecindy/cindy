@@ -50,8 +50,6 @@ import {
   type UsageCardAccount,
 } from '../status/usageCardModel';
 
-/** Same account/card semantics as the task card; never use a model-specific bucket
- * as the generic account quota or borrow data from another provider connection. */
 export function buildSettingsCodexUsageCard(
   snapshot: MobileCodexRateLimitsResult | null,
   account: RateLimitSnapshot | null,
@@ -59,17 +57,12 @@ export function buildSettingsCodexUsageCard(
   nowMs: number,
   locale?: string,
 ): UsageCardAccount {
-  // The host's native read displays only … + the final six account-ID chars;
-  // the usage mirror keeps the full ID. Compare in that existing display form
-  // only for masked native replies; older raw replies still require exact IDs.
   const nativeAccountId = snapshot?.account.accountId;
   const mirrorAccountId = account?.accountId;
   const sameAccount = nativeAccountId && mirrorAccountId && (
     nativeAccountId === mirrorAccountId ||
     (nativeAccountId.startsWith('…') && nativeAccountId === `…${mirrorAccountId.slice(-6)}`)
   );
-  // Missing identity cannot bind old fallback data. Older hosts without a
-  // native snapshot retain their legacy fallback; no wire identity is changed.
   const fallback = !snapshot || sameAccount
     ? account
     : null;
@@ -82,7 +75,6 @@ export function buildSettingsCodexUsageCard(
         nowMs,
       )
     : null;
-  // A populated bucket table is authoritative, including an empty generic slot.
   const quota =
     snapshot?.rateLimitsByLimitId != null
       ? direct
@@ -96,7 +88,7 @@ export function buildSettingsCodexUsageCard(
   const credits = fallback?.credits;
   return buildCodexUsageCard(
     quota || planType ? { ...quota, planType, credits } : null,
-    null, // Reset count and expiry belong to the collapsible reset list.
+    null,
     t,
     nowMs,
     locale,
@@ -108,7 +100,6 @@ export function useProviderSubscriptionCard(
   options: { live?: boolean } = {},
 ): UsageCardAccount | null {
   const { t, i18n } = useTranslation();
-  // Suspension only disables routing; settings must still show the saved account.
   const source = provider ? providerUsageReaderSource({ ...provider, suspended: false }) : null;
   const providerId = provider?.id ?? 'openai';
   const { snapshot, failed, refreshing, refresh } = useCodexRateLimits(source === 'codex', providerId, options);
@@ -142,10 +133,6 @@ export function useProviderSubscriptionCard(
   return null;
 }
 
-/**
- * 同账号另一台电脑上一个供应商连接的订阅额度卡：OpenAI 主动查询那台的原生额度，镜像仅作兜底。
- * 按电脑 + 供应商分开缓存，不借用本机同名账号；与本机卡片共用通用额度桶的选择。
- */
 function useRemoteProviderSubscriptionCard(
   provider: ProviderView | undefined,
   deviceId: string | null,
@@ -156,8 +143,6 @@ function useRemoteProviderSubscriptionCard(
   const source = provider && deviceId ? providerUsageReaderSource({ ...provider, suspended: false }) : null;
   const providerId = provider?.id ?? 'openai';
   const liveObservation = groupLive ? { live: true, refreshEpoch } : { live: false };
-  // Ordinary cards keep the upstream shared minute reader; expanded group cards
-  // retain their native result + legacy mirror and explicit recovery/15s refresh.
   const codex = useRemoteCodexAccountUsage(source === 'codex' ? deviceId : null, providerId, { live: !groupLive, groupLive, refreshEpoch });
   const codexRefresh = useRemoteCodexRefreshState(source === 'codex' && !groupLive ? deviceId : null, providerId);
   const limits = useRemoteCodexRateLimits(groupLive && source === 'codex' ? deviceId : null, providerId);
@@ -183,8 +168,6 @@ function useRemoteProviderSubscriptionCard(
   return null;
 }
 
-/** 一个供应商连接的订阅额度卡；展开的组成员用 live 开启前台刷新，收起卸载时停止。 */
-// The foreground gate lives in its own small module so light callers (the routing map) need not load this one.
 export { useLiveQuotaForeground };
 
 export function useDeviceProviderSubscriptionCard(
@@ -220,8 +203,6 @@ export function useDeviceProviderSubscriptionCard(
     );
     return () => window.clearInterval(timer);
   }, [options.live, source, providerId, deviceId]);
-  // Live mirrors observe epoch changes with the same cancellable lifecycle as
-  // mount/resume. Native Codex retains its shared one-per-entry recovery probe.
   const { t } = useTranslation();
   const opencodeGo = useProviderAccountUsage(
     provider && isOpenCodeGoProviderView(provider) ? provider : undefined,

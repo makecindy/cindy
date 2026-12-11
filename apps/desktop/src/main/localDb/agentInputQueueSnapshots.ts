@@ -1,16 +1,3 @@
-/**
- * agent-input-queue-snapshots —— 排队输入的崩溃恢复快照读写(issue #761)。
- *
- * 职责:AgentInputCoordinator 的 pendingQueue 内容变化时覆盖写单行快照,
- * 重启后打开会话时读回并恢复为「暂停中的队列」。写入是尽力而为的辅助信号:
- * 普通写入失败只落日志；durable delivery 在确认接收前必须等待写入成功。per-session 写链保序(参考
- * sessionActiveTurn 的 chainWrite),避免"后发先至"让旧快照覆盖新快照。
- *
- * 体量守卫:payload 超过 MAX_PAYLOAD_BYTES 时先剥离 files[].base64(剪贴板
- * 图片的内联兜底,路径型附件不受影响)重试;仍超限则显式失败并保留旧快照
- * (宁可让上层保留可重试的输入,不把未持久化误报成成功)。
- */
-
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { InputDeliveryReceipt } from '@cindy/device-link';
@@ -24,34 +11,37 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type { QueuedAttachmentReceipt } from '../maker-ipc/queuedAttachmentOwnership.js';
 
+import { isQueueEditConfirmation, type QueueEditConfirmation } from '../maker-ipc/queueEditConfirmation.js';
+import {
+  isLocalTaskActionRestorableItem,
+  isPersistedLocalTaskActionAuth,
+  localTaskActionAuthDigest,
+  type PersistedLocalTaskActionAuth,
+} from '../maker-ipc/taskActionAuthorization.js';
+
 const log = createLogger('agent-input-queue-snapshots');
 
-/** 单会话快照体量上限(16MB):正常队列远小于此,超限基本是多张大图的 base64。 */
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const SNAPSHOT_COUNT_QUERY_BATCH_SIZE = 200;
 
-/** Main-only queue metadata; never a message or part of a remote projection. */
 export interface AgentInputQueueSnapshotState {
   items: AgentInputQueueSnapshotItem[];
   orcaReportsStopped: boolean;
-  /** True when the user explicitly paused the queue (Stop / Rewind), distinct from restore pause. */
   queuePausedByUser?: boolean;
 }
 export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
-  /** Only coordinator-owned snapshots may carry this pre-vendor/ACK boundary. */
   orcaBatchDispatch?: 'preparing' | 'unconfirmed';
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
-  /** A retry copy of an accepted history row; its attachments replay that row's owned files. */
   acceptedReplay?: true;
+  pendingEdit?: QueueEditConfirmation;
+  localTaskActionAuth?: PersistedLocalTaskActionAuth;
 };
 
-/** A wrapper keeps old runtimes from loading a retained message into their
- * runnable queue. The row and the pending -> unsent move share one snapshot. */
 const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
-/** Older readers drop this non-message record; the copy then stages its attachments again. */
 const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
+const LOCAL_TASK_ACTION_AUTH_TYPE = 'local-task-action-auth';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
     if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
@@ -73,15 +63,23 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
 }
 
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
-  // Only the tagged record can give an old queued item an unsent generation.
-  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('acceptedReplay' in value)) return value;
-  const { unsentGeneration: _ignored, ownedAttachmentReceipts: _untrusted, ...item } = value;
-  // Only the tagged record marks an accepted replay, never an inline message field.
+  if (
+    !('unsentGeneration' in value)
+    && !('ownedAttachmentReceipts' in value)
+    && !('acceptedReplay' in value)
+    && !('pendingEdit' in value)
+    && !('localTaskActionAuth' in value)
+  ) return value;
+  const {
+    unsentGeneration: _ignored,
+    ownedAttachmentReceipts: _untrusted,
+    localTaskActionAuth: _untrustedAuth,
+    ...item
+  } = value;
   delete item.acceptedReplay;
+  delete item.pendingEdit;
   return item;
 }
-// Keep the existing array format: older readers ignore this non-message record
-// while retaining every real queued item. No schema or wire migration is needed.
 const ORCA_REPORT_STOP = { type: 'orca-report-stop', version: 1 } as const;
 export function isOrcaReportStopSnapshotMarker(value: unknown): boolean {
   return !!value && typeof value === 'object'
@@ -89,9 +87,6 @@ export function isOrcaReportStopSnapshotMarker(value: unknown): boolean {
     && (value as typeof ORCA_REPORT_STOP).type === ORCA_REPORT_STOP.type
     && (value as typeof ORCA_REPORT_STOP).version === 1;
 }
-// Persists explicit user queue pauses (Stop / Rewind) across restarts without schema changes.
-// Older readers ignore non-message records and fall back to restore pause; new readers
-// auto-resume queues that were not explicitly paused before restart.
 const QUEUE_USER_PAUSED = { type: 'queue-user-paused', version: 1 } as const;
 export function isQueueUserPausedSnapshotMarker(value: unknown): boolean {
   return !!value && typeof value === 'object'
@@ -100,16 +95,25 @@ export function isQueueUserPausedSnapshotMarker(value: unknown): boolean {
     && (value as typeof QUEUE_USER_PAUSED).version === 1;
 }
 
-/** per-session 写链:只做覆盖写/删除排队保序,无读改写。 */
 const _writeChains = new Map<string, Promise<void>>();
-/** 最近一次真实队列快照写入的结果；取消墓碑不能替代队列落盘证明。 */
 const _latestWriteResults = new Map<string, Promise<void>>();
+const _snapshotLoadedDbClients = new WeakMap<AgentInputQueueSnapshotState, object>();
 
-/**
- * A queue snapshot that cannot fit in the durable row is not a successful
- * persistence operation.  Callers use this distinction to retain remote OSS
- * objects and retry instead of treating the in-memory queue as crash-safe.
- */
+export function snapshotLoadedDbClient(snapshot: unknown): object | undefined {
+  return snapshot && typeof snapshot === 'object'
+    ? _snapshotLoadedDbClients.get(snapshot as AgentInputQueueSnapshotState)
+    : undefined;
+}
+
+export function inheritSnapshotLoadedDbClient<T extends AgentInputQueueSnapshotState>(
+  target: T,
+  source: AgentInputQueueSnapshotState,
+): T {
+  const dbClient = _snapshotLoadedDbClients.get(source);
+  if (dbClient) _snapshotLoadedDbClients.set(target, dbClient);
+  return target;
+}
+
 export class AgentInputQueueSnapshotTooLargeError extends Error {
   readonly code = 'AGENT_INPUT_QUEUE_SNAPSHOT_TOO_LARGE';
 
@@ -139,9 +143,6 @@ interface ExpiredInputReceipt {
   expiresAtMs: number;
 }
 const pendingCancellations = new Map<string, Map<string, ExpiredInputReceipt | undefined>>();
-// Keep successful cancellations in memory too: a concurrent enqueue's final SELECT may
-// have completed just before the tombstone committed, while its continuation is still queued.
-// This is a replay fence, not evidence that cancellation beat an existing user row.
 const cancelledDeliveryIds = new Map<string, Set<string>>();
 const queueKey = (owner: CurrentDbClientSnapshot, sid: string) => `${owner.clientEpoch}:${sid}`;
 async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: string) {
@@ -173,18 +174,10 @@ async function chainWrite(sessionId: string, kind: 'snapshot' | 'cancellation', 
     await op(owner);
     assertQueueOwner(owner);
   });
-  // The operation promise is returned to the caller and may be intentionally
-  // observed later through awaitAgentInputQueueSnapshotPersistence(). Attach a
-  // no-op rejection observer now so a fire-and-forget caller cannot create an
-  // unhandled-rejection warning while the durable waiter still sees the error.
   void opResult.catch(() => undefined);
   const chainNext = opResult.catch(() => undefined).finally(() => {
     if (_writeChains.get(sessionId) === chainNext) _writeChains.delete(sessionId);
   });
-  // Keep a settled failure visible to the next durable-boundary waiter until
-  // a later successful write replaces it.  Treating a rejected write as
-  // "nothing pending" would let attachment ownership advance past a snapshot
-  // that never became crash-recoverable.
   if (kind === 'snapshot') void opResult.then(
     () => {
       if (_latestWriteResults.get(sessionId) === opResult) {
@@ -198,21 +191,10 @@ async function chainWrite(sessionId: string, kind: 'snapshot' | 'cancellation', 
   return opResult;
 }
 
-/**
- * Wait for the snapshot write(s) already queued for a session at call time.
- *
- * `saveAgentInputQueueSnapshot` remains non-blocking for the coordinator, but
- * remote attachment cleanup needs a durable boundary before deleting the
- * controller's OSS object.  The input handler calls this immediately after
- * accepting an item, so the returned promise covers that acceptance snapshot;
- * later writes are chained after it and are not silently skipped.  A session
- * with no pending write is already at the latest known durable boundary.
- */
 export async function awaitAgentInputQueueSnapshotPersistence(sessionId: string): Promise<void> {
   return _latestWriteResults.get(queueKey(queueOwner(), sessionId)) ?? Promise.resolve();
 }
 
-/** Seal cancellation before the following queue snapshot can forget its delivery ID. */
 export async function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
   const owner = queueOwner();
   const key = queueKey(owner, sessionId);
@@ -223,8 +205,6 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
   cancelled.add(clientId);
   cancelledDeliveryIds.set(key, cancelled);
   await chainWrite(sessionId, 'cancellation', async () => undefined);
-  // After restart this namespace may already belong to executed history. INSERT
-  // ... ON CONFLICT DO NOTHING succeeding does not prove cancellation won.
   const rows = await owner.client.drizzle.select({ role: messages.role }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
   assertQueueOwner(owner);
@@ -232,7 +212,6 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
   return rows[0].role === 'message_tombstone';
 }
 
-/** Only the sender can retrieve its terminal receipt; message text is never retained here. */
 export async function readExpiredSessionInput(sessionId: string, clientId: string, senderSessionId: string) {
   const owner = queueOwner();
   await chainWrite(sessionId, 'cancellation', async () => undefined);
@@ -245,12 +224,10 @@ export async function readExpiredSessionInput(sessionId: string, clientId: strin
     : null;
 }
 
-/** Queue ownership and terminal history share the existing durable clientId namespace. */
 export async function readInputDeliveryReceipts(
   sessionId: string, clientIds: string[], options: { readOnly?: boolean; supportsUnsentInputs?: boolean } = {},
 ): Promise<InputDeliveryReceipt[]> {
   const owner = queueOwner();
-  // Retrying a failed cancellation must precede observing absence or advancing a snapshot.
   if (pendingCancellations.has(queueKey(owner, sessionId))) {
     if (options.readOnly) throw new Error('Input delivery cancellation is not settled');
     await chainWrite(sessionId, 'cancellation', async () => undefined);
@@ -258,14 +235,12 @@ export async function readInputDeliveryReceipts(
   await awaitAgentInputQueueSnapshotPersistence(sessionId);
   assertQueueOwner(owner);
   if (clientIds.length === 0) return [];
-  // Read the source before the destination of the queue -> history ownership transfer.
   const snapshots = await owner.client.drizzle.select({ payload: agentInputQueueSnapshots.payload })
     .from(agentInputQueueSnapshots).where(eq(agentInputQueueSnapshots.sessionId, sessionId));
   const raw: unknown = snapshots[0] ? JSON.parse(snapshots[0].payload) : [];
   if (!Array.isArray(raw)) {
     throw new Error('Input delivery snapshot unavailable');
   }
-  // Match restoration's per-entry validation without rewriting the durable snapshot.
   const pending = new Set<string>();
   const unsent = new Set<string>();
   const provisional = new Set<string>();
@@ -283,8 +258,6 @@ export async function readInputDeliveryReceipts(
   }
   const rows = await owner.client.drizzle.select({
     clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt,
-    // /clear hides history without deleting rows. Read the boundary with the row
-    // so even old controllers without a saved boundary receive terminal evidence.
     cleared: sql<number>`coalesce(${messages.createdAt} <= (
       select ${sessions.clearedAt} from ${sessions} where ${sessions.id} = ${sessionId}
     ), 0)`,
@@ -325,10 +298,6 @@ function stripInlineBase64(items: AgentInputQueueSnapshotItem[]): AgentInputQueu
   });
 }
 
-/**
- * 覆盖写快照;items 为空时删行。fire-and-forget 语义由调用方决定
- * (coordinator 不 await),返回 promise 供测试与需要落库确认的调用方使用。
- */
 export function saveAgentInputQueueSnapshot(
   sessionId: string,
   items: AgentInputQueueSnapshotItem[],
@@ -347,11 +316,26 @@ export function saveAgentInputQueueSnapshot(
       const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
       const encode = (rows: AgentInputQueueSnapshotItem[]) => {
         const records = rows.flatMap((row) => {
-          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, acceptedReplay, ...item } = row;
+          const {
+            unsentGeneration: generation,
+            ownedAttachmentReceipts: receipts,
+            acceptedReplay,
+            pendingEdit,
+            localTaskActionAuth,
+            ...item
+          } = row;
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
+            ...(pendingEdit ? [{ type: 'queue-edit-pending', version: 1, clientId: item.clientId, confirmation: pendingEdit }] : []),
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
+            ...(localTaskActionAuth
+              && !generation
+              && isLocalTaskActionRestorableItem(item)
+              && isPersistedLocalTaskActionAuth(localTaskActionAuth)
+              && localTaskActionAuth.textDigest === localTaskActionAuthDigest(sessionId, item, localTaskActionAuth)
+              ? [{ type: LOCAL_TASK_ACTION_AUTH_TYPE, version: 1, clientId: item.clientId, auth: localTaskActionAuth }]
+              : []),
           ];
         });
         const markers: Array<typeof ORCA_REPORT_STOP | typeof QUEUE_USER_PAUSED> = [];
@@ -383,10 +367,6 @@ export function saveAgentInputQueueSnapshot(
           target: agentInputQueueSnapshots.sessionId,
           set: { payload, updatedAt: now },
         });
-      // Coalescing transfers ownership before retiring the removed identities.
-      // If the snapshot write fails, the old individual rows remain resumable.
-      // A crash here still leaves every body and ID in the durable batch; receipt
-      // reads above recognize its members until the terminal aliases are sealed.
       const mergedIds = new Set(persistableItems.flatMap(item =>
         Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string' && id !== item.clientId) : []));
       for (const clientId of mergedIds) {
@@ -404,11 +384,6 @@ export function saveAgentInputQueueSnapshot(
   });
 }
 
-/**
- * 媒体回收器活引用取证(recycler.ts 的崩溃恢复暂存区):全量快照 payload 原文。
- * 不解析形状——回收器只按文本正则抽取 cindy-media 指纹,坏 JSON 也能扫,
- * 比逐条恢复更保守(宁可多保护,不可漏保护)。
- */
 export async function loadAllQueueSnapshotPayloads(): Promise<string[]> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -417,7 +392,6 @@ export async function loadAllQueueSnapshotPayloads(): Promise<string[]> {
   return rows.map((r) => r.payload);
 }
 
-/** Startup discovery only; restoration still validates the receipt, clear boundary and Orca link. */
 export async function listQueuedOrcaReportSessionIds(): Promise<string[]> {
   const owner = queueOwner();
   const rows = await owner.client.query<{ sessionId: string }>(
@@ -467,14 +441,6 @@ export async function hasPendingStartupQueueError(sessionId: string): Promise<bo
   return rows.length > 0;
 }
 
-/**
- * Startup discovery for active sessions whose pre-restart queued inputs were not explicitly
- * paused by the user and have no interrupted turn or unresolved visible error ahead of them.
- *
- * Sessions with an unfinished interrupted turn (`active_turn_started_at > last_turn_ended_at`)
- * are intentionally excluded here so queued follow-ups never jump ahead of that interrupted turn;
- * they unlock automatically once the interrupted turn finishes or is resumed.
- */
 export async function listResumableQueuedSessionIds(): Promise<string[]> {
   const owner = queueOwner();
   const rows = await owner.client.query<{ sessionId: string }>(
@@ -524,13 +490,6 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
   return rows.map(row => row.sessionId);
 }
 
-/**
- * Count restorable snapshot rows in SQLite without returning or parsing their message bodies in JS.
- *
- * The messages anti-join closes the crash window where the user row committed before the
- * snapshot-delete write: restoreQueueSnapshot applies the same clientId de-duplication, so cold
- * list_sessions counts cannot temporarily disagree with list_session_queue after restoration.
- */
 export async function loadAgentInputQueueSnapshotCounts(
   sessionIds: readonly string[],
 ): Promise<Record<string, number>> {
@@ -599,8 +558,6 @@ export async function loadAgentInputQueueSnapshotCounts(
     );
     for (const row of rows) {
       if (!Number.isSafeInteger(row.itemCount) || (row.itemCount ?? -1) < 0) {
-        // One malformed snapshot is session-local damage. Keep its fail-closed zero while
-        // preserving valid counts from the same list_sessions page; query failures still throw.
         continue;
       }
       counts[row.sessionId] = row.itemCount!;
@@ -609,7 +566,7 @@ export async function loadAgentInputQueueSnapshotCounts(
   return counts;
 }
 
-export function isRestorableQueuedMessage(value: unknown): value is AgentInputQueuedMessage {
+export function isRestorableQueuedMessage(value: unknown, scope?: 'network-recovery'): value is AgentInputQueuedMessage {
   if (!value || typeof value !== 'object') return false;
   const msg = value as AgentInputQueuedMessage;
   return (
@@ -620,15 +577,11 @@ export function isRestorableQueuedMessage(value: unknown): value is AgentInputQu
     !!msg.createOpts && typeof msg.createOpts === 'object' &&
     (msg.createOpts.agentKind === 'claude-code' ||
       msg.createOpts.agentKind === 'codex' ||
-      msg.createOpts.agentKind === 'pi')
+      msg.createOpts.agentKind === 'pi' ||
+      (scope === 'network-recovery' && msg.createOpts.agentKind === 'acp'))
   );
 }
 
-/**
- * 读回快照。行不存在 → 空数组;JSON 损坏 / 整体形状不对 → 删行 + 空数组
- * (坏快照没有恢复价值,留着会让每次打开会话都报一次);逐条形状校验,
- * 坏条目丢弃、好条目保留。读失败(db 未就绪等)抛出,由调用方决定重试语义。
- */
 export async function loadAgentInputQueueSnapshot(
   sessionId: string,
 ): Promise<AgentInputQueuedMessage[]> {
@@ -639,14 +592,19 @@ export async function loadAgentInputQueueSnapshotState(
   sessionId: string,
   { repair = true }: { repair?: boolean } = {},
 ): Promise<AgentInputQueueSnapshotState> {
-  const db = getDbClient().drizzle;
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
   const rows = await db
     .select({ payload: agentInputQueueSnapshots.payload })
     .from(agentInputQueueSnapshots)
     .where(eq(agentInputQueueSnapshots.sessionId, sessionId))
     .limit(1);
   const payload = rows[0]?.payload;
-  if (payload === undefined) return { items: [], orcaReportsStopped: false };
+  const attachDbClient = (state: AgentInputQueueSnapshotState): AgentInputQueueSnapshotState => {
+    _snapshotLoadedDbClients.set(state, dbClient);
+    return state;
+  };
+  if (payload === undefined) return attachDbClient({ items: [], orcaReportsStopped: false });
   let parsed: unknown;
   try {
     parsed = JSON.parse(payload);
@@ -656,10 +614,19 @@ export async function loadAgentInputQueueSnapshotState(
   if (!Array.isArray(parsed)) {
     log.warn('discarding corrupt queue snapshot', { sessionId, bytes: payload.length });
     if (repair) void saveAgentInputQueueSnapshot(sessionId, []).catch(() => undefined);
-    return { items: [], orcaReportsStopped: false };
+    return attachDbClient({ items: [], orcaReportsStopped: false });
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
   const userPausedMarkers = parsed.filter(isQueueUserPausedSnapshotMarker).length;
+  const pendingEdits = new Map<string, QueueEditConfirmation>();
+  for (const marker of parsed) {
+    if (marker?.type !== 'queue-edit-pending') continue;
+    if (marker.version !== 1 || typeof marker.clientId !== 'string' || !marker.clientId
+      || pendingEdits.has(marker.clientId) || !isQueueEditConfirmation(marker.confirmation)) {
+      throw new Error('Invalid pending queue edit in snapshot');
+    }
+    pendingEdits.set(marker.clientId, marker.confirmation);
+  }
   const attachmentReceipts = new Map<string, QueuedAttachmentReceipt[]>();
   let attachmentMarkers = 0;
   for (const value of parsed) {
@@ -676,20 +643,75 @@ export async function loadAgentInputQueueSnapshotState(
     replayMarkers++;
     acceptedReplays.add(value.clientId);
   }
+  const localTaskActionAuths = new Map<string, PersistedLocalTaskActionAuth>();
+  const ambiguousLocalTaskActionAuthClientIds = new Set<string>();
+  let localTaskActionAuthMarkers = 0;
+  for (const value of parsed) {
+    if (
+      !value || typeof value !== 'object'
+      || (value as { type?: unknown }).type !== LOCAL_TASK_ACTION_AUTH_TYPE
+      || (value as { version?: unknown }).version !== 1
+      || typeof (value as { clientId?: unknown }).clientId !== 'string'
+      || !(value as { clientId: string }).clientId
+      || Object.keys(value).length !== 4
+      || !isPersistedLocalTaskActionAuth((value as { auth?: unknown }).auth)
+    ) continue;
+    const clientId = (value as { clientId: string }).clientId;
+    if (localTaskActionAuths.has(clientId) || ambiguousLocalTaskActionAuthClientIds.has(clientId)) {
+      if (localTaskActionAuths.delete(clientId)) localTaskActionAuthMarkers--;
+      ambiguousLocalTaskActionAuthClientIds.add(clientId);
+      continue;
+    }
+    localTaskActionAuthMarkers++;
+    localTaskActionAuths.set(clientId, (value as { auth: PersistedLocalTaskActionAuth }).auth);
+  }
   const validItems = parsed.flatMap(value => {
     const item = readSnapshotItem(value);
     return item ? [item] : [];
   });
   const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
+  if (localTaskActionAuths.size) {
+    const seenAuthClientIds = new Set<string>();
+    for (const item of sanitized) {
+      if (item.unsentGeneration || !localTaskActionAuths.has(item.clientId)) continue;
+      if (seenAuthClientIds.has(item.clientId)) {
+        localTaskActionAuths.delete(item.clientId);
+        continue;
+      }
+      seenAuthClientIds.add(item.clientId);
+    }
+  }
+  if (pendingEdits.size) {
+    const seen = new Set<string>();
+    for (const item of sanitized) {
+      if (!pendingEdits.has(item.clientId)) continue;
+      if (seen.has(item.clientId) || item.unsentGeneration) throw new Error('Ambiguous pending queue edit');
+      seen.add(item.clientId);
+    }
+    if (seen.size !== pendingEdits.size) throw new Error('Missing edited queue item');
+  }
   const items = sanitized.map(item => {
+    const pendingEdit = pendingEdits.get(item.clientId);
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
-    return receipts?.length || acceptedReplay
-      ? { ...item, ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(acceptedReplay ? { acceptedReplay: true as const } : {}) }
+    const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
+    const localTaskActionAuth = candidateAuth
+      && isLocalTaskActionRestorableItem(item)
+      && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
+      ? candidateAuth
+      : undefined;
+    return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
+      ? {
+          ...item,
+          ...(pendingEdit ? { pendingEdit } : {}),
+          ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}),
+          ...(acceptedReplay ? { acceptedReplay: true as const } : {}),
+          ...(localTaskActionAuth ? { localTaskActionAuth } : {}),
+        }
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
   if (malformedCount > 0) {
@@ -706,9 +728,11 @@ export async function loadAgentInputQueueSnapshotState(
     });
     if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser).catch(() => undefined);
   }
-  return queuePausedByUser
-    ? { items, orcaReportsStopped, queuePausedByUser: true }
-    : { items, orcaReportsStopped };
+  return attachDbClient(
+    queuePausedByUser
+      ? { items, orcaReportsStopped, queuePausedByUser: true }
+      : { items, orcaReportsStopped },
+  );
 }
 
 export async function getPersistedInputClientIds(
@@ -719,7 +743,6 @@ export async function getPersistedInputClientIds(
   if (clientIds.length === 0) return new Set<string>();
   const db = getDbClient().drizzle;
   if (batchRecoveryIds?.size) {
-    // A prepared user row exists before dispatch. A tombstone or rewind still wins.
     const rows = await db.select({ clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt })
       .from(messages).where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds)));
     return new Set(rows.filter(row =>

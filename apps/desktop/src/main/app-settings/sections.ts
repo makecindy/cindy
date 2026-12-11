@@ -18,10 +18,6 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 
 const numberIn = (range: { min: number; max: number }) => z.number().min(range.min).max(range.max);
 
-/**
- * Preferences the cloud settings page also manages on a managed cloud instance. Elsewhere the
- * preferences section keeps its ordinary fields, so Agents can neither read nor change these.
- */
 const CLOUD_INSTANCE_PREFERENCES = {
   sidebarPinned: true, sidebarTasks: true, feishuNotifications: true, swallowActivationClick: true, networkDebug: true,
 } as const;
@@ -32,7 +28,6 @@ function withoutCloudOnlyPreferences<T extends { value?: Record<string, unknown>
   return { ...state, value: Object.fromEntries(Object.entries(state.value).filter(([key]) => !Object.hasOwn(CLOUD_INSTANCE_PREFERENCES, key))) };
 }
 
-/** Shared host operations; discovery only serializes their registered metadata. */
 export const appSettingsSections: AppSettingsSection[] = [{
   id: 'task-management', title: '存储空间与自动归档',
   description: '当前账号在本机的闲置任务自动归档；默认关闭，保留 1–365 天。读取含可归档与保留的任务数量；复用普通归档。', effective: 'immediate',
@@ -50,7 +45,6 @@ export const appSettingsSections: AppSettingsSection[] = [{
   effective: 'immediate',
   get schema() { return isManagedCloudInstance() ? appPreferenceSchema : desktopPreferenceSchema; },
   read: async () => withoutCloudOnlyPreferences(await manageAppPreferences('get')),
-  // The app window keeps these preferences, so it compares the read values itself before applying.
   update: async (patch, guard) => withoutCloudOnlyPreferences(await (guard?.expected
     ? manageAppPreferences('update', patch, undefined, { expected: guard.expected })
     : manageAppPreferences('update', patch))),
@@ -110,7 +104,6 @@ export const manageAppSettings: ReturnType<typeof createAppSettingsService> = as
   const result = await createAppSettingsService([...appSettingsSections, ...runtimeSettingsSections(), ...pluginSettingsSections()])(input, assertCurrent, write);
   if ((input.operation === 'update' || input.operation === 'reset') && !('errorCode' in result)) {
     await assertCurrent();
-    // Plugin KV publishes the same event for every write path, including /kv.
     if (!input.section?.startsWith('plugins.')) notifyAppSettingsChanged(input.section!);
   }
   return result;

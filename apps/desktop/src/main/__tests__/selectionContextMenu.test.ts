@@ -150,9 +150,6 @@ function editableParams(
 
 const editableActions = () => ({ lookUp: vi.fn(), searchWeb: vi.fn() });
 
-// Feature #10646: template-only tests missed the Linux early return. Exercise
-// the installed context-menu listener with a selected message or empty editor
-// and inspect the native menu actually shown (unit tier, no real clipboard).
 describe('installed context menu', () => {
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 

@@ -25,8 +25,6 @@ function channel(fetchImplementation: typeof fetch, overrides: Record<string, un
 }
 
 describe('xaiImageClient', () => {
-  // #8673 / unit: extra native JSON fields used to disappear in the fixed
-  // payload builder; generation and editing must expose the same behavior.
   it('preserves unenumerated native fields in generation and editing requests', async () => {
     const doFetch = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: 'aW1hZ2U=' }] }));
     const nativeParameters = { seed: 0, future_option: { enabled: false, values: ['native', 1] } };
@@ -394,9 +392,6 @@ describe('xaiImageClient', () => {
   });
 
   it('响应返回途中 Ghost durable owner 变为 mismatch 时中止且不返回结果', async () => {
-    // 另一实例改写全局 durable Ghost projection owner:进程内 boundaryDepth 与
-    // owner scope key 都不变,但 Ghost 专属边界(isOwnerBoundaryPending 已含
-    // durable owner 检查)在响应返回途中变 pending,必须中止且不返回结果。
     let boundaryPending = false;
     const doFetch = vi.fn<typeof fetch>(async () => {
       boundaryPending = true;

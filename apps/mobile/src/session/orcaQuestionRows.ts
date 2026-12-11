@@ -7,7 +7,6 @@ import type { RemoteSession } from './types';
 type SessionSignals = Pick<typeof remoteSessionStore,
   'getPendingInteractions' | 'getSessionLiveActivity'>;
 
-/** Use the full roster for ownership, even when a surface can only use some rows' question signals. */
 export function projectOrcaQuestionRows(
   sessions: readonly RemoteSession[],
   signals: SessionSignals,
@@ -40,7 +39,6 @@ export function projectOrcaQuestionRows(
     const lead = leadId ? leads.get(leadId) : undefined;
     const ownerDevice = remote?.leadDeviceId ?? device;
     if (!lead || (lead.deviceLinkDeviceId !== ownerDevice && lead.canonicalDeviceId !== ownerDevice)) {
-      // Old Hosts and partial lists may omit team membership. Keep the actionable row reachable.
       if (session.orcaRole === 'worker') {
         visibleWorkers.add(session.id);
         pendingCounts.set(session.id, Math.max(questions, pending.length));
@@ -58,7 +56,6 @@ export function useOrcaQuestionRows(sessions: readonly RemoteSession[], homeStat
   const rows = useMemo(() => projectOrcaQuestionRows(sessions, remoteSessionStore), [sessions, homeStatusVersion]);
   const pendingInteractionIndex = useStableValue(rows.pendingCounts, mapContentEqual);
   const visibleWorkerIds = useStableValue(rows.visibleWorkers, (a, b) => a.size === b.size && [...a].every(id => b.has(id)));
-  // Row callbacks stay stable as activity changes. Read the current destination only on tap.
   const workerTargets = useRef(rows.workerTargets);
   workerTargets.current = rows.workerTargets;
   return { pendingInteractionIndex, visibleWorkerIds, workerTargets };

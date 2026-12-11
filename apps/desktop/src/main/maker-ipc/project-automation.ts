@@ -29,7 +29,6 @@ const PROJECT_AUTOMATION_INVOKE_CHANNELS: readonly string[] = [
 let unsubscribeAutomationEvent: (() => void) | null = null;
 
 function broadcast(channel: string, payload: unknown): void {
-  // device-link tap:project-automation:event 在 PUSH_FORWARD_ALLOWLIST,补 tap 才会转发给控制端。
   tapWindowBroadcast(channel, payload);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
@@ -53,7 +52,6 @@ function rewrapProjectAutomationError(err: unknown): never {
   throwIpcError('INTERNAL', msg);
 }
 
-/** Attach to each new owner instance; handlers themselves are registered before startup. */
 export function attachProjectAutomationEventListeners(loader: ProjectAutomationLoader): void {
   unsubscribeAutomationEvent?.();
   unsubscribeAutomationEvent = loader.onEvent((event: ProjectAutomationEvent) => {

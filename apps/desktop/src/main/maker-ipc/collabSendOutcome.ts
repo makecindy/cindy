@@ -11,7 +11,6 @@ import {
 
 export type CollabHostSendOutcome = Omit<HostSendOutcome, 'code'> & {
   code: HostSendOutcome['code'] | 'DELIVERY_UNKNOWN';
-  /** The dispatcher observed that no delivery boundary was crossed. */
   rejectedBeforeDispatch?: true;
   source: string;
   context: string;
@@ -91,7 +90,6 @@ export function logCollabDispatchFailure(
   outcome: CollabDispatchFailureOutcome,
   err?: unknown,
 ): void {
-  // 派活失败日志只保留可关联的结构化元数据，避免把任务正文或异常里的敏感内容写进日志。
   const source = outcome.source;
   const context = outcome.context;
   logger.warn(message, {

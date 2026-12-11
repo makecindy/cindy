@@ -1,10 +1,3 @@
-/**
- * sessionQuotaRouting — 智能路由归属、回退/切源提示与跨供应商任务消耗投影。
- *
- * 纯数据投影模块：把 session 的智能路由绑定、最近一次切源归因（runtimeLastRouteChange /
- * agent_switch）以及消息/账本用量整理成 QuotaHoverCard 直接渲染的精简结构。
- */
-
 import type { TFunction } from 'i18next';
 import {
   messageUsageCostRows,
@@ -31,50 +24,31 @@ import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { usageModelSelection } from '../../../shared/usageModelLabel';
 
 export interface QuotaHoverCardRoutingInfo {
-  /** 智能路由显示名（例如「编程主力」「Anthropic」）。 */
   routeName: string;
-  /** 可选选路策略短标签（例如「自动」「按顺序用」「最省钱」）。 */
   strategyLabel?: string | null;
-  /** 是否开启出问题自动换源。 */
   autoSwitch?: boolean;
-  /** 智能路由本次选中的供应商名（例如「Google Gemini」「Anthropic」）。 */
   providerName?: string | null;
-  /** 当前模型显示名（例如「Gemini 3.1 Pro」）。 */
   modelName?: string | null;
-  /** 是否为按供应商合并的路由。 */
   isSourceRoute?: boolean;
 }
 
 export interface QuotaHoverCardSwitchNotice {
-  /** fallback = 配额/故障自动回退；route = 智能路由切换；manual = 手动/指令切换模型。 */
   kind: 'fallback' | 'route' | 'manual';
-  /** 一句话主提示（例如「配额受限，已从 Anthropic 回退至 Google Gemini」）。 */
   summary: string;
-  /** 可选补充行（例如具体模型变更，仅在主提示未涵盖时显示）。 */
   detail?: string | null;
 }
 
 export interface QuotaHoverCardProviderUsageSegment {
   key: string;
-  /** current = 当前供应商/模型；previous = 上一个供应商/模型；earlier = 更早来源（可折叠汇总）。 */
   role: 'current' | 'previous' | 'earlier';
-  /** 当前分段代表「供应商」还是同供应商下的「模型」切换。 */
   scope: 'provider' | 'model';
-  /** 供应商名或模型名。 */
   label: string;
-  /** 可选次级模型名（按供应商分组时用于补充显示具体模型）。 */
   sublabel?: string | null;
-  /** 格式化后的费用/价值（如 "$0.42" 或 "$0.42 + ¥1.20"）。 */
   costText?: string | null;
-  /** 金额是否为订阅价值估算。 */
   costIsEstimate?: boolean;
-  /** 格式化后的 token 数量（如 "128K"）。 */
   tokensText?: string | null;
-  /** 在本任务中的占比（0–100），用于绘制比例微条。 */
   sharePercent?: number | null;
-  /** 刚切换过来、当前供应商尚未产生已记录消耗时为 true。 */
   pending?: boolean;
-  /** 当 role === 'earlier' 且合并了多个早期来源时记录来源数量。 */
   foldedCount?: number;
 }
 
@@ -247,7 +221,6 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
   };
   const endpoint = (side: 'from' | 'to'): QuotaSwitchEndpoint => ({
     providerId: text(`${side}ProviderId`),
-    // Switch rows store a provider-facing name only for ACP plugin endpoints.
     providerName: text(`${side}AgentKind`) === 'acp' ? text(`${side}EngineName`) : undefined,
     model: text(`${side}Model`),
     agentDeviceId: side === 'to' && data.toAgentDeviceId === undefined
@@ -301,7 +274,6 @@ function latestQuotaRouteChange(
   if (!saved || saved.atMs === null) return live;
   if (runtimeTime === null) return saved;
 
-  // Only the first dispatched boundary after the committed route can confirm that route.
   const interveningSwitch = previous && (previous.atMs === null || previous.atMs > runtimeTime);
   if (dispatchRepeatsRoute(saved, live) && !interveningSwitch) return live;
 
@@ -323,7 +295,6 @@ function resolveQuotaProvider(
     engine.providerId === id || (engine.key && pluginEngineProviderId(engine.key) === id),
   );
   const canonicalId = matchingPlugin?.providerId?.trim() || id;
-  // A host-routed provider can borrow the base engine's display name, while its full ID owns its receipts.
   const engineKey = pluginEngineKeyFromProviderId(id);
   const engineProviderId = engineKey ? pluginEngineProviderId(engineKey) : null;
   const engineName = pluginEngines?.find((engine) =>
@@ -453,7 +424,6 @@ function mergeBuckets(target: RawBucket, buckets: Iterable<RawBucket>) {
 
 function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'model', t: TFunction) {
   const buckets = new Map<string, RawBucket>();
-  // Every fact contributes exactly once, including additional costs and missing model IDs.
   for (const fact of facts) {
     const additional = fact.category === 'additional';
     const [key, label] = scope === 'provider'
@@ -582,7 +552,6 @@ function usageShareCoverage(facts: readonly UsageFact[], receiptPrices: readonly
     pairedKeys.add(key);
     return true;
   });
-  // Ledger rows aggregate turns. Match on the receipt first, then reconcile the covered amounts.
   const covered = attributedAmounts(pairedPrices);
   const billed = attributedAmounts(facts);
   return {
@@ -611,7 +580,6 @@ function selectShareBasis(
 }
 
 function modelBucketKey(identity: string): string | null {
-  // The usage buckets refer to serving models. Delegated selections remain valid route identities.
   return identity && identity !== 'unknown' && identity !== PLUGIN_ENGINE_DEFAULT_MODEL && !isCindyAutoModelId(identity)
     ? `m:${identity}`
     : null;
@@ -645,7 +613,6 @@ function selectUsageGroups(
     : undefined;
   const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
   const model = usageModelSelection(selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null));
-  // An opaque gateway route can yield any serving model in the receipts.
   const modelKey = selected.modelIsDelegated ? null : modelBucketKey(model.usageId);
   const selectedLabel = model.routeId === model.usageId ? selected.modelName?.trim() : null;
   const modelLabel = modelKey ? quotaModelLabel(selectedLabel || model.usageLabel, model.discounted, t) : null;
@@ -674,8 +641,6 @@ function selectUsageGroups(
   const comparedModelKey = previousModelKey ?? transitionModelKey;
   const modelChanged = modelProviderMatches && comparedModelKey && comparedModelKey !== modelKey;
   const modelGroups = projectUsageBuckets(facts, 'model', t);
-  // A gateway can report the same serving ID for full-price and discounted turns.
-  // Keep the task totals when the recorded rows cannot distinguish the selected SKU.
   for (const [servingKey, discountKey] of selected.discountUsageKeys) {
     const serving = modelGroups.get(servingKey);
     if (!serving) continue;
@@ -686,8 +651,6 @@ function selectUsageGroups(
   const hasMultipleModels = [...modelGroups.keys()].filter((key) => key.startsWith('m:')).length >= 2;
   if (!modelChanged && !hasMultipleModels) return null;
 
-  // A dated receipt can belong to a pinned selection or the stable selection.
-  // Serving IDs alone cannot assign it to either one.
   const hasAmbiguousEdition = [...modelGroups.keys()].some((key) =>
     key.startsWith('m:') && areDatedModelAliases(model, usageModelSelection(key.slice(2))),
   );
@@ -740,13 +703,10 @@ export function projectSessionQuotaUsage(input: {
     t,
   } = input;
 
-  // Lifetime counters and the daily task ledger overlap with each other and with chat receipts.
   const recordedSessionTokens = Math.max(0, ...[sessionTokens, recordedTaskTokens].filter(
     (tokens): tokens is number => typeof tokens === 'number' && Number.isFinite(tokens),
   ));
   const overview = { totalTokens: recordedSessionTokens, consumptionSummary: null };
-  // The ledger and transcript exclude cleared rows while the task counters retain them.
-  // Forked history can include receipts and cost rows owned by the parent task.
   if (historyCleared || historyIncludesInheritedUsage) return overview;
 
   const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
@@ -790,7 +750,6 @@ export function projectSessionQuotaUsage(input: {
     const key = modelBucketKey(model.usageId);
     return key ? { key, label: quotaModelLabel(model.usageLabel, model.discounted, t) } : null;
   };
-  // A partial transcript cannot replace the task ledger.
   const hasPersistedCostDetails = Array.isArray(costDetails) && costDetails.length > 0;
   if (!historyComplete && !hasPersistedCostDetails) return overview;
   const priceFact = (row: UsageCostRow): UsageFact => ({
@@ -800,7 +759,6 @@ export function projectSessionQuotaUsage(input: {
     tokens: 0,
   });
 
-  // Only an explicit endpoint can attribute legacy receipts in its segment.
   const firstSwitch = messages.find((msg) =>
     msg.systemCardType === 'agent-switch' && msg.systemCardData && msg.systemCardData.modelOnly !== true,
   );
@@ -859,8 +817,6 @@ export function projectSessionQuotaUsage(input: {
     }
   }
 
-  // Reapply historical endpoints only when the complete conversation ledger is accounted for.
-  // Non-conversation charges stay with their recorded attribution.
   let prices = receiptPrices;
   if (hasPersistedCostDetails) {
     const recordedPrices = (costDetails ?? []).filter((row) => row.money.amount > 1e-9).map(priceFact);
@@ -876,11 +832,8 @@ export function projectSessionQuotaUsage(input: {
 
   const observedTokens = tokenFacts.reduce((total, fact) => total + fact.tokens, 0);
   const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
-  // Some harnesses persist receipts without updating the session counter.
   overview.totalTokens = Math.max(recordedSessionTokens, historyComplete ? observedTokens : 0);
 
-  // The task overview owns normalized money; the raw ledger can supply attribution
-  // only after both agree on amounts, currencies and kinds, including while loading.
   const projectedCosts = costsByKind(facts.flatMap((fact) => fact.money ? [fact.money] : []));
   const overviewCosts = costsByKind(knownSessionCosts(sessionUsage));
   if (!equalAmountsByCurrency(projectedCosts.actual, overviewCosts.actual) ||
@@ -912,7 +865,6 @@ export function projectSessionQuotaUsage(input: {
   const previousCandidates = otherBuckets.filter((bucket) =>
     bucket.hasConversationUsage && bucket.key !== unknownSource.key && bucket.key !== 'unrecorded-model',
   );
-  // Grouped ledger rows carry money, without evidence of their last use.
   const [firstCandidate, secondCandidate] = previousCandidates;
   const mostRecent = !secondCandidate || (firstCandidate && firstCandidate.lastReceiptOrder > secondCandidate.lastReceiptOrder)
     ? firstCandidate : undefined;

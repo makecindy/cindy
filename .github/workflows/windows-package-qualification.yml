@@ -1,0 +1,102 @@
+name: Windows package qualification
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_artifact_id:
+        description: Trusted qualification bundle artifact ID (empty records missing inputs)
+        type: string
+      bundle_run:
+        description: Workflow run that supplied the bundle
+        type: string
+      index_sha256:
+        description: Independent release manifest SHA-256
+        type: string
+      observation_sha256:
+        description: Independent interactive observation SHA-256, when available
+        type: string
+      run_id:
+        description: Qualification UUID shared with the interactive observation
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      QUALIFICATION_ID: ${{ inputs.run_id }}
+      INDEX_DIGEST: ${{ inputs.index_sha256 }}
+      CINDY_QUALIFICATION_OBSERVATION_SHA256: ${{ inputs.observation_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:windows-package-checks
+      - name: Verify the blocked path and prepare safe reports
+        id: prepare
+        run: |
+          ./scripts/windows-qualification/qualification-run.test.ps1
+          $id = [guid]::ParseExact($env:QUALIFICATION_ID,'D')
+          ./scripts/windows-qualification/qualify.ps1 -RunId $id -Action Status
+          if ($LASTEXITCODE -ne 2) { throw 'Expected empty run' }
+          "reports=$env:LOCALAPPDATA/CindyQualification/$id/reports" >> $env:GITHUB_OUTPUT
+          exit 0
+      - if: inputs.bundle_artifact_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          merge-multiple: true
+          artifact-ids: ${{ inputs.bundle_artifact_id }}
+          run-id: ${{ inputs.bundle_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package-inputs
+      - name: Qualify the release
+        run: |
+          $driver = './scripts/windows-qualification/qualify.ps1'
+          $env:CINDY_QUALIFICATION_SIGNTOOL = (Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          $first = Get-Volume -FilePath $env:LOCALAPPDATA
+          $env:CINDY_QUALIFICATION_SECOND_VOLUME = $null
+          foreach ($volume in Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystemType -eq 'NTFS' -and $_.UniqueId -and $_.UniqueId -ne $first.UniqueId }) {
+            $root = '{0}:\' -f $volume.DriveLetter
+            if ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $scratch = Join-Path $root "CindyQualification-$([guid]::NewGuid())"
+            if (New-Item -Path $scratch -ItemType Directory -ErrorAction SilentlyContinue) {
+              $env:CINDY_QUALIFICATION_SECOND_VOLUME = $scratch
+              break
+            }
+          }
+          try {
+            & $driver -Action Run -RunId $env:QUALIFICATION_ID -IndexSha256 $env:INDEX_DIGEST -InputDirectory "$env:RUNNER_TEMP/package-inputs"
+            $runCode = $LASTEXITCODE
+          } finally {
+            if ($env:CINDY_QUALIFICATION_SECOND_VOLUME) {
+              [IO.Directory]::Delete($env:CINDY_QUALIFICATION_SECOND_VOLUME, $false)
+            }
+          }
+          if ($runCode -eq 1) { exit 1 }
+          $report = Join-Path $env:LOCALAPPDATA "CindyQualification/$env:QUALIFICATION_ID/reports/qualification.json"
+          $s = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          if ($s.rows.reinstall -ne 'passed') { exit 2 }
+          foreach ($action in 'ReleaseLock','StopOwned','CleanupPlan','Cleanup','VerifyClean') {
+            & $driver -Action $action -RunId $env:QUALIFICATION_ID
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - if: always() && steps.prepare.outputs.reports != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-package-qualification
+          if-no-files-found: error
+          path: |
+            ${{ steps.prepare.outputs.reports }}/candidate.json
+            ${{ steps.prepare.outputs.reports }}/authenticode.json
+            ${{ steps.prepare.outputs.reports }}/locks.ndjson
+            ${{ steps.prepare.outputs.reports }}/auth-recovery.json
+            ${{ steps.prepare.outputs.reports }}/cleanup.json
+            ${{ steps.prepare.outputs.reports }}/qualification.json

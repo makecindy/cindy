@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveIdentifierMethod } from '../loginIdentifierMethod';
 
-/**
- * 分区互斥拍板(2026-07-21):cn=手机、global=邮箱;服务端组合永不产生双形态。
- */
 describe('resolveIdentifierMethod', () => {
   it('cn:双方式下发也只取手机(双 tab 场景的确定性收敛)', () => {
     expect(resolveIdentifierMethod('cn', { email: true, phone: true })).toBe('phone');

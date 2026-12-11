@@ -8,7 +8,6 @@ export interface ComposerReplacementRange {
   to: number;
 }
 
-/** Resolve only the text owned by an exact typed `@` completion. */
 export function resolveAtResourceCompletionRange(
   doc: PMNode,
   selection: Selection,
@@ -55,7 +54,6 @@ export interface DirectoryDrilldownReplacement {
   selectionOffset: number | null;
 }
 
-/** Reuse a separator already typed after the caret when entering a directory. */
 export function getDirectoryDrilldownReplacement(
   doc: PMNode,
   to: number,
@@ -74,7 +72,6 @@ export function getDirectoryDrilldownReplacement(
   };
 }
 
-/** Whether a selected mention needs a separator before the preserved draft. */
 export function mentionNeedsTrailingSeparator(doc: PMNode, to: number): boolean {
   const next = doc.resolve(to).nodeAfter;
   if (!next?.isText) return true;

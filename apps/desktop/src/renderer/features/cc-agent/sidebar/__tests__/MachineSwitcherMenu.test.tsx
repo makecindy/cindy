@@ -167,30 +167,25 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
   it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {
     const menu = await openMenu();
 
-    // 底部只保留「管理设备」，不再有独立的「远程桌面」菜单项，也不再跳远程连接设置页。
     expect(within(menu).queryByRole('menuitem', { name: 'remoteDesktop.title' })).toBeNull();
     const manageItem = within(menu).getByRole('menuitem', {
       name: 'ccAgent.sidebar.machineSwitcher.manageDevices',
     });
     expect(manageItem).toBeTruthy();
 
-    // 所有勾选槽都在各自行的最左侧（先于文本节点）。
     const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
     const checkSlot = studioRow.querySelector('[data-machine-check-slot="true"]');
     expect(checkSlot).not.toBeNull();
     expect(studioRow.firstElementChild).toBe(checkSlot);
     expect(checkSlot?.querySelector('.lucide-check')).not.toBeNull();
-    // 左侧勾选槽后渲染有意义的设备图标（默认 OS 平台图标，官方云主机用 Cindy 图标，可被自定义图标覆盖）。
     expect(menu.querySelector('.lucide-monitor-smartphone')).toBeNull();
     expect(studioRow.querySelector('[data-machine-device-icon="true"] svg')).not.toBeNull();
 
-    // 全部行不是具体设备，不渲染设备图标槽。
     const allRow = within(menu).getByRole('menuitemcheckbox', {
       name: /ccAgent\.sidebar\.machineSwitcher\.allMachines/,
     });
     expect(allRow.querySelector('[data-machine-device-icon="true"]')).toBeNull();
 
-    // 点击「管理设备」直接打开设备弹窗面板，而不是跳转设置页。
     fireEvent.click(manageItem);
     expect(openDeviceStatusModal).toHaveBeenCalledTimes(1);
     expect(openDeviceStatusModal).toHaveBeenCalledWith({ tab: 'devices' });
@@ -202,12 +197,10 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
 
     const menu = await openMenu();
 
-    // 官方云主机渲染 CindyMark（含特征耳饰路径）
     const cloudRow = within(menu).getByRole('menuitemcheckbox', { name: /Silicon Valley Host/ });
     const cloudIcon = cloudRow.querySelector('[data-machine-device-icon="true"]');
     expect(cloudIcon?.querySelectorAll('svg path').length).toBeGreaterThanOrEqual(2);
 
-    // 自定义为 rocket 预设的设备渲染 Lucide Rocket 图标
     const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
     expect(
       studioRow.querySelector('[data-machine-device-icon="true"] .lucide-rocket'),
@@ -224,12 +217,10 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
     expect(rdBtn).not.toBeNull();
     expect(rdBtn?.className).toContain('invisible');
     expect(rdBtn?.className).toContain('group-hover/machine-item:visible');
-    // 按钮上是短词，完整的「打开远程桌面」留给提示和读屏。
     expect(rdBtn?.textContent?.trim()).toBe('remoteDesktop.shortcut.label');
     expect(rdBtn?.getAttribute('aria-label')).toBe('remoteDesktop.shortcut.open: Dash的Mac Studio');
     expect(rdBtn?.querySelector('.lucide-monitor')).not.toBeNull();
 
-    // 本机 / 全部 / 离线 / 显式禁用远程桌面 / 移动端 / 被拒设备不显示右侧远程桌面按钮。
     for (const label of [
       'ccAgent.sidebar.machineSwitcher.allMachines',
       'ccAgent.sidebar.machineSwitcher.localMachine',
@@ -242,7 +233,6 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
       expect(row.querySelector('[data-machine-remote-desktop="true"]')).toBeNull();
     }
 
-    // 点击「远程桌面」按钮：调用 openRemoteDesktop、关闭菜单，且不触发设备切换/多选。
     fireEvent.pointerDown(rdBtn!);
     fireEvent.pointerUp(rdBtn!);
     fireEvent.click(rdBtn!);

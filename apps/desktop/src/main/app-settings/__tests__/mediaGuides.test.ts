@@ -25,11 +25,7 @@ const guide = { schemaVersion: 1, guideId: 'user-media', revision: 'draft', oper
 }] };
 const request = { operation: 'mediaGuide' as const, target };
 
-// Unit integration through the real settings entry, resolver and owner-scoped
-// disk store: saving a Guide must not call a model or bypass the write guard.
 describe('media Guide settings operations', () => {
-  // Native media catalogs have no per-harness declaration. The supported settings
-  // entry must save/read their override without asking to configure another API (unit).
   it.each(['openai', 'gemini', 'xai', 'codex-account'])('saves a native %s Guide without a chat model declaration', async (providerId) => {
     const nativeTarget = { ...target, providerId, agent: 'codex' as const };
     configureProviderMediaRuntime({ listModels: () => [], guideScope: () => 'native-1', guideTarget: candidate => ({ ...candidate, agent: 'pi' }),
@@ -66,8 +62,6 @@ describe('media Guide settings operations', () => {
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
   });
   afterEach(() => fs.rmSync(state.root, { force: true, recursive: true }));
-  // #10147: exercise setRuntime -> saved configuration -> safe read/catalog,
-  // including the reported duplicate owners, without SQLite edits or rename.
   it('persists thirteen image declarations through the supported connection entry and keeps duplicate owners', async () => {
     const baseUrl = 'https://relay.example/v1';
     let config: CustomProviderConfig = { id: 'issue-relay', name: 'Issue relay', auth: { method: 'apiKey' },
@@ -92,8 +86,6 @@ describe('media Guide settings operations', () => {
     expect(projected.imageModels).toHaveLength(13);
     expect(projected.imageModels?.every(model => model.sourceAgents?.includes('pi') && model.sourceAgents.includes('codex'))).toBe(true);
   });
-  // Public definitions are returned unchanged through the pre-existing endpoint;
-  // an incompatible path is for the agent to diagnose and override locally.
   it('reads an existing public Guide without requesting a new protocol or rewriting paths', async () => {
     const published = { ...guide, operations: [{ ...guide.operations[0], request: { ...guide.operations[0]!.request,
       path: '/volcengine/api/v3/images/generations' } }] };
@@ -122,8 +114,6 @@ describe('media Guide settings operations', () => {
     expect(result).toMatchObject({ status: 'available', source: 'custom', guide: { revision: saved.customRevision } });
     expect(fetch).not.toHaveBeenCalled();
   });
-  // Real settings -> store boundary, including an internal caller whose extra
-  // fields are outside the MCP schema: raw source text must never reach disk.
   it('saves only the evidence kind when an internal caller includes a credential-bearing example', async () => {
     const secret = 'invalid-test-settings-evidence-key';
     const evidence = { kind: 'curl' as const,

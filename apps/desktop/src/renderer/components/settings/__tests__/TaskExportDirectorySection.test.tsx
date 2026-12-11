@@ -12,11 +12,6 @@ import { TaskExportDirectorySection } from '../TaskExportDirectorySection';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); owner.generation = 1; });
 
-// Unit, #12461 review (P1): the export folder is per account. Production entry is the
-// real settings row with a stubbed preload API. The sibling directory rows have no
-// owner-switch coverage. Minimum input: one account's path is shown (or its read is
-// still in flight) when the data owner generation changes while the view stays open.
-// A separate file because it needs jsdom; the export logic tests run in node.
 describe('TaskExportDirectorySection', () => {
   it('drops the previous account\'s path on an owner switch, including a late response', async () => {
     const first: { resolve?: (value: TaskExportDirectoryState) => void } = {};
@@ -28,7 +23,6 @@ describe('TaskExportDirectorySection', () => {
     vi.stubGlobal('electronAPI', { taskExportDirectory: api });
     const view = render(<TaskExportDirectorySection />);
 
-    // Account B signs in before account A's read returns.
     owner.generation = 2;
     api.get.mockResolvedValueOnce({ path: null, exists: false, unreadable: false });
     view.rerender(<TaskExportDirectorySection />);
@@ -36,7 +30,6 @@ describe('TaskExportDirectorySection', () => {
     await act(async () => { first.resolve?.({ path: 'C:\\account-a\\exports', exists: true, unreadable: false }); });
     expect(screen.queryByText('C:\\account-a\\exports')).toBeNull();
 
-    // A path shown for B disappears as soon as another owner takes over.
     api.get.mockResolvedValueOnce({ path: 'C:\\account-b\\exports', exists: true, unreadable: false });
     owner.generation = 3;
     view.rerender(<TaskExportDirectorySection />);

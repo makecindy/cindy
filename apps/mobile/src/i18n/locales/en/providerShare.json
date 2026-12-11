@@ -83,8 +83,8 @@
     "computers": {
       "title": "Computers and Quota",
       "footer": "Quota comes from the accounts signed in on each computer and updates about once a minute. Computers shared by others don’t show quota here.",
-      "runningCount_one": "{{count}} task running",
-      "runningCount_other": "{{count}} tasks running",
+      "runningCount_one": "{{count}} session running",
+      "runningCount_other": "{{count}} sessions running",
       "shareComputer": "{{name}}'s computer",
       "shareComputerUnknown": "Shared computer",
       "status": {

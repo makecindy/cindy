@@ -2,8 +2,6 @@ import XCTest
 @testable import CindyRemoteCredentials
 
 final class CredentialForegroundGateTests: XCTestCase {
-  // Unit: entering a protected read while the OS prompt dismisses used to fail
-  // on its first inactive sample. The completion-only tests do not cover admission.
   @MainActor func testOnlyTheCurrentOperationCanWaitForForeground() async throws {
     typealias State = CredentialForegroundGate.State
     for (next, current, expected) in [(State.active, true, nil as CredentialError?),

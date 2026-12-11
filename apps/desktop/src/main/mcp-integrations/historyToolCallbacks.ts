@@ -1,18 +1,34 @@
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { ToolCallAuthorizer, XdtHelperMcpDeps } from '@cindy/mcps';
 import { listWorkdirsForHistory, listSessionsForHistory, getMessagesForHistory } from '../localDb/chatHistoryReader.js';
 import { searchChatHistoryHybrid } from '../localDb/chatHistorySearch.js';
 import { resolveBotHistorySessionIds } from '../localDb/botHistoryScope.js';
-import { isDbClientNotReadyError } from '../localDb/client/current.js';
+import { getDbClient, isDbClientNotReadyError } from '../localDb/client/current.js';
+import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
+import {
+  readTaskInboxViewFromDb,
+  type TaskInboxLiveSessionLike,
+  type TaskInboxRow,
+} from '../localDb/taskInboxViewCore.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
 import { readChatHistoryMessages, type ChatHistoryReaderDeps } from './remoteChatHistory.js';
 
-/** Shared helper history callbacks. Desktop and Node supply transport and the
- * same task-action authorizer; querying, pagination and Bot scope live here. */
+export interface HistoryTaskInboxCallbacksDeps {
+  createActivityReader(
+    persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
+    rows: readonly TaskInboxRow[],
+  ): (sessionId: string) => Promise<SessionActivitySnapshot>;
+  getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
+  isProjectMuted?(row: TaskInboxRow): boolean;
+  listQueuedCounts?(sessionIds: string[]): Promise<Record<string, number> | null>;
+}
+
 export function createHistoryToolCallbacks(deps: {
   authorizeCall: ToolCallAuthorizer;
   invokeRemote: ChatHistoryReaderDeps['invokeRemote'];
+  taskInbox?: HistoryTaskInboxCallbacksDeps;
 }): Pick<NonNullable<XdtHelperMcpDeps['history']>,
-  'resolveSessionScope' | 'listWorkdirs' | 'listSessions' | 'getMessages' | 'searchChatHistory'> {
+  'resolveSessionScope' | 'listWorkdirs' | 'listSessions' | 'listTasks' | 'getMessages' | 'searchChatHistory'> {
   const failure = (error: unknown) => ({ ok: false as const,
     errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' as const : 'INTERNAL' as const,
     message: error instanceof Error ? error.message : String(error) });
@@ -33,6 +49,18 @@ export function createHistoryToolCallbacks(deps: {
       try { return { ok: true, page: await listSessionsForHistory(args) }; }
       catch (error) { return failure(error); }
     },
+    ...(deps.taskInbox
+      ? {
+          async listTasks(args: Parameters<NonNullable<NonNullable<XdtHelperMcpDeps['history']>['listTasks']>>[0]) {
+            try {
+              const result = await readTaskInboxViewFromDb(getDbClient().drizzle, args, deps.taskInbox!);
+              return { ok: true as const, result };
+            } catch (error) {
+              return failure(error);
+            }
+          },
+        }
+      : {}),
     getMessages: args => readChatHistoryMessages(args, { readLocal: getMessagesForHistory, invokeRemote: deps.invokeRemote }),
     async searchChatHistory(args) {
       try { return { ok: true, result: await searchChatHistoryHybrid(args) }; }

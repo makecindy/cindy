@@ -10,16 +10,10 @@ import {
 export interface InstalledMarketManifestIdentity {
   manifest: GhostManifest;
   rawManifestSha256: string;
-  /** Digest written by released clients; keep it stable for downgrade reads. */
   legacyManifestDigest: string;
   legacyManifestDigests: readonly string[];
 }
 
-/**
- * Convert the single-read installed snapshot into the market identity view.
- * Historical digests stay inside this adapter so normal callers cannot grow
- * their own compatibility candidate lists.
- */
 export function installedMarketManifestIdentity(
   snapshot: InstalledGhostManifestSnapshot,
 ): InstalledMarketManifestIdentity {
@@ -36,11 +30,6 @@ export function installedMarketManifestIdentity(
   };
 }
 
-/**
- * New records are matched only by exact raw ghost.json bytes. Records written
- * by released clients enter the isolated legacy path until stable-owner
- * reconciliation can safely backfill the raw identity.
- */
 export function verifyInstalledMarketManifest(
   record: PluginMarketInstallationRecord,
   identity: InstalledMarketManifestIdentity,
@@ -55,7 +44,6 @@ export function verifyInstalledMarketManifest(
   return options.allowLegacyRecordWithoutDigest === true;
 }
 
-/** A missing raw field may be backfilled only from an exact released digest. */
 export function legacyManifestIdentityMatches(
   record: PluginMarketInstallationRecord,
   identity: InstalledMarketManifestIdentity,
@@ -67,7 +55,6 @@ export function legacyManifestIdentityMatches(
   );
 }
 
-/** Compare a receipt's normalized Manifest with the installed legacy projections. */
 export function installedIdentityMatchesManifest(
   identity: InstalledMarketManifestIdentity,
   manifest: GhostManifest,
@@ -81,7 +68,6 @@ interface OrganizationInstallationEvidenceInput {
   identity: InstalledMarketManifestIdentity | null;
 }
 
-/** Old receipts may lack a package hash; require both stored market and approved manifest identities. */
 export function hasVerifiedLegacyMarketInstallation(
   input: OrganizationInstallationEvidenceInput,
 ): boolean {

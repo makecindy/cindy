@@ -21,8 +21,6 @@ export default {
       const cell = page.getByRole('cell', { name: '仓库 1', exact: true });
       await cell.waitFor({ state: 'visible' });
       const table = page.locator('table');
-      // Once the first window is measured, move it offscreen. A fixed estimate
-      // would shrink the table as those known tall rows turn into a spacer.
       const heightBefore = await table.evaluate((el) => el.getBoundingClientRect().height);
       await table.evaluate((el) => { el.parentElement.scrollTop = 3600; });
       await page.waitForFunction(() => !Array.from(document.querySelectorAll('tbody td'))

@@ -1,74 +1,18 @@
-/**
- * mathMarkdown — LaTeX 数学公式在 markdown 消息里的共用纯逻辑层。
- * desktop(react-markdown + remark-math/KaTeX)与 mobile(自研 parser +
- * WebView KaTeX / Unicode 近似)共用,保证两端定界符识别语义一致。
- *
- * 包含两块能力:
- * 1. normalizeMathDelimiters —— 把 `\(...\)` / `\[...\]` 归一化成
- *    `$...$` / `$$...$$`(两端 parser 都只需理解 dollar 定界符)。
- * 2. latexToUnicodeApproximation —— LaTeX → Unicode 文本近似,供无法嵌入
- *    KaTeX 渲染面的场景使用(mobile 原生 Text 流里的 inline 公式)。
- */
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. 定界符归一化
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// 背景:remark-math 与 mobile parser 都只解析 dollar 定界符,而 GPT 系模型
-// (Codex 会话)习惯输出 `\(...\)` / `\[...\]`。这两种定界符没法在 mdast 层
-// 转换——CommonMark 把 `\(` 当成 `(` 的字符转义,parse 完之后 AST 里反斜杠
-// 已经消失,后处理插件看不到原始定界符。所以只能在 parse 前做字符串级预处理。
-//
-// 规则:
-// - fenced code block(``` / ~~~)内的内容原样保留。
-// - inline code span(`...`)内的内容原样保留。
-// - `\[x\]` → 独立的 `$$` 块(display math,前后补空行强制成块)。
-// - `\(x\)` → `$x$`(inline math)。
-// - 未闭合的定界符(streaming 中途)不动,等闭合后自然转换。
-//
-// 已知边界(接受,不做处理):
-// - 4 空格缩进式 code block 内的定界符会被误转(LLM 输出几乎只用 fence)。
-// - inline 内容里含裸 `$` 时 parser 会提前截断(math 内容里出现货币符本身
-//   就是非法 LaTeX,罕见)。
-// - display 展开会插入换行改变行号,需要 source-line 保真的调用方(desktop
-//   TextLightbox 行锚点 doc 模式、mobile 文件阅读器 targetLine 定位)应跳过
-//   本函数,由各端渲染层按对应开关门控。
-
-// fence 开行:≤3 空格缩进 + ≥3 个 ` 或 ~(CommonMark 规则)。
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
 
-/** normalizeMathDelimiters 选项。 */
 export interface NormalizeMathDelimitersOptions {
-  /**
-   * 保行数模式:只做不改变行数的转换——单行内的 `\(...\)` → `$...$`;
-   * `\[...\]`(展开会插行)与跨行的 `\(...\)` 原样保留。供需要
-   * source-line 保真的调用方使用(desktop TextLightbox 行锚点 doc 模式、
-   * mobile 文件阅读器 targetLine 定位):行内公式照常渲染,只牺牲
-   * display 公式(保持源码展示)。
-   */
   preserveLineCount?: boolean;
 }
 
-// ⚠️ 定界符与 code span 的匹配一律用 indexOf 线性扫描,不用回溯正则:
-// 聊天内容是不受控输入,`\\[([\s\S]+?)\\]` / `(`+)[\s\S]*?\1` 这类非贪婪
-// 回溯模式在「大量未闭合开定界符 / 大量反引号」的对抗性输入上是 O(n²)
-// (CodeQL js/polynomial-redos,PR #656 实报)。
-
-// reference 式链接定义行:≤3 空格缩进 + [label]:(互斥分支 + 行锚点,线性)。
-// 整行(destination + 可选 title)纳入保护——定义行不是 prose,行上不存在
-// 合法的数学公式场景,整行保护安全且省去 destination/title 的精细切分。
 const LINK_REFERENCE_DEFINITION_RE = /^ {0,3}\[(?:[^\]\\\n]|\\.)*\]:/gm;
 
-// 行中嵌入的单行 `\[...\]` 与 CommonMark 转义方括号(`\[Schedule\]`、`\[TODO\]`、
-// `\[飞书·...\]`)写法完全重合:只有在内容具备明确 LaTeX / 数学信号时才转成
-// display math;独立成行或跨行的 `\[...\]` 不受此限制,仍按标准块级公式处理。
 const LATEX_COMMAND_RE = /\\[a-zA-Z]+/;
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const MIDLINE_DISPLAY_MATH_OP_RE = /[=^≤≥≠≈×÷±∫∑∏√∞∈∉⊂⊃⊆⊇∪∩∀∃∂∇⇒⇔]/;
 
 function isBackslashEscaped(text: string, idx: number): boolean {
   let backslashes = 0;
-  for (let i = idx - 1; i >= 0 && text.charCodeAt(i) === 92 /* \\ */; i -= 1) {
+  for (let i = idx - 1; i >= 0 && text.charCodeAt(i) === 92 ; i -= 1) {
     backslashes += 1;
   }
   return backslashes % 2 === 1;
@@ -112,10 +56,6 @@ function findRangeEnd(ranges: ReadonlyArray<[number, number]>, pos: number): num
   return -1;
 }
 
-/**
- * 在非 fence 段内定位全部 inline code span 区间(CommonMark 语义:开 backtick
- * 序列与等长闭合序列配对)。按长度建表 + 单调游标,严格 O(n) 线性复杂度。
- */
 export function findInlineCodeRanges(segment: string): Array<[number, number]> {
   if (!segment.includes('`')) return [];
   const runs: Array<{ start: number; end: number; len: number }> = [];
@@ -159,15 +99,6 @@ export function findInlineCodeRanges(segment: string): Array<[number, number]> {
   return ranges;
 }
 
-/**
- * markdown 链接相关的保护区间(严格 O(n) 线性扫描,跳过 inline code span):
- * - destinationRanges: inline `](...)` 与 reference 定义 `[label]: dest` 整行,
- *   URL 里的 `\( \)` / `\[ \]` 都是转义,全部跳过。
- * - labelRanges: inline 链接/图片 `[label](dest)`、`![alt](dest)` 与引用式链接
- *   `[label][ref]` 的标签区间;标签里的 `\[...\]` 是 CommonMark 转义方括号
- *   (如 `[\[Schedule\] 标题](url)`),且块级 `$$` 在行内标签内必然语法非法,
- *   禁止转为 display math(标签内的行内 `\(...\)` 仍照常转换)。
- */
 function findLinkProtectedRanges(
   text: string,
   codeRanges: ReadonlyArray<[number, number]>,
@@ -198,7 +129,7 @@ function findLinkProtectedRanges(
           j += 2;
           continue;
         }
-        if (ch === '\n') break; // destination 不跨行,视为未闭合
+        if (ch === '\n') break;
         if (ch === '(') depth += 1;
         else if (ch === ')') depth -= 1;
         j += 1;
@@ -207,7 +138,6 @@ function findLinkProtectedRanges(
         destinationRanges.push([open, j]);
         destEndByBracket.set(open, j);
       }
-      // 无论是否闭合都推进到已扫过的位置,不回头重扫
       i = Math.max(open + 2, j);
     }
   }
@@ -239,7 +169,6 @@ function findLinkProtectedRanges(
         continue;
       }
       if (ch === '\n') {
-        // 空行结束当前段落,未闭合方括号不能跨段落配对成链接(兼容 LF 与 CRLF)
         let next = pos + 1;
         while (next < text.length && (text[next] === ' ' || text[next] === '\t')) next += 1;
         if (
@@ -263,7 +192,6 @@ function findLinkProtectedRanges(
         if (destEnd !== undefined) {
           if (openIdx !== undefined) labelRanges.push([openIdx, pos + 1]);
           lastClosedBracket = null;
-          // 跳过已配平的 destination 区间,避免 URL 内的 `[` / `]` 污染栈
           pos = destEnd;
           continue;
         }
@@ -345,11 +273,6 @@ function gfmTableDelimiterColumns(line: string): number {
   return cells.length;
 }
 
-/**
- * 识别 GFM 表格的全部行区间(表头 + 分隔行 + 数据行)。
- * 表格单元格内插入 `\n\n$$\n...\n$$\n\n` 必然截断表格,故表格行内的 `\[...\]`
- * 不得展开为多行 display math(行内 `\(...\)` 不插行,照常转换)。
- */
 function findGfmTableLineRanges(segment: string): Array<[number, number]> {
   if (!segment.includes('|')) return [];
   const lines: Array<{ start: number; end: number; text: string }> = [];
@@ -382,11 +305,6 @@ function findGfmTableLineRanges(segment: string): Array<[number, number]> {
   return ranges;
 }
 
-/**
- * 单调 O(n) 判定单行 `\[...\]` 是否独占一行(行首仅允许空白或 blockquote 前缀,
- * 行尾仅允许空白)。每个物理行最多计算一次首尾有效字符边界,避免长行内重复出现
- * `\[...\]` 时逐次向前/向后扫描整行退化为 O(n²)。
- */
 function createStandaloneDisplayChecker(
   text: string,
 ): (open: number, closeEnd: number) => boolean {
@@ -400,7 +318,6 @@ function createStandaloneDisplayChecker(
       const lineEndIdx = text.indexOf('\n', open);
       cachedLineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
 
-      // 跳过可选的 blockquote 前缀 `(?: {0,3}> ?)*` 与前导 `[ \t]*`
       let i = lineStart;
       while (i < cachedLineEnd) {
         let spaces = 0;
@@ -417,7 +334,6 @@ function createStandaloneDisplayChecker(
       while (i < cachedLineEnd && (text[i] === ' ' || text[i] === '\t')) i += 1;
       cachedFirstContent = i;
 
-      // 剥除行尾 `[ \t\r]*`
       let j = cachedLineEnd;
       while (
         j > cachedFirstContent &&
@@ -440,10 +356,6 @@ function looksLikeMidlineDisplayMath(inner: string): boolean {
   return MIDLINE_DISPLAY_MATH_OP_RE.test(trimmed);
 }
 
-/**
- * 在非 fence 整段文本内做定界符替换(先在整段上计算 code span、链接与表格保护区间,
- * 再单遍线性扫描)。整段计算避免同一行里 inline code 把前面的表格前缀或链接标签切碎。
- */
 function transformOutsideInlineCode(segment: string, preserveLineCount: boolean): string {
   if (!segment.includes('\\(') && !segment.includes('\\[')) return segment;
   const codeRanges = findInlineCodeRanges(segment);
@@ -459,9 +371,6 @@ function transformOutsideInlineCode(segment: string, preserveLineCount: boolean)
   let out = '';
   let consumed = 0;
   let scan = 0;
-  // 按 inline code 间隔切分边界:定界符不能跨越 inline code span 配对。
-  // closer 缺席记忆化按当前非 code 区间维护,避免大量未闭合 opener 在同区间
-  // 内重复扫到区尾(O(n²),CodeQL js/polynomial-redos 约束)。
   let codeCursor = 0;
   let currentGapEnd = -1;
   let noParenCloser = false;
@@ -488,14 +397,11 @@ function transformOutsideInlineCode(segment: string, preserveLineCount: boolean)
     }
     const kind = segment[open + 1];
     if (kind !== '(' && kind !== '[') {
-      // 普通反斜杠(LaTeX 命令等),跳过继续扫
       scan = open + 2;
       continue;
     }
     const isDisplay = kind === '[';
     if (isDisplay && inDisplayProtected(open) !== -1) {
-      // 链接标签或表格行内的 `\[`:按 CommonMark 转义方括号保留,仅跳过定界符自身,
-      // 以便同标签/同行内后续的行内 `\(...\)` 仍可正常转换。
       scan = open + 2;
       continue;
     }
@@ -523,7 +429,7 @@ function transformOutsideInlineCode(segment: string, preserveLineCount: boolean)
         close = slash;
         break;
       }
-      probe = slash + 2; // Skip escaped backslashes, including \\) / \\].
+      probe = slash + 2;
     }
     if (close === -1) {
       if (isDisplay) noBracketCloser = true;
@@ -531,14 +437,11 @@ function transformOutsideInlineCode(segment: string, preserveLineCount: boolean)
       scan = open + 2;
       continue;
     }
-    // 空内容:原样保留,从定界符后继续
     if (close === open + 2) {
       scan = open + 2;
       continue;
     }
     const inner = segment.slice(open + 2, close);
-    // 保行数模式:display(必插行)与跨行 inline(trim 可能吃掉边缘换行)
-    // 都不转换,只放行单行 inline——替换前后行数严格一致。
     if (preserveLineCount && (isDisplay || inner.includes('\n'))) {
       scan = close + 2;
       continue;
@@ -565,15 +468,12 @@ export function normalizeMathDelimiters(
   options: NormalizeMathDelimitersOptions = {},
 ): string {
   const preserveLineCount = options.preserveLineCount === true;
-  // 快速通路:绝大多数消息没有 LaTeX 定界符,零成本返回原引用
-  // (引用不变 → 下游 useMemo / 渲染缓存不失效)。
   if (!markdown.includes('\\(') && !markdown.includes('\\[')) return markdown;
 
-  // 行级状态机切出 fenced code block,fence 内原样、fence 外做转换。
   const lines = markdown.split('\n');
   const out: string[] = [];
   let textBuf: string[] = [];
-  let fenceMarker: string | null = null; // 开 fence 的字符序列,如 "```"
+  let fenceMarker: string | null = null;
   let changed = false;
 
   const flushText = () => {
@@ -597,7 +497,6 @@ export function normalizeMathDelimiters(
       textBuf.push(line);
     } else {
       out.push(line);
-      // 闭 fence:同字符、长度 ≥ 开 fence、行内只剩空白(CommonMark 规则)。
       const close = line.match(FENCE_OPEN_RE);
       if (
         close &&
@@ -613,41 +512,26 @@ export function normalizeMathDelimiters(
   return changed ? out.join('\n') : markdown;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. LaTeX → Unicode 近似
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// mobile 聊天气泡是 RN 原生 Text 流,inline 公式无法嵌 WebView/KaTeX,退而
-// 求其次做文本近似:希腊字母、常用运算符映射成 Unicode,上下标尽量用
-// Unicode sup/sub 字符,\frac → a/b 线性形式。目标是「简单公式可读」,
-// 不追求复杂公式的完整还原(复杂公式在 display 块里走 WebView KaTeX)。
-
 const LATEX_SYMBOL_MAP: Record<string, string> = {
-  // 希腊字母(小写 + 常用大写)
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε',
   zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ',
   lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ',
   tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
   Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
   Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
-  // 运算符 / 关系符
   times: '×', div: '÷', cdot: '·', pm: '±', mp: '∓',
   leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠',
   approx: '≈', equiv: '≡', sim: '∼', simeq: '≃', propto: '∝',
   ll: '≪', gg: '≫',
-  // 集合 / 逻辑
   in: '∈', notin: '∉', subset: '⊂', supset: '⊃', subseteq: '⊆', supseteq: '⊇',
   cup: '∪', cap: '∩', emptyset: '∅', varnothing: '∅', setminus: '∖',
   forall: '∀', exists: '∃', neg: '¬', land: '∧', lor: '∨',
   cong: '≅', perp: '⊥', parallel: '∥', angle: '∠',
-  // 箭头
   rightarrow: '→', to: '→', leftarrow: '←', leftrightarrow: '↔',
   Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', implies: '⇒', iff: '⇔',
   mapsto: '↦', uparrow: '↑', downarrow: '↓',
-  // 大型运算符 / 微积分
   sum: '∑', prod: '∏', int: '∫', iint: '∬', iiint: '∭', oint: '∮',
   partial: '∂', nabla: '∇', infty: '∞',
-  // 其它常用
   degree: '°', circ: '∘', bullet: '•', star: '⋆', dagger: '†',
   ldots: '…', cdots: '⋯', dots: '…', vdots: '⋮', ddots: '⋱',
   prime: '′', hbar: 'ℏ', ell: 'ℓ', Re: 'ℜ', Im: 'ℑ', aleph: 'ℵ',
@@ -656,14 +540,12 @@ const LATEX_SYMBOL_MAP: Record<string, string> = {
   lfloor: '⌊', rfloor: '⌋', lceil: '⌈', rceil: '⌉',
 };
 
-// 函数名类命令:保留字面(sin/cos/log 等本来就是正文形态)。
 const LATEX_FUNCTION_NAMES = new Set([
   'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
   'sinh', 'cosh', 'tanh', 'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min',
   'sup', 'inf', 'det', 'dim', 'ker', 'deg', 'gcd', 'arg', 'mod', 'bmod', 'pmod',
 ]);
 
-// 文本近似不还原字形,但必须按参数读取样式包装,保住命令边界与作用范围。
 const LATEX_STYLE_WRAPPERS = new Set([
   'text', 'mathrm', 'mathbf', 'mathit', 'mathsf', 'mathtt', 'mathcal',
   'mathbb', 'mathfrak', 'boldsymbol', 'bm', 'operatorname', 'textbf', 'textit',
@@ -682,12 +564,10 @@ const SUBSCRIPT_MAP: Record<string, string> = {
   h: 'ₕ', l: 'ₗ', o: 'ₒ', p: 'ₚ', s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ',
 };
 
-/** 仅读取对象自有字符串键值,防止读取 Object.prototype 上的方法(如 toString/constructor)。 */
 function getOwnRecordValue(map: Record<string, string>, key: string): string | undefined {
   return Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
-/** 整串字符都能映射时返回映射结果,否则 null(混排会破坏可读性,整体回退)。 */
 function mapAllChars(text: string, map: Record<string, string>): string | null {
   let out = '';
   for (const ch of text) {
@@ -698,7 +578,6 @@ function mapAllChars(text: string, map: Record<string, string>): string | null {
   return out;
 }
 
-/** 取 `^` / `_` 后面的参数:`{...}`(支持一层嵌套)或单字符/单命令。返回 [参数体, 消费长度]。 */
 function readScriptArg(source: string, from: number): [string, number] {
   if (source[from] === '{') {
     let depth = 0;
@@ -718,12 +597,6 @@ function readScriptArg(source: string, from: number): [string, number] {
   return [source[from] ?? '', source[from] ? 1 : 0];
 }
 
-/**
- * Read structural commands before stripping command names/grouping braces.
- * A flat-brace regexp cannot match e.g. \frac{2\sqrt{3}}{3}. Index balanced
- * groups once, including escaped braces, so malformed streaming input does not
- * repeatedly scan to EOF. Bound recursion for untrusted/deeply nested input.
- */
 const LATEX_ACCENTS: Record<string, string> = {
   dot: '\u0307', ddot: '\u0308', hat: '\u0302', widehat: '\u0302',
   bar: '\u0305', overline: '\u0305', vec: '\u20d7', tilde: '\u0303', widetilde: '\u0303',
@@ -758,13 +631,10 @@ function replaceLatexStructures(source: string, depth: number): string {
         text: source.slice(start + 1, end), end: end + 1,
       };
     }
-    // A single TeX token can itself take arguments: \frac\sqrt{3}2.
     if (source[start] === '\\') return readCommand(start, nesting + 1, true);
     const token = String.fromCodePoint(source.codePointAt(start)!);
     return { text: token, end: start + token.length };
   };
-  // Keep an atomic operand's TeX boundary until flattenLatex has mapped its
-  // commands: √{\alpha}x must not become the unknown command \alphax.
   const operand = (text: string) => Array.from(flattenLatex(text)).length === 1 ? `{${text}}` : `(${text})`;
   const readCommand = (start: number, nesting: number, scanOnly = false): Argument => {
     const rangeKey = `${start}:${nesting}`;
@@ -796,17 +666,10 @@ function replaceLatexStructures(source: string, depth: number): string {
     const second = fraction ? readArg(first.end, nesting) : null;
     if (fraction && !second) return remember(raw);
     const resultEnd = second?.end ?? first.end;
-    // Locate every argument before rendering any of them. A malformed frac
-    // otherwise renders its numerator, then returns only the command token,
-    // causing the outer scan to render the same subtree again. Cache lexical
-    // scans too, so nested unbraced commands cannot multiply this work.
     if (scanOnly) return remember({ text: source.slice(start, resultEnd), end: resultEnd });
     const body = replaceLatexStructures(first.text, nesting + 1);
     let text: string;
     if (styleWrapper) {
-      // Retain grouping until command mapping: \in\mathcal{E} must not
-      // become \inE, and \mathrm{\alpha}x must not become \alphax.
-      // The same argument reader handles \mathcal E and nested wrappers.
       text = `{${body}}`;
     } else if (second) {
       text = `${operand(body)}/${operand(replaceLatexStructures(second.text, nesting + 1))}`;
@@ -819,8 +682,6 @@ function replaceLatexStructures(source: string, depth: number): string {
       const symbol = flattenLatex(body);
       text = Array.from(symbol).length === 1 ? symbol + accent! : `${name}(${body})`;
     }
-    // Preserve postfix scripts and implicit products: (a/b)² and (a/b)c.
-    // Without the parentheses both can be misread as part of the denominator.
     const next = source[skipSpace(resultEnd)] ?? '';
     if ((fraction && /[a-zA-Z0-9\\(^_]/.test(next)) || (name === 'sqrt' && /[\^_]/.test(next))) text = `(${text})`;
     return { text, end: resultEnd };
@@ -835,17 +696,9 @@ function replaceLatexStructures(source: string, depth: number): string {
   return out;
 }
 
-/**
- * LaTeX 片段 → Unicode 文本近似。转换尽力而为:认识的命令做映射,不认识的
- * 命令保留其字面参数,永不抛错。
- */
 export function latexToUnicodeApproximation(latex: string): string {
   return flattenLatex(replaceLatexStructures(latex, 0));
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. 结构化行内 LaTeX 分词(供移动端原生 Text 流区分正斜体与统一下标渲染)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export type InlineMathSegment =
   | { kind: 'var'; text: string }
@@ -853,7 +706,6 @@ export type InlineMathSegment =
   | { kind: 'sup'; text: string; italic?: boolean }
   | { kind: 'sub'; text: string; italic?: boolean };
 
-// 在标准 SUPERSCRIPT_MAP 基础上补齐常用小写字母上标,避免 x^z / a^b 等回退成 ^z。
 const INLINE_SUPERSCRIPT_MAP: Record<string, string> = {
   ...SUPERSCRIPT_MAP,
   a: 'ᵃ', b: 'ᵇ', c: 'ᶜ', d: 'ᵈ', e: 'ᵉ', f: 'ᶠ', g: 'ᵍ', h: 'ʰ',
@@ -861,7 +713,6 @@ const INLINE_SUPERSCRIPT_MAP: Record<string, string> = {
   w: 'ʷ', z: 'ᶻ',
 };
 
-// 下标小写希腊变量:TeX 排版里小写希腊字母为斜体变量,大写希腊字母(Δ/Σ/Ω)为正体。
 const LOWERCASE_GREEK_RE = /^[\u03b1-\u03c9\u03d1\u03d5\u03f1\u03f5]+$/;
 const LATEX_IGNORE_MODIFIERS = new Set(['left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr']);
 const LATEX_UPRIGHT_WRAPPERS = new Set(['text', 'mathrm', 'mathbf', 'mathsf', 'mathtt', 'operatorname', 'textbf']);
@@ -1027,7 +878,6 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
   while (i < source.length) {
     const ch = source[i];
 
-    // Escaped literal characters: \{ \} \$ \% \& \# \_ \^
     if (ch === '\\') {
       const nextCh = source[i + 1];
       if (nextCh && /[{}$%&#_^]/.test(nextCh)) {
@@ -1130,7 +980,6 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
 
       if (LATEX_FUNCTION_NAMES.has(name)) {
         pushCoalesced(out, { kind: 'text', text: name });
-        // \cos\theta / \sin x: ensure clean separation before an adjacent variable/command
         const after = source[end] ?? '';
         if (after === '\\' || /[a-zA-Z0-9]/.test(after)) {
           pushCoalesced(out, { kind: 'text', text: ' ' });
@@ -1152,7 +1001,6 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       continue;
     }
 
-    // Superscripts and subscripts
     if (ch === '^' || ch === '_') {
       const arg = readScriptInlineArg(i + 1);
       if (arg && arg.end > i + 1) {
@@ -1196,13 +1044,11 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       continue;
     }
 
-    // Grouping braces have no visual output once structured commands/scripts consumed theirs
     if (ch === '{' || ch === '}') {
       i += 1;
       continue;
     }
 
-    // Latin variable runs
     if (/[a-zA-Z]/.test(ch)) {
       let end = i + 1;
       while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
@@ -1211,7 +1057,6 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       continue;
     }
 
-    // Collapse horizontal whitespace runs into a single space
     if (ch === ' ' || ch === '\t') {
       let end = i + 1;
       while (end < source.length && (source[end] === ' ' || source[end] === '\t')) end += 1;
@@ -1220,7 +1065,6 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       continue;
     }
 
-    // Digits, operators, punctuation, CJK, etc. -> upright text
     pushCoalesced(out, { kind: 'text', text: ch });
     i += 1;
   }
@@ -1228,19 +1072,14 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
   return out;
 }
 
-/**
- * 将 inline LaTeX 拆分为带语义类型的排版片段(变量斜体、符号/数字/函数正体、
- * 统一上标、任意字符下标),供移动端原生 Text 流清晰、无错位地混排。
- */
 export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
   const segments = tokenizeInlineMathRange(latex, false, 0);
-  // Trim outer whitespace without altering internal tokens
   if (segments.length > 0 && segments[0].kind === 'text') {
     segments[0].text = segments[0].text.replace(/^\s+/, '');
     if (!segments[0].text) segments.shift();
   }
   if (segments.length > 0 && segments[segments.length - 1].kind === 'text') {
-    segments[segments.length - 1].text = segments[segments.length - 1].text.replace(/\s+$/, '');
+    segments[segments.length - 1].text = segments[segments.length - 1].text.trimEnd();
     if (!segments[segments.length - 1].text) segments.pop();
   }
   return segments;
@@ -1249,13 +1088,10 @@ export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
 function flattenLatex(latex: string): string {
   let s = latex;
 
-  // \left / \right / \big 系列定界符修饰:丢弃修饰保定界符
   s = s.replace(/\\(?:left|right|[bB]igg?[lr]?)\s*/g, '');
 
-  // TeX spacing commands are layout, not literal backslashes or punctuation.
   s = s.replace(/\\!/g, '').replace(/\\(?:[,;: ]|quad\b|qquad\b)/g, ' ');
 
-  // 命令映射:符号表 → Unicode;函数名 → 字面;未知命令 → 去掉反斜杠保留名字
   s = s.replace(/\\([a-zA-Z]+)/g, (_m, name: string) => {
     const symbol = getOwnRecordValue(LATEX_SYMBOL_MAP, name);
     if (symbol != null) return symbol;
@@ -1263,13 +1099,11 @@ function flattenLatex(latex: string): string {
     return name;
   });
 
-  // 上下标:整参数能映射成 Unicode sup/sub 就映射,否则退化成 ^(...) / _(...)
   const applyScripts = (input: string, marker: '^' | '_', map: Record<string, string>): string => {
     let out = '';
     let i = 0;
     while (i < input.length) {
       const ch = input[i];
-      // Escaped markers are literal text, not a script opener.
       if (ch === '\\' && /[{}$%&#_^]/.test(input[i + 1] ?? '')) {
         out += input.slice(i, i + 2);
         i += 2;
@@ -1286,8 +1120,6 @@ function flattenLatex(latex: string): string {
         i += 1;
         continue;
       }
-      // Style wrappers retain TeX groups through command mapping. Nested
-      // groups in x^{\mathrm{12}} must not prevent the superscript mapping.
       const mapped = mapAllChars(stripLatexGrouping(arg), map);
       if (mapped != null) out += mapped;
       else out += arg.length === 1 ? `${marker}${arg}` : `${marker}(${arg})`;
@@ -1298,11 +1130,8 @@ function flattenLatex(latex: string): string {
   s = applyScripts(s, '^', SUPERSCRIPT_MAP);
   s = applyScripts(s, '_', SUBSCRIPT_MAP);
 
-  // Remove grouping braces while retaining explicitly escaped literal braces
-  // and markers. Unescaping earlier would erase \{x\} or reinterpret \_1.
   s = stripLatexGrouping(s);
 
-  // LaTeX 源码里的多空格无语义,折叠成单空格
   return s.replace(/[ \t]+/g, ' ').trim();
 }
 

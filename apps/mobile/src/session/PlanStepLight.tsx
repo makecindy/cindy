@@ -4,8 +4,6 @@ import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { iconSize, iconStroke, motionDuration } from '@/theme';
 import { MessageListItemViewableContext } from './messageListVisibility';
 
-// 与同列 lucide Circle / CircleCheck(24 网格 r=10、iconStroke.thin)等径等粗:RN 边框画在盒内,
-// 盒子取描边外沿直径。
 const ICON_SCALE = iconSize.lg / 24;
 const RING_WIDTH = iconStroke.thin * ICON_SCALE;
 const RING_SIZE = 20 * ICON_SCALE + RING_WIDTH;
@@ -14,12 +12,6 @@ const LIGHT_MIN_OPACITY = 0.25;
 const LIGHT_MIN_SCALE = 0.6;
 const BRIGHT_PHASE = 0.5;
 
-/**
- * 计划卡片里进行中的那一步：圆环内一颗光点，替代旋转 spinner（对齐桌面 InlinePlanCard）。
- * Agent 工作中光点原地柔和呼吸（2.4s，透明度 + 缩放，native driver）；停下后常亮静止，
- * 不谎报还在执行。系统「减弱动态效果」、消息不在可视区或 App 在后台时同样静止
- * （useLoopingAnimation）。光点是实心圆，圆环与旁边空心圆同径同色。
- */
 export function PlanStepLight({ animated, color }: { animated: boolean; color: string }) {
   const viewable = useContext(MessageListItemViewableContext) !== false;
   const breathing = useLoopingAnimation(animated && viewable);

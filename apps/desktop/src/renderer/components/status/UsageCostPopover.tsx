@@ -3,7 +3,6 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { UsageCostDetails } from './UsageCostDetails';
 
-/** Hover previews and a click pins the same panel, including on touch devices. */
 export function UsageCostPopover({
   sessionId,
   clientId,
@@ -17,7 +16,6 @@ export function UsageCostPopover({
   label: ReactNode;
   className?: string;
   fallback?: ReactNode;
-  /** Shown above the details, e.g. the chart of the turn this label belongs to. */
   header?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);

@@ -19,8 +19,6 @@ export function isOpenAiGroupApiModel(provider: Provider, agent: AgentKind, mode
 
 export function selectOpenAiGroupProbe(provider: Provider, preferredAgent?: OpenAiGroupApiAgent,
   accept: (model: CatalogModel) => boolean = () => true): { agent: OpenAiGroupApiAgent; model: CatalogModel; disableReasoning: boolean } | undefined {
-  // Settings tests the primary configured runtime. Use a model with known
-  // no-reasoning behavior first, then verified prices within that set.
   for (const agent of preferredAgent ? [preferredAgent] : openAiGroupApiAgents) {
     const choices = (provider.models[agent] ?? []).flatMap(model => {
       if (!accept(model)) return [];

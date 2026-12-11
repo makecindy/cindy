@@ -1,5 +1,6 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import type {
   OrcaLeadSessionSnapshot,
   OrcaWorkerCreateParams,
@@ -9,9 +10,7 @@ import type {
 } from './orcaWorkerCreationService';
 
 export type OrcaWorkerCreateRequest = Omit<OrcaWorkerCreateParams, 'agent'> & {
-  /** 'acp' = 插件引擎(只在显式选择时，不进创建偏好)。 */
   agent?: EngineKind;
-  /** Host-only: MCP creation opts in; manual UI and enableTeam retain their own choices. */
   useCreationPrefs?: boolean;
 };
 export interface WorkerDefaultsResolution {
@@ -34,7 +33,6 @@ const invalid = (message: string): Resolution => ({
   message,
 });
 
-/** Resolve a whole submitted route before any reservation, worktree or Agent side effect. */
 export async function resolveWorkerCreationDefaults(
   input: OrcaWorkerCreateRequest,
   lead: OrcaLeadSessionSnapshot,
@@ -74,7 +72,6 @@ export async function resolveWorkerCreationDefaults(
     }
     return read;
   };
-  // Changed models use the original Lead location; a valid saved model already proves its Agent.
   const infer = async (device: string | null): Promise<AgentKind[]> => {
     const matches: AgentKind[] = [];
     for (const agent of agents) {
@@ -135,7 +132,6 @@ export async function resolveWorkerCreationDefaults(
           fallbackReason = 'the saved Fast mode is no longer available';
       }
     } catch (error) {
-      // Never return remote exception text (it can contain endpoint or credential details).
       const message = error instanceof Error ? error.message : '';
       fallbackReason = message.includes('REMOTE_AGENT_SHARE_PAUSED')
         ? 'the shared provider is paused'
@@ -145,9 +141,11 @@ export async function resolveWorkerCreationDefaults(
             ? 'encrypted-only connections block this older shared provider'
           : rememberedLocation?.startsWith('share:')
             ? 'the shared provider is unavailable'
-            : rememberedLocation
-              ? 'the Agent computer is offline or unreachable'
-              : 'the provider catalog is unavailable';
+            : !rememberedLocation
+              ? 'the provider catalog is unavailable'
+              : revokedWorkerModelAccess(error)
+                ? 'the model computer revoked access from the task computer'
+                : 'the Agent computer is offline or unreachable';
     }
     if (fallbackReason) {
       fallbackReason = `Saved route (${describeSelection(remembered)}) is unavailable: ${fallbackReason}.`;
@@ -163,7 +161,6 @@ export async function resolveWorkerCreationDefaults(
           ? rememberedLocation
           : location(input.agentDeviceId === undefined ? lead.agentDeviceId : input.agentDeviceId);
       const candidates = await infer(device);
-      // A rejected saved route must not contribute even its Agent as a tie-breaker.
       agent =
         candidates.length === 1
           ? candidates[0]
@@ -216,7 +213,6 @@ export async function resolveWorkerCreationDefaults(
 }
 
 function describeSelection(selection: WorkerCreationSelection): string {
-  // Human-readable harness/model plus generic location: no device/share IDs or connection secrets.
   const device =
     selection.agentDeviceId === null
       ? 'this computer'

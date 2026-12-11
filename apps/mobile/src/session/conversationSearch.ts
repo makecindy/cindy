@@ -1,9 +1,3 @@
-/**
- * 手机任务搜索集成层:按设备 fan-out `local-db:conversations:search`,
- * 老端 / 离线回落到已缓存会话的标题与消息预览；项目别名单独补充缓存命中。
- *
- * 纯函数 + 注入依赖,不直接碰 React / store。
- */
 import {
   enforceExplicitConversationSearchResponse,
   matchExplicitConversationSearchText,
@@ -63,12 +57,6 @@ export interface ConversationSearchDeviceModel {
   state: DeviceAccessState;
 }
 
-/**
- * 搜索源与会话镜像清理边界对齐:
- * - 全部范围:keep / soft(含短暂 offline)进源,hard(撤权 / 关远控)排除;
- * - 单台范围:只保留选中的那台,即使它暂时 offline;
- * - reachable 只看当前能否 invoke,离线或熔断都走缓存回退。
- */
 export function conversationSearchOriginsFromDeviceModels(
   devices: readonly ConversationSearchDeviceModel[],
   options: {
@@ -131,8 +119,6 @@ export async function searchConversationsAcrossDevices(
     semanticMode: 'keyword',
   };
 
-  // Keep origin order rather than completion order so equal-ranked hits and
-  // duplicate metadata are deterministic as slower computers join the results.
   const pages: (ConversationSearchResponse | null)[] = origins.map(() => null);
   let merged = emptyConversationSearchResponse(query);
   await Promise.all(origins.map(async (origin, index) => {
@@ -153,11 +139,7 @@ function mergeDevicePages(
 ): ConversationSearchResponse {
   const query = keywordRequest.query;
   const present = pages.filter((page): page is ConversationSearchResponse => page != null);
-  // Updated hosts match aliases before limiting indexed results. Supplement the
-  // cache for older/offline hosts, retaining the same visible device/project scope.
   if (deps.projectAliases?.size && !parseConversationSearchQuery(query).explicit) {
-    // Cache ranks are not comparable to host ranks. Never replace an existing
-    // hit (and its message location/metadata) with an alias-only cache projection.
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
     const aliasMatches = deps.getCachedSessions().filter((session) =>
       !existingKeys.has(conversationSearchSessionCacheKey(session)) &&
@@ -325,11 +307,6 @@ export function conversationSearchSessionCacheKey(
   return `${session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? 'local'}:${session.id}`;
 }
 
-/**
- * 索引搜索行只负责打开任务。重命名 / 置顶 / 归档 / 多选写回留在普通列表:
- * 搜索结果是一次请求的投影,订阅 store 再同步筛选只会把写操作家族继续放大。
- * 带 searchLocallyCached 字段 = 搜索命中(无论是否命中本地镜像)。
- */
 export function conversationSearchAllowsLocalWrites(item: object): boolean {
   return !('searchLocallyCached' in item);
 }
@@ -474,7 +451,6 @@ export function reconcileConversationSearchProjectSelection(
   if (selection === 'all') return 'all';
   const visible = new Set(visibleKeys);
   const next = selection.filter((key) => visible.has(key));
-  // Preserve identity when hydration or a host change leaves the selection intact.
   if (next.length === selection.length && next.length > 0) return selection;
   return next.length > 0 ? next : 'all';
 }

@@ -51,7 +51,6 @@ export function readBotCreationDraft(token: unknown): Entry {
   return entry;
 }
 
-/** A bounded, owner-bound preview. Profile and Skill writes happen only on invite. */
 export async function generateBotCreationDraft(
   raw: unknown,
   names: string[],

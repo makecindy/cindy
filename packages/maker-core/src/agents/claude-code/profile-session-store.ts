@@ -1,6 +1,3 @@
-/** Adapter for official SDK session mutations in a selected CLI profile.
- * It changes neither process.env nor the SDK's transcript/fork semantics.
- */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {

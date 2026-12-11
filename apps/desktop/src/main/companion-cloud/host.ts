@@ -1,4 +1,3 @@
-/** Desktop assembly of the SQLite and Bot Home ports. */
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { broadcastBotProfileChanged, createBotProfile, getBotMemoryService, setBotProfileAvatar, updateBotProfile } from '../localDb/ipc/bots.js';
 import { decodeBotAvatarImage } from '../localDb/ipc/botAvatarSelection.js';

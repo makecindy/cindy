@@ -24,8 +24,6 @@ export function useDiffHighlights(diff: FileDiff, rows: readonly DiffRenderRow[]
     [diff.id, language, rows],
   );
   const [state, setState] = useState<HighlightState>({ signature: '', values: EMPTY_HIGHLIGHTS });
-  // A remounted diff can already have cached tokens. Include them in its first
-  // commit instead of publishing plain text and replacing it in a second AX update.
   const cachedHighlights = useMemo(() => {
     if (shouldSkipHighlightDiff(rows)) return EMPTY_HIGHLIGHTS;
     const values = new Map<string, string>();
@@ -42,8 +40,6 @@ export function useDiffHighlights(diff: FileDiff, rows: readonly DiffRenderRow[]
     const lines = collectHighlightLines(rows);
     if (lines.length === 0) return;
     if (cachedHighlights.size === lines.length) {
-      // Keep this diff's tokens even if other files later evict the shared LRU.
-      // Refreshing identical rows must not briefly publish plain text again.
       setState((current) => current.signature === signature ? current : { signature, values: cachedHighlights });
       return;
     }

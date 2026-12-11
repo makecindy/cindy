@@ -5,9 +5,6 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-// File.Move's two-argument overload uses a non-replacing Windows move. Unlike
-// link + unlink, it consumes the source name in the same filesystem operation.
-// Paths are data in the child environment, never interpolated into PowerShell.
 const command = `
 $ErrorActionPreference = 'Stop'
 try {
@@ -18,7 +15,6 @@ try {
 }
 `;
 
-/** Windows-only, same-directory, no-overwrite move; never creates a hardlink. */
 export async function moveCodexAuthFile(source: string, destination: string): Promise<void> {
   if (
     !path.isAbsolute(source) ||
@@ -29,12 +25,7 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
       code: 'EINVAL',
     });
   }
-  // File.Move moves the directory entry, including a symlink, not its referent.
   const before = await fs.lstat(source, { bigint: true });
-  // Avoid starting PowerShell for an already-known collision. A cold Windows
-  // shell can exhaust its startup budget before reporting EEXIST (CI #10413).
-  // lstat also rejects dangling destination symlinks. File.Move remains the
-  // atomic no-overwrite authority if a destination appears after this check.
   const destinationExists = await fs.lstat(destination).then(
     () => true,
     (error: NodeJS.ErrnoException) => {
@@ -65,9 +56,6 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
         ],
         {
           windowsHide: true,
-          // CI 46378930357 exhausted two identical 15s budgets. Keep the
-          // ordinary attempt short; give only the identity-verified retry a
-          // bounded cold-start allowance (75s maximum across both children).
           timeout: attempt === 0 ? 15_000 : 60_000,
           maxBuffer: 4096,
           env: { ...process.env, CINDY_CODEX_MOVE_FROM: source, CINDY_CODEX_MOVE_TO: destination },
@@ -75,8 +63,6 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
       );
       return;
     } catch (error) {
-      // A child may terminate after the move but before acknowledging it. The
-      // consumed source and captured identity still prove the committed result.
       const [remaining, moved] = await Promise.all([
         fs
           .lstat(source, { bigint: true })
@@ -100,10 +86,6 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
       };
       const timedOut =
         failure.killed === true && failure.signal === 'SIGTERM' && failure.code === null;
-      // A cold shell may consume its first 15s budget before File.Move (CI #10588).
-      // After it has exited, retry once only with unchanged staging identity and a
-      // verified absent destination. Unknown stat failures never authorize retry.
-      // File.Move still arbitrates a destination created after these observations.
       if (
         attempt === 0 &&
         timedOut &&
@@ -130,7 +112,6 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
               183: 'EEXIST',
             } as Record<number, string>
           )[windowsCode] ?? 'EIO');
-      // Do not propagate child stderr or environment into credential diagnostics.
       throw Object.assign(new Error(`Codex auth move failed (${code})`), { code });
     }
   }

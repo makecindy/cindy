@@ -7,7 +7,6 @@ import type { OrcaWorkerPermissionConfirmDecision } from './orcaWorkerPermission
 export interface OrcaStartTeamPermissionGateParams {
   leadSessionId: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
-  /** 为 false 时只作用于当前 Team，不把显式模式回写到全局 Worker 权限偏好。 */
   persistWorkerPermissionMode?: boolean;
 }
 
@@ -25,13 +24,6 @@ interface OrcaStartTeamPermissionGateDeps<TResult> {
 export type OrcaStartTeamPermissionGateResult<TResult> =
   TResult | { ok: false; errorCode: 'USER_CANCELLED' | 'CONFIRM_TIMEOUT'; message: string };
 
-/**
- * Agent tool 把 Worker 默认权限提升为 Full access 前的 Main 侧门禁。
- *
- * lifecycle.startTeam 同时负责更新偏好和创建 Team，因此必须在用户确认成功后才能调用。
- * 若当前 Lead 本身已是完全访问（`bypassPermissions`），本 Team 默认就是完全访问，无需再弹确认，
- * 但也不会在未确认的情况下改写其它非完全访问任务所用的全局 `auto` 偏好。
- */
 export async function startOrcaTeamWithPermissionGate<TResult>(
   params: OrcaStartTeamPermissionGateParams,
   deps: OrcaStartTeamPermissionGateDeps<TResult>,

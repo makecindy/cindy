@@ -3,7 +3,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { MemorySettings } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { commitHostMemorySettings, memoryValues, requireHostMemorySettings, type MemorySettingsRuntime } from '../agent/memory-settings.js';
+import { commitHostMemorySettings, memoryValues, requireHostMemorySettings, type HostMemorySettingsValues, type MemorySettingsRuntime } from '../agent/memory-settings.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 
@@ -17,7 +17,7 @@ export interface MakerMemorySettingsDeps {
 
 const VALUES = {
   maker: 'required', claudeCode: 'required', codex: 'required', pi: 'required',
-} as const satisfies ResultFields<MemorySettings>;
+} as const satisfies ResultFields<HostMemorySettingsValues>;
 const STATE = { isCustomized: 'required', customizedKeys: 'required', defaults: 'required' } as const;
 const SETTINGS_STATE = { result: { ...VALUES, ...STATE }, 'result.defaults': VALUES };
 export const MAKER_MEMORY_SETTINGS_RESULT_FIELDS = {
@@ -34,7 +34,6 @@ export const MAKER_MEMORY_SETTINGS_RESULT_FIELDS = {
 } as const;
 
 export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMemorySettingsDeps): Record<string, HostIpcBinding> {
-  // Serialize runtime projection with the next mutation. Waiting here touches no profile files.
   let previous = Promise.resolve();
 
   function capture(ctx: HostIpcHandlerContext) {
@@ -50,7 +49,6 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
   const read = (ctx: HostIpcHandlerContext) => {
     ctx.signal.throwIfAborted();
     const { ownerRoot, ownerId } = capture(ctx);
-    // `makerSaved` is an in-process decision detail; the wire contract carries only the values.
     const { makerSaved: _makerSaved, ...settings } = requireHostMemorySettings(ownerRoot, ownerId);
     return settings;
   };
@@ -91,7 +89,6 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
     },
     'maker:memory:get-settings-state': (_args, ctx) => read(ctx),
     'maker:memory:preserve-legacy-maker-disabled': async ([value, expectedOwner], ctx) => {
-      // The window may have collected the marker before receiving an account switch.
       if (expectedOwner !== ctx.owner.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Legacy memory setting belongs to another account');
       const { result } = await write(ctx, { kind: 'migrate', legacyValue: value as boolean | null });
       return memoryValues(result);

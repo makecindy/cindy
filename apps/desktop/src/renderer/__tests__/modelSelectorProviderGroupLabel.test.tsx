@@ -1,17 +1,8 @@
 // @vitest-environment jsdom
-/**
- * 模型列表里供应商组的标题(provider-groups.md §10，2026-10-10 用户要求)：只写组里有几台，不写是哪几台，
- * 不另起一行。分组标题与左栏提示同一句：
- *   1. 同账号另一台电脑的组：「C Open · Studio · 供应商组 · 3 台电脑」，组内电脑的名字(含分享者的电脑名)都不出现；
- *   2. 分享给我的供应商建了组：同样只写台数；
- *   3. 本机建的组：「A Local · 供应商组 · 2 台电脑」，每行模型的来源名不带台数；
- *   4. 没有组的供应商不带「供应商组」。
- */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -97,7 +88,6 @@ const catalogs = vi.hoisted(() => {
       },
     } as Record<string, unknown>,
     byDevice: {
-      // Studio 把 c-open 建成了组：组所在电脑自己、Laptop、Magi 分享来的一台。
       'device-c': [
         provider('c-open', 'C Open', [['c-model', 'C Model']], {
           remoteInvocationEnabled: true,
@@ -107,7 +97,6 @@ const catalogs = vi.hoisted(() => {
             members: [
               member('local', 'local', null, 'c-open'),
               member('device:device-d:d-open', 'device', 'device-d', 'd-open', 'Old Laptop Name'),
-              // 旧版本存下的快照可能是分享者的电脑名，界面不能用它。
               member('share:s1:x', 'share', 'share:s1', 'x', "Magi's Mac Mini"),
             ],
           },
@@ -115,7 +104,6 @@ const catalogs = vi.hoisted(() => {
         provider('c-solo', 'C Solo', [['solo-model', 'Solo Model']], { remoteInvocationEnabled: true }),
       ],
       'device-d': [provider('d-open', 'D Open', [['d-model', 'D Model']], { remoteInvocationEnabled: true })],
-      // Kai 分享给我的供应商建了组：目录里只有台数。
       'share:abc': [
         provider('s-shared', 'S Shared', [['s-model', 'S Model']], { remoteInvocationEnabled: true, groupSize: 3 }),
       ],
@@ -219,7 +207,6 @@ afterEach(() => {
 describe('模型列表里供应商组的标题', () => {
   it('同账号另一台电脑的组：标题与左栏只写台数，不列组内电脑', async () => {
     renderLocalTaskPanel();
-    // 组员 Laptop 收进了组，左栏只剩组那一项。
     expect(screen.queryByRole('button', { name: 'D Open · Laptop' })).toBeNull();
     await browse('C Open · Studio · 供应商组 · 3 台电脑');
     expect(headings()).toEqual(['C Open · Studio · 供应商组 · 3 台电脑']);
@@ -243,7 +230,6 @@ describe('模型列表里供应商组的标题', () => {
   it('本机建的组：标题与左栏带台数，每行的来源名不带', async () => {
     renderLocalTaskPanel();
     fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
-    // 「全部」视图：当前模型收进推荐小节，行上的来源名是普通供应商名。
     expect(list().textContent).not.toContain('供应商组');
     await browse('A Local · 供应商组 · 2 台电脑');
     expect(within(list()).getByText('A Model')).toBeTruthy();

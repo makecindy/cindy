@@ -91,9 +91,6 @@ it('does not add a remote shortcut or probe to the local machine', async () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
-// User-requested device-row creation: an offline row must not open creation.
-// Existing shortcut tests cover remote desktop only. Unit input: disabled add
-// action, then online rerender; the same accessible control becomes usable.
 it('keeps project creation unavailable until the device is online', () => {
   const create = vi.fn();
   const renderHeader = (offline: boolean) => (
@@ -103,7 +100,6 @@ it('keeps project creation unavailable until the device is online', () => {
   );
   const view = render(renderHeader(true));
   const action = screen.getByRole('button', { name: 'New project' });
-  // ProjectsSection's trailing status slot yields when a header action receives keyboard focus.
   expect(action.getAttribute('data-device-header-action')).toBe('true');
   fireEvent.click(action);
   expect(create).not.toHaveBeenCalled();

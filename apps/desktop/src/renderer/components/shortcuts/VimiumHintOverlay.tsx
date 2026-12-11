@@ -24,17 +24,6 @@ import { VimShortcutsDialog } from './VimShortcutsDialog';
 
 const ALPHABET_SET = new Set(DEFAULT_VIMIUM_HINT_ALPHABET.split(''));
 
-/**
- * 全局类 Vimium 交互宿主（挂载在 App 根部）：
- *
- * - 设置项默认关闭；关闭时不挂载任何全局监听。
- * - 开启后，在非输入框页面或聊天输入框 Vim Normal 模式下支持：
- *   - `f`：显示所有可见可点击元素的黄色导航标签，键入标签直接点击/聚焦，`Esc` 退出；
- *   - `j` / `k`：滚动主展示区（输入框 Normal 模式下多行先在框内移动，边界/单行时滚动主区）；
- *   - `Ctrl+d` / `Ctrl+u`：半屏向下/向上滚动主展示区；
- *   - `Alt+j` / `Alt+k`：向下/向上滚动左侧导航栏；
- *   - `?`：打开/关闭 Vim 快捷键速查弹窗。
- */
 export function VimiumHintOverlay() {
   const { t } = useTranslation();
   const [vimModeEnabled] = useVimModeEnabled();
@@ -42,7 +31,6 @@ export function VimiumHintOverlay() {
   const [typedPrefix, setTypedPrefix] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
 
-  // window capture keydown 需要同步读写最新状态，避免在快速连击时读到旧闭包。
   const hintsRef = useRef<VimiumHintTarget[]>([]);
   const typedPrefixRef = useRef('');
 
@@ -73,7 +61,6 @@ export function VimiumHintOverlay() {
 
       const activeHints = hintsRef.current;
 
-      // ── Hint 激活态：接管所有按键直到命中或取消 ──
       if (activeHints.length > 0) {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -94,11 +81,9 @@ export function VimiumHintOverlay() {
           }
           return;
         }
-        // 纯修饰键放过，不取消提示
         if (['Shift', 'Control', 'Meta', 'Alt', 'CapsLock'].includes(event.key)) {
           return;
         }
-        // 带修饰键的快捷键不作为 hint 字母，先关闭提示再让位给应用快捷键
         if (event.ctrlKey || event.metaKey || event.altKey) {
           clearHints();
           return;
@@ -138,7 +123,6 @@ export function VimiumHintOverlay() {
 
       const lowerKey = event.key.toLowerCase();
 
-      // ── `?`：切换 Vim 快捷键速查弹窗 ──
       if (
         !event.repeat &&
         !event.ctrlKey &&
@@ -153,7 +137,6 @@ export function VimiumHintOverlay() {
         return;
       }
 
-      // ── `Ctrl+d` / `Ctrl+u`：半屏向下 / 向上滚动主展示区 ──
       if (
         event.ctrlKey &&
         !event.metaKey &&
@@ -168,7 +151,6 @@ export function VimiumHintOverlay() {
         return;
       }
 
-      // ── `Alt+j` / `Alt+k`：向下 / 向上滚动左侧导航栏（兼容 macOS Option+j/k 字符）──
       if (
         event.altKey &&
         !event.ctrlKey &&
@@ -184,7 +166,6 @@ export function VimiumHintOverlay() {
         return;
       }
 
-      // ── 非输入框页面 `j` / `k`：滚动主展示区（输入框 Normal 模式由 composerVim 协同处理）──
       if (
         !event.ctrlKey &&
         !event.metaKey &&
@@ -199,7 +180,6 @@ export function VimiumHintOverlay() {
         return;
       }
 
-      // ── 待命态：监听裸 `f` 触发快速导航 ──
       if (
         event.repeat ||
         event.ctrlKey ||

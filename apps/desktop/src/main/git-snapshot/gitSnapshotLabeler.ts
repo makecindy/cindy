@@ -1,7 +1,3 @@
-/**
- * Generates a concise deterministic label for an after-edit snapshot.
- */
-
 function parseChangedFiles(diffStat: string): string[] {
   const seen = new Set<string>();
   return diffStat
@@ -17,7 +13,6 @@ function parseChangedFiles(diffStat: string): string[] {
     );
 }
 
-/** Deterministic after-edit snapshot label derived from changed file names. */
 export function deterministicLabel(diffStat: string): string {
   const files = parseChangedFiles(diffStat);
   if (files.length === 0) return '保存改动';

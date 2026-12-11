@@ -1,26 +1,4 @@
 #!/usr/bin/env node
-/**
- * Repeatable internal benchmark for Realtime Voice Conductor models.
- *
- * Drives the exact production RealtimeVoiceSession, RealtimeProtocolAdapter,
- * nativeVoiceCallInstructions, and matchesVoiceTaskQuery across 12 realistic
- * orchestration & voice-UX scenarios (S1–S12), optional S0 protocol capability
- * probing (`--probe`), optional audio-input VAD pause resilience (`--audio-input`),
- * multi-run stability (`--runs N`), P50/P95 TTFB, and modality token/cost estimates.
- *
- * Modes:
- *   1. Offline loopback dry-run (default, 0 API calls, <1s):
- *        pnpm benchmark:voice-conductor [--target companion|session] [--probe] [--audio-input]
- *   2. Live direct endpoint (OpenAI / Gateway / Qwen / GLM / Gemini Live):
- *        CINDY_REALTIME_BASE_URL="https://api.openai.com/v1" \
- *        CINDY_REALTIME_API_KEY="<key>" \
- *        pnpm benchmark:voice-conductor --live --models gpt-realtime-mini@marin,gpt-realtime@cedar
- *   3. Live Cindy Gateway via isolated Desktop dev sandbox (--cdp):
- *        CINDY_VOICE_BENCHMARK_IPC=1 XDT_CDP_PORT=9247 \
- *          pnpm restart:desktop:remote --region=global --isolated=@worktree
- *        pnpm benchmark:voice-conductor --cdp --cdp-port 9247 --runs 3 --probe \
- *          --models cindy/realtime@marin,cindy/realtime-beta@longanqian_v3.1
- */
 
 import fs from 'node:fs/promises';
 import path from 'node:path';

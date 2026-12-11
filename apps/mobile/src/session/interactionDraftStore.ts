@@ -6,7 +6,6 @@ export interface AskUserDraft {
   confirmedKeys?: string[];
   currentIndex: number;
   customInput: string;
-  /** 保存草稿时的问题内容;同一 requestId 的问题变了,旧草稿不再恢复。 */
   questionsIdentity?: string;
   selectedLabels: string[];
   showCustomInput: boolean;
@@ -44,7 +43,6 @@ export function readAskUserDraft(requestId: string): AskUserDraft | null {
   return draft ? cloneDraft(draft) : null;
 }
 
-/** 与桌面 AskUserQuestionPrompt 同口径的问题内容标识(字段顺序固定,缺省 options 等同空;忽略异步补齐的 media)。 */
 export function askQuestionsIdentity(questions: AskQuestion[]): string {
   return JSON.stringify(questions.map((question) => [
     question.id,
@@ -56,7 +54,6 @@ export function askQuestionsIdentity(questions: AskQuestion[]): string {
   ]));
 }
 
-/** 只返回与当前问题内容一致的草稿:同一 requestId 的问题变了,旧草稿视为不存在。 */
 export function readAskUserDraftFor(requestId: string, questionsIdentity: string): AskUserDraft | null {
   const draft = readAskUserDraft(requestId);
   return draft?.questionsIdentity === questionsIdentity ? draft : null;
@@ -94,6 +91,7 @@ export function clearAllInteractionDrafts(): void {
 function cloneDraft(draft: AskUserDraft): AskUserDraft {
   return {
     answers: { ...draft.answers },
+    ...(draft.confirmedKeys !== undefined ? { confirmedKeys: [...draft.confirmedKeys] } : {}),
     ...(draft.skippedKeys?.length ? { skippedKeys: [...draft.skippedKeys] } : {}),
     currentIndex: Math.max(0, Math.floor(draft.currentIndex)),
     customInput: draft.customInput,

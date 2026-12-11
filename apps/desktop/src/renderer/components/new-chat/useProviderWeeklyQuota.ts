@@ -54,7 +54,6 @@ export interface ProviderWeeklyQuota {
   labelKey?: string;
   monthly?: boolean;
   resetsAt?: number | null;
-  /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
   cycleRemaining?: number | null;
   shortThrottled?: boolean;
   zhipuPlan?: ReturnType<typeof zhipuPickerQuota>;
@@ -82,38 +81,19 @@ export function zhipuPickerQuota(snapshot: ZhipuCodingPlanQuotaSnapshot | null |
   };
 }
 
-/**
- * Whose subscription accounts a model directory may show: this desktop (`deviceId: null`)
- * or the linked device that owns the directory. Remote reads share the session usage chip's
- * device mirrors, so the picker never borrows this desktop's quota and reuses their snapshots.
- */
 export interface ProviderUsageScope {
   deviceId: string | null;
   taskId?: string;
 }
 
-/**
- * 供应商组那一项的用量读谁(provider-groups.md §10「模型列表」)：组那一项代表组里的几台电脑，
- * 不拿组所在电脑自己的账号当整个组的用量。
- */
 export type ProviderGroupUsage =
-  /** 任务还没经这个组分到电脑(新任务、还没运行过、用的不是这个组)：不显示某一台的配额。 */
   | { kind: 'unassigned' }
-  /**
-   * 任务正经这个组在这台电脑上运行：读那台的账号，与输入框下方的用量同一份。
-   * usage 为 null = 读不到那台的账号(别人分享的电脑、那台的目录还没读到)。
-   */
   | {
       kind: 'running';
-      /** 那台电脑的名字;null = 就是这台电脑。 */
       deviceName: string | null;
       usage: { provider: ProviderView; scope: ProviderUsageScope } | null;
     };
 
-/**
- * 某个目录里的某个供应商是不是供应商组、用量读谁；不是组返回 null。
- * directoryDeviceId:目录所在的电脑,null = 任务所在电脑的目录。
- */
 export type ProviderGroupUsageOf = (
   directoryDeviceId: string | null,
   providerId: string,
@@ -121,18 +101,13 @@ export type ProviderGroupUsageOf = (
 
 type CodexBucket = MobileCodexRateLimitsResult['rateLimits'];
 
-/** Codex account usage in one shape, whether it came from local app-server reads or a device. */
 export interface CodexQuotaView {
-  /** app-server limit buckets keyed by limitId; model matching never crosses buckets. */
   buckets: Record<string, CodexBucket> | null;
   planType: string | null;
-  /** WHAM (openai-web) slot consumed by chatgpt/ bridge models. */
   web: RateLimitSnapshot | null;
-  /** Native pool bridges consume the selected account's app-server buckets. */
   nativeAccountPool?: boolean;
 }
 
-/** Unknown percentages stay unknown; do not turn absent quota into a zero. */
 export function poolCodexBuckets(usage: SubscriptionAccountUsage | null): CodexQuotaView['buckets'] {
   if (!usage?.codex) return null;
   const window = (value: NonNullable<SubscriptionAccountUsage['codex']>['buckets'][string]['primary']) =>
@@ -156,7 +131,6 @@ export function localCodexQuotaView(
   };
 }
 
-/** Same slot and bucket split as the remote usage chip (selectRemoteCodexAccountUsage). */
 export function remoteCodexQuotaView(
   payload: RemoteCodexAccountUsagePayload | null,
 ): CodexQuotaView | null {
@@ -178,12 +152,10 @@ export function weeklyQuota(
   nowMs: number,
 ): ProviderWeeklyQuota | null {
   if (typeof used !== 'number' || !Number.isFinite(used)) return null;
-  // A completed window is unknown until refreshed, never an inferred 100%.
   if (typeof resetsAt === 'number' && resetsAt > 0 && resetsAt * 1000 <= nowMs) return null;
   return { usedPercent: Math.max(0, Math.min(100, used)), resetsAt };
 }
 
-/** Pair a live weekly quota with an exhausted (<=0%) short window (e.g. 5h) for dual-layer display. */
 export function combineWeeklyWithShortWindow(
   weekly: ProviderWeeklyQuota | null,
   shortUsed: unknown,
@@ -210,8 +182,6 @@ export function codexWeeklyQuota(
   view: CodexQuotaView | null,
   nowMs: number,
 ): ProviderWeeklyQuota | null {
-  // Only the account's generic bucket belongs on the provider icon. Model-specific
-  // promotions cannot stand in for the account's quota, even when they arrived last.
   const bucket = matchCodexBucketForModel(view?.buckets, undefined, nowMs);
   let weekly: ProviderWeeklyQuota | null = null;
   let shortWindow: { usedPercent: number; resetsAt?: number | null } | null = null;
@@ -261,10 +231,6 @@ export interface ProviderUsageSnapshots {
   xai: XaiSubscriptionUsageSnapshot | null;
 }
 
-/**
- * One connection's subscription usage from the scope's owner. Local and remote readers are
- * mutually exclusive; each existing hook keeps owning its cache, fetching and invalidation.
- */
 function readyZhipuQuota(result: ProviderAccountUsageResult | null) {
   return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'zhipu-coding-plan-quota'
     ? result.snapshot : null;
@@ -279,8 +245,6 @@ export function useZhipuQuotaByRuntime(provider: ProviderView | undefined) {
   return useMemo(() => {
     if (!provider) return undefined;
     const byAgent: ProviderUsageSnapshots['zhipuByAgent'] = {};
-    // A null value still identifies a GLM route. It must not borrow another plan
-    // while loading or when its credentials are unavailable.
     const snapshots = { 'claude-code': claude, codex, pi };
     for (const agent of PROVIDER_ACCOUNT_USAGE_AGENTS) {
       if (isZhipuCodingPlanRoute(provider.routing[agent])) byAgent[agent] = snapshots[agent];
@@ -296,16 +260,10 @@ export function useProviderUsageSnapshots(
     { web?: boolean; allowBailianPersonal?: boolean; zhipuPerRuntime?: boolean; readCommandCode?: boolean } = {},
 ): ProviderUsageSnapshots {
 
-  // Per-provider readers do not resolve accounts of providers Cindy created; those come from
-  // the picker's account-pool read below.
   const reader = providerUsageReaderSource(provider);
-  // A can be an explicit source in B's catalog. Reading A's own quota is local,
-  // even though its catalog remains routed through B for visibility checks.
-  // Normalize here so rail rows, model details and group members agree.
   const selfDeviceId = useOptionalAuthDeviceId();
   const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
   const remoteDeviceId = local ? null : scope.deviceId;
-  // Synthetic source-route entries (`sroute:*`) never own a plan quota of their own.
   const ownsPlanQuota = local && !isSourceRouteProviderId(provider.id);
   const qianfanAgent = ownsPlanQuota
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isQianfanPersonalProviderView(provider, agent))
@@ -333,8 +291,6 @@ export function useProviderUsageSnapshots(
     undefined,
     provider.id,
   );
-  // Leave the engine unset so the main process picks whichever MiMo route has a stored key.
-  // Only a connection that also has a Bailian route needs pinning: unpinned reads go to Bailian first.
   const mimoAgent = source === 'mimo-token-plan' && (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider))
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
@@ -342,8 +298,6 @@ export function useProviderUsageSnapshots(
     if (source !== 'zhipu-coding-plan' || zhipuPerRuntime) return undefined;
     const agents = PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isZhipuCodingPlanRoute(provider.routing[agent]));
     return async (input: { providerId: string; forceRefresh: boolean }): Promise<ProviderAccountUsageResult> => {
-      // Keep the generic account reader on a confirmed GLM route. Only a missing
-      // credential (a local lookup) should advance to another runtime, not a failed request.
       for (const agent of agents) {
         const request: ProviderAccountUsageRequest = { ...input, agent };
         const result = await window.electronAPI.maker.fetchProviderAccountUsage(request);
@@ -353,8 +307,6 @@ export function useProviderUsageSnapshots(
       return { status: 'unavailable', error: 'no-credentials' };
     };
   }, [source, provider.routing, zhipuPerRuntime]);
-  // Unpinned reads already skip missing keys. Only pin when the provider also
-  // has an unrelated route, which must not be selected for the Command Code rail.
   const pinCommandCode = source === 'command-code' && PROVIDER_ACCOUNT_USAGE_AGENTS.some(agent => {
     const route = provider.routing[agent];
     return route && !route.disabled && !commandCodeAgents.includes(agent);
@@ -376,8 +328,6 @@ export function useProviderUsageSnapshots(
     { credentialFallbackAgents: mixedPlanAgents },
     readZhipuQuota,
   );
-  // The mixed-route case leaves room for at most two Command Code runtimes.
-  // Only a missing key permits fallback, not an authenticated account failure.
   const fallbackAgent = mixedPlanAgents.length === 0 && pinCommandCode && accountUsage.result?.status === 'unavailable'
     && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
   const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
@@ -441,11 +391,8 @@ export function useProviderWeeklyQuota(
   return useWeeklyQuotaFromSnapshots(useProviderUsageSnapshots(provider, scope));
 }
 
-/** Reuse one account reader for the rail's bar and short-window warning. */
 export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuCodingPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
-  // Local display clock only; fetching and cached-first updates remain in the
-  // existing hooks. Hide expired windows even when the panel is left open.
   useEffect(() => {
     if (!source) return;
     const timer = setInterval(() => setNowMs(Date.now()), source === 'zhipu-coding-plan' ? 1000 : 30_000);

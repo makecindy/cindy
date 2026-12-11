@@ -123,8 +123,6 @@ describe('shared powerMonitor event hub', () => {
     stopFullscreen();
     disposeMacLockObserver();
 
-    // Only computer.desktop remains subscribed to lock-screen / unlock-screen;
-    // all other events have detached completely back to 0 native listeners.
     expect(powerMonitor.listenerCount('resume')).toBe(0);
     expect(powerMonitor.listenerCount('suspend')).toBe(0);
     expect(powerMonitor.listenerCount('user-did-become-active')).toBe(0);
@@ -168,7 +166,6 @@ describe('shared powerMonitor event hub', () => {
         expect(emitter.listenerCount(event)).toBe(1);
       }
 
-      // Node delivers EventEmitter MaxListenersExceededWarning asynchronously via nextTick.
       await new Promise<void>((resolve) => process.nextTick(resolve));
 
       for (const event of events) {
@@ -176,7 +173,6 @@ describe('shared powerMonitor event hub', () => {
         expect(counts.get(event)).toBe(15);
       }
 
-      // Calling dispose twice must be idempotent and never throw.
       for (const stop of stops) {
         stop();
         stop();
@@ -206,7 +202,6 @@ describe('shared powerMonitor event hub', () => {
     emitter.emit('unlock-screen');
     expect(calls).toHaveLength(2);
 
-    // Disposing the first registration (even twice) must leave the second active.
     stopFirst();
     stopFirst();
     expect(emitter.listenerCount('unlock-screen')).toBe(1);
@@ -289,7 +284,6 @@ describe('shared powerMonitor event hub', () => {
     stop1();
     stop2();
 
-    // Also verify default logger throwing falls back to console.error without aborting dispatch.
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const loggerError = new Error('logger boom');
     loggerErrorSpy.mockImplementationOnce(() => {
@@ -385,14 +379,12 @@ describe('shared powerMonitor event hub', () => {
     const stopStale = onPowerMonitorEvent('lock-screen', stale, { source: emitter });
     expect(emitter.listenerCount('lock-screen')).toBe(1);
 
-    // Simulates test teardown wiping the EventEmitter directly.
     emitter.removeAllListeners();
     expect(emitter.listenerCount('lock-screen')).toBe(0);
 
     const stopFresh = onPowerMonitorEvent('lock-screen', fresh, { source: emitter });
     expect(emitter.listenerCount('lock-screen')).toBe(1);
 
-    // Disposing the pre-reset handle must not detach the post-reset listener.
     stopStale();
     expect(emitter.listenerCount('lock-screen')).toBe(1);
 

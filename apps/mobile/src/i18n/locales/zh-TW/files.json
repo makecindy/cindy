@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} 處匹配 · {{files}} 個檔案",
     "contentSummaryTruncated": " · 已達上限截斷",
     "indexing": "正在建立檔案索引…",
+    "partialNameSearch": "僅搜尋了前 {{n}} 個檔案。",
+    "noPartialNameMatch": "僅搜尋了前 {{n}} 個檔案，其中沒有符合的檔名。",
     "noNameMatch": "沒有匹配的檔名。",
     "nameSearchPrompt": "輸入關鍵字按檔名搜尋。",
     "nameResultSummary": "{{n}} 個結果 · 按名稱匹配",

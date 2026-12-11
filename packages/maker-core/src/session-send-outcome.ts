@@ -33,9 +33,6 @@ export function toSessionDispatchOutcome(
     };
   }
   if (result.reason === 'provider-rejected-before-dispatch' && result.diagnostic === 'pi-retry-history-unavailable') {
-    // The history read failed for another reason (the upstream refused it).
-    // The message never reached the provider: say so, and name the cause so
-    // the user is not left with a bare "reply failed".
     const status = typeof result.upstreamStatus === 'number' ? ` (status ${result.upstreamStatus})` : '';
     return {
       dispatched: false,

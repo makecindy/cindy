@@ -67,7 +67,6 @@ describe('代输入 live view leases', () => {
     expect(lease.display).toMatchObject({ id: '2', width: 800, height: 600 });
     expect(lease.window).toEqual({ app: 'Game', title: 'Sign in' });
     expect(lease.controlling).toBe(true);
-    // Input is confined to the window from the first event.
     expect(h.deps.startInput).toHaveBeenCalledWith('2', target);
     expect(h.controller.handoffWindow(lease.lease)).toEqual(target);
   });
@@ -102,10 +101,31 @@ describe('代输入 live view leases', () => {
     expect(await h.controller.request('phone', { op: 'heartbeat', lease, lockOnExit: true })).toEqual({
       controlling: true,
     });
-    // Leaving a look at one window never locks the computer.
     await h.controller.request('phone', { op: 'stop', lease, lockScreen: true });
     expect(h.deps.lockScreen).not.toHaveBeenCalled();
     expect(h.controller.state).toBeNull();
+  });
+
+  it('pastes the viewer\'s text into the window, and gives none of this computer\'s back', async () => {
+    const h = harness();
+    h.deps.clipboardContent = vi.fn(async () => undefined);
+    h.deps.clipboardVersion = vi.fn(async () => '1');
+    const { lease } = await h.open({ control: true });
+    expect(await h.controller.request('phone', { op: 'clipboard', lease, action: 'paste', text: 'secret' })).toEqual({ ok: true });
+    expect(h.deps.clipboard).toHaveBeenCalledWith('paste', 'secret', expect.any(Function), {
+      transient: true,
+    });
+    for (const request of [
+      { op: 'clipboardContent', lease, action: 'copy' },
+      { op: 'clipboardContent', lease, action: 'begin', length: 20 },
+      { op: 'clipboardContent', lease, action: 'begin', length: 20, sync: true, version: '1' },
+      { op: 'clipboardSync', lease, enabled: true },
+      { op: 'clipboardVersion', lease },
+    ])
+      await expect(h.controller.request('phone', request)).rejects.toThrow('DESKTOP_HANDOFF_WINDOW_ONLY');
+    expect(h.deps.clipboard).toHaveBeenCalledOnce();
+    expect(h.deps.clipboardContent).not.toHaveBeenCalled();
+    expect(h.deps.clipboardVersion).not.toHaveBeenCalled();
   });
 
   it('resumes only as the same request, and ends when the request ends', async () => {
@@ -136,16 +156,12 @@ describe('代输入 live view leases', () => {
     h.controller.tick();
     expect(h.controller.state).toBeNull();
     expect(ended).toEqual(['req1']);
-    // A whole-display lease is not a 代输入 view and says nothing.
     await h.controller.request('phone', { op: 'start', displayId: '1' });
     await h.controller.stop();
     expect(ended).toEqual(['req1']);
   });
 });
 
-// Unit: a host capability must not let a restricted lease probe desktop AX state.
-// Existing operation-denial tests did not exercise editableClick after input or
-// both transports. Removing the host allowlist makes this regression fail.
 it.each(['relay', 'media'] as const)('refuses desktop field detection from a restricted lease over %s', async (source) => {
   const h = harness();
   h.deps.editableAt = vi.fn(async () => true);

@@ -9,10 +9,6 @@ export interface PluginListScrollRestoration {
   clearPendingRestore: () => void;
 }
 
-/**
- * Keeps a catalog's scroll offset across a conditional list/detail mount.
- * The caller decides when a return should restore the saved position.
- */
 export function usePluginListScrollRestoration(listVisible: boolean, saved?: { offset: number; anchor?: PluginCatalogAnchor | null }): PluginListScrollRestoration {
   const listRef = useRef<HTMLElement | null>(null);
   const scrollTopRef = useRef(saved?.offset ?? 0);
@@ -54,7 +50,6 @@ export function usePluginListScrollRestoration(listVisible: boolean, saved?: { o
 
     const list = listRef.current;
     if (!list) return;
-    // Restore before paint so returning from detail never flashes the top.
     list.scrollTop = scrollTopRef.current;
     restorePluginCatalogAnchor(list, anchorRef.current);
     pendingRestoreRef.current = false;
@@ -72,8 +67,6 @@ export function usePluginListScrollRestoration(listVisible: boolean, saved?: { o
       return true;
     };
     if (restoreFocus()) return;
-    // The grid commits its restored virtual range after its ancestor ref mounts.
-    // Observe that commit before paint rather than focusing a fallback first row.
     const observer = new MutationObserver(() => { if (restoreFocus()) observer.disconnect(); });
     observer.observe(list, { childList: true, subtree: true });
     return () => observer.disconnect();

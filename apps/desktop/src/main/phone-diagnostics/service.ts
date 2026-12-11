@@ -32,7 +32,6 @@ export class PhoneDiagnosticRequests {
     for (const [sessionId, entry] of this.pending) {
       if (entry.request.requestId === requestId && entry.deviceId === deviceId) {
         this.pending.delete(sessionId);
-        // The user may retry a lost end-receipt; no additional upload or card.
         this.finished.set(requestId, deviceId);
         if (this.finished.size > 256) this.finished.delete(this.finished.keys().next().value!);
         return true;

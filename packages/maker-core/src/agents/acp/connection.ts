@@ -1,20 +1,11 @@
-/**
- * JSON-RPC 2.0 peer for one ACP endpoint.
- *
- * Both sides send requests: Cindy calls `initialize` / `session/*`, the agent
- * calls back (`session/request_permission`). One connection is owned by exactly
- * one Cindy session, so a crash only affects that task.
- */
-
 import type { Logger } from '../../interfaces/logger.js';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { asRecord, JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, type AcpRecord } from './protocol.js';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_PEER_MESSAGE_CHARS = 300;
 
-/** Peer error text is shown to users; keep it short and free of control characters. */
 function sanitizePeerMessage(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   // eslint-disable-next-line no-control-regex
@@ -36,7 +27,9 @@ export class AcpRpcError extends Error {
 
 export class AcpConnectionClosedError extends Error {
   constructor(readonly info: AcpTransportClosed) {
-    super(info.reason === 'closed-by-client'
+    super(info.hostStopReason === 'byok-model-relay-revoked'
+      ? ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE
+      : info.reason === 'closed-by-client'
       ? 'ACP connection closed'
       : info.reason === 'peer-exited' && info.hostStopReason === 'plugin-update'
         ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
@@ -52,7 +45,6 @@ export class AcpRequestTimeoutError extends Error {
   }
 }
 
-/** Thrown by an incoming-request handler to answer with a specific JSON-RPC error. */
 export class AcpHandlerError extends Error {
   constructor(readonly code: number, message: string) {
     super(message);
@@ -63,9 +55,7 @@ export class AcpHandlerError extends Error {
 export interface AcpConnectionOptions {
   logger?: Logger;
   onNotification(method: string, params: AcpRecord): void;
-  /** Answers agent → client requests. The signal aborts when the connection closes. */
   onRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown>;
-  /** Default timeout for Cindy → agent requests; `session/prompt` passes `null`. */
   requestTimeoutMs?: number;
 }
 
@@ -97,12 +87,10 @@ export class AcpConnection {
     return this.closedInfo;
   }
 
-  /** The delimiter follows the JSON line and does not enter the relay's incomplete-line buffer. */
   nextRequestBytes(method: string, params: AcpRecord): number {
     return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: this.nextId, method, params }));
   }
 
-  /** Fires once; immediately (microtask) when already closed. Returns a disposer. */
   onClose(listener: (info: AcpTransportClosed) => void): () => void {
     if (this.closedInfo) {
       const info = this.closedInfo;
@@ -160,7 +148,6 @@ export class AcpConnection {
     });
   }
 
-  /** Returns false when the connection is already closed (notifications are best effort). */
   notify(method: string, params: AcpRecord): boolean {
     if (this.closedInfo) return false;
     try {
@@ -171,7 +158,6 @@ export class AcpConnection {
     }
   }
 
-  /** Closes the endpoint and waits for the host's exit confirmation. Idempotent. */
   async close(): Promise<void> {
     this.markClosed({ reason: 'closed-by-client' });
     await this.transport.close();
@@ -195,8 +181,6 @@ export class AcpConnection {
       message = asRecord(parsed);
       if (message.jsonrpc !== '2.0') throw new Error('not JSON-RPC 2.0');
     } catch {
-      // Some CLIs print banners or logs on stdout. Ignore them instead of killing
-      // the task, but never log the line itself (it may contain user data).
       this.ignoredLines += 1;
       if (this.ignoredLines === 1 || this.ignoredLines % 100 === 0) {
         this.options.logger?.warn('acp: ignored non-protocol stdout line', { count: this.ignoredLines, chars: line.length });
@@ -221,7 +205,7 @@ export class AcpConnection {
 
     if (typeof id !== 'number') return;
     const pending = this.pending.get(id);
-    if (!pending) return; // late answer after timeout/abort
+    if (!pending) return;
     if (message.error !== undefined) {
       const error = asRecord(message.error);
       pending.reject(new AcpRpcError(
@@ -250,7 +234,7 @@ export class AcpConnection {
       }
       try {
         this.send({ jsonrpc: '2.0', id, error: { code, message: text } });
-      } catch { /* connection already closing */ }
+      } catch { }
     } finally {
       this.incoming.delete(controller);
     }

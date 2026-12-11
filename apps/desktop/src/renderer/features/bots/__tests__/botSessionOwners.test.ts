@@ -1,5 +1,3 @@
-/** 伙伴任务的归属查找与入口路由。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -29,8 +27,6 @@ function profile(over: Partial<BotProfile> = {}): BotProfile {
 }
 
 describe('伙伴归属表', () => {
-  // 测试价值: 灵动岛/通知统一入口遇到 IM channel 原先落入不可用的可写页。
-  // 最小失败输入: 只有一条 channel 投影; unit, 直接验证生产路由结果。
   it('opens hidden IM tasks in the ordinary task page', () => {
     const bot = profile({ sessions: [
       { id: 's/feishu', role: 'channel', kind: 'channel', status: 'active' },
@@ -40,8 +36,6 @@ describe('伙伴归属表', () => {
     });
   });
 
-  // Regression: kind=chat used to win over the unique durable canonical role.
-  // Unit, production route; the older fixture put canonical first and missed this ordering.
   it('keeps old chat links and ambiguous canonical projections on their original task', () => {
     const bot = profile({ sessions: [
       { id: 'old', kind: 'chat', role: 'history' },
@@ -94,8 +88,6 @@ describe('伙伴归属表', () => {
     expect(botRouteForOwnedSession([bot], 'not-owned')).toBeNull();
   });
 
-  // 伙伴任务页只挂活的主对话;其它角色送过去只会落到「这个伙伴任务已不可用」,
-  // 那里没有能处置报错的横幅,灵动岛上的报错卡就永远消不掉。
   it('历史任务走普通任务路由，由任务页处理提醒', () => {
     expect(botRouteForOwnedSession([profile()], 's-old')).toEqual({
       route: '/cc-agent/s-old',
@@ -103,7 +95,6 @@ describe('伙伴归属表', () => {
     });
   });
 
-  // 普通任务页有自己的报错控件，入口不代为消除。
   it('委派执行任务进入普通任务页，保留页面自己的报错处理', () => {
     const bot = profile({
       sessions: [
@@ -117,7 +108,6 @@ describe('伙伴归属表', () => {
     });
   });
 
-  // 主力电脑在另一台设备的伙伴不在本机投影里：此前灵动岛点击只能落到普通任务页。
   it('主力电脑在别的设备上的伙伴，点击回到那台设备的伙伴页', () => {
     const remote = [{ id: 'opus', deviceId: 'mac studio', sessionId: 's-remote' }];
     expect(remoteBotRouteForSession(remote, 's-remote')).toEqual({
@@ -144,8 +134,6 @@ describe('伙伴归属表', () => {
 });
 
 describe('通知入口在伙伴投影未加载时的路由', () => {
-  // External task links carry a device, including this computer's own id. Resolve
-  // it within the existing latest-entry guard before consulting local Bot ownership.
   it.each([true, false])('routes an explicit device without letting a same-id local Bot win (remote=%s)', async (remote) => {
     const openOrdinary = vi.fn();
     const openBotRoute = vi.fn();
@@ -253,7 +241,6 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(loadProfiles).toHaveBeenCalledTimes(1);
   });
 
-  // 灵动岛 / 通知点进普通任务曾要先等整份伙伴列表重读完（实测 0.1–7 秒）才开始跳转。
   it('投影不认识的任务立刻打开普通任务页，不等伙伴投影重读', () => {
     const openOrdinary = vi.fn();
     const resolveBotRoute = vi.fn(() => new Promise<BotSessionEntryTarget | null>(() => undefined));
@@ -283,12 +270,10 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     });
     open('first');
     open('second', 'message-1');
-    // A superseded click's late re-read neither navigates nor disposes its Session's alert.
     pending.get('first')!({ route: '/bots/groups/g-1', consumesAlert: true });
     await Promise.resolve();
     expect(openBotRoute).not.toHaveBeenCalled();
     expect(consumeAlert).not.toHaveBeenCalled();
-    // The ordinary path's own late async route checks the same latest gate.
     const isFirstLatest = openOrdinary.mock.calls[0]![2] as () => boolean;
     const isSecondLatest = openOrdinary.mock.calls[1]![2] as () => boolean;
     expect(isFirstLatest()).toBe(false);
@@ -455,7 +440,6 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       open.locationCommitted('/bots/groups/g-1');
       expect(consumeAlert).toHaveBeenCalledTimes(1);
       expect(consumeAlert).toHaveBeenCalledWith('s-lane', 'entry-1');
-      // A later commit (e.g. coming back to the group) never re-sends it.
       open.locationCommitted('/cc-agent/new');
       open.locationCommitted('/bots/groups/g-1');
       expect(consumeAlert).toHaveBeenCalledTimes(1);
@@ -466,9 +450,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       open.locationCommitted('/cc-agent/new');
       open('s-lane', undefined, 'entry-1');
       await settle();
-      // Delayed: nothing committed yet, nothing sent.
       expect(consumeAlert).not.toHaveBeenCalled();
-      // The next commit is somewhere else: this click is done without disposal.
       open.locationCommitted('/bots/bot-a');
       open.locationCommitted('/bots/groups/g-1');
       expect(consumeAlert).not.toHaveBeenCalled();

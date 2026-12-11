@@ -1,9 +1,4 @@
 import { stageIo } from './installStage.js';
-/**
- * Local skill import — zip or standalone SKILL.md → ~/.agents/skills/<name>/ (or custom installPath).
- *
- * Flow mirrors market install final-switch + learn apply registry write, without Hub download.
- */
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -42,7 +37,6 @@ const log = createLogger('skillhub:importLocal');
 
 const MAX_SKILL_ZIP = 200 * 1024 * 1024;
 const MAX_SKILL_UNCOMPRESSED = 500 * 1024 * 1024;
-/** Cap a single SKILL.md inflate/read so inspect cannot OOM on one entry. */
 const MAX_SKILL_MD = 2 * 1024 * 1024;
 const MAX_SKILL_ZIP_ENTRIES = 10_000;
 
@@ -50,10 +44,17 @@ export interface InspectLocalParams {
   filePath: string;
 }
 
+export interface LocalSkillImportOwner {
+  userId: string | null;
+  dataOwnerId: string | null;
+  assertCurrent(): void;
+}
+
 export interface ImportLocalParams {
   filePath: string;
   installPath?: string;
   force?: boolean;
+  owner?: LocalSkillImportOwner;
 }
 
 export type InspectLocalResult =
@@ -109,10 +110,6 @@ function getDeclaredUncompressedSize(entry: JSZip.JSZipObject): number | null {
   return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null;
 }
 
-/**
- * Inflate a zip entry with a hard byte ceiling so a zip bomb cannot fully
- * materialize into memory before the budget check runs.
- */
 async function readZipEntryLimited(
   entry: JSZip.JSZipObject,
   maxBytes: number,
@@ -122,7 +119,6 @@ async function readZipEntryLimited(
     throw new Error(`zip entry 解压后大小超过上限：${maxBytes} bytes`);
   }
 
-  // JSZip typings expose a DOM ReadableStream; runtime returns a Node stream.
   const stream = entry.nodeStream('nodebuffer') as unknown as NodeJS.ReadableStream & {
     destroy?: (error?: Error) => void;
   };
@@ -172,9 +168,12 @@ async function movePersistentBackup(tempDir: string, skillName: string, userData
   await moveDir(tempDir, dest);
 }
 
+function directoryIdentity(entry: fs.BigIntStats | undefined): string | undefined {
+  return entry?.isDirectory() && entry.ino ? [entry.dev, entry.ino, entry.birthtimeNs].join(':') : undefined;
+}
+
 interface LoadedPackage {
   metadata: SkillImportMetadata;
-  /** Write skill contents into stagingDir (must create SKILL.md at staging root). */
   materialize: (stagingDir: string, check?: () => void) => Promise<void>;
 }
 
@@ -195,7 +194,7 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
   if (kindResult.kind === 'md') {
     let content: string;
     try {
-      const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
+      const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs, { bigint: true });
       if (st.size > MAX_SKILL_MD) {
         return {
           ok: false,
@@ -233,10 +232,9 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
     };
   }
 
-  // zip
   let zipBuf: Buffer;
   try {
-    const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
+    const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs, { bigint: true });
     if (st.size > MAX_SKILL_ZIP) {
       return {
         ok: false,
@@ -293,9 +291,6 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
     return { ok: false, errorCode: 'MISSING_SKILL_MD', message: '压缩包中未找到 SKILL.md' };
   }
 
-  // Reject zip bombs before any inflate: sum declared uncompressed sizes for
-  // package file entries (directories ignored). Unknown sizes are skipped here
-  // and enforced by the streaming reader below.
   const declaredSizes: number[] = [];
   for (const entry of entries) {
     if (entry.dir) continue;
@@ -368,7 +363,6 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
           }
           await io.write(dest, buf);
         }
-        // Normalize entry file name to SKILL.md when source was skill.md
         const lowerMd = path.join(stagingDir, 'skill.md');
         const canonicalMd = path.join(stagingDir, 'SKILL.md');
         if ((await pathExists(lowerMd)) && !(await pathExists(canonicalMd))) {
@@ -450,6 +444,9 @@ export async function importLocalSkill(
     }
   }
 
+  const owner = params.owner;
+  owner?.assertCurrent();
+  const authorId = owner ? owner.userId : ports.getCurrentUserId();
   const releaseLock = tryAcquireSkillInstallLock(name, 'local-import');
   if (!releaseLock) {
     return { success: false, errorCode: 'BUSY', message: busyMessage(name) };
@@ -457,24 +454,43 @@ export async function importLocalSkill(
 
   const stagingDir = path.join(path.dirname(finalDir), `.xdt-importing-${name}-${rand()}`);
   let replaceDir: string | null = null;
-  let finalDirCreated = false;
+  let replacementIdentity: string | undefined;
+  let publishedIdentity: string | undefined;
   let releaseShared: SkillMutationRelease | null = null;
 
   const rollback = async () => {
-    if (finalDirCreated) {
-      await fs.promises.rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      const current = fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false });
+      if (publishedIdentity && directoryIdentity(current) === publishedIdentity && !fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) {
+        fs.renameSync(finalDir, stagingDir);
+      }
+      if (replaceDir && replacementIdentity && !fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })
+        && directoryIdentity(fs.lstatSync(replaceDir, { bigint: true, throwIfNoEntry: false })) === replacementIdentity) {
+        fs.renameSync(replaceDir, finalDir);
+      }
+      if (!publishedIdentity || directoryIdentity(fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) === publishedIdentity) {
+        await fs.promises.rm(stagingDir, { recursive: true, force: true });
+      }
+    } catch (err) {
+      log.error('[importLocal] rollback failed:', err);
     }
-    if (replaceDir) {
-      await fs.promises.rename(replaceDir, finalDir).catch(async (err) => {
-        log.error('[importLocal] restore replaced dir failed:', err);
-        try {
-          await moveDir(replaceDir!, finalDir);
-        } catch (restoreErr) {
-          log.error('[importLocal] EXDEV restore failed:', restoreErr);
-        }
-      });
+  };
+  let ownerChange: unknown = null;
+  const assertOwner = () => {
+    try {
+      owner?.assertCurrent();
+    } catch (err) {
+      ownerChange ??= err;
+      throw err;
     }
-    await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+  };
+  const assertOwnerOrRollback = async () => {
+    try {
+      assertOwner();
+    } catch (err) {
+      await rollback();
+      throw err;
+    }
   };
 
   try {
@@ -492,18 +508,25 @@ export async function importLocalSkill(
     }
 
     try {
-      if (await pathExists(finalDir)) {
+      const stagingIdentity = directoryIdentity(fs.lstatSync(stagingDir, { bigint: true }));
+      if (!stagingIdentity) throw new Error('Could not identify staged skill directory');
+      const existing = fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false });
+      assertOwner();
+      if (existing) {
+        if (!params.force) {
+          await rollback();
+          return { success: false, errorCode: 'CONFLICT_USER_OWNED', message: `目标位置已存在 ${name}/` };
+        }
+        replacementIdentity = directoryIdentity(existing);
+        if (!replacementIdentity) throw new Error('Could not identify installed skill directory');
         replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-${name}-${rand()}`);
-        await moveDir(finalDir, replaceDir);
-        await moveDir(stagingDir, finalDir);
-        finalDirCreated = true;
-      } else {
-        await fs.promises.mkdir(path.dirname(finalDir), { recursive: true });
-        await moveDir(stagingDir, finalDir);
-        finalDirCreated = true;
+        fs.renameSync(finalDir, replaceDir);
       }
+      fs.renameSync(stagingDir, finalDir);
+      publishedIdentity = stagingIdentity;
     } catch (err) {
       await rollback();
+      if (ownerChange) throw ownerChange;
       return {
         success: false,
         errorCode: 'WRITE_FAILED',
@@ -513,26 +536,25 @@ export async function importLocalSkill(
 
     const folderHash = (await computeFolderHash(finalDir).catch(() => null)) ?? '';
     const nowSec = Math.floor(Date.now() / 1000);
-    // 与 scanner join 一致：registry key 用 realpath，避免 symlink / 规范化差异导致
-    // 详情页挂上了 registryEntry，但卸载按路径查不到 origin=imported。
     let registryPath = path.normalize(finalDir);
     try {
       registryPath = path.normalize(await fs.promises.realpath(finalDir));
     } catch {
-      // keep normalized finalDir
     }
+    await assertOwnerOrRollback();
     try {
       await registryService.addInstall(name, registryPath, {
         version,
-        authorId: ports.getCurrentUserId() ?? '',
+        authorId: authorId ?? '',
         folderHash,
         installedAt: nowSec,
         updatedAt: nowSec,
         origin: 'imported',
-      });
+      }, owner ? { check: assertOwner } : undefined);
     } catch (err) {
       log.error('[importLocal] registry.addInstall failed, rolling back:', err);
       await rollback();
+      if (ownerChange) throw ownerChange;
       return {
         success: false,
         errorCode: 'WRITE_FAILED',
@@ -549,33 +571,43 @@ export async function importLocalSkill(
       replaceDir = null;
     }
 
-    // Global default path: Claude discovery symlink (same as market install).
-    // #9282: 未 opt-in 且本地没有 ~/.claude 时不主动创建 Claude 侧链接。
+    assertOwner();
     if (!params.installPath && await shouldProjectToClaudeSkills()) {
       const claudeLink = path.join(os.homedir(), '.claude', 'skills', name);
       try {
-        await ensureSymlinkToShared(claudeLink, finalDir);
+        if (owner) await ensureSymlinkToShared(claudeLink, finalDir, assertOwner);
+        else await ensureSymlinkToShared(claudeLink, finalDir);
       } catch (err) {
+        if (ownerChange) throw ownerChange;
         log.warn('[importLocal] claude symlink failed (non-fatal):', claudeLink, err);
       }
     }
 
+    assertOwner();
     const projectWorkingDir = await releaseShared.run(() => reconcileProjectLinks(finalDir));
+    assertOwner();
     try {
-      const ownerId = ports.getCurrentDataOwnerId();
+      const ownerId = owner ? owner.dataOwnerId : ports.getCurrentDataOwnerId();
       const linkResult = await withSharedGlobalSkillProjectionMutation(ownerId, () =>
         releaseShared!.run(() => prepareSharedGlobalSkillLinks({
-          assertOwnerStable: () =>
-            assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
+          assertOwnerStable: () => {
+            assertGhostSkillProjectionBoundaryStableForOwner(ownerId);
+            assertOwner();
+          },
         })),
       );
       for (const warning of linkResult.warnings) {
         log.warn('[importLocal] shared global skill link warning:', warning);
       }
     } catch (err) {
+      if (owner) {
+        assertOwner();
+        throw err;
+      }
       log.warn('[importLocal] prepare shared global skill links failed:', err);
     }
 
+    assertOwner();
     return {
       success: true,
       name,

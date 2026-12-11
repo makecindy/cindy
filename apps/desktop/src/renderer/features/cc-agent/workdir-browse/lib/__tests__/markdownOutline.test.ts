@@ -1,16 +1,3 @@
-/**
- * markdownOutline.test.ts
- *
- * 测试价值
- * - 生产入口与可观察结果：`extractMarkdownHeadings`、`stripInlineMarkdown`、`findActiveHeadingLine`；
- *   确保 Markdown 文档大纲提取的标题层级、清洗后文案、1-based 跳转行号与滚动高亮位置准确。
- * - Bug／规则依据：CommonMark ATX 标题与围栏代码块口径（对齐 `markdownFenceLines.ts`），
- *   防止代码注释 `# comment`、YAML frontmatter 或行内语法污染目录。
- * - 现有覆盖缺口：此前无 Markdown 大纲提取或活动标题二分定位逻辑与测试。
- * - 最小失败输入：含 YAML frontmatter + 未闭合 Python 围栏内 `# comment` + 含行内代码/链接标题的文档。
- * - tier：unit（纯 Node 逻辑，无 DOM 依赖）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -148,6 +135,97 @@ describe('extractMarkdownHeadings', () => {
       { id: 'h-8', level: 2, text: 'Installation', line: 8 },
       { id: 'h-18', level: 2, text: 'Usage', line: 18 },
     ]);
+  });
+
+  it('reparses a dedented matching fence as the start of a top-level code block', () => {
+    const md = [
+      '# 开场',
+      '',
+      '## 导览',
+      '',
+      '## 设置',
+      '',
+      '- ~~~sh',
+      '  echo list',
+      '',
+      '~~~',
+      '# 这里只是代码注释',
+      'echo top',
+      '~~~',
+      '',
+      '## 后续操作',
+      '',
+      '## 核对',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: '开场', line: 1 },
+      { id: 'h-3', level: 2, text: '导览', line: 3 },
+      { id: 'h-5', level: 2, text: '设置', line: 5 },
+      { id: 'h-15', level: 2, text: '后续操作', line: 15 },
+      { id: 'h-17', level: 2, text: '核对', line: 17 },
+    ]);
+  });
+
+  it('resumes headings when an unclosed HTML comment leaves its list item', () => {
+    const md = [
+      '# 开场',
+      '',
+      '## 导览',
+      '',
+      '## 设置',
+      '',
+      '- <!-- 列表里未显式闭合的注释',
+      '  注释文字',
+      '',
+      '## 安装',
+      '',
+      '## 验收',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: '开场', line: 1 },
+      { id: 'h-3', level: 2, text: '导览', line: 3 },
+      { id: 'h-5', level: 2, text: '设置', line: 5 },
+      { id: 'h-10', level: 2, text: '安装', line: 10 },
+      { id: 'h-12', level: 2, text: '验收', line: 12 },
+    ]);
+  });
+
+  it('keeps an indented comment open across blank lines and preserves an unclosed top-level comment', () => {
+    const md = [
+      '- <!--',
+      '',
+      '  ## hidden inside list comment',
+      '  -->',
+      '  ~~~',
+      '  ## hidden inside code',
+      '  ~~~',
+      '## Visible',
+      '<!--',
+      '',
+      '## hidden at EOF',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-8', level: 2, text: 'Visible', line: 8 },
+    ]);
+  });
+
+  it.each([
+    ['list comment', '- item\n\n  <!--\n  comment\n\n## Visible\n\n## Next'],
+    ['list fence', '1. item\n\n   ~~~\n   # hidden\n\n## Visible\n\n## Next'],
+    ['nested list', '- outer\n  - inner\n    <!--\n    ## hidden\n  outer again\n## Visible\n\n## Next'],
+    ['quoted list', '> - item\n>\n>   <!--\n>   ## hidden\n> outside\n## Visible\n\n## Next'],
+  ])('ends a block opened on a continuation line of a %s', (_name, md) => {
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-6', level: 2, text: 'Visible', line: 6 },
+      { id: 'h-8', level: 2, text: 'Next', line: 8 },
+    ]);
+  });
+
+  it('keeps a top-level comment open after a list ends', () => {
+    expect(extractMarkdownHeadings('- item\noutside\n  <!--\n\n## Hidden')).toEqual([]);
   });
 
   it('skips HTML comments before recognizing fences and ignores comment markers inside real fences', () => {

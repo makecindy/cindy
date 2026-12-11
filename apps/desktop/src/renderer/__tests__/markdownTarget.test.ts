@@ -44,11 +44,6 @@ describe('splitLocalLineSuffix', () => {
     });
   });
 
-  // 行号锚点回归(桌面端对齐移动端 #13617 / #13623 / #14560):模型与编辑器会写出
-  // `#L25-L36`、`#L25-36`、`#L25C5`、`#L25:5`、`#L25C5-L36C10`,旧逻辑把列号或省略第二个 L
-  // 的锚点留在路径里,导致 stat ENOENT 无法预览。
-  // 生产入口：splitLocalLineSuffix / classifyMarkdownLinkTarget 返回的 href、line 与 column
-  // 决定点击时查找哪个文件、跳到哪一行。最小失败输入：'file:///C:/repo/server.ts#L2699C5'。tier：unit(纯函数)。
   it.each([
     ['apps/desktop/src/App.tsx#L42', { href: 'apps/desktop/src/App.tsx', line: 42 }],
     ['/repo/.claude/skills/x/SKILL.md#L25-L36', { href: '/repo/.claude/skills/x/SKILL.md', line: 25 }],
@@ -89,7 +84,6 @@ describe('classifyMarkdownLinkTarget', () => {
       href: '/repo/SKILL.md',
       line: 25,
     });
-    // xdt-file 解码后的 `#` 是文件名里编码过的字面字符(#7618),不得被当成锚点拆掉。
     const managed = classifyMarkdownLinkTarget('xdt-file:///repo/a.md%23L3');
     expect(managed).toMatchObject({ href: '/repo/a.md#L3' });
     expect(managed).not.toHaveProperty('line');
@@ -215,7 +209,6 @@ describe('classifyMarkdownLinkTarget', () => {
       originalHref: '~/Downloads/character.fbx',
       localKind: 'model',
     });
-    // .gltf 是 JSON 文本;model 判定必须先于 text fallback,否则会拿到 'text'。
     expect(classifyMarkdownLinkTarget('assets/scene.gltf')).toEqual({
       kind: 'local-candidate',
       href: 'assets/scene.gltf',
@@ -241,7 +234,6 @@ describe('classifyMarkdownLinkTarget', () => {
     });
   });
 
-  // F3: compare decoded hrefs with literal attachment names.
   it.each(['report#final.pdf', 'a%20b.pdf', '报告 1.pdf'])(
     'resolves the encoded link to literal attachment %s outside the workspace', (name) => {
       const path = `/uploads/${name}`;
@@ -257,7 +249,6 @@ describe('classifyMarkdownLinkTarget', () => {
     ])).toMatchObject({ kind: 'local-candidate' });
   });
 
-  // F2: a same-name attachment must not replace an explicit destination.
   it.each([
     'C:\\project\\report.pdf', 'C:/project/report.pdf', '/project/report.pdf',
     'file:///C:/project/report.pdf', 'file:///project/report.pdf',
@@ -269,8 +260,6 @@ describe('classifyMarkdownLinkTarget', () => {
     ])).toMatchObject({ kind: 'local-candidate', href });
   });
 
-  // F2 + F3: URL-decoding an explicit path must not make its literal
-  // percent-encoded basename eligible for attachment substitution.
   it('keeps an encoded explicit path beside a same-name literal attachment', () => {
     const href = 'file:///C:/project/a%2520b.pdf';
     expect(classifyMarkdownLinkTarget(href, [
@@ -284,8 +273,6 @@ describe('classifyMarkdownLinkTarget', () => {
       href: 'mailto:me@example.com',
       reason: 'unsupported-scheme',
     });
-    // 目录形态(尾斜杠)现在 candidate 化:去尾杠后走存在性解析,真实存在的
-    // 目录点亮为 chip(点击定位进侧边栏文件浏览器),不存在保持纯文本。
     expect(classifyMarkdownLinkTarget('src/components/')).toEqual({
       kind: 'local-candidate',
       href: 'src/components',
@@ -307,8 +294,6 @@ describe('classifyMarkdownLinkTarget', () => {
     });
   });
 
-  // Issue #1811:LLM 按 ChatGPT 沙箱习惯输出 `sandbox:/C:/…` 链接,此前被
-  // unsupported-scheme 判成纯文本,生成的文件在界面上彻底失联。
   it('strips sandbox: prefixes into local path candidates', () => {
     expect(classifyMarkdownLinkTarget('sandbox:/C:/Users/u/Desktop/亚马逊多产品 成本统计.xlsx')).toEqual({
       kind: 'local-candidate',
@@ -316,7 +301,6 @@ describe('classifyMarkdownLinkTarget', () => {
       originalHref: 'C:/Users/u/Desktop/亚马逊多产品 成本统计.xlsx',
       localKind: 'text',
     });
-    // 斜杠数量不敏感:sandbox:///C:/ 与 sandbox:/C:/ 同义;反斜杠盘符同样认。
     expect(classifyMarkdownLinkTarget('sandbox:///C:/tmp/a.md')).toMatchObject({
       kind: 'local-candidate',
       href: 'C:/tmp/a.md',
@@ -330,7 +314,6 @@ describe('classifyMarkdownLinkTarget', () => {
       href: '/mnt/data/output.csv',
       localKind: 'text',
     });
-    // 行号后缀照常剥离(与直写路径同链路)。
     expect(classifyMarkdownLinkTarget('sandbox:/C:/repo/src/App.tsx:42')).toMatchObject({
       kind: 'local-candidate',
       href: 'C:/repo/src/App.tsx',
@@ -339,13 +322,11 @@ describe('classifyMarkdownLinkTarget', () => {
   });
 
   it('keeps non-absolute sandbox: forms and other schemes as plain text', () => {
-    // 相对形态没有可靠语义,不剥。
     expect(classifyMarkdownLinkTarget('sandbox:foo/bar.txt')).toEqual({
       kind: 'plain-text',
       href: 'sandbox:foo/bar.txt',
       reason: 'unsupported-scheme',
     });
-    // 近似 scheme 不误伤。
     expect(classifyMarkdownLinkTarget('sandboxy:/C:/tmp/a.md')).toMatchObject({
       kind: 'plain-text',
       reason: 'unsupported-scheme',
@@ -405,8 +386,6 @@ describe('decideRemoteLit(远程会话点亮的唯一判据)', () => {
     decideRemoteLit(v, href, orig);
 
   it('每个 verdict 都有返回值 —— 没有「什么都不做」这个分支', () => {
-    // 这是本函数存在的全部理由:调用方拿返回值**无条件覆盖**旧结论,于是「忘了撤销」
-    // 在结构上不可表达。若哪天有人给某个 verdict 加回早返回,这条就会挂。
     for (const v of ['file', 'directory', 'nonfile', 'unknown', undefined] as const) {
       expect(lit(v), String(v)).toHaveProperty('lit');
     }
@@ -427,17 +406,11 @@ describe('decideRemoteLit(远程会话点亮的唯一判据)', () => {
     expect(lit('unknown', '/etc/hosts')).toEqual({ lit: true, kind: 'file' });
     expect(lit('unknown', 'src/components')).toEqual({ lit: false });
     expect(lit('unknown', 'array.map')).toEqual({ lit: false });
-    // 尾斜杠目录:回看 originalHref,**且要保住 directory 类型** —— 回 'file' 的话
-    // 点击会进文本预览 / 取件链路,而不是目录导航分支(review 实捉)。
     expect(lit('unknown', 'src/components', 'src/components/')).toEqual({ lit: true, kind: 'directory' });
-    // 确定态本来就带类型,不受尾斜杠影响。
     expect(lit('directory', 'src/components', 'src/components/')).toEqual({ lit: true, kind: 'directory' });
   });
 
   it('交错序列:先按 unknown 乐观点亮,重验确认 nonfile 后必须退回纯文本', () => {
-    // TTL 到期重验(不变量 A)让这条迁移第一次成为可能。原实现是
-    // `if (verdict === 'nonfile') return;` 早返回 —— 不存在的路径会一直带着下划线
-    // 可点,直到组件重挂(PR #1144 review 实捉)。
     const first = lit('unknown', 'src/App.tsx');
     expect(first).toEqual({ lit: true, kind: 'file' });
     const second = lit('nonfile', 'src/App.tsx');
@@ -451,7 +424,6 @@ describe('decideRemoteLit(远程会话点亮的唯一判据)', () => {
 });
 
 describe('isAmbiguousPathShape(远程会话 unknown 的乐观点亮门槛)', () => {
-  // 与移动端 chatPathCandidate 的 ambiguousShape 同一判据,两端需同步。
   it('形状明确是路径 → 不歧义(断链仍可乐观点亮)', () => {
     for (const p of ['/Users/me/a.png', 'C:\\proj\\a.ts', 'src/App.tsx', './docs/readme.md']) {
       expect(isAmbiguousPathShape(p), p).toBe(false);
@@ -459,10 +431,6 @@ describe('isAmbiguousPathShape(远程会话 unknown 的乐观点亮门槛)', () 
   });
 
   it('绝对路径不歧义,**且不要求扩展名**(不靠 looksLikeFilePath 顺带判)', () => {
-    // looksLikeFilePath 的两条排除项是为别的用途写的:URL_SCHEME_RE 为「别把 https://
-    // 当本地路径」、POSIX 分支要求扩展名为「别让无扩展名引用触发 TextLightbox」。
-    // 照抄它会继承一串与歧义判定无关的排除,把最明确的形态判成最可疑的 —— 同一根因
-    // 的两个分支:file:// (检查点自查发现) 与 /etc/hosts (PR #1144 review 实捉)。
     for (const p of [
       'file:///Users/me/a.md', 'file:///Users/me/no-ext',
       '/etc/hosts', '/usr/bin/node', '/Users/dash/Code/Cindy',
@@ -470,15 +438,10 @@ describe('isAmbiguousPathShape(远程会话 unknown 的乐观点亮门槛)', () 
     ]) {
       expect(isAmbiguousPathShape(p), p).toBe(false);
     }
-    // 带行号后缀时 href 已剥掉后缀,两个参数都要判对。
     expect(isAmbiguousPathShape('/etc/hosts', '/etc/hosts:12')).toBe(false);
   });
 
   it('已知取舍:以 `/` 开头的正则字面量跟着进非歧义档', () => {
-    // 与 POSIX 绝对路径形状无法区分。刻意接受:只影响断链这一个降级态(链路正常时
-    // stat 回 nonfile → 纯文本),而代价的另一边是 /etc/hosts、/usr/bin/node 这类
-    // 开发对话里最常见的绝对路径在断链时全部不点亮 —— 那个错更醒目也更常见。
-    // 写成显式已知项,避免后人当成新 bug 又反向改一轮。
     expect(isAmbiguousPathShape('/\\d+/g')).toBe(false);
   });
 
@@ -495,14 +458,10 @@ describe('isAmbiguousPathShape(远程会话 unknown 的乐观点亮门槛)', () 
   });
 
   it('尾斜杠目录 → 不歧义,且必须回看 originalHref(classify* 已剥掉尾杠)', () => {
-    // classifyInlineCodeTarget / classifyMarkdownLinkTarget 产出 candidate 前就把
-    // 尾斜杠剥了,只看 href 会把显式目录引用误判成歧义、断链时退化成纯文本
-    // (PR #1144 review 实捉)。
     expect(isAmbiguousPathShape('src/components'), '只看 href 时仍是歧义').toBe(true);
     expect(isAmbiguousPathShape('src/components', 'src/components/'), '回看 originalHref 后不歧义').toBe(false);
     expect(isAmbiguousPathShape('docs', 'docs/')).toBe(false);
     expect(isAmbiguousPathShape('C:\\proj', 'C:\\proj\\')).toBe(false);
-    // originalHref 无尾杠时不受影响。
     expect(isAmbiguousPathShape('array.map', 'array.map')).toBe(true);
   });
 

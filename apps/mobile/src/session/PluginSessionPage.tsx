@@ -5,11 +5,18 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import { AppState, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
-import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
+import {
+  clearMobileRemoteAttentionReplay,
+  enqueueMobileRemoteAttentionReplay,
+  isMobileRemoteAttentionReceiptCurrent,
+} from './remoteReadReplay';
 import { SimpleStackHeader, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
 import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -83,19 +90,52 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
     void subscribe(owner, deviceId, [topic]).catch(() => undefined);
     return () => { void unsubscribe(owner, deviceId, [topic]).catch(() => undefined); };
   }, [connectionEpoch, deviceId, focused, foreground, online, session.id, subscribe, unsubscribe]);
+  const rejectedReceipt = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   useEffect(() => {
     if (!focused || !foreground || !online || !ready || shared || attention?.attention !== true) return;
     const owner = getMobileAuthOwner();
-    let current = true;
+    const targetSessionId = session.id;
+    const targetDeviceId = deviceId;
+    const receiptKey = JSON.stringify([targetDeviceId, targetSessionId, connectionEpoch]);
+    const rejected = rejectedReceipt.current;
+    if (rejected?.key === receiptKey && isMobileAuthOwnerCurrent(rejected.owner)
+      && rejected.epoch === (remoteSessionStore.getSessionActivityIncomingEpoch?.(targetSessionId) ?? 0)) return;
     const timer = setTimeout(() => {
+      if (!isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active') return;
+      const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(targetSessionId, 'passive');
+      const hasEpochApi = typeof remoteSessionStore.getSessionActivityIncomingEpoch === 'function';
+      const incomingEpoch = optimistic?.incomingEpoch;
+      const receiptVersion = optimistic?.receiptVersion;
+      const isCurrent = () => {
+        const activityUnchanged = hasEpochApi && incomingEpoch !== undefined
+          ? isMobileRemoteAttentionReceiptCurrent(targetSessionId, incomingEpoch, receiptVersion)
+          : remoteSessionStore.getSessionLiveActivity(targetSessionId, targetDeviceId) === attention;
+        return isMobileAuthOwnerCurrent(owner) && activityUnchanged;
+      };
       void withTransientRemoteRetry(() => {
-        if (!current || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active' ||
-            remoteSessionStore.getSessionLiveActivity(session.id, deviceId) !== attention)
-          throw new Error('RECEIPT_SUPERSEDED');
-        return maker.clearSessionAttention(session.id, 'passive');
-      }).catch(() => undefined);
+        if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
+        return maker.clearSessionAttention(targetSessionId, 'passive');
+      })
+        .then(() => {
+          if (!isCurrent()) return;
+          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
+          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch, receiptVersion);
+        })
+        .catch((err) => {
+          if (!isCurrent()) return;
+          if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
+            enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
+            return;
+          }
+          rejectedReceipt.current = { owner, key: receiptKey, epoch: incomingEpoch ?? 0 };
+          if (isWorktreeChannelNotAllowedError(err)) {
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch, receiptVersion);
+          } else if (optimistic?.cleared && incomingEpoch !== undefined) {
+            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch, receiptVersion);
+          }
+        });
     }, 200);
-    return () => { current = false; clearTimeout(timer); };
+    return () => { clearTimeout(timer); };
   }, [attention, connectionEpoch, deviceId, focused, foreground, maker, online, ready, session.id, shared]);
 
   const detailsLabel = t('session.menu.details');

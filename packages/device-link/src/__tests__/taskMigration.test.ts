@@ -49,7 +49,6 @@ describe("task copy protocol", () => {
         changesOnly: "yes",
       }),
     ).toEqual({ action: "estimate", sessionId: "source" });
-    // Other session actions never carry it.
     expect(
       parseTaskMigrationRequest({
         action: "status",

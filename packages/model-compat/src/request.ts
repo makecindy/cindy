@@ -11,14 +11,9 @@ import { stripResponsesOnlyEncryptedMarker } from './upstream/adapters/responses
 import { normalizeOpenCodeGoAdditionalTools } from './upstream/adapters/opencode-go-additional-tools';
 import { normalizeUnsupportedCodexWebSearch } from './providers/mimo';
 
-/** Provider parameter policy shared by all harnesses, after protocol translation.
- * A harness's private tool dialect is handled separately in the request-owned Responses adapter.
- */
 export function normalizeProviderRequest(body: unknown, route: CompatibilityRoute, options: { reasoningEffortAlreadyMapped?: boolean } = {}): unknown {
   if (!isPlainObject(body)) return body;
   const profile = resolveProviderCompatibilityProfile(route);
-  // Match the actual channel, not a model alias on another gateway. Pi and Claude keep
-  // their native tool contracts; MiMo's Chat search plugin is a different protocol.
   let next = normalizeUnsupportedCodexWebSearch(body, route);
   const set = (key: string, value: unknown) => {
     if (next[key] === value) return;
@@ -64,7 +59,6 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
       }
       if (profile.statelessResponses === true) {
         set('store', false);
-        // A continuation id without expanded history cannot be silently discarded.
         if (typeof next.previous_response_id === 'string') throw new Error('stateless provider requires expanded Responses continuation history');
       }
       const verbosity = profileModelValue(profile.modelSupportsVerbosity, route.model) ?? profile.supportsVerbosity;
@@ -112,7 +106,9 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
   if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
   const normalized = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
   if (isPlainObject(normalized)) next = normalized;
-  const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.replace(/\/+$/, '') + '/responses');
+  let baseEnd = route.upstreamBase.length;
+  while (baseEnd > 0 && route.upstreamBase.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+  const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.slice(0, baseEnd) + '/responses');
   if (isPlainObject(promoted)) next = promoted;
   if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
     const rewriteTools = (tools: unknown[]): unknown[] => tools.map(tool => {

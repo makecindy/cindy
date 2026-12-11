@@ -9,15 +9,8 @@ import {
   type TelegramStreamingDeps,
 } from '../streamingText.js';
 
-/**
- * 终稿永远使用新消息(2026-08): 过程载体不再承担答案，避免最后一次编辑撞 flood
- * 或被群 relay 覆盖。用例钉住三件事: 先发新后删旧、Rich 新发保留结构化内容、
- * Rich 不可用时安全回落 HTML。
- */
-
 interface Harness {
   deps: TelegramStreamingDeps;
-  /** 按发生顺序记录的出站动作, 用于断言"先发新、后删旧"。 */
   calls: string[];
   sent: string[];
   reposted: string[];
@@ -33,7 +26,6 @@ function makeHarness(
     chunk?: (text: string) => string[];
     extractImageUrls?: (markdown: string) => string[];
     sendFinalImpl?: (markdown: string, reuseReplyTarget: boolean) => Promise<string | null>;
-    /** 不提供 repost 时用于验证回落 send 的行为。 */
     withoutRepost?: boolean;
   } = {},
 ): Harness {
@@ -138,10 +130,8 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await expect(handle.finalize('完整的最终答案')).resolves.toBeUndefined();
 
-    // 答案确实发出去了(不是只剩一条僵尸过程消息), 且走的是保留回挂目标的 repost。
     expect(h.reposted).toEqual(['完整的最终答案']);
     expect(h.sent).not.toContain('完整的最终答案');
-    // 顺序不可对调: 新消息落地在删除之前。
     expect(h.calls).toEqual([
       'send:⚙️ 工作中 · 10m44s',
       'repost:完整的最终答案',
@@ -167,7 +157,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     const h = makeHarness({
       sendImpl: async () => {
         sendCount += 1;
-        // 第一次是建流式占位, 第二次才是补送。
         if (sendCount > 1) throw sendErr;
         return 'msg-1';
       },
@@ -198,7 +187,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await handle.finalize('带图的答案');
 
-    // 锚点是补送出来的那条(msg-2), 不是被删掉的 msg-1。
     expect(h.uploadAnchors).toEqual(['msg-2']);
   });
 
@@ -213,7 +201,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await handle.finalize('第一段|第二段|第三段');
 
-    // 首段走 repost(承载答案、保留回挂), 其余分段照常 send 追加。
     expect(h.reposted).toEqual(['第一段']);
     expect(h.sent).toEqual(['⚙️ 工作中 · 5m', '第二段', '第三段']);
   });
@@ -223,7 +210,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     const h = makeHarness({
       chunk: (text) => text.split('|'),
       sendImpl: async (markdown) => {
-        // 第二段第一次抛错 —— 无法区分 Telegram 到底收到没有。
         if (markdown === '第二段' && failTail) throw new Error('sendMessage failed: 429');
         return 'msg-x';
       },
@@ -234,20 +220,15 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     expect(h.reposted).toEqual(['第一段']);
 
     failTail = false;
-    // 第二段回执不确定 → 不重发(可能已落地), 只补第三段; 但这一轮没完整确认,
-    // 所以 finalize 以 TelegramFinalUnconfirmedError 收尾而非静默成功。
     await expect(handle.finalize('第一段|第二段|第三段')).rejects.toBeInstanceOf(
       TelegramFinalUnconfirmedError,
     );
 
-    // 首段与第二段都不再重发, 第三段照常补上。
     expect(h.reposted).toEqual(['第一段']);
     expect(h.sent).toEqual(['⚙️ 工作中 · 8m', '第二段', '第三段']);
   });
 
   it('分段被 Telegram 明确拒绝(4xx)时保留该段, 重试补齐不缺段', async () => {
-    // 4xx = 报文完整往返、Telegram 拒绝了这一段, 聊天里不可能出现它。
-    // 若按"可能已送达"跳过, 重试后照样 markFinalSent 并清掉过程载体 —— 答案缺段。
     let rejectTail = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -267,16 +248,11 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     rejectTail = false;
     await handle.finalize('第一段|第二段|第三段');
 
-    // 第二段确定未送达 → 必须重发; 首段已可见 → 绝不重发。
     expect(h.reposted).toEqual(['第一段']);
     expect(h.sent).toEqual(['⚙️ 工作中 · 5m', '第二段', '第二段', '第三段']);
   });
 
   it('429 是明确拒绝: 该段保留待重试, 不缺段', async () => {
-    // 2026-08-11 review 更正: api.ts 的 parseResponse 只在读回完整响应体后才
-    // 构造带 errorCode 的错误 —— 带 errorCode 的 429 是 Telegram 应答的限流
-    // 拒绝("这条我没收"), 不是回执丢失。真正的未知回执在 fetch 层就抛原生
-    // 错误, 没有 errorCode。
     let flood = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -293,13 +269,10 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     flood = false;
     await handle.finalize('第一段|第二段|第三段');
 
-    // 第二段确定未送达 → 必须重发。
     expect(h.sent).toEqual(['⚙️ 工作中 · 7m', '第二段', '第二段', '第三段']);
   });
 
   it('无 errorCode 的网络错误按回执未知处理(不重发, 避免整篇重复)', async () => {
-    // fetch 层的连接中断走不到 parseResponse, 没有 errorCode —— 无法证明
-    // Telegram 没收到, 重试跳过它, 宁可缺一段也不整篇重复。
     let broken = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -320,8 +293,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
   });
 
   it('首段未知回执时不重铸整条终稿, 重试只补后续分段', async () => {
-    // 首条终稿已被 Telegram 接受但响应中断: deliveredChunks 若停在 0,
-    // 重试会给用户再发一份完整答案。
     let broken = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -334,12 +305,10 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await expect(handle.finalize('第一段|第二段')).rejects.toThrow(/socket hang up/);
     broken = false;
-    // 首段按已送达记账(不重铸整篇), 但它从未确认 —— 这一轮以未确认收尾。
     const err = await handle.finalize('第一段|第二段').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TelegramFinalUnconfirmedError);
     expect((err as TelegramFinalUnconfirmedError).firstChunkConfirmed).toBe(false);
 
-    // 首段不重发; 只补第二段。
     expect(h.reposted).toEqual(['第一段']);
     expect(h.sent).toEqual(['⚙️ 工作中 · 6m', '第二段']);
   });
@@ -361,13 +330,10 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     rejected = false;
     await handle.finalize('第一段|第二段');
 
-    // 确定未送达 → 首段必须重发。
     expect(h.reposted).toEqual(['第一段', '第一段']);
   });
 
   it('从未确认送达时不清理过程载体(既没答案也没现场是最坏结果)', async () => {
-    // fetch 在请求写出前就失败(DNS/连接建立失败): deliveredChunks 被推满防重复,
-    // 但内容其实从未出现在聊天里。此时删掉载体会让用户什么都看不到。
     const h = makeHarness({
       chunk: (text) => text.split('|'),
       sendImpl: async (markdown) => {
@@ -379,20 +345,14 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await expect(handle.finalize('唯一的答案')).rejects.toThrow(/ENOTFOUND/);
 
-    // 重试: deliveredChunks 已被推满(防重复), 于是全部分段被跳过、不再有 I/O。
-    // 但从未确认过任何一次送达 —— 不能删载体(否则既没答案也没现场), 也不能静默
-    // 成功(上游会当成收口)。
     const err = await handle.finalize('唯一的答案').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TelegramFinalUnconfirmedError);
     expect((err as TelegramFinalUnconfirmedError).firstChunkConfirmed).toBe(false);
     expect(h.deleted).toEqual([]);
-    // 载体还在, 上游仍可凭它判断这一轮没收口。
     expect(h.sent).toEqual(['⚙️ 工作中 · 4m']);
   });
 
   it('首段未确认时, 尾段成功也不清理载体(尾段证明不了首段送达)', async () => {
-    // 首段 DNS 失败(未知回执) → 计数推进防重复; 重试跳过首段、尾段成功。
-    // 一个全局"确认过"布尔会被尾段置真并误删现场, 用户只剩尾段。
     let firstBroken = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -408,19 +368,15 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await expect(handle.finalize('第一段|第二段')).rejects.toThrow(/ENOTFOUND/);
     firstBroken = false;
-    // 重试: 首段被跳过(计数已推进), 第二段发出并成功 —— 但尾段的成功回执证明
-    // 不了首段被接受, 所以这一轮仍以未确认收尾。
     const err = await handle.finalize('第一段|第二段').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TelegramFinalUnconfirmedError);
     expect((err as TelegramFinalUnconfirmedError).firstChunkConfirmed).toBe(false);
 
     expect(h.sent).toContain('第二段');
-    // 首段从未确认 → 载体必须留着。
     expect(h.deleted).toEqual([]);
   });
 
   it('首段未确认时暂停图片上传, 不把载体 id 当锚点', async () => {
-    // messageIdValue 这时还是过程载体 ID: 把图挂上去, 载体一旦被删图就没了。
     let broken = true;
     const h = makeHarness({
       extractImageUrls: () => ['cindy-media://blobs/a.png'],
@@ -433,15 +389,12 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     const handle = await startTelegramStreaming(h.deps, '⚙️ 工作中 · 3m');
 
     await expect(handle.finalize('带图的答案')).rejects.toThrow(/socket hang up/);
-    // 重试时首段被跳过(未知回执已计数), 但没有真实终稿 id —— 必须拒绝上传。
     await expect(handle.finalize('带图的答案')).rejects.toThrow(/unconfirmed/);
     expect(h.uploadAnchors).toEqual([]);
     expect(h.deleted).toEqual([]);
   });
 
   it('有未确认分段时不进 final-sent, 后续 finalize 仍能进来对账', async () => {
-    // 关键: finalize() 开头会让 final-sent / complete 直接 return。若未确认分段
-    // 存在却提前收口, 这一轮再也无法补投, 而调用方还以为成功了。
     let tailBroken = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -455,22 +408,18 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     await expect(handle.finalize('第一段|第二段')).rejects.toThrow(/socket hang up/);
     tailBroken = false;
 
-    // 第二段回执未知 → 不重投(可能已落地), 也不宣布收口, 且必须让调用方看见:
-    // 静默 resolve 会被上游当成收口成功。
     const err = await handle.finalize('第一段|第二段').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TelegramFinalUnconfirmedError);
     expect((err as TelegramFinalUnconfirmedError).firstChunkConfirmed).toBe(true);
     expect((err as TelegramFinalUnconfirmedError).unconfirmedChunks).toEqual([1]);
     expect(h.deleted).toEqual([]);
 
-    // 未收口 ⇒ 状态没被锁死, 后续 finalize 仍会真正执行(而非被 final-sent 挡在
-    // 第一行直接 return)。用一次会抛错的图片上传把"确实走进了主体"钉住。
     h.deps.extractImageUrls = () => ['cindy-media://blobs/x.png'];
     h.deps.uploadImages = async () => {
       throw new Error('probe: finalize body executed');
     };
     await expect(handle.finalize('第一段|第二段')).rejects.toThrow(/probe/);
-    expect(h.sent.filter((t) => t === '第二段')).toHaveLength(1); // 始终不重投
+    expect(h.sent.filter((t) => t === '第二段')).toHaveLength(1);
   });
 
   it('全部分段确认后正常进入 final-sent 并清理载体', async () => {
@@ -484,7 +433,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     await handle.finalize('第一段|第二段');
     expect(h.deleted).toEqual(['carrier-msg']);
 
-    // 已收口: 再次 finalize 直接返回, 不产生任何出站。
     const sentBefore = h.sent.length;
     await handle.finalize('第一段|第二段');
     expect(h.sent).toHaveLength(sentBefore);
@@ -497,7 +445,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     h.deps.uploadImages = async (_messageId, refs, opts) => {
       const start = opts?.startIndex ?? 0;
       uploaded.push({ start, count: refs.length - start });
-      // 第一批 10 张成功, 第二批失败。
       opts?.onProgress?.(Math.max(start, 10));
       if (failSecondBatch) {
         failSecondBatch = false;
@@ -509,7 +456,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     await expect(handle.finalize('带图答案')).rejects.toThrow(/sendMediaGroup/);
     await handle.finalize('带图答案');
 
-    // 第二次从第 10 张开始, 不重传前 10 张。
     expect(uploaded).toEqual([
       { start: 0, count: 15 },
       { start: 10, count: 5 },
@@ -517,12 +463,9 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
   });
 
   it('清理的是原始过程载体, 不是已经送达的终稿', async () => {
-    // 首段成功后 messageIdValue 已指向终稿; 若从它重算清理目标, 会把答案删掉
-    // 而留下过程载体。全程确认(无未知回执)时才走到清理。
     const h = makeHarness({
       chunk: (text) => text.split('|'),
       sendImpl: async (markdown) =>
-        // 过程载体与终稿必须是不同的 messageId, 否则这条断言没有意义。
         markdown.startsWith('⚙️') ? 'carrier-msg' : 'final-msg',
     });
     const handle = await startTelegramStreaming(h.deps, '⚙️ 工作中 · 12m');
@@ -531,14 +474,12 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await handle.finalize('第一段|第二段');
 
-    // 首段落地后 handle 指向终稿; 删的必须是最初那条过程消息。
     expect(handle.messageId).not.toBe(carrierId);
     expect(h.deleted).toEqual([carrierId]);
     expect(h.deleted).not.toContain(handle.messageId);
   });
 
   it('尾段回执未知时保留载体: 重试跳过它, 但正文未完整确认', async () => {
-    // 尾段 500 属于回执未知 —— 不重投(避免重复), 但也不能据此宣称收口。
     let failTail = true;
     const h = makeHarness({
       chunk: (text) => text.split('|'),
@@ -551,12 +492,10 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
 
     await expect(handle.finalize('第一段|第二段')).rejects.toThrow(/500/);
     failTail = false;
-    // 重试: 第二段已计数(防重复)故被跳过, 但它始终没拿到回执 —— 以未确认收尾。
     const err = await handle.finalize('第一段|第二段').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TelegramFinalUnconfirmedError);
     expect((err as TelegramFinalUnconfirmedError).unconfirmedChunks).toEqual([1]);
 
-    // 第二段只发过一次(没有重投), 且因未确认而保留现场。
     expect(h.sent.filter((t) => t === '第二段')).toHaveLength(1);
     expect(h.deleted).toEqual([]);
   });
@@ -596,12 +535,9 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     expect(h.sent).toEqual(['⚙️ 工作中 · 8s']);
   });
 
-  // #1855 L1: NO_REPLY 生效范围 = all-turns。streamingText 层不认识 ambient/非 ambient,
-  // finalize 的 isNoReply 判定对任何轮次一视同仁 —— 惰性占位下(未建过消息)整条
-  // NO_REPLY 从头到尾零出站零删除, 与 TELEGRAM_PERSONAL_CAPABILITIES.noReplyScope 一致。
   it('NO_REPLY(惰性占位, 未建消息)零出站零删除 — 任何轮次一视同仁(all-turns)', async () => {
     const h = makeHarness();
-    const handle = await startTelegramStreaming(h.deps); // 无初始占位
+    const handle = await startTelegramStreaming(h.deps);
 
     await handle.finalize('NO_REPLY');
 
@@ -620,7 +556,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
       return `final-${part}`;
     });
 
-    // 1. 存在过程载体: part 0 传 reuseReplyTarget=true, part 1 传 false, 完成后删过程载体。
     const withCarrier = await startTelegramStreaming(
       { ...h.deps, chunk: (text) => text.split('|'), sendFinalChunk },
       '⚙️ 工作中',
@@ -632,7 +567,6 @@ describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
     ]);
     expect(h.deleted).toEqual(['msg-1']);
 
-    // 2. 惰性占位(未建过程载体): part 0 传 reuseReplyTarget=false, 不删任何消息。
     calls.length = 0;
     const h2 = makeHarness();
     const lazy = await startTelegramStreaming({ ...h2.deps, sendFinalChunk });

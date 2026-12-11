@@ -1,19 +1,3 @@
-/**
- * gpuRenderingPolicy — macOS Electron 42 GPU 渲染保护与软件渲染回退策略。
- *
- * 背景:
- * - Electron 42 / Chromium 146 在 macOS 上默认启用 Skia Graphite (Dawn/Metal)。
- *   在透明 BrowserWindow + vibrancy + backdrop-filter + 休眠唤醒/多屏切换场景下，
- *   Skia Graphite 易触发 GPU 合成花屏/黑屏或 GPU 进程反复崩溃。
- * - 默认在 macOS 禁用 SkiaGraphite（回退至成熟的 Skia Ganesh Metal 后端），除非
- *   通过 `XDT_ENABLE_SKIA_GRAPHITE=1` 显式开启。
- * - 若运行期间 GPU 进程在短时间内连续异常崩溃（默认 2 分钟内 ≥3 次），自动落盘
- *   `<userData>/gpu-rendering-policy.json` 标记，下次启动时启用软件渲染回退
- *   （`app.disableHardwareAcceleration()` + 关闭透明窗/vibrancy/CSS backdrop-filter）。
- *   自动触发的回退会绑定 `appVersion`，应用升级到新版本后自动重置以重试硬件加速；
- *   用户显式设置 `reason: 'user'` 或 `XDT_DISABLE_HARDWARE_ACCELERATION=1/0` 始终优先。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -118,7 +102,6 @@ export function recordGpuCrashLoopFallback(options: {
 }): boolean {
   const existing = readPersistedGpuRenderingPolicy(options.userDataDir);
   if (existing?.reason === 'user') {
-    // 尊重用户显式覆盖，不被自动崩溃标记改写。
     return false;
   }
   const filePath = path.join(options.userDataDir, GPU_RENDERING_POLICY_FILE);
@@ -140,15 +123,11 @@ export function recordGpuCrashLoopFallback(options: {
     try {
       fs.rmSync(tmpPath, { force: true });
     } catch {
-      /* ignore cleanup error */
     }
     return false;
   }
 }
 
-/**
- * 必须在 app.whenReady() 之前调用：决定是否禁用硬件加速及是否在 macOS 禁用 SkiaGraphite。
- */
 export function configureGpuRenderingPolicy(
   options: ConfigureGpuRenderingPolicyOptions,
 ): GpuRenderingPolicyResult {
@@ -211,9 +190,6 @@ export interface GpuCrashRecordResult {
   thresholdReached: boolean;
 }
 
-/**
- * 滑动窗口 GPU 异常退出计数器：仅统计非 clean-exit / non-killed 的 GPU 子进程崩溃。
- */
 export function createGpuCrashTracker(options?: {
   threshold?: number;
   windowMs?: number;

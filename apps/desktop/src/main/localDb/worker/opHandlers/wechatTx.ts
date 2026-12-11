@@ -137,8 +137,6 @@ export function wechatCommitPollBatch(
       };
     }
 
-    // A poll can win the race with the delivery loop when the client wakes.
-    // Create due receipts before queue admission and before refreshing their contexts.
     const history = payload.expiryNotice === undefined
       ? []
       : expirePendingTasks(db, bindingEpoch, now, payload.expiryNotice).history;
@@ -483,9 +481,6 @@ export function wechatCommitPreDispatchFailure(db: Database.Database, args: unkn
     const row = db
       .prepare('SELECT status FROM wechat_inbox WHERE id = ? AND binding_epoch = ?')
       .get(taskId, bindingEpoch) as InboxStatusRow | undefined;
-    // beforeProviderStart crosses the durable acceptance barrier before send()
-    // can still reject (for example, Pi rejecting image input). Such a rejection
-    // must settle that accepted task too. Never overwrite a stop or committed final.
     if (!row || !['dispatching', 'accepted_running', 'waiting_desktop'].includes(row.status)) return false;
     const insertOutbox = prepareOutboxInsert(db);
     for (const chunk of outbox) {

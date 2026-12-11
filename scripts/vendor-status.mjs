@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Read-only report: each bundled third-party runtime, where it is pinned, and how far
-// the pin is behind upstream. Never edits pins (see environment-setup.md 不变量).
-// Usage: node scripts/vendor-status.mjs [--json]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,7 +85,7 @@ const components = [
     pin: 'packages/model-providers/catalog/model-registry.json',
     pinned: readJson('packages/model-providers/catalog/model-registry.json').updatedAt,
     update: 'node packages/model-providers/scripts/sync-registry.mjs <Server providers.json>',
-    upstream: null, // Server-owned; no public upstream to compare against.
+    upstream: null,
   },
 ];
 
@@ -111,12 +108,11 @@ const rows = await Promise.all(components.map(async (c) => {
   }
 }));
 
-// The SDK and the CLI it drives ship in lockstep (sdk 0.3.N declares claudeCodeVersion 2.1.N).
 let coupling = null;
 try {
   const sdk = await getJson(`https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/${sdkPins[0].version}`);
   coupling = { sdk: sdkPins[0].version, sdkBuiltFor: sdk.claudeCodeVersion, cliPinned: components[0].pinned };
-} catch { /* reported as null */ }
+} catch { }
 
 if (process.argv.includes('--json')) {
   console.log(JSON.stringify({ rows, coupling }, null, 2));

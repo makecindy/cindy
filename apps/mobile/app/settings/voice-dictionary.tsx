@@ -65,14 +65,6 @@ function isChannelNotAllowedError(error: unknown): boolean {
   return message.includes('CHANNEL_NOT_ALLOWED');
 }
 
-/**
- * 语音词典管理页（设置的二级页）。
- *
- * 词典 CRDT 真相在桌面端：
- * - 完全离线时，从当前账号分区的本地缓存水合上次同步的快照，支持离线浏览与搜索。
- * - 有同账号在线电脑时，可直接新增、编辑词条与别名或删除，变更经桌面 CRDT 落盘并
- *   自动同步到所有桌面与手机；旧版桌面回 `CHANNEL_NOT_ALLOWED` 时平滑降级为只读视图。
- */
 export default function VoiceDictionaryScreen() {
   const router = useRouter();
   const rowStyles = useSettingsRowStyles();
@@ -82,9 +74,7 @@ export default function VoiceDictionaryScreen() {
   const { invoke } = useDeviceLink();
   const { desktopDevices } = useSettingsDeviceDirectory();
   const [refreshing, setRefreshing] = useState(false);
-  /** 缓存在模块里,组件用这个计数强制重渲染(每次刷新/水合完成 +1)。 */
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
-  /** 盘上已有缓存的 host ID，保证离线且 desktopDevices 为空时也能浏览缓存词典。 */
   const [cachedHostIds, setCachedHostIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [editorMode, setEditorMode] = useState<EditorMode | null>(null);
@@ -99,12 +89,10 @@ export default function VoiceDictionaryScreen() {
     [desktopDevices],
   );
 
-  // 当在线电脑列表变化（如新设备上线/升级后重连），重置旧端降级标记。
   useEffect(() => {
     setDesktopUpgradeRequired(false);
   }, [onlineDesktops]);
 
-  // 首屏立即从盘上水合当前账号的全部缓存 host，即便完全离线（desktopDevices=[]）也立即可看。
   useEffect(() => {
     let cancelled = false;
     void hydrateAllCachedMobileVoiceDictionaries()
@@ -119,11 +107,6 @@ export default function VoiceDictionaryScreen() {
     };
   }, []);
 
-  /**
-   * 向所有在线电脑各拉一次词典快照。
-   * 失败一律静默:电脑离线、没开「允许被控」、老版本不认识这个 channel 都是常态,
-   * 页面继续显示上次缓存,不弹错。
-   */
   const refreshVoiceDictionary = useCallback(() => {
     if (onlineDesktops.length === 0) return;
     setRefreshing(true);
@@ -143,7 +126,6 @@ export default function VoiceDictionaryScreen() {
     });
   }, [invoke, onlineDesktops]);
 
-  // 设备清单到达时把列表里的电脑也水合一遍，并拉取最新快照。
   useEffect(() => {
     if (desktopDevices.length === 0) return;
     let cancelled = false;
@@ -169,7 +151,6 @@ export default function VoiceDictionaryScreen() {
     return [...ids];
   }, [cachedHostIds, desktopDevices]);
 
-  // dictionaryRevision 只作为依赖存在:缓存是模块级的,刷新完成后靠它触发重算。
   const entries = useMemo(
     () =>
       buildMobileVoiceDictionaryEntryViews(
@@ -543,7 +524,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.textSecondary,
     fontWeight: fontWeight.regular,
   },
-  // —— 虚拟化列表拼出的卡片三段 ——
   listCardTop: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,

@@ -1,18 +1,3 @@
-/**
- * Registry entry for the subscription-account channel:
- * - `maker:subscription-accounts`
- *
- * The channel is a polymorphic legacy contract (session/usage reads, existing-login
- * discovery and management commands share it). The Host implements the owner-scoped
- * read subset; discovery/attach and every mutation answer UNSUPPORTED_CAPABILITY.
- * Keeping the full request field set explicit lets an unsupported command reach the
- * Host and be refused there instead of being mis-routed to the desktop store.
- *
- * Results are one of the three read shapes: task session account, stored usage, or
- * the pool view. Account items and their usage keep the existing upstream JSON shape;
- * the outer contract is explicit.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const bounded = (maxLength: number): HostIpcSchema => ({ type: 'string', nonBlank: true, maxLength });
@@ -50,7 +35,6 @@ const SUBSCRIPTION_REQUEST: HostIpcSchema = {
   type: 'object',
   properties: {
     action: { type: 'string', enum: SUBSCRIPTION_ACTIONS },
-    // Built-in pools use ids up to 40 chars; plugin engine ids may reach 300.
     providerId: { ...bounded(300), optional: true },
     sessionId: optionalString(256),
     nativeSessionId: optionalString(256),
@@ -61,7 +45,6 @@ const SUBSCRIPTION_REQUEST: HostIpcSchema = {
     accountId: optionalString(64),
     target: { type: 'string', maxLength: 300, optional: true, nullable: true },
     methodId: optionalString(32),
-    // A plugin engine's inline secret; never forwarded to another computer.
     secret: optionalString(4096),
     taskId: optionalString(256),
     retryStatus: {
@@ -107,7 +90,6 @@ const SESSION_VIEW: HostIpcSchema = {
     state: { type: 'string', enum: ['legacy', 'unassigned', 'unavailable', 'bound'] },
     replacementProviderId: optionalString(300),
     routeProviderId: optionalString(300),
-    // Plugin engine session views report replacement admission for an unavailable account.
     switchAvailable: { type: 'boolean', optional: true },
     account: { ...SESSION_ACCOUNT, optional: true },
   },

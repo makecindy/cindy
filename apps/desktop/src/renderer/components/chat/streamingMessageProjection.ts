@@ -25,16 +25,6 @@ function sameFieldsExcept<T extends object>(previous: T, next: T, ignored: keyof
   );
 }
 
-/**
- * Only a nonempty, plain streaming answer or streaming thinking block may
- * bypass content-dependent history work.
- *
- * Thinking text is display-only: render-item building, work-run grouping and
- * every metadata consumer read a thinking row's role, ids and timestamps, never
- * its content (unlike answer text, whose length and structure decide delivery
- * prose). Extended-thinking / reasoning streams flush every 32ms for long
- * stretches, so excluding them rebuilt the whole history on every flush.
- */
 export function isStreamingTextOnlyUpdate(
   previous: readonly ChatMessage[],
   next: readonly ChatMessage[],
@@ -54,8 +44,6 @@ export function isStreamingTextOnlyUpdate(
     !sameFieldsExcept(before, after, 'content')
   )
     return false;
-  // HistoryView normalizes live rows into fresh objects. Equal shallow fields
-  // still describe the same immutable row; any metadata/content change rebuilds.
   for (let index = 0; index < last; index++) {
     const beforeRow = previous[index];
     const afterRow = next[index];
@@ -68,11 +56,6 @@ export function isStreamingTextOnlyUpdate(
   return true;
 }
 
-/**
- * Shell-level metadata guard: returns true when ONLY a streaming assistant or
- * thinking message's text content grew, with all message identities, roles,
- * counts, and non-content fields unchanged.
- */
 export function isStreamingContentOnlyUpdate(
   previous: readonly ChatMessage[],
   next: readonly ChatMessage[],
@@ -105,7 +88,6 @@ export function isStreamingContentOnlyUpdate(
   return true;
 }
 
-/** For metadata-only consumers. Never use this snapshot to display or copy answer text. */
 export function createMessageMetadataProjection() {
   let previous: ChatMessage[] | undefined;
   return (messages: ChatMessage[]): ChatMessage[] => {
@@ -116,11 +98,6 @@ export function createMessageMetadataProjection() {
 
 type TrailingItem = RenderItem | WorkGroupChildItem;
 
-/**
- * True when `after` differs from `before` only by streaming text in its last
- * row: the row itself, or the last row of the trailing work-group chain (a
- * streaming thinking block sits inside the active work group).
- */
 function isTrailingTextOnlyItemUpdate(before: TrailingItem, after: TrailingItem): boolean {
   if (before === after) return true;
   if (before.key !== after.key) return false;
@@ -138,9 +115,6 @@ function isTrailingTextOnlyItemUpdate(before: TrailingItem, after: TrailingItem)
   );
 }
 
-/** Metadata-only render-item consumers (gallery membership and user navigation).
- * Never feed this snapshot to text rendering, copy, search or answer previews.
- */
 export function createRenderItemMetadataProjection() {
   let previous: RenderItem[] | undefined;
   return (items: RenderItem[]): RenderItem[] => {
@@ -159,11 +133,6 @@ export function createRenderItemMetadataProjection() {
   };
 }
 
-/**
- * Replace `before` with `after` at the end of the trailing work-group chain,
- * copying only the groups on that path. Returns null when `before` is not the
- * trailing row (the caller then regroups from scratch).
- */
 function replaceTrailingItem<T extends TrailingItem>(
   list: readonly T[],
   before: TrailingItem,
@@ -186,7 +155,6 @@ function replaceTrailingItem<T extends TrailingItem>(
   return copy;
 }
 
-/** A view owns this projection; no session data survives its unmount. */
 export function createStreamingMessageProjection() {
   let previous:
     | {
@@ -223,12 +191,9 @@ export function createStreamingMessageProjection() {
                 item.message.isStreaming === true &&
                 !isCompletedAssistantMessage(item.message))),
         );
-        // Hidden/subagent rows and special projections must still go through the full builder.
         if (index >= 0 && (!alreadyGrouped || index === previous.result.items.length - 1)) {
           const items = previous.result.items.slice();
           const item = items[index] as Extract<RenderItem, { type: 'message' }>;
-          // A history row owns ordering metadata (notably createdAt). Live
-          // normalization may have a provisional timestamp: update only text.
           items[index] = {
             ...item,
             message: item.message === before ? after : { ...item.message, content: after.content },
@@ -243,7 +208,6 @@ export function createStreamingMessageProjection() {
   };
 }
 
-/** Preserve unchanged work groups between successive projections of one view. */
 export function createWorkGroupProjection() {
   let previous = new Map<string, Extract<RenderItem, { type: 'work_group' }>>();
   return (items: RenderItem[]): RenderItem[] => {
@@ -262,19 +226,11 @@ export function createWorkGroupProjection() {
       return result;
     };
     const result = items.map(reuse);
-    previous = next; // Drop removed/prepended-away groups; this is not an unbounded key cache.
+    previous = next;
     return result;
   };
 }
 
-/**
- * Plain active-tail text cannot change the activity runs before it. Reuse the
- * already grouped history instead of rebuilding timestamps and nested wrappers.
- * Only the last standalone, unsealed answer qualifies: earlier answers can cross
- * delivery-prose thresholds and change which completed groups remain visible.
- * A streaming thinking tail may also sit at the end of the active work group:
- * grouping never reads thinking text, so only that group's last child changes.
- */
 export function createStreamingWorkGroupProjection(group = groupWorkRuns) {
   const reuseGroups = createWorkGroupProjection();
   let previous:
@@ -305,7 +261,6 @@ export function createStreamingWorkGroupProjection(group = groupWorkRuns) {
           result = previous.result.slice();
           result[result.length - 1] = after;
         } else if (before.message.role === 'thinking') {
-          // Answer text inside a group stays excluded: its length decides delivery prose.
           result = replaceTrailingItem(previous.result, before, after) ?? undefined;
         }
       }

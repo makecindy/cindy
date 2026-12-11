@@ -11,8 +11,6 @@ export function mobileSessionHistoryBoundary(session: Pick<RemoteSession, 'sourc
   return session?.source === 'side-chat' || session?.sideChatPromoted ? Date.parse(session.createdAt) : undefined;
 }
 
-// One derived prefix per history owner; it cannot outlive the controller. The raw
-// fallback has a separate cache because its sequence is not the history sequence.
 const historyPrefixes = new WeakMap<HistoryViewController<RemoteMessage>, {
   key: string;
   prefix: { current: MobileStreamingRenderPrefixCache | null };
@@ -27,6 +25,7 @@ export function buildMobileHistoryRenderItems(options: {
   sessionId: string;
   sessionSource?: string | null;
   pendingQuestionIds?: ReadonlySet<string>;
+  keepHiddenTurnBoundaries?: boolean;
   pendingHandoff?: ReadonlySet<string>;
   onOrderedOverlayTail?(row: RemoteMessage): void;
   staleTail?: ReadonlySet<string>;
@@ -51,14 +50,12 @@ export function buildMobileHistoryRenderItems(options: {
     streaming: options.streaming,
     build: (rows, streaming) => buildMobileStreamingRenderWindow({
       messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
-      // Do not pass the raw store's structure token: history paging, handoff and
-      // lazy work can give these rows a different order. Exact prefix references
-      // prove reuse, including late edits and loaded/expanded work details.
       options: {
         isSessionStreaming: streaming,
         sessionId: options.sessionId,
         sessionSource: options.sessionSource,
         pendingQuestionIds: options.pendingQuestionIds,
+        keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
       }, taskUpdates: options.taskUpdates,
     }).items,
@@ -88,7 +85,6 @@ export function buildMobileHistoryRenderItems(options: {
   });
 }
 
-/** The screen's full render window, shared by history takeover and raw fallback. */
 export function buildMobileSessionRenderWindow({
   history, raw, previousRenderState, forkOrigin, errorTailClientId, activeErrorClientId,
 }: {
@@ -101,16 +97,14 @@ export function buildMobileSessionRenderWindow({
   } | null;
   forkOrigin?: MobileForkOrigin | null;
   errorTailClientId?: string | null;
-  /** Exact persisted error already owned by the live queue banner. */
   activeErrorClientId?: string | null;
 }) {
-  // A ready history view owns the displayed sequence. Retire the raw prefix
-  // before a later fallback, and never normalize a transcript we will not show.
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
   let orderedOverlayTail: RemoteMessage | undefined;
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
-    ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+    ...history, cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
+    onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
     history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,

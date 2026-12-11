@@ -1,8 +1,3 @@
-/**
- * 把多台电脑上各自长出来的 Cindy 合成一个（docs/product-rules/cloud-companions.md，2026-10-16 裁决 2）。
- * Cindy 的设置里一行「合并重复的 Cindy」：只在云端有两个以上 Cindy 时出现。用户选一个作为资料基准，
- * 其余的聊天、记忆、技能、待办和例行任务并进来，同名内容另存一份不覆盖，原来的 Cindy 停用。
- */
 import { useEffect, useRef, useState } from 'react';
 import { Check, Layers } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -76,7 +71,6 @@ export function CindyMergeSetting({ bot, className = 'mt-3' }: { bot: { id: stri
         : t('bots.cloud.merged', { count: result.merged + 1, messages: result.messages }));
       await ensureBotProfilesLoaded(true).catch(() => undefined);
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      // Open the one Cindy that is left, where it runs.
       if (kept.botId !== bot.id || kept.homeDeviceId !== cloud.selfDeviceId) {
         navigate(kept.homeDeviceId && kept.homeDeviceId !== cloud.selfDeviceId
           ? `/bots/remote/${encodeURIComponent(kept.homeDeviceId)}/${encodeURIComponent(kept.botId)}`

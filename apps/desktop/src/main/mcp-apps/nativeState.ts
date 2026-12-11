@@ -4,7 +4,6 @@ interface Interest extends PluginUiInterest { authority: object }
 interface Group { owner: string; epoch: string; interests: Map<string, Interest> }
 interface Snapshot { owner: string; authority: object; change: PluginUiStateChange }
 
-/** Small native-control adapter over the existing pipe/IPC, not a page protocol. */
 export class NativePluginUiState {
   private groups = new Map<string, Group>();
   private routes = new Map<string, Set<string>>();
@@ -109,7 +108,7 @@ export class NativePluginUiState {
 
   publish(instance: string, id: string, target: PluginUiTarget | undefined, build: () => PluginUiControlState): boolean {
     const keys = this.byInstance.get(instance)?.get(id);
-    if (!keys?.size) return false; // No payload, serialization, scheduling or plugin wake.
+    if (!keys?.size) return false;
     const selected = target ? [pluginUiInterestKey({ instanceId: instance, id, ...target })] : keys;
     const deliveries: Array<{ caller: string; group: Group; key: string }> = [];
     for (const key of selected) for (const caller of this.routes.get(key) ?? []) {

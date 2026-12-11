@@ -103,7 +103,6 @@ export default function UsageScreen() {
         () => mountedRef.current && seq === refreshSeqRef.current,
       );
     } catch {
-      // Keep cached snapshots; each device's stale notice reflects its reading age.
     } finally {
       if (showSpinner && mountedRef.current && seq === refreshSeqRef.current) {
         setRefreshing(false);

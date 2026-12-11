@@ -1,4 +1,3 @@
-/** Official Pi settings are immutable until a native runtime reload. */
 export interface PiNativeRuntimeSettings {
   version: string;
   compaction: {
@@ -23,8 +22,6 @@ export function parsePiNativeRuntimeSettings(value: unknown): PiNativeRuntimeSet
 }
 
 export function resolvePiNativeReserve(settings: PiNativeRuntimeSettings, provider: string, model: string): number {
-  // Per-model compaction settings are an official Pi 1.0 feature. Older Pi
-  // accepts unknown settings keys but does not apply them.
   const major = /^(\d+)\./.exec(settings.version)?.[1];
   const override = major && Number(major) >= 1
     ? settings.compaction.modelOverrides?.[`${provider}/${model}`]?.reserveTokens : undefined;

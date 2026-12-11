@@ -1,4 +1,3 @@
-// Scene data only: exercise the production menu without modifying real tasks.
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '../../../src/renderer/components/ui/dropdown-menu';
@@ -7,10 +6,8 @@ import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
-// The isolated HTTP fixture has no secure-context randomUUID; project settings needs one.
 if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { value: () => '00000000-0000-4000-8000-000000000001' });
 const project = ctx.data.project === true;
-// The local project snapshot is accepted only for the signed-in data owner.
 if (project) setDataOwnerGeneration('fixture-owner', 1);
 const session = {
   id: 'fixture-task',

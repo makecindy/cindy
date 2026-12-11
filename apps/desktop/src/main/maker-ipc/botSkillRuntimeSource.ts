@@ -6,7 +6,6 @@ import {
 } from './botSkillStore.js';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
 
-// Retain only a preview of any single YAML line, even a multi-MiB scalar.
 const LINE_PREVIEW_BYTES = 4096;
 const READ_BYTES = 8192;
 
@@ -71,8 +70,6 @@ async function readRuntimeHeader(filePath: string, slug: string, migrate = true,
   } finally { await handle.close(); }
   const fields = metadata.finish();
   legacy = complete && legacy && ['name', 'description', 'updatedAt'].every(key => legacyKeys.includes(key));
-  // Keep the existing compatibility migration for bounded, historically authored
-  // files. Huge hand-written legacy files remain intact and use body discovery.
   if (migrate && legacy && size <= BOT_SKILL_MAX_BODY_BYTES + 16 * 1024) {
     await readCompatibleBotSkillSource(filePath, slug);
     return readRuntimeHeader(filePath, slug, false, fullMetadata);
@@ -107,20 +104,16 @@ async function* iterateHeaders(userDataDir: string, botId: string, enabled: bool
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        // Match the full-list API: an unreadable Skill must not suppress its
-        // healthy siblings. Its source remains in place for repair/retry.
         break;
       }
     }
   }
 }
 
-/** Runtime startup retains only short metadata previews. */
 export async function* iterateBotSkillRuntimeSummaries(userDataDir: string, botId: string): AsyncGenerator<BotSkillSummary> {
   yield* iterateHeaders(userDataDir, botId, true, false);
 }
 
-/** Query-index construction retains one full header at a time, never Skill bodies. */
 export async function* iterateBotSkillQuerySummaries(userDataDir: string, botId: string): AsyncGenerator<BotSkillSummary> {
   yield* iterateHeaders(userDataDir, botId, true, true);
   yield* iterateHeaders(userDataDir, botId, false, true);

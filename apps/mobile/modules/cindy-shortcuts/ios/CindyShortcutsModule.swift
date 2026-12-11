@@ -2,7 +2,6 @@ import ExpoModulesCore
 import UIKit
 import WidgetKit
 
-/// Expo native module exposing the iOS Shortcuts / Action Button bridge to JS.
 public final class CindyShortcutsModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyShortcuts")

@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createProcessPushSender 决定词典同步、插件同步与 SSH
- *   通告等进程级推送走内嵌 client 还是独立守护进程桥。
- * - Bug／规则依据：接管后内嵌 client 已停止，sendPush 变静默 no-op；这些生产者在
- *   dispatch 之外，必须改走守护进程桥，否则升级中断远桌的能力换来推送丢失。
- * - 现有覆盖缺口：此前没有任何用例覆盖进程级推送的传输选择。
- * - 最小失败输入：已接管时仍调用内嵌 client（或未接管时误发守护进程桥）。
- * - tier：unit（纯函数，无 I/O）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { createProcessPushSender } from '../processPush.js';
 

@@ -1,11 +1,3 @@
-/**
- * active-catalog 的 discovered augment 单测 —— 验证同一份 Codex 快照同时投影原生 Codex 与
- * Claude bridge:新 id 被加入、名称/排序同源、legacy 静态 id first-wins、空/清空安全。
- *
- * 2026-07-19 统一重构后 bundled 的 openai 是动态清单供应商(零静态模型):codex 注册表
- * 快照就是清单本身;「静态 first-wins」语义只对 legacy 远端目录(仍带静态条目的 v1
- * OSS 文件)生效,用 fixture 模拟。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -46,18 +38,12 @@ const fake = (id: string, sortOrder = 16.999): CatalogModel => ({
   defaultEnabled: true,
 });
 
-/**
- * 去 registry 的 bundled 目录:本文件多数用例只验 discovery/投影**机制**,用
- * registry-free 基线隔离——registry overlay 层(显式字段压过 discovery;2026-09-27 起
- * 只作用于供应商返回的型号，不再补入账号没返回的型号)由 modelPlane.test.ts 专测。
- */
 function bundledWithoutRegistry(): Catalog {
   const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   delete catalog.modelRegistry;
   return catalog;
 }
 
-/** legacy v1 远端目录形态:openai 仍带静态 codex/bridge 条目(过渡期兼容)。 */
 function legacyCatalog(): Catalog {
   const legacy = bundledWithoutRegistry();
   const openai = legacy.providers.find((p) => p.id === 'openai');
@@ -108,7 +94,6 @@ describe('active-catalog discovered augment', () => {
       ...model,
       group: 'claude',
     }));
-    // 远端目录形态:仍给 Claude 订阅声明 codex / pi 路由与清单。
     builtin.agents = ['claude-code', 'codex', 'pi'];
     builtin.routing = {
       ...builtin.routing,
@@ -228,7 +213,6 @@ describe('active-catalog discovered augment', () => {
   });
 
   it('独立 ChatGPT 账号同样按账号返回顺序排，不被 Registry sortOrder 改写', () => {
-    // Registry 里 Luna 排在 Sol 前；账号按 Sol、Luna 返回。
     const account = buildUserProvider(
       {
         id: 'openai-order',
@@ -253,7 +237,6 @@ describe('active-catalog discovered augment', () => {
     expect(ids.indexOf('gpt-5.6-luna')).toBe(1);
   });
   afterEach(() => {
-    // 复位全局状态,避免测试间串扰
     setActiveCatalog(BUNDLED_CATALOG);
     clearDiscoveredProviderModels();
     setDiscoveredCodexModels([]);
@@ -292,7 +275,6 @@ describe('active-catalog discovered augment', () => {
           supportsFastMode: false,
         });
       }
-      // Independent Pi metadata does not acquire Codex-only native limits.
       expect(
         openai.models.pi!.find((model) => model.id.endsWith('gpt-6-astra'))?.contextWindowMax,
       ).not.toBe(872000);
@@ -384,7 +366,6 @@ describe('active-catalog discovered augment', () => {
       expect(provider.models.pi ?? []).toEqual([]);
       expect(provider.models.codex ?? []).toEqual([]);
       if (kind === 'independent') {
-        // 独立 Claude 账号已停用:不向任何 agent 提供模型。
         expect(provider.agents).toEqual([]);
       }
     },
@@ -410,7 +391,6 @@ describe('active-catalog discovered augment', () => {
     openai.models.pi = [
       {
         ...fake('chatgpt/gpt-5.7'),
-        // Parsed server windows are verified by parseCatalog/withVerifiedStaticWindows.
         contextWindowVerified: true,
         piApi: 'openai-responses',
       },
@@ -468,13 +448,11 @@ describe('active-catalog discovered augment', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setXaiDiscoveredModels([{ id: 'xai/grok-4.5' }, { id: 'xai/grok-4.6' }]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-    // 非空账号快照即 Claude/Codex 成员:Registry 只给返回的型号补资料，不补 grok-4.7 等。
     expect(xai?.models['claude-code']?.map((model) => model.id)).toEqual([
       'xai/grok-4.5',
       'xai/grok-4.6',
     ]);
     expect(xai?.models.codex?.map((model) => model.id)).toEqual(['xai/grok-4.5', 'xai/grok-4.6']);
-    // Pi 名单逻辑不变:随包 Pi 声明 + 账号新型号。
     expect(xai?.models.pi?.map((model) => model.id)).toEqual([
       'grok-4.3',
       'grok-4.5',
@@ -500,7 +478,6 @@ describe('active-catalog discovered augment', () => {
 
   it('adds a newly discovered Grok model to Pi without a bundled model or public declaration', () => {
     setActiveCatalog(BUNDLED_CATALOG);
-    // Keep the discovery fixture independent of future bundled model releases.
     const modelId = 'grok-discovery-only';
     const models = () => getActiveCatalog().providers.find((p) => p.id === 'xai')!.models.pi!;
     expect(models().some((model) => model.id === modelId)).toBe(false);
@@ -564,7 +541,6 @@ describe('active-catalog discovered augment', () => {
       { id: 'xai/grok-4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
     ]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-    // 同一账号的实报能力覆盖三个 Harness 的目录默认。
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
       defaultEffort: 'medium',
@@ -597,9 +573,6 @@ describe('active-catalog discovered augment', () => {
   });
 
   it('SuperGrok discovery 下发降序档位时目录吐规范升序(Grok 4.5 滑轴反向回归)', () => {
-    // 降序数组此前只有 Grok 4.6 经 mergeKnownXaiEfforts 顺带归一,其余条目原样透传 ——
-    // 滑杆按下标画轴,4.5 的轴整条反向(Chris 2026-08-19 实测)。合并层现在对所有 xAI
-    // 条目统一 canonicalEffortOrder;本用例模拟旧降序磁盘缓存直进合并层的形态。
     setActiveCatalog(BUNDLED_CATALOG);
     setXaiDiscoveredModels([
       { id: 'xai/grok-4.5', efforts: ['high', 'medium', 'low'], defaultEffort: 'high' },
@@ -642,7 +615,6 @@ describe('active-catalog discovered augment', () => {
     const withoutSnapshot = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     setXaiDiscoveredModels([]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-    // 成功但为空的快照与「尚无快照」同路:静态兼容成员 + Registry 实体化，不是权威空清单。
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       expect(xai?.models[agent]).toEqual(withoutSnapshot?.models[agent]);
     }
@@ -671,14 +643,12 @@ describe('active-catalog discovered augment', () => {
     const staticIds = getActiveCatalog()
       .providers.find((provider) => provider.id === 'xai')
       ?.models.codex?.map((model) => model.id);
-    // 前提:无快照时静态/Registry 路径确实有别的 Grok 型号。
     expect(staticIds).toEqual(expect.arrayContaining(['xai/grok-4.7', 'xai/grok-4.6']));
 
     setXaiDiscoveredModels([{ id: 'xai/grok-4.7' }]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     for (const agent of ['claude-code', 'codex'] as const) {
       expect(xai?.models[agent]?.map((model) => model.id)).toEqual(['xai/grok-4.7']);
-      // Registry 仍为返回的型号补资料。
       expect(xai?.models[agent]?.[0]).toMatchObject({
         efforts: ['low', 'medium', 'high', 'xhigh'],
         defaultEffort: 'high',
@@ -778,10 +748,8 @@ describe('active-catalog discovered augment', () => {
     const bridge = (openai?.models['claude-code'] ?? []).find(
       (m) => m.id === 'chatgpt/gpt-5.6-sol',
     );
-    // codex 侧完整保留(该模型确实支持 max/ultra)。
     expect(codex?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
     expect(codex?.defaultEffort).toBe('ultra');
-    // bridge 已支持按模型能力传参，无需在目录层丢弃高档。
     expect(bridge?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
     expect(bridge?.defaultEffort).toBe('ultra');
   });
@@ -792,13 +760,11 @@ describe('active-catalog discovered augment', () => {
     setDiscoveredCodexModels([fake('gpt-5.7', 17), fake('gpt-5.5', 20)]);
     expect(openaiIds('codex')).toEqual(['gpt-5.7', 'gpt-5.5']);
     expect(openaiIds('claude-code')).toEqual(['chatgpt/gpt-5.7', 'chatgpt/gpt-5.5']);
-    // Pi 成员来自 Pi 目录并补上账号新型号；顺序与 Codex 共用账号顺序，目录独有的接在后面。
     expect(openaiIds('pi')).toEqual([
       'chatgpt/gpt-5.7',
       'chatgpt/gpt-5.5',
       ...piBeforeDiscovery.filter((id) => id !== 'chatgpt/gpt-5.5'),
     ]);
-    // 动态快照决定存在性，且明确返回的运行时能力高于 registry 基线。
     const openai = getActiveCatalog().providers.find((p) => p.id === 'openai');
     expect((openai?.models.codex ?? []).find((m) => m.id === 'gpt-5.5')?.contextWindow).toBe(
       272000,
@@ -807,13 +773,11 @@ describe('active-catalog discovered augment', () => {
 
   it('legacy v1 远端目录的静态段被忽略(清单来源唯一化:注册表快照就是全部)', () => {
     setActiveCatalog(legacyCatalog());
-    // Match mapCodexModelsCache: an explicitly reported context_window is verified.
     setDiscoveredCodexModels([{ ...fake('gpt-5.5'), contextWindowVerified: true }]);
     const ids = openaiIds('codex');
     expect(ids).toEqual(['gpt-5.5']);
     const openai = getActiveCatalog().providers.find((p) => p.id === 'openai');
     const m55 = (openai?.models.codex ?? []).find((m) => m.id === 'gpt-5.5');
-    // 动态快照决定存在性和明确能力；legacy 静态条目不复活。
     expect(m55).toMatchObject({ contextWindow: 272000, contextWindowMax: 400000 });
   });
 
@@ -827,7 +791,6 @@ describe('active-catalog discovered augment', () => {
     expect(bridge?.sortOrder).toBe(codex?.sortOrder);
     expect(bridge?.name).not.toContain('订阅');
 
-    // sortOrder 17 的 5.7 排在 18 的 5.8 之前(与注入顺序无关)。
     expect(openaiIds('codex')).toEqual(['gpt-5.7', 'gpt-5.8']);
     expect(openaiIds('claude-code')).toEqual(['chatgpt/gpt-5.7', 'chatgpt/gpt-5.8']);
   });
@@ -870,7 +833,6 @@ describe('active-catalog discovered augment', () => {
     expect(openaiIds('claude-code')).toEqual(
       expect.arrayContaining(['chatgpt/gpt-5.6-sol', 'chatgpt/gpt-5.6-sol[1m]']),
     );
-    // 变体不进 canonical Codex root。
     expect(openaiIds('codex')).not.toContain('gpt-5.6-sol[1m]');
 
     setDiscoveredCodexModels([fake('gpt-5.5', 2)]);
@@ -879,7 +841,6 @@ describe('active-catalog discovered augment', () => {
   });
 });
 
-/** anthropic 发现条目 fixture(模拟订阅通道返回的家族级命名 + 捕获序 sortOrder)。 */
 const anthro = (id: string, name: string, sortOrder: number): CatalogModel => ({
   id,
   name,
@@ -938,7 +899,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
       ['claude-haiku-4-5', 'Claude Haiku 4.5'],
       ['claude-sonnet-4-5', 'Claude Sonnet 4.5'],
     ]);
-    // Registry 独有的 claude-opus-5-5 / claude-fable-5-1 / claude-mythos-5 账号没返回，不出现。
     expect(anthropicList().map((m) => m.sortOrder)).toEqual([...Array(10).keys()]);
     expect(
       anthropicList('claude-code')
@@ -946,7 +906,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
         .map((model) => model.id)
         .sort(),
     ).toEqual(['claude-haiku-4-5', 'claude-sonnet-5']);
-    // Claude 订阅只供 Claude Code:不投影 Codex bridge,也不给 Pi。
     expect(anthropicList('codex')).toEqual([]);
     expect(anthropicList('pi')).toEqual([]);
     expect(
@@ -1016,7 +975,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
     expect(anthropicList()).toEqual([]);
 
     setAnthropicDiscoveredModels([anthro('claude-fable-5-1', 'Claude Fable 5.1', 0)]);
-    // Registry 登记的 claude-fable-5 / claude-mythos-5 等账号没返回，不补入。
     expect(anthropicList().map((m) => m.id)).toEqual(['claude-fable-5-1']);
     expect(anthropicList('codex')).toEqual([]);
     expect(anthropicList('pi')).toEqual([]);
@@ -1047,8 +1005,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
       anthro('claude-unknown', 'Unknown Raw', 1),
     ]);
     const known = anthropicList().find((m) => m.id === 'claude-known');
-    // 旧契约「上游显式能力优先」已反转:local > registry 显式 > discovery 显式。
-    // registry 是策展权威,能力字段在场即胜出;discovery 降为可用性证据层。
     expect(known).toMatchObject({
       name: 'Known Pro',
       defaultEnabled: false,

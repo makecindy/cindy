@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createByokCache } from '../byokCache.js';
+import { createHash } from 'node:crypto';
+import { byokCacheKey, createByokCache, sha256Hex } from '../byokCache.js';
 import { createByokSync } from '../byokSync.js';
 const owner = { scope: 'generation-1', cacheScope: 'member-a:cn:org-a', organizationId: 'org-a' };
 const provider = {
@@ -62,11 +63,6 @@ function fixture() {
   };
 }
 describe('encrypted BYOK snapshot contract', () => {
-  // Unit: save/load through the live sync path. A v2 image removal must also
-  // clear the cached provider's image when restored in a later process.
-  // v3 (docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md): a cold start restores the
-  // upstream lock from the snapshot, so a locked supplier is not briefly offered as selectable,
-  // and a lifted lock is not resurrected from an older snapshot.
   it.each([
     { schemaVersion: 2, field: 'icon', value: '<svg/>' },
     {
@@ -134,5 +130,21 @@ describe('encrypted BYOK snapshot contract', () => {
     expect(h.cache.load(owner)?.catalog.providers).toEqual([]);
     for (const key of h.values.keys()) h.values.set(key, '{bad');
     expect(h.cache.load(owner)).toBeNull();
+  });
+});
+
+describe('byok cache key digest', () => {
+  const reference = (input: string) => createHash('sha256').update(input).digest('hex');
+  it.each([
+    { name: 'empty', input: '' },
+    { name: 'ascii', input: 'member-a:cn:org-a' },
+    { name: 'multibyte', input: '成员甲:中国:组织甲-😀-ünïcode' },
+    { name: 'multi-block', input: '组织缓存键'.repeat(40) + 'emoji-🚀-tail'.repeat(3) },
+  ])('matches node:crypto byte for byte for the $name input', ({ input }) => {
+    expect(sha256Hex(input)).toBe(reference(input));
+  });
+  it('keeps cached keys byte-identical to the node:crypto digest', () => {
+    expect(byokCacheKey(owner)).toBe(`byok_cache_${reference(JSON.stringify([owner.cacheScope, owner.organizationId]))}`);
+    expect(byokCacheKey(owner)).toMatch(/^byok_cache_[a-f0-9]{64}$/);
   });
 });

@@ -1,13 +1,3 @@
-/**
- * Settings that new-computer setup copies (docs/product-rules/new-device-setup-migration.md).
- *
- * Only stores whose values mean the same on another computer are listed. Excluded on
- * purpose: absolute paths (chat folder, terminal shell, Android adb, browser profile),
- * hardware ids (microphone, gamepads), machine-generated keys, security grants handled
- * separately (remote control), consent stores with their own lifecycle (analytics, log
- * upload), stores with migration side effects (chat embedding, Pi compaction, model context
- * limits) and teammate model chains, which by rule do not move between computers.
- */
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { appShortcutsPortableSettings } from '../app-shortcuts/index.js';
 import { appearancePortableSettings } from '../appearance-settings-store.js';
@@ -40,11 +30,8 @@ import { auxiliaryModelPortableSettings } from '../utility-model/auxiliary-model
 import { windowBehaviorPortableSettings } from '../window-behavior-settings-store.js';
 
 export interface SetupSettingsGroup {
-  /** Stable wire id; the renderer owns its label (`setupMigration.settingsGroups.<id>`). */
   id: string;
-  /** Only copied between computers of these platforms. */
   platforms?: readonly NodeJS.Platform[];
-  /** Only copied when source and target run the exact same OS platform (e.g. macOS vs Windows shortcuts). */
   samePlatformOnly?: boolean;
   settings: PortableOverrideSettings;
 }

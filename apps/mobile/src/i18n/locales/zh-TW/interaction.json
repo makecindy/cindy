@@ -63,7 +63,13 @@
       "auto": "操作由 AI 模型核准，可能需要額外等待；必要時由你確認。",
       "bypass": "一般操作直接允許，可存取工作區外檔案及連網執行命令。",
       "plan": "只分析和規劃，不修改檔案。"
-    }
+    },
+    "trustShareTitle": "信任 {{name}}",
+    "trustShareTitleWithProvider": "信任 {{name}}（{{provider}}）",
+    "trustShareScope": "對任務所在電腦的這個分享生效，後續不再跳出確認。",
+    "trustShareAction": "信任並允許",
+    "trustShareConfirm": "再點一次確認信任並允許",
+    "trustShareAccessibility": "信任 {{name}} 的這個分享並允許本次操作"
   },
   "planMode": {
     "label": "計劃模式",

@@ -4,7 +4,6 @@ import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from './remoteSessionStore';
 
-/** Read the host's complete list, including children never opened on this phone. */
 export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
   sessionId: string;
@@ -73,8 +72,6 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
       previous = next;
       refresh();
     });
-    // Unknown children never enter the ordinary task list. Its created/reseed
-    // signal must also refresh this separate host-owned list.
     const unsubscribeReseed = remoteAvailable ? remoteSessionStore.registerReseedHandler(deviceId, refresh) : null;
     const unsubscribePending = subscribePending?.(refresh) ?? null;
     refresh();

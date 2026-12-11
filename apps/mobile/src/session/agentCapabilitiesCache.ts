@@ -1,12 +1,3 @@
-/**
- * agentCapabilitiesCache —— 远程 agent 能力表的 (deviceId, agentKind) 内存缓存。
- * ---------------------------------------------------------------------------
- * capabilities 是模型 / 权限 / effort 选择器的唯一数据源,旧行为每次进会话页 /
- * 新建页都重新走一次 device-link 往返,期间面板显示「正在读取远程运行能力」+
- * 空模型列表,返回后选项弹入(可见跳变)。能力表按 (设备, agent) 基本不变,
- * 这里对照 deviceProvidersCache 的先例做内存缓存:命中先画,后台静默刷新覆盖
- * (规则 7:先有内容再刷新)。纯逻辑零 react-native,node 可单测。
- */
 import { isProviderAccessDeniedError, MetadataSnapshotExpiry } from '@cindy/device-link';
 import { getColdStartValue, metadataDiskDeadline, putColdStartValue, subscribeColdStart } from './mobileColdStartCache';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
@@ -15,15 +6,11 @@ type CapabilityListener = (value: MobileAgentCapabilities | null) => void;
 
 const cache = new Map<string, MobileAgentCapabilities>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
-// Page and push readers can join the same IPC. Associate its start time with
-// the original response so a later joiner cannot extend the snapshot's deadline.
 const requestTimes = new WeakMap<object, { wall: number; mono: number }>();
 const deviceGen = new Map<string, number>();
 const listeners = new Map<string, Set<CapabilityListener>>();
 const inflight = new Map<string, { generation: number; promise: Promise<unknown> }>();
 
-/** Share page and push-triggered reads. A newer generation waits for the old
- * physical read to settle, but never adopts its result or revives an old owner. */
 export function fetchAgentCapabilities(
   deviceId: string,
   agentKind: string,
@@ -67,7 +54,6 @@ export function getCachedAgentCapabilities(key: string): MobileAgentCapabilities
   return expiry.valid(key) ? cache.get(key) ?? getColdStartValue('capabilities', key) : null;
 }
 
-/** 捕获设备当前能力代际；请求完成时必须带回同一代际才能提交。 */
 export function getAgentCapabilitiesGeneration(deviceId: string): number {
   return deviceGen.get(deviceId) ?? 0;
 }
@@ -79,7 +65,6 @@ export function isAgentCapabilitiesGenerationCurrent(
   return getAgentCapabilitiesGeneration(deviceId) === generation;
 }
 
-/** 订阅某设备某 agent 的当前代能力快照。 */
 export function subscribeAgentCapabilities(
   deviceId: string,
   agentKind: string,
@@ -101,7 +86,6 @@ export function hasAgentCapabilitiesConsumers(deviceId: string, agentKind: strin
   return listeners.has(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
 }
 
-/** 只提交当前设备代际的结果；成功后通知已挂载页面一次性换入完整快照。 */
 export function commitAgentCapabilities(
   deviceId: string,
   agentKind: string,
@@ -127,16 +111,12 @@ export function commitAgentCapabilities(
 function retireSnapshot(key: string): void {
   expiry.forget(key);
   if (!cache.delete(key)) return;
-  // A synchronous getter can discover expiry during render. Defer UI updates
-  // and leave any replacement snapshot committed in the meantime in place.
   queueMicrotask(() => {
     if (cache.has(key)) return;
     for (const listener of listeners.get(key) ?? []) listener(null);
   });
 }
 
-/** Transient offline/refresh stale mark: fence pre-disconnect in-flight writes while
- * keeping cached capabilities visible until the next background read commits. */
 export function markAgentCapabilitiesStaleForDevice(deviceId: string): void {
   deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   const prefix = `${deviceId} `;
@@ -145,7 +125,6 @@ export function markAgentCapabilitiesStaleForDevice(deviceId: string): void {
   }
 }
 
-/** device-link:设备下线 / 切换时按 deviceId 前缀驱逐(与 providers 缓存同时机由调用方触发)。 */
 export function evictAgentCapabilitiesForDevice(deviceId: string): void {
   for (const agent of ['claude-code', 'codex', 'pi']) putColdStartValue('capabilities', buildAgentCapabilitiesCacheKey(deviceId, agent), null);
   const prefix = `${deviceId} `;
@@ -155,7 +134,6 @@ export function evictAgentCapabilitiesForDevice(deviceId: string): void {
   }
 }
 
-/** 清空缓存(登出账号隔离用;测试亦复用)。 */
 export function resetAgentCapabilitiesCache(): void {
   const deviceIds = new Set(deviceGen.keys());
   for (const key of [...cache.keys(), ...listeners.keys()]) {

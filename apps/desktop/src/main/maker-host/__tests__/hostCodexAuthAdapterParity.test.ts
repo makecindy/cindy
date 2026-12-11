@@ -1,20 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：DesktopCodexAuthAdapter 与 Host 按真实装配建出的 Codex 适配器（apps/host/src/agent/runtime.ts
- *   createCodexLocalCliAuth，带 Host 的账号服务与系统登录对账）在同一个真实 profile 上，对 来源 × 凭据模式
- *   给出的 getState、getAuthEnv，以及经共用 buildCodexEnv 与 buildCodexCustomProviderArgs 之后的最终进程环境。
- *   两组装配：安装态（桌面 isPackaged，Host 的系统登录为夹具 HOME 里的 ~/.codex/auth.json）与源码态
- *   （桌面未打包，Host 不对账）。事实维度：网关 key、codex-home/auth.json 的形态（OAuth、只有 API key、
- *   没有）、openai 绑定、作废标记、系统登录有无。
- * - 规则依据：放行表第 19 行丙 2；审核方 m1-cp19 裁定（docs/host/codex-auth-adapter-differences.md）。
- * - 断言方式：逐格比较。maker-core 真实路径交给适配器的输入（authAdapterEntryInputs.ts，由 maker-core
- *   index.test.ts 核对）之外的格子标为普通路径不可达，差异另记。可达且两边都放行的格子，最终进程环境
- *   必须相等。不同的格子按类别写死；类别有增减、或某格换了类别，测试都会失败。
- * - 环境：开头用桌面建链接的同一个函数试一次，按平台与能否建链接选表（Windows 两边都保留已有的
- *   auth.json，见 docs/host/codex-auth-adapter-differences.md “Windows”）；没有记录表的环境只跳过表的比较。
- * - tier：unit（真实临时 profile 文件；HOME 是空目录，跑完只剩夹具自己写的系统登录；令牌是合成的，
- *   不起 CLI，不连网）。
- */
 import { configureOwnerContext } from '../../ownerContext.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -85,7 +68,6 @@ type Assembly = 'installed' | 'source';
 let createHostCodexAuth: (codexHome: string, assembly: Assembly, home: string) => Adapter;
 
 beforeAll(async () => {
-  // Non-literal specifiers keep the Host sources out of the desktop typecheck.
   const hostAgent = (file: string) => `../../../../../host/src/agent/${file}`;
   const runtime = (await import(/* @vite-ignore */ hostAgent('runtime.ts'))) as {
     createCodexLocalCliAuth(gateway: unknown, route: (id: string) => Promise<unknown>, codexHome: string, accounts?: unknown,
@@ -98,8 +80,6 @@ beforeAll(async () => {
     createHostCodexAccounts(options: { profileDir: string }, scope: { owner: string; check(): void; closed(): boolean }): { isCodexAccountLoginActive(id: string): boolean };
   };
   const gateway = { endpoint: 'https://gateway.test', get credential() { return h.gatewayKey; } };
-  // As createHostAgentGraph and createHostCodexRuntime assemble it: the profile's account service and
-  // the system login reconciliation; installed, the system login is the fixture HOME's ~/.codex.
   createHostCodexAuth = (codexHome, assembly, home) => {
     const accounts = createHostCodexAccounts({ profileDir: h.userDataDir }, { owner: '', check: () => {}, closed: () => false });
     const systemLogin = createHostCodexSystemLogin({ codexHome, loginActive: () => accounts.isCodexAccountLoginActive('openai'),
@@ -112,7 +92,6 @@ const roots: string[] = [];
 const homes: Array<{ home: string; system: string | null }> = [];
 afterEach(() => {
   vi.restoreAllMocks();
-  // HOME holds only the system login the fixture wrote, unchanged.
   for (const { home, system } of homes.splice(0)) {
     expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(system === null ? [] : ['.codex', path.join('.codex', 'auth.json')]);
     if (system !== null) expect(fs.readFileSync(path.join(home, '.codex', 'auth.json'), 'utf8')).toBe(system);
@@ -132,7 +111,6 @@ const SYSTEM_LOGIN = JSON.stringify({ tokens: { access_token: 'system-fixture-to
 const providers = [undefined, 'xd', 'cindy', 'openai', 'cprov-custom'];
 const modes = [undefined, 'gateway-key', 'oauth-bearer', 'provider-oauth'] as const;
 
-/** A fresh profile with these facts; each side reads its own copy so neither sees the other's writes. */
 function profile(f: Facts) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-codex-adapter-parity-'));
   roots.push(root);
@@ -157,7 +135,6 @@ function profile(f: Facts) {
   return { codexHome, home };
 }
 
-/** The desktop's settings-page credential diagnostics have no Host counterpart; counted separately. */
 const comparable = (state: AuthState) => {
   const rest = { ...state } as Record<string, unknown>;
   delete rest.credentialDiagnostics;
@@ -173,11 +150,6 @@ async function read(adapter: Adapter, codexHome: string, opts: AuthAdapterOption
   return { state: 'thrown' in state ? state : comparable(state as AuthState), env, raw, diagnostics: 'credentialDiagnostics' in state };
 }
 
-/**
- * The process environment a spawn ends with: the shared buildCodexEnv over the adapter's environment,
- * then the shared spawn configuration's extra environment for this credential mode
- * (codexSpawnConfigCore.ts: an unset mode is oauth-bearer with a Codex login, else the gateway key).
- */
 async function finalEnv(raw: Record<string, string>, codexHome: string, opts: AuthAdapterOptions, oauthLogin: boolean) {
   const mode = opts.credentialMode ?? (oauthLogin ? 'oauth-bearer' : 'gateway-key');
   const injection = mode === 'oauth-bearer' ? 'oauth-bearer' : mode === 'provider-oauth' ? 'provider-oauth' : 'env-key';
@@ -186,28 +158,12 @@ async function finalEnv(raw: Record<string, string>, codexHome: string, opts: Au
   return envShape(env, codexHome);
 }
 
-/** One difference in one field: `field: desktop -> host`. */
 function fieldDifferences(a: Record<string, unknown>, b: Record<string, unknown>): string[] {
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()
     .filter(key => JSON.stringify(a[key]) !== JSON.stringify(b[key]))
     .map(key => `${key}: ${JSON.stringify(a[key]) ?? 'absent'} -> ${JSON.stringify(b[key]) ?? 'absent'}`);
 }
 
-/**
- * The differences found (m1-cp18e), by source, credential mode and field, with the number of fact
- * combinations (of 24) where each occurs. Reported to the reviewer; not changed in this checkpoint.
- */
-/**
- * The differences found (m1-cp19, after the provider-oauth branch and the independent-account
- * order were aligned), by assembly, reachability, source, credential mode and field, with the
- * number of fact combinations (of 48) where each occurs. Ruled in m1-cp19
- * (docs/host/codex-auth-adapter-differences.md): installed and reachable, only the API-key-only
- * auth.json without a gateway key, the error reason where both refuse, the identity labels (M2)
- * and the gateway key in the raw OAuth environment (the final environment is equal); source mode
- * adds the desktop development build's write lock and its system login reconciliation, which the
- * Host from source never does (release table, reconciliation with the system Codex login);
- * unreachable inputs belong to the M2 provider view.
- */
 const KNOWN_DIFFERENCES: Record<string, number> = {
   "installed reachable (none) / (none) | state authenticated: true -> false; errorReason: absent -> \"no_key\" | env =": 3,
   "installed reachable (none) / (none) | state errorReason: absent -> \"no_key\" | env =": 2,
@@ -427,32 +383,11 @@ const KNOWN_DIFFERENCES: Record<string, number> = {
   "source unreachable xd / provider-oauth | state authSource: \"api-key\" -> absent; authenticated: true -> false; errorReason: absent -> \"no_key\"; identity: \"Provider OAuth · Proxy\" -> absent; oauthWritesBlocked: true -> absent | env XDT_CODEX_API_KEY: \"xdt-provider-oauth-placeholder-key\" -> absent": 24,
   "source unreachable xd / provider-oauth | state identity: \"Provider OAuth · Proxy\" -> \"Cindy AI\"; oauthWritesBlocked: true -> absent | env =": 24,
 };
-/** Reachable cells where both sides start the task: the final process environment is equal. */
 const FINAL_DIFFERENCES: Record<string, number> = {};
 
-/**
- * On Windows the cells whose count differs from KNOWN_DIFFERENCES: the count there (0: none).
- *
- * Both sides keep an existing auth.json on Windows instead of linking it to the system Codex login
- * (desktop auth-adapters.ts, `process.platform === 'win32' && topology.linkType === 'file'`; the
- * Host's codex-system-login.ts has the same branch). The facts that change are therefore only a
- * profile that has its own auth.json (OAuth or API key only) while a system login exists, with no
- * openai binding and no invalidation marker. No new kind of difference appears; each change falls
- * in a category ruled in m1-cp19 (docs/host/codex-auth-adapter-differences.md, "Windows"):
- * - installed, reachable: the API-key-only auth.json without a gateway key (both sides cannot start
- *   the task, the Host refuses first) and the identity labels (M2);
- * - installed, unreachable: the named sources of the M2 provider view;
- * - source: the desktop development build's write lock and its system login reconciliation, which
- *   the Host from source never does.
- * Taken from the Windows CI run of 8bc58bf34e (six groups printed in full) and reproduced by
- * running this test with process.platform set to win32 (all ten groups; the six match CI key by
- * key). A Windows run is the final check.
- */
 const WINDOWS_COUNTS: Record<string, number> = {
-  // installed, reachable
   "installed reachable (none) / (none) | state authenticated: true -> false; errorReason: absent -> \"no_key\" | env =": 4,
   "installed reachable (none) / (none) | state identity: absent -> \"Cindy AI\" | env =": 4,
-  // installed, unreachable (M2 provider view)
   "installed unreachable xd / (none) | state authSource: \"oauth\" -> \"api-key\"; credentialScope: \"system-shared\" -> absent; identity: absent -> \"Cindy AI\" | env =": 2,
   "installed unreachable xd / (none) | state authSource: \"oauth\" -> \"api-key\"; credentialScope: \"unknown\" -> absent; identity: absent -> \"Cindy AI\" | env =": 2,
   "installed unreachable xd / (none) | state authSource: \"oauth\" -> absent; authenticated: true -> false; credentialScope: \"system-shared\" -> absent; errorReason: absent -> \"no_key\" | env =": 2,
@@ -498,7 +433,6 @@ const WINDOWS_COUNTS: Record<string, number> = {
   "installed unreachable cprov-custom / oauth-bearer | state authSource: \"oauth\" -> absent; authenticated: true -> false; credentialScope: \"unknown\" -> absent; errorReason: absent -> \"not_connected\" | env XDT_CODEX_API_KEY: \"sk-xd-gateway\" -> absent": 2,
   "installed unreachable cprov-custom / oauth-bearer | state errorReason: \"no_oauth\" -> \"not_connected\" | env =": 6,
   "installed unreachable cprov-custom / oauth-bearer | state errorReason: \"no_oauth\" -> \"not_connected\" | env XDT_CODEX_API_KEY: \"sk-xd-gateway\" -> absent": 6,
-  // source (desktop development build only)
   "source reachable (none) / (none) | state authSource: \"oauth\" -> \"api-key\"; credentialScope: \"system-shared\" -> absent; identity: absent -> \"Cindy AI\"; oauthWritesBlocked: true -> absent | env =": 2,
   "source reachable (none) / (none) | state authSource: \"oauth\" -> \"api-key\"; credentialScope: \"unknown\" -> absent; identity: absent -> \"Cindy AI\"; oauthWritesBlocked: true -> absent | env =": 2,
   "source reachable (none) / (none) | state authSource: \"oauth\" -> absent; authenticated: true -> false; credentialScope: \"system-shared\" -> absent; errorReason: absent -> \"no_key\"; oauthWritesBlocked: true -> absent | env =": 2,
@@ -561,11 +495,6 @@ const WINDOWS_COUNTS: Record<string, number> = {
   "source unreachable cprov-custom / oauth-bearer | state errorReason: \"no_oauth\" -> \"not_connected\"; oauthWritesBlocked: true -> absent | env XDT_CODEX_API_KEY: \"sk-xd-gateway\" -> absent": 6,
 };
 
-/**
- * The environment, from the same function the desktop uses to link auth.json to the system login,
- * tried once in a temporary directory: the differences depend on the platform's branch, and on
- * Windows the link itself may be refused (no developer mode), which no run has recorded.
- */
 async function probeEnvironment(): Promise<{ label: string; table: Record<string, number> | null; diagnostics: number | null }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-codex-link-probe-'));
   let links: boolean;
@@ -575,7 +504,6 @@ async function probeEnvironment(): Promise<{ label: string; table: Record<string
     const profileAuth = path.join(dir, 'profile-auth.json');
     fs.writeFileSync(system, '{}');
     kind = (await relinkSharedCodexAuth(system, profileAuth)).kind;
-    // What the desktop ends with: profile auth.json is a symlink to the system login.
     links = fs.lstatSync(profileAuth, { throwIfNoEntry: false })?.isSymbolicLink() === true
       && path.resolve(dir, fs.readlinkSync(profileAuth)) === system;
   } finally {
@@ -592,13 +520,10 @@ const environment = await probeEnvironment();
 
 const ASSEMBLIES = ['installed', 'source'] as const;
 
-/** The recorded differences of one assembly and source: their keys start with this. */
 const recorded = (table: Record<string, number>, assembly: string, providerId: string | undefined) =>
   Object.fromEntries(Object.entries(table).filter(([key]) =>
     ['reachable', 'unreachable'].some(reach => key.startsWith(`${assembly} ${reach} ${providerId ?? '(none)'} / `))));
 
-// One test per assembly and source keeps each within the test time budget on slower file systems;
-// together they cover every cell. The last test checks the totals once all of them have run.
 const totals = { started: 0, groups: 0, cells: 0, diagnostics: 0 };
 
 describe.each(ASSEMBLIES)(`Host and desktop Codex adapters (${environment.label}), %s`, (assembly) => {
@@ -613,7 +538,6 @@ describe.each(ASSEMBLIES)(`Host and desktop Codex adapters (${environment.label}
         const opts = { providerId, credentialMode } as AuthAdapterOptions;
         const reachable = CODEX_AUTH_ADAPTER_ENTRY_INPUTS.includes(`${providerId ?? '-'} | ${credentialMode ?? '-'}`);
         const desktop = new DesktopCodexAuthAdapter();
-        // The desktop's global Codex skills, rules and plugins preparation (row 25); the Host has none.
         vi.spyOn(desktop, 'ensureGlobalCodexAssets').mockResolvedValue();
         const dp = profile(f);
         const d = await read(desktop, dp.codexHome, opts);
@@ -629,8 +553,6 @@ describe.each(ASSEMBLIES)(`Host and desktop Codex adapters (${environment.label}
           const key = `${prefix} | state ${state.join('; ') || '='} | env ${env.join('; ') || '='}`;
           observed[key] = (observed[key] ?? 0) + 1;
         }
-        // Where a real path reaches both adapters and both let the task start, the process
-        // environment it ends with must match.
         const dState = d.state as unknown as AuthState;
         if (!reachable || !dState.authenticated || !(o.state as unknown as AuthState).authenticated || 'thrown' in d.raw || 'thrown' in o.raw) continue;
         const oauthLogin = dState.authSource === 'oauth';
@@ -647,8 +569,6 @@ describe.each(ASSEMBLIES)(`Host and desktop Codex adapters (${environment.label}
   });
 });
 
-// On CI the comparison may not be skipped silently: an environment without a recorded table fails
-// there. A developer machine skips it visibly instead.
 const onCi = Boolean(process.env.CI) && process.env.CI !== 'false';
 if (!environment.table) {
   (onCi ? it : it.skip)(`has no recorded table for this environment (${environment.label}): the groups above still check that the Host gives no diagnostics and that final environments are equal`, () => {
@@ -665,6 +585,5 @@ it('covers every cell, and every recorded difference belongs to exactly one asse
   expect(totals.started, 'run the whole file: only some assembly and source groups ran').toBe(groups);
   expect(totals.groups, 'an assembly and source group above failed; these totals count only when all pass').toBe(groups);
   expect(totals.cells).toBe(ASSEMBLIES.length * facts.length * providers.length * modes.length);
-  // The desktop's settings-page credential diagnostics, which the Host does not produce.
   if (environment.diagnostics !== null) expect(totals.diagnostics).toBe(environment.diagnostics);
 });

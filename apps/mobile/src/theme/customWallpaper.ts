@@ -5,7 +5,6 @@ import type { ImagePickerAsset } from 'expo-image-picker';
 import type { VideoThumbnail } from 'expo-video';
 import type { CustomWallpaper, CustomWallpaperFile } from './wallpaper';
 
-// Only generated directory IDs are persisted. The iOS container URL can change on upgrade.
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 function directory(id: string) {
   if (!fs.documentDirectory || !uuid.test(id)) throw new Error('Invalid wallpaper directory');
@@ -32,9 +31,6 @@ export function discardCustomWallpaper(id: string) {
   return fs.deleteAsync(directory(id), { idempotent: true });
 }
 
-// An interrupted import can leave a staged directory behind. The provider
-// serializes imports, so every currently referenced ID (global + per-buddy)
-// survives cleanup while orphaned staged directories are removed.
 export async function cleanUnusedCustomWallpapers(keep?: string | Iterable<string>) {
   if (!fs.documentDirectory) return;
   const keepIds = typeof keep === 'string' ? new Set([keep]) : keep ? new Set(keep) : new Set<string>();
@@ -98,7 +94,6 @@ export async function prepareCustomWallpaper(asset: ImagePickerAsset): Promise<C
     await discardCustomWallpaper(id).catch(() => undefined);
     throw error;
   } finally {
-    // PHPicker exports a private temporary file. Never remove a Photos asset or a caller's original.
     if (fs.cacheDirectory && asset.uri.startsWith(fs.cacheDirectory + 'ImagePicker/')) {
       await fs.deleteAsync(asset.uri, { idempotent: true }).catch(() => undefined);
     }

@@ -141,12 +141,6 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-// Unit: production project header at the native gesture boundary. Existing
-// session-row tests cover archive/pin and classic Animated, not these navigation
-// actions. Minimal failures: pull past the threshold then retract, or reuse an
-// opened project row while a task row owns the same page registry.
-// The requested side swap moves new-task and its full-swipe trigger to the right
-// panel; clicking the revealed left panel must still open tasks/search (unit).
 describe("project header navigation and swipe lifecycle", () => {
   it.each(['light', 'dark'] as const)('keeps the collapsed project readable and actionable in %s mode', mode => {
     native.mode = mode;
@@ -177,8 +171,6 @@ describe("project header navigation and swipe lifecycle", () => {
     expect(button.dataset.fill).toBe(palettes[mode].surface);
   });
 
-  // #7083 unit: repeated parent renders/rotation must retain the native gesture
-  // inputs; full-swipe still uses the latest width and current project action.
   it("does not re-register gestures on refresh or rotation", () => {
     render();
     const initial = native.props;
@@ -187,11 +179,8 @@ describe("project header navigation and swipe lifecycle", () => {
     for (const key of ["onSwipeableOpenStartDrag", "onSwipeableClose", "onSwipeableWillOpen", "hitSlop"]) {
       expect(native.props[key]).toBe(initial[key]);
     }
-    // User decision 2026-11-12: beside a resizable pane edge the row leaves the
-    // edge's 24pt drag band to resizing; a coarse drag there opened row actions.
     render("project-b", 24);
     expect(native.props.hitSlop).toEqual({ left: -24, right: -24 });
-    // Wide row (800pt) raises threshold above 400pt's 220pt and caps ergonomically at 248pt.
     native.offset.value = -235;
     act(() => native.props.onSwipeableWillOpen("left"));
     expect(destination).toBe("home");
@@ -278,8 +267,6 @@ describe("project header navigation and swipe lifecycle", () => {
   });
 });
 
-// Unit: SwipeableSectionHeader reveals the options button on left swipe for
-// pinned, teammates, and device headers and shares the home swipe registry.
 describe("section header swipe lifecycle", () => {
   function renderSection(
     onOptions: () => void,

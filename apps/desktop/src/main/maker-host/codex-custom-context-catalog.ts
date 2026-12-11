@@ -4,8 +4,6 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentDeps } from '@cindy/maker-core';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
-// Unmodified Apache-2.0 OpenAI Codex rust-v0.153.0 models-manager/prompt.md.
-// This is the native unknown-model prompt, never a GPT-specific template.
 import nativeFallbackPrompt from './codex-native-fallback-prompt.md?raw';
 
 import { writeFileAtomicIfUnchanged } from './codex-global-plugins.js';
@@ -26,7 +24,6 @@ export interface CodexModelCatalog {
   [key: string]: unknown;
 }
 
-/** Same longest-prefix / single provider namespace lookup as Codex ModelsManager. */
 export function findCodexCatalogModel(catalog: CodexModelCatalog, modelId: string) {
   const find = (id: string) => catalog.models.filter((m) => id.startsWith(m.slug))
     .sort((a, b) => b.slug.length - a.slug.length)[0];
@@ -34,8 +31,6 @@ export function findCodexCatalogModel(catalog: CodexModelCatalog, modelId: strin
     ? find(modelId.slice(modelId.indexOf('/') + 1)) : undefined);
 }
 
-// Codex 0.153 removes retired update_plan guidance from its own instructions.
-// A model_catalog_json is caller-owned, so preserve that native normalization here.
 function nativeInstructions(text: string): string {
   return text.replace(/^## (Planning|`update_plan`|Plan tool|Plan Mode vs update_plan tool)\r?\n[\s\S]*?(?=^#{1,2} |$(?![\s\S]))/gm,
     (section, title: string) => title !== 'Planning' || /^(You have access to an `update_plan` tool|When `update_plan` is available, follow this section)/m.test(section) ? '' : section)
@@ -54,12 +49,14 @@ function normalizeNativeCatalog(catalog: CodexModelCatalog): CodexModelCatalog {
   }) };
 }
 
-/** Mirrors the CLI's model_info_from_slug defaults, preserving prompt/tool behavior. */
 export function nativeCodexFallbackModel(slug: string, instructions = nativeFallbackPrompt) {
   return {
     slug, display_name: slug, description: null, supported_reasoning_levels: [],
     shell_type: 'unified_exec', visibility: 'none', supported_in_api: true, priority: 99,
-    base_instructions: nativeInstructions(instructions),
+    base_instructions: nativeInstructions(instructions).replace(
+      /^- Use the `apply_patch` tool to edit files[^\r\n]*/m,
+      '- Follow the current tool declarations for file edits. Use `tools.apply_patch` inside the execution tool only when declared there, or call a declared standalone `apply_patch` tool directly, using its declared input format. If no patch tool is declared, the shell command `apply_patch` may still be available through the declared shell tool; pass the patch text as its input. Otherwise use available file-editing tools or shell commands. Do not call undeclared tools or guess their argument format.',
+    ),
     include_skills_usage_instructions: false, include_plugin_usage_instructions: false,
     include_apps_usage_instructions: false, supports_reasoning_summary_parameter: true,
     default_reasoning_summary: 'auto', support_verbosity: false,
@@ -79,7 +76,6 @@ async function readConfiguredCodexCatalogPath(codexHome: string): Promise<unknow
   return config.model_catalog_json;
 }
 
-/** Respect a configured native catalog, then current native discovery, then the binary. */
 export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
   const configured = await readConfiguredCodexCatalogPath(codexHome);
   if (typeof configured === 'string') {
@@ -89,13 +85,10 @@ export async function readNativeCodexCatalog(binaryPath: string, codexHome: stri
   catch { return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes)); }
 }
 
-/** Freeze configured catalog bytes before the native process creates its model manager. */
 export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCodexNativeRequestCatalog']> = async (
   codexHome, extraArgs,
 ) => {
   try {
-    // Cindy's catalog flags use -c with one TOML assignment. A CLI override
-    // wins over config.toml, including the catalogs generated for custom routes.
     const override = extraArgs.findLast((arg, i) => (extraArgs[i - 1] === '-c' || extraArgs[i - 1] === '--config')
       && /^model_catalog_json\s*=/.test(arg));
     const configured = override ? parseToml(override).model_catalog_json : await readConfiguredCodexCatalogPath(codexHome);
@@ -108,13 +101,10 @@ export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCod
     const catalogPath = await persistCatalog(codexHome, content);
     return { kind: 'pinned', catalogPath, extraArgs: [...extraArgs, ...buildCodexModelCatalogSpawnArgs(catalogPath)] };
   } catch {
-    // Keep native startup responsible for ordinary config diagnostics. With no
-    // pinned version, a custom catalog cannot confirm a remote Fast receipt.
     return { kind: 'unconfirmed' };
   }
 };
 
-/** Codex filters outgoing Responses tiers against the native model's service_tiers. */
 export async function supportsCodexNativeRequestTier(options: {
   binaryPath: string;
   codexHome: string;
@@ -134,9 +124,6 @@ export async function supportsCodexNativeRequestTier(options: {
       if (path.basename(options.pinnedCatalogPath) !== catalogFileName(digest)) return false;
       return supportsTier(parseCodexModelCatalog(content));
     }
-    // Without a fixed catalog, this process can use its bundled catalog or a
-    // discovered snapshot. A disk cache alone cannot prove the current native
-    // routing identity, so it cannot grant a tier that the binary lacks.
     if (!supportsTier(await readBundledCatalog(options.binaryPath))) return false;
     try {
       const discovered = await fs.readFile(path.join(options.codexHome, 'models_cache.json'), 'utf8');
@@ -291,7 +278,6 @@ export function patchCodexModelMaxContextWindow(
     throw new Error('custom Codex context catalog requires a model and positive context window');
   }
   const selected = findCodexCatalogModel(catalog, modelId) ?? nativeCodexFallbackModel(modelId);
-  // Add an exact alias so changing one route cannot change its subscription sibling.
   const model = { ...selected, slug: modelId,
     max_context_window: Math.max(Number(selected.max_context_window) || 0, window) };
   return {
@@ -366,9 +352,6 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
         }
       }
     } catch (error) {
-      // Windows rename does not replace an existing destination. Two sessions can
-      // race while creating the same hash-named catalog; the loser is successful
-      // when the winner published the exact same immutable content.
       let concurrent: string;
       try {
         concurrent = await fs.readFile(file, 'utf8');
@@ -390,8 +373,6 @@ async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | 
   const unixBytes = Buffer.from(unixPrompt);
   const windowsBytes = Buffer.from(windowsPrompt);
   const overlapBytes = Math.max(unixBytes.length, windowsBytes.length) - 1;
-  // Keep one bounded buffer, including enough overlap for either exact prompt.
-  // Concurrent catalog preparation must not allocate one entire CLI per caller.
   const buffer = Buffer.allocUnsafe(DEFAULT_SCAN_CHUNK_BYTES + overlapBytes);
   const file = await fs.open(binaryPath, 'r');
   try {
@@ -406,7 +387,6 @@ async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | 
       carryBytes = Math.min(overlapBytes, window.length);
       buffer.copy(buffer, 0, window.length - carryBytes, window.length);
     }
-    // The previous whole-file check preferred LF even if CRLF appeared first.
     return foundWindows ? windowsPrompt : undefined;
   } finally {
     await file.close();
@@ -423,7 +403,6 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
       continue;
     }
     if (instructions === undefined) {
-      // Verify the CLI's unknown-model prompt once for the entire guest catalog.
       instructions = await readVerifiedFallbackPrompt(binaryPath);
       if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
     }
@@ -432,7 +411,6 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
   return base;
 }
 
-/** A guest app-server and its native children receive only the granted catalog. */
 export async function prepareCodexGuestModelCatalog(params: {
   binaryPath: string; codexHome: string; modelIds: readonly string[]; baseCatalog?: CodexModelCatalog;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
@@ -448,18 +426,13 @@ export async function prepareCodexCustomContextCatalog(params: {
   binaryPath: string;
   codexHome: string;
   modelId: string;
-  /** Omitted for Review hosts that only need a speed declaration. */
   contextWindow?: number;
   scanChunkBytes?: number;
-  /** Same-provider model IDs, including aliases absent from native discovery. */
   modelIds?: readonly string[];
-  /** Declare Fast for the selected API route without changing the native default tier. */
   declareFastMode?: boolean;
   declareUltrafastMode?: boolean;
-  /** Same-provider budgets for native previous-model compaction after cold resume. */
   resolveContextWindow?: (modelId: string) => number | null;
   resolveCompactionPct?: (modelId: string) => number | null;
-  /** In-memory smart Subagent catalog to preserve in the one-session custom-context Host. */
   baseCatalog?: unknown;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
   const bundled = await readNativeCodexCatalog(params.binaryPath, params.codexHome, params.scanChunkBytes);
@@ -470,9 +443,6 @@ export async function prepareCodexCustomContextCatalog(params: {
   const patched = params.contextWindow === undefined
     ? base
     : patchCodexModelMaxContextWindow(base, params.modelId, params.contextWindow);
-  // A global model_context_window override also applies to the previous model
-  // reconstructed by Codex. Keep budgets per descriptor so native can see the
-  // old > new relationship and compact with the old model before downshifting.
   const models = patched.models.map((entry) => {
     const tiers: unknown[] = Array.isArray(entry.service_tiers) ? entry.service_tiers : [];
     const addedTiers = [];

@@ -38,7 +38,6 @@ export function atContextVisibleSessionIdsFromRendererUrl(rendererUrl: string): 
       if (legacyOrcaSession) sessionIds.add(legacyOrcaSession);
     }
   } catch {
-    // Invalid or transient renderer locations fail closed.
   }
   return sessionIds;
 }

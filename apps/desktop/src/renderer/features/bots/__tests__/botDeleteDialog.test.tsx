@@ -46,8 +46,6 @@ describe('BotDeleteDialog', () => {
     expect(onDeleted).toHaveBeenCalledWith('bot-1');
   });
 
-  // Shared ConfirmDialog closes on its confirm action; a failed delete must keep
-  // the dialog open with the error instead of silently dismissing it.
   it('stays open and reports a failed delete', async () => {
     mocks.runBotLifecycleAction.mockRejectedValueOnce(new Error('boom'));
     const onOpenChange = vi.fn();

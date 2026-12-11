@@ -19,7 +19,6 @@ export default {
   },
   async check(page, ui) {
     if (ui.case === 'quick-draft' || ui.case === 'quick-task') {
-      // 插件引擎(Antigravity)的强度不在面板底栏调:草稿从行尾强度标点开拉杆,任务从胶囊右侧的强度按钮调。
       const menu = page.locator('[data-effort-quick-menu]');
       const high = await ui.t('effortLevels.high');
       const xhigh = await ui.t('effortLevels.xhigh');
@@ -97,7 +96,6 @@ export default {
       return;
     }
     if (ui.case === 'agent-modes') {
-      // 2026-11-19:Agent 公布了自己的模式时，权限菜单列出这些模式并在末尾保留「全部允许」。
       await page.getByRole('button').first().click();
       const labels = ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'];
       for (const id of labels) await page.getByText(await ui.t(`newChat.permissionSelector.modes.acp.${id}.label`), { exact: true }).last().waitFor();
@@ -133,7 +131,6 @@ export default {
     const group = page.getByRole('group', { name: await ui.t('newChat.pluginEngines.group') });
     await group.waitFor();
     if (ui.case === 'effort-config') {
-      // 2026-11-19:插件引擎模型的思考深度与内置模型同一位置、同一配置浮层。
       const row = page.locator('[data-plugin-engine-model="acp-plugin:opencode-plugin:opencode#oc-large"]').first();
       await row.scrollIntoViewIfNeeded();
       if ((await row.locator('[data-plugin-engine-effort]').getAttribute('data-plugin-engine-effort')) !== 'max') {
@@ -152,7 +149,6 @@ export default {
     }
     await group.scrollIntoViewIfNeeded();
     await ui.capture('engines');
-    // 每个引擎在左侧栏单独一格(插件图标)：停在供应商格时也能直达，只列这个引擎。
     const tab = page.getByRole('button', { name: 'DeepSeek Harness', exact: true });
     if ((await tab.locator('img').count()) !== 1) throw new Error('engine rail tab does not show the plugin icon');
     await tab.click();

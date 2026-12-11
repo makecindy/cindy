@@ -1,32 +1,18 @@
-/**
- * 任务隧道的往来记录(运行 Agent 的电脑，一个任务一份)。
- *
- * Agent 经隧道访问任务所在电脑的执行环境(Codex exec-server 的 WebSocket)与 Cindy 工具(HTTP)，每一次
- * 都要过设备互联。这里记下最近一次往来的时间、exec-server 请求的计数与往返耗时：Codex 据此判断慢链路
- * 上的线程启动是否仍在推进(有往来就顺延关键 RPC 的上限)，超时时说明停在哪一步(#5764)。
- * 只记方法名、计数与耗时，不记路径与内容。
- */
 import type { RemoteAgentWalkApproval } from '@cindy/device-link';
 import type { DeviceHostedLinkActivity } from '@cindy/maker-core';
 
-/** 不超过这个长度的消息完整解析出 id / method；更长的(整段文件内容)只看开头。 */
 const ENVELOPE_PARSE_LIMIT = 64 * 1024;
-/** 长消息只在开头找 id / method：JSON-RPC 的顶层字段通常在 params / result 之前。 */
 const ENVELOPE_HEAD_CHARS = 512;
 const HEAD_ID = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"[^"]*"\s*,\s*)?"id"\s*:\s*(-?\d+|"(?:[^"\\]|\\.)*")/;
 const HEAD_METHOD = /"method"\s*:\s*"((?:[^"\\]|\\.)*)"/;
-/** 在等回复的请求最多记这么多条(回复认不出来时不无限累积)。 */
 const MAX_PENDING = 4096;
-/** 往返耗时只统计最近这么多次。 */
 const ROUND_TRIP_WINDOW = 256;
 
 interface RpcEnvelope {
-  /** JSON 编码后的 id(数字与字符串 id 不混淆)；通知没有 id。 */
   id?: string;
   method?: string;
 }
 
-/** 取 JSON-RPC 消息的 id 与 method；不是 JSON 对象时返回 null。 */
 export function rpcEnvelope(data: string): RpcEnvelope | null {
   if (data.length <= ENVELOPE_PARSE_LIMIT) {
     let value: unknown;
@@ -52,27 +38,22 @@ export function rpcEnvelope(data: string): RpcEnvelope | null {
   };
 }
 
-/** 一个任务隧道上的往来计数。 */
 export class TunnelLinkActivity {
   private lastActivityAt: number | null = null;
   private lastWalkApprovalAt?: number;
   private execRequests = 0;
   private execResponses = 0;
   private execMaxInFlight = 0;
-  /** 在等回复的请求，键为「连接 + id」，按发出顺序(Map 保持插入顺序，最早的在前)。 */
   private readonly pending = new Map<string, { method: string; sentAt: number }>();
   private readonly roundTrips: number[] = [];
   private httpInFlight = 0;
-  /** 现在开着的 WebSocket 连接。 */
   private readonly openConnections = new Set<string>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** Agent 发给执行环境的一条 WebSocket 消息。 */
   agentMessage(connId: string, data: string): void {
     this.touch();
     const envelope = rpcEnvelope(data);
-    // 通知(没有 id)与回复执行环境发起的请求(没有 method)不算请求。
     if (envelope?.id === undefined || envelope.method === undefined) return;
     this.execRequests += 1;
     this.pending.set(`${connId}\0${envelope.id}`, { method: envelope.method, sentAt: this.now() });
@@ -80,10 +61,6 @@ export class TunnelLinkActivity {
     this.execMaxInFlight = Math.max(this.execMaxInFlight, this.pending.size);
   }
 
-  /**
-   * 执行环境发给 Agent 的一条 WebSocket 消息。只有回复算往来：执行环境主动推的通知(如后台命令的
-   * process/output)不说明 Agent 还在推进，Agent 卡住时它们照样会来。
-   */
   environmentMessage(connId: string, data: string): void {
     const envelope = rpcEnvelope(data);
     if (envelope?.method !== undefined) return;
@@ -98,7 +75,6 @@ export class TunnelLinkActivity {
     if (this.roundTrips.length > ROUND_TRIP_WINDOW) this.roundTrips.shift();
   }
 
-  /** 连接打开或关闭；关闭时这条连接上没等到的回复不会再来。 */
   connection(connId: string, closed: boolean): void {
     this.touch();
     if (!closed) {
@@ -110,14 +86,12 @@ export class TunnelLinkActivity {
     for (const key of [...this.pending.keys()]) if (key.startsWith(prefix)) this.pending.delete(key);
   }
 
-  /** A poll only counts as progress for the same unanswered walk on this connection. */
   walkApproval({ connId, requestId }: RemoteAgentWalkApproval): void {
     if (this.pending.get(`${connId}\0${JSON.stringify(requestId)}`)?.method === 'fs/walk') {
       this.lastWalkApprovalAt = this.now();
     }
   }
 
-  /** Cindy 工具的 HTTP 请求开始 / 结束(回包或失败)。 */
   httpStarted(): void {
     this.touch();
     this.httpInFlight += 1;

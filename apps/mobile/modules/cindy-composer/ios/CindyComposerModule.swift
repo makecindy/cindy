@@ -33,7 +33,6 @@ public class CindyComposerModule: Module {
       }
       AsyncFunction("resolveLink") { (view: CindyComposerView, href: String, semantic: [String: Any]) in view.resolveLink(href, semantic: semantic) }
       AsyncFunction("insertNodes") { (view: CindyComposerView, nodes: [[String: Any]], revision: Int, start: Int, length: Int) in
-        // JS paste parsing must never replace text typed after the paste request.
         guard revision < 0 || revision == view.revision else { return false }
         if start >= 0 {
           guard start <= view.editor.attributedText.length, length >= 0, length <= view.editor.attributedText.length - start else { return false }
@@ -53,8 +52,6 @@ private let slashKey = NSAttributedString.Key("CindyComposerSlash")
 private let wireKey = NSAttributedString.Key("CindyComposerWire")
 
 final class ComposerTextView: UITextView {
-  // UITextView creates its own manager lazily after keyboard editing. Pasting
-  // semantic content must also work as the first edit in an empty composer.
   private let history = UndoManager()
   override var undoManager: UndoManager? { history }
   weak var owner: CindyComposerView?
@@ -62,8 +59,6 @@ final class ComposerTextView: UITextView {
   var atScrollBottom: Bool {
     !isScrollEnabled || contentOffset.y >= contentSize.height + adjustedContentInset.bottom - bounds.height - 1
   }
-  // Dragging past an edge resizes the composer (JS body drag). Not starting the
-  // pan here keeps UIKit's rubber band from claiming that touch first.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     if gestureRecognizer === panGestureRecognizer {
       let dy = panGestureRecognizer.translation(in: self).y
@@ -74,16 +69,12 @@ final class ComposerTextView: UITextView {
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     if action == #selector(UIResponderStandardEditActions.paste(_:)) {
       guard isEditable, isSelectable, isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-      // UITextView's default validation only considers its own supported paste
-      // types. Images are handled as attachments below, not as inline text.
-      // hasImages checks availability without reading clipboard contents.
       if owner != nil && UIPasteboard.general.hasImages { return true }
     }
     return super.canPerformAction(action, withSender: sender)
   }
   override func paste(_ sender: Any?) {
     guard isEditable, let owner else { return }
-    // Read clipboard only from the explicit system Paste action.
     if let images = UIPasteboard.general.images, !images.isEmpty {
       var payload: [String] = []
       var bytes = 0
@@ -131,20 +122,10 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
   var foreground = UIColor.label
   var chipColor = UIColor.secondarySystemFill
   private var applying = false
-  // A sheet or alert presented over the composer takes the keyboard away while
-  // the editor stays first responder, and UIKit does not bring it back: a later
-  // tap on the still-focused editor only opens the edit menu, and focus() is a
-  // no-op. The editor gives up first responder quietly so the next tap or
-  // focus() starts editing again with a keyboard; JS keeps the composer open.
   private var focusHeldForPresentation = false
   private var releasingForPresentation = false
   private static let minSoftwareKeyboardHeight: CGFloat = 100
-  // Tracks whether a real software keyboard (>= 100pt, not a hardware shortcut bar)
-  // is currently shown, preventing hardware keyboards or our own recovery resign from
-  // arming/re-arming tap recovery.
   private var softwareKeyboardVisible = false
-  // Covers hides where UIKit leaves editor first responder outside a detectable
-  // presentation (e.g. system overlay / third-party keyboard hide).
   private var keyboardHiddenWhileFocused = false
   private var recoveringKeyboard = false
   private var recoveryGeneration: UInt = 0
@@ -156,7 +137,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     tap.delegate = self
     return tap
   }()
-  // JS 写入的转写(未聚焦、系统不会自动滚)要跟住插入点;用户拖动或开始编辑后交还给系统。
   private var followsCaret = false
   private var lastHeight: CGFloat = 0
   private var lastScrollEdge: (top: Bool, bottom: Bool)?
@@ -198,7 +178,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     }
     return frame.height >= minSoftwareKeyboardHeight
   }
-  // Typing moved to a field inside the sheet: the composer is no longer focused.
   @objc private func otherInputBegan(_ note: Notification) {
     guard (note.object as AnyObject?) !== editor else { return }
     let hadPendingFocus = focusHeldForPresentation || (recoveringKeyboard && !editor.isFirstResponder)
@@ -208,8 +187,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
   }
-  // Checked again when the keyboard has finished hiding: a SwiftUI sheet is
-  // registered as presented only after the hide has started.
   @objc private func keyboardHidden() {
     guard editor.isFirstResponder, coveredByPresentation else { return }
     softwareKeyboardVisible = false
@@ -238,7 +215,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
   }
   @objc private func handleRecoveryTap() {
     guard recoveryTap.state == .ended, editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard else { return }
-    // Defer resign/refocus off the gesture action so UIKit finishes touch handling first.
     let generation = recoveryGeneration
     DispatchQueue.main.async { [weak self] in
       guard let self, self.recoveryGeneration == generation else { return }
@@ -263,14 +239,12 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     editor.resignFirstResponder()
     releasingForPresentation = false
     if editor.isFirstResponder {
-      // Resign did not take effect; keep recovery armed instead of locking out later taps.
       keyboardHiddenWhileFocused = true
       return
     }
     recoveringKeyboard = true
     recoveryGeneration &+= 1
     let generation = recoveryGeneration
-    // Always re-focus on the next run loop turn so UIKit finishes resign teardown first.
     DispatchQueue.main.async { [weak self] in
       guard let self, self.recoveryGeneration == generation else { return }
       self.recoveringKeyboard = false
@@ -292,9 +266,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
     gestureRecognizer === recoveryTap
   }
-  /// Something presented in this window or another visible app window sits above
-  /// the editor: a React Native modal, an alert window (RCTAlertController), or
-  /// a SwiftUI sheet presented by a child hosting controller.
   private var coveredByPresentation: Bool {
     guard let window else { return false }
     if let scene = window.windowScene {
@@ -333,7 +304,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     editor.frame = bounds
     placeholder.frame = CGRect(x: 0, y: 3, width: bounds.width, height: textFont.lineHeight)
     measure()
-    // 输入框随内容长高时 bounds 晚于文字到位,长高后再对齐一次插入点。
     if followsCaret { scrollCaretVisible() }
   }
   func updateStyle() {
@@ -453,7 +423,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     return nodes
   }
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-    // A selected slash command is a mark on its existing letters, never on new typing.
     textView.typingAttributes = typingStyle
     return true
   }
@@ -466,8 +435,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     if editor.markedTextRange == nil, let value = deferred { deferred = nil; apply(value) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) { if !applying { emitSelection() } }
-  // Which end the text is scrolled to: JS decides from this whether a drag on the
-  // text scrolls it or resizes the composer.
   func scrollViewDidScroll(_ scrollView: UIScrollView) { emitScrollEdge() }
   private func emitScrollEdge() {
     let top = editor.atScrollTop
@@ -499,7 +466,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     editor.scrollRectToVisible(rect, animated: false)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
-    // The quiet release keeps JS focused until the user or focus()/blur() decides.
     guard !releasingForPresentation else { return }
     recoveryGeneration &+= 1
     recoveringKeyboard = false

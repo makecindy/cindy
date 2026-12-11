@@ -12,7 +12,6 @@ interface Receipt {
   mtimeMs: number;
 }
 
-/** One owner-wide disk budget. Mutations serialize; network and Node execution do not. */
 export class PluginDownloadCache {
   private tail: Promise<unknown> = Promise.resolve();
   private reserved = new Map<string, number>();
@@ -57,7 +56,6 @@ export class PluginDownloadCache {
           }
           if (entryDir === dir)
             replacementBytes = size - partialSize + Math.max(bytes, partialSize) + 65536;
-          // Charge directory/receipt overhead too: empty failed attempts are not free forever.
           entries.push({
             dir: entryDir,
             bytes: Math.max(size + 65536, this.reserved.get(entryDir) ?? 0),
@@ -65,7 +63,6 @@ export class PluginDownloadCache {
           });
         }
       }
-      // Reserve before dispatch: concurrent queued downloads cannot oversubscribe disk.
       const planned = Math.max(
         replacing ? replacementBytes : bytes + 65536,
         entries.find((e) => e.dir === dir)?.bytes ?? 0,
@@ -94,7 +91,6 @@ export class PluginDownloadCache {
       await fs.utimes(file, now, now);
       const stat = await fs.lstat(file);
       if (!stat.isFile() || (await fs.realpath(file)) !== file) throw Error('Unsafe artifact');
-      // One reusable receipt per resident artifact, not one per cache hit.
       for (const [token, receipt] of this.receipts) {
         if (
           receipt.dir === dir &&
@@ -163,7 +159,6 @@ export class PluginDownloadCache {
       assertCurrent?.();
       for (const [token, receipt] of this.receipts)
         if (path.dirname(receipt.dir) === root) this.receipts.delete(token);
-      // Caller has stopped the Node runtime and settled downloads before entering.
       await fs.rm(root, { recursive: true, force: true });
     });
   }

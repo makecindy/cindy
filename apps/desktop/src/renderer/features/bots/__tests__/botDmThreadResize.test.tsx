@@ -1,20 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Private-chat topic panel resizing (#8751).
- *
- * 测试价值
- * - 生产入口与可观察结果：渲染真实的 `BotDmThreadHost` → `BotDmThreadPanel` → `ThreadPanel`，
- *   用 `useBotDmThreads().openThread` 打开话题（即「创建话题」按钮走的路径），再拖动
- *   `role="separator"` 手柄；可观察结果是面板 `<aside>` 的 inline width 与 maxWidth 变化、
- *   手柄的 aria 数值跟随，即宽表格不再被 28rem 上限裁切。
- * - Bug／规则依据：#8751；群聊话题在 #6721 已支持拖拽/方向键调宽，#7193 把两侧收敛到共享
- *   `ThreadPanel`，但私聊宿主从未传入 `resize`，因此手柄根本不渲染。
- * - 现有覆盖缺口：`BotGroupChatView.test.tsx` 只覆盖群聊分支；既有私聊用例
- *   （botSessionPresentation 等）把 `BotDmThreadHost` 整个 mock 掉了。
- * - 最小失败输入：修复前私聊面板没有 separator，`getByRole('separator')` 直接抛错。
- * - tier：unit（jsdom + 与群聊用例同款 geometry stub；无真实窗口、无网络）。
- */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +50,7 @@ vi.mock('../BotGroupTimelineItem', () => ({
   BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
 }));
 
+import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { BotDmThreadPanel } from '../BotDmThreadViews';
@@ -75,7 +61,6 @@ function SummaryProbe({ visible }: { visible: boolean }) {
   return <span>{threads.get('c1')?.replyCount ?? 0} replies</span>;
 }
 
-/** The production entry the header's 创建话题 button uses. */
 function OpenThreadButton({ rootClientId }: { rootClientId: string }) {
   const threads = useBotDmThreads() as BotDmThreadsValue;
   const open = useCallback(() => threads.openThread(rootClientId), [threads, rootClientId]);
@@ -133,6 +118,37 @@ afterEach(() => {
 });
 
 describe('private topic panel resize', () => {
+  it('distinguishes an unavailable topic list from a successful empty list', async () => {
+    h.list.mockRejectedValueOnce(createIpcError('UNSUPPORTED_CAPABILITY', 'topic list'));
+    const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" mentions={[]}>chat</BotDmThreadHost>);
+    await screen.findByText('bots.dmThread.clientUnavailable');
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    view.unmount();
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" mentions={[]}>chat</BotDmThreadHost>);
+    await act(async () => {});
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('bots.dmThread.clientUnavailable')).toBeNull();
+  });
+
+  it.each([true, false])('offers a topic retry only for a temporary failure (unsupported=%s)', async unsupported => {
+    h.ensure.mockRejectedValueOnce(createIpcError(unsupported ? 'UNSUPPORTED_CAPABILITY' : 'CONNECTION_FAILED', 'open topic'));
+    const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" mentions={[]}><OpenThreadButton rootClientId="c1" /></BotDmThreadHost>);
+    fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
+    await screen.findByText(unsupported ? 'bots.dmThread.clientUnavailable' : 'bots.dmThread.openFailed');
+    const retry = screen.queryByRole('button', { name: 'bots.retry' });
+    if (unsupported) {
+      expect(retry).toBeNull();
+      expect(h.ensure).toHaveBeenCalledTimes(1);
+    } else {
+      fireEvent.click(retry!);
+      await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+      expect(h.ensure).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it('fetches just the old root when a detached topic becomes visible', async () => {
     h.detached = true;
     h.around.mockResolvedValue([{ clientId: 'older', role: 'assistant', content: 'old root message' }]);
@@ -221,7 +237,6 @@ describe('private topic panel resize', () => {
     const handle = within(panel).getByRole('separator', { name: 'diffPanel.shell.resizeHandleAria' });
     Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
 
-    // Before the first drag the shared panel keeps its CSS default.
     expect(panel.style.width).toBe('');
     expect(panel.style.maxWidth).toBe('');
 

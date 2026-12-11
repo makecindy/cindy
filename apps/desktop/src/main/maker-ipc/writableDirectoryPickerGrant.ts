@@ -5,7 +5,6 @@ import type { WritableDirectoryGrantErrorCode } from '../../shared/writableDirec
 
 const GRANT_TTL_MS = 5 * 60_000;
 
-/** A rejected picker proof is distinct from a task creation/storage failure. */
 export class WritableDirectoryPickerGrantError extends Error {
   constructor(
     readonly code: WritableDirectoryGrantErrorCode,
@@ -39,7 +38,6 @@ function purgeExpired(now: number): void {
   }
 }
 
-/** Record a directory chosen by the trusted Main-owned picker for one local task. */
 export async function issueWritableDirectoryPickerGrant(input: {
   scopeId: string;
   senderId: number;
@@ -76,11 +74,6 @@ export async function issueWritableDirectoryPickerGrant(input: {
   return realPath;
 }
 
-/**
- * Record a directory chosen from the recent project list. Its reach matches choosing
- * the same directory as a task working directory, so only a path persisted in that
- * list qualifies; arbitrary renderer paths still require the system picker.
- */
 export async function issueWritableDirectoryRecentGrant(input: {
   scopeId: string;
   senderId: number;
@@ -94,7 +87,6 @@ export async function issueWritableDirectoryRecentGrant(input: {
       'Writable directory is not a recent project',
     );
   }
-  // 系统选择器只能选目录；这条来源的路径由 Renderer 传入，目录已被换成文件时同样按不可用处理。
   const isDirectory = await fs
     .stat(input.directory)
     .then((stat) => stat.isDirectory())
@@ -115,11 +107,6 @@ export async function issueWritableDirectoryRecentGrant(input: {
   }
 }
 
-/**
- * Consume Main picker evidence for every newly added local writable root.
- * Retained/revoked roots need no new picker action. Validation is all-or-nothing,
- * and the real target is checked again so a swapped symlink/junction fails closed.
- */
 export async function consumeWritableDirectoryPickerGrants(input: {
   scopeId: string;
   senderId: number;

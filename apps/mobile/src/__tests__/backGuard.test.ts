@@ -45,7 +45,6 @@ describe('goBackGuarded', () => {
 
 describe('back-navigation hygiene', () => {
   it('has no bare router.back() outside the guarded helper (screens and components alike)', () => {
-    // 扫 app/(Expo Router screens)+ src/(组件层),唯一豁免是 helper 自身。
     const roots = [resolve(process.cwd(), 'app'), resolve(process.cwd(), 'src')];
     const allowed = new Set([resolve(process.cwd(), 'src', 'utils', 'backGuard.ts')]);
     const offenders: string[] = [];

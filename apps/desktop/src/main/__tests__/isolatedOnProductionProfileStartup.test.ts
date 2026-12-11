@@ -2,11 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * isolated 身份落在正式 profile 上必须在换目录 / 换 deviceId 之前拒绝启动。
- * 2026-08-16：cindy-pi-live-model-catalog 自称 isolated、目录仍是正式 Cindy，
- * DEVICE_MISMATCH 后清掉正式版 refresh token。
- */
 describe('isolated-on-production-profile startup refuse', () => {
   const indexSource = readFileSync(resolve(process.cwd(), 'src/main/index.ts'), 'utf8').replace(
     /\r\n/g,

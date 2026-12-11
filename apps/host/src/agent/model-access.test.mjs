@@ -71,9 +71,6 @@ test('an in-flight result from a previous account cannot write credentials or pu
   } finally { f.close(); }
 });
 
-// The one-shot requests read the gateway endpoint through effectiveXdGatewayBaseUrl, the
-// desktop's process-wide credential store. A read before the first sync must not pin a stale
-// answer: the Host's sync writes that same store, as the desktop's does.
 test('the shared gateway endpoint reader follows what the Host sync writes', async () => {
   let payload = { endpoint: 'https://gateway.invalid/', apiKey: 'fixture-key-1' };
   const f = fixture(async () => payload);
@@ -89,9 +86,6 @@ test('the shared gateway endpoint reader follows what the Host sync writes', asy
   } finally { f.close(); }
 });
 
-// The agent-turn path (turn-executor reportAgentCindyGatewayKeyRejected): a turn that ended on a
-// rejected Cindy AI Key does not say which key it used; the current key is resynchronized once per
-// window, as the desktop's reportCindyGatewayKeyRejectedForCurrentKey.
 test('an agent turn rejected on the current key resynchronizes once per window', { timeout: 60_000 }, async () => {
   let payload = { endpoint: 'https://gateway.invalid/', apiKey: 'fixture-key-1' };
   const f = fixture(async () => payload);

@@ -1,9 +1,3 @@
-/**
- * Host IPC binding for `maker:subscription-pool:quota`. The device-link channel
- * already answers this request from the Host; both callers share
- * `subscription-pool-quota.ts` so the local route cannot drift from it.
- */
-
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createSubscriptionPoolQuotaReader } from '../subscription-pool-quota.js';

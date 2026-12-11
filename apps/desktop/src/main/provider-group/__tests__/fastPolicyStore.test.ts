@@ -27,7 +27,6 @@ const fixture = () => {
 const current = () => {};
 
 describe('durable subscription Fast constraints', () => {
-  // Review F1: a live executor's own decision is not a remote cache entry.
   it('keeps the local executor policy live while the remote group refreshes during a long task', async () => {
     const time = { wall: Date.now(), mono: 0 };
     const store = createGroupFastPolicyStore({ ...fixture(), clock: { wall: () => time.wall, mono: () => time.mono } });
@@ -60,8 +59,6 @@ describe('durable subscription Fast constraints', () => {
     await store.receive('O', command, 'M', current, 'task');
     expect(store.allows('task', true)).toBe(true);
   });
-  // 2026-11-05 product decision, unit: real durable store; a cached binding
-  // must not renew speed permission, and expiration must keep ordinary use viable.
   it('trusts received speed policy for thirty minutes without renewing it on cached task binding', async () => {
     const time = { wall: Date.now(), mono: 0 };
     const clock = { wall: () => time.wall, mono: () => time.mono };
@@ -109,8 +106,6 @@ describe('durable subscription Fast constraints', () => {
     }
   });
 
-  // #7848, unit: prepare() must preserve the file and its read cache when an
-  // unacknowledged target is retried. Existing revision tests do not observe IO.
   it('does not rewrite or reload an unchanged outgoing policy with pending targets', async () => {
     const config = fixture();
     const store = createGroupFastPolicyStore(config);
@@ -145,8 +140,6 @@ describe('durable subscription Fast constraints', () => {
     }
   });
 
-  // The no-op fast path must still observe other instances and persist new
-  // binding destinations, even when allowFast and the revision stay unchanged.
   it('refreshes external policy changes and persists a new target without replacing members', async () => {
     const config = fixture();
     const store = createGroupFastPolicyStore(config);
@@ -289,8 +282,6 @@ describe('durable subscription Fast constraints', () => {
     expect(store.allows(task)).toBe(true);
   });
 
-  // R3 relay finding: knowing G's relay/session hashes does not authenticate O.
-  // Exercise the real binding producer, including a forged controllerDeviceId.
   it('cannot satisfy an owner relayed task with a guest self-binding even when the relay key is known', async () => {
     const store = createGroupFastPolicyStore(fixture());
     const guest = providerShareGuestPeer('share-a', 'member-a', 'guest-device');
@@ -481,9 +472,6 @@ describe('durable subscription Fast constraints', () => {
     expect(fs.existsSync(config.filePath())).toBe(false);
   });
 
-  // Unit: real Fast policy & binding shard stores. Repeated no-op binding writes,
-  // stale revisions, duplicate/stale acknowledgements, and absent session purges
-  // must not reload or rewrite disk files while preserving fail-closed unreadable checks.
   it('skips reloading and rewriting on no-op receive, acknowledge, and forgetSessions', async () => {
     const time = { wall: 1_700_000_000_000, mono: 0 };
     const config = { ...fixture(), clock: { wall: () => time.wall, mono: () => time.mono } };
@@ -504,17 +492,14 @@ describe('durable subscription Fast constraints', () => {
     const timestamp = new Date('2020-01-01T00:00:00Z');
     fs.utimesSync(config.filePath(), timestamp, timestamp);
     fs.utimesSync(shard, timestamp, timestamp);
-    // Sync cache identity after utimesSync.
     store.outgoing();
     store.allows('task-1');
 
     const readFile = vi.spyOn(fs, 'readFileSync');
     const rename = vi.spyOn(fs, 'renameSync');
     try {
-      // Stale/duplicate acknowledgements are no-ops.
       await store.acknowledge('group', 'one', initial.revision, current);
       await store.acknowledge('group', 'one', initial.revision - 1, current);
-      // Re-receiving an already-bound task with a stale revision (or cached) does not touch shard or policy file.
       await store.receive(
         'owner',
         { group: 'group', revision: 1, allowFast: true, binding: { sessionId: 'task-1' } },
@@ -530,7 +515,6 @@ describe('durable subscription Fast constraints', () => {
         'task-1',
         true,
       );
-      // Forgetting an unbound session must not touch the policy file or create/rewrite shards.
       await store.forgetSessions(['never-bound'], current);
 
       expect(
@@ -544,7 +528,6 @@ describe('durable subscription Fast constraints', () => {
       expect(fs.statSync(config.filePath()).mtimeMs).toBe(timestamp.getTime());
       expect(fs.statSync(shard).mtimeMs).toBe(timestamp.getTime());
 
-      // Refreshing confirmedAt at a later time still persists policy without touching the unchanged binding shard.
       time.wall += 60_000;
       time.mono += 60_000;
       await store.receive(

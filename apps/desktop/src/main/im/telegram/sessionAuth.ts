@@ -1,12 +1,3 @@
-/**
- * main/im/telegram/sessionAuth.ts
- * ---------------------------------------------------------------------------
- * 个人 Telegram bot 的"新会话默认路由是否有可用凭证"检查 — 与
- * discord/sessionAuth.ts 同构: 检查的是模型供应商凭证(gateway key /
- * provider key / agent 登录态), 与 bot token 本身无关。设置页用它在
- * 连接卡上提示"模型没配好, bot 连上了也回不了话"。
- */
-
 import { ipcMain } from 'electron';
 
 import type { EngineKind } from '@cindy/maker-core';
@@ -89,7 +80,6 @@ export function registerTelegramSessionAuthIpc(config: ImOrchestratorConfig): vo
   if (registered) return;
   registered = true;
   ipcMain.handle(TELEGRAM_SESSION_AUTH_CHECK_CHANNEL, async (event) => {
-    // 同 discord 版注释: 读连接态会放行本机绑定自愈, 只有设置页调用, 用会抛的守卫。
     assertTrustedAppRendererEvent(event);
     return checkTelegramSessionAuth(config);
   });

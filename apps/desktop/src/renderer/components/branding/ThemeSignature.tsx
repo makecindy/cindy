@@ -6,15 +6,6 @@ import { themeService } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
 import type { ThemeSignatureDecoration, ThemeSignaturePenStroke } from '../../../shared/themeDecorations';
 
-/**
- * ThemeSignature — renders a theme package's brand signature.
- *
- * The artwork is the theme's validated path data; this component owns all
- * markup. When `write` is set it reveals the artwork once through pen strokes
- * (an SVG mask whose strokes draw in order), then drops the mask and stays
- * static. Reduced motion, or a signature without writing time, renders static.
- */
-
 interface PenTiming {
   delayMs: number;
   durationMs: number;
@@ -22,7 +13,6 @@ interface PenTiming {
 
 export interface ThemeSignatureProps {
   signature: ThemeSignatureDecoration;
-  /** Play the one-time writing animation. */
   write?: boolean;
   label: string;
   className?: string;
@@ -35,7 +25,6 @@ function penStrokes(signature: ThemeSignatureDecoration): ThemeSignaturePenStrok
   return (signature.lines ?? []).map(d => ({ d, width }));
 }
 
-/** Explicit timings win; otherwise share `writeMs` by measured stroke length. */
 function penTimings(strokes: ThemeSignaturePenStroke[], writeMs: number, lengths: number[]): PenTiming[] {
   if (strokes.every(stroke => stroke.delayMs !== undefined && stroke.durationMs !== undefined)) {
     return strokes.map(stroke => ({ delayMs: stroke.delayMs!, durationMs: stroke.durationMs! }));
@@ -63,7 +52,6 @@ export function ThemeSignature({ signature, write = false, label, className, sty
   const penRefs = useRef<Array<SVGPathElement | null>>([]);
   const finishedRef = useRef(new Set<number>());
 
-  // Lengths are measured once from the mounted pen paths before the first frame paints.
   useLayoutEffect(() => {
     if (!writing) return;
     const lengths = strokes.map((_, i) => {
@@ -78,8 +66,6 @@ export function ThemeSignature({ signature, write = false, label, className, sty
 
   useEffect(() => {
     if (!writing || !timings) return;
-    // Strokes report their own end; the timer only guards against a missed
-    // animationend (hidden window, throttled frames) so the mask never lingers.
     const end = Math.max(0, ...timings.map(t => t.delayMs + t.durationMs));
     const timer = window.setTimeout(() => setWritingSignature(null), end + 500);
     return () => window.clearTimeout(timer);
@@ -110,13 +96,11 @@ export function ThemeSignature({ signature, write = false, label, className, sty
           <mask id={maskId} maskUnits="userSpaceOnUse" x={x - pad} y={y - pad} width={w + pad * 2} height={h + pad * 2}>
             {strokes.map((stroke, i) => (
               <path
-                // Pen order is the artwork's own order; it never changes while mounted.
                 key={i}
                 ref={el => { penRefs.current[i] = el; }}
                 d={stroke.d}
                 pathLength={1}
                 fill="none"
-                // Luminance mask: white only reveals the artwork; it is not an interface color.
                 stroke="white"
                 strokeWidth={stroke.width ?? defaultPenWidth}
                 strokeLinecap="round"
@@ -151,7 +135,6 @@ export function ThemeSignature({ signature, write = false, label, className, sty
   );
 }
 
-/** The active theme's signature, following theme switches. */
 export function useActiveThemeSignature(): ThemeSignatureDecoration | undefined {
   const [theme, setTheme] = useState<Theme | null>(() => themeService.getCurrentTheme());
   useEffect(() => themeService.onDidChangeTheme(setTheme), []);
@@ -160,7 +143,6 @@ export function useActiveThemeSignature(): ThemeSignatureDecoration | undefined 
 
 let startupSignatureWritten = false;
 
-/** The startup brand stage writes the signature once per app launch. */
 export function claimStartupSignatureWrite(): boolean {
   if (startupSignatureWritten) return false;
   startupSignatureWritten = true;

@@ -15,29 +15,21 @@ import { clearLegacyBillingIntentStorage, newBillingIdempotencyKey } from './che
 export type BillingCheckoutPhase =
   'IDLE' | 'CREATING' | 'AWAITING_PAYMENT' | 'COMPLETED' | 'FAILED' | 'EXPIRED' | 'CANCELED';
 
-/**
- * In-memory only. A checkout session belongs to the open dialog: closing it
- * discards the intent, and the next selection generates a fresh idempotency
- * key. The server verifies and replaces any stale payment action on create.
- */
 export type BillingCheckoutIntent =
   | { kind: 'TOPUP'; idempotencyKey: string; request: CreateBillingTopupRequest }
   | {
       kind: 'GIFT_CARD';
       idempotencyKey: string;
       request: CreateBillingGiftCardOrderRequest;
-      /** 单张面额，供支付弹窗写「礼品卡 ¥100 × 2」。 */
       unitAmount: string;
     }
   | { kind: 'SUBSCRIPTION'; idempotencyKey: string; request: CreateBillingSubscriptionRequest }
   | { kind: 'TOPUP_RETRY'; idempotencyKey: string; orderId: string };
 
-/** 创建订单时服务端明确拒绝的原因；其它失败（网络、5xx）统一按请求失败说明。 */
 export type BillingCheckoutFailure = 'GIFT_CARD_LIMIT_REACHED' | 'GIFT_CARD_AMOUNT_TOO_LARGE';
 
 export type BillingCheckoutState = {
   open: boolean;
-  /** TOPUP 是一次性订单（充值或礼品卡，见 isGiftCardCheckout）；SUBSCRIPTION 是订阅首购。 */
   kind: 'TOPUP' | 'SUBSCRIPTION' | null;
   phase: BillingCheckoutPhase;
   intent: BillingCheckoutIntent | null;
@@ -58,7 +50,6 @@ const INITIAL_STATE: BillingCheckoutState = {
   failure: null,
 };
 
-/** 这次结算买的是礼品卡：重试后的新订单仍带着同一个礼品卡意图。 */
 export function isGiftCardCheckout(state: BillingCheckoutState): boolean {
   return state.order?.productKind === 'GIFT_CARD' || state.intent?.kind === 'GIFT_CARD';
 }
@@ -90,10 +81,7 @@ export function useBillingCheckout(accountId: string | null) {
   const [state, setState] = useState<BillingCheckoutState>(INITIAL_STATE);
   const stateRef = useRef(state);
   const mountedRef = useRef(true);
-  // 会话代次：close/切换账号使当前会话失效，迟到的异步响应不得重开已结束的会话。
   const sessionRef = useRef(0);
-  // 请求锁按会话持有：记录在途请求所属代次。旧会话的在途请求不阻断新会话发起，
-  // 且其结束时不会误释放新会话已持有的锁。
   const inFlightRef = useRef<number | null>(null);
   stateRef.current = state;
 
@@ -152,7 +140,6 @@ export function useBillingCheckout(accountId: string | null) {
     }
   }, []);
 
-  // 结算发出前统一登记。TapDB 客户端负责对登记请求去重和节流。
   const withCheckoutRequest = useCallback((session: number, request: () => Promise<void>) => {
     return withRequestLock(session, () => {
       void registerTapdbChargeAliasForCheckout();
@@ -302,8 +289,6 @@ export function useBillingCheckout(accountId: string | null) {
       });
       return;
     }
-    // Create request failed before any business object existed: replay the
-    // same in-memory intent (same idempotency key) once more.
     if (current.intent?.kind === 'TOPUP' && !current.order) {
       const intent = current.intent;
       const session = sessionRef.current;
@@ -398,9 +383,6 @@ export function useBillingCheckout(accountId: string | null) {
     });
   }, [applyOrder, flagError, withRequestLock]);
 
-  // Closing the dialog ends the checkout session entirely: the generation bump
-  // invalidates in-flight responses so they cannot reopen the dialog, and the
-  // next selection starts over with a new idempotency key.
   const close = useCallback(() => {
     sessionRef.current += 1;
     inFlightRef.current = null;

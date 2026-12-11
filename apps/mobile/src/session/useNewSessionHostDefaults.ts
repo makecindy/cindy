@@ -65,7 +65,6 @@ export function useNewSessionHostDefaults({
     hostDraftDefaultsRef.current = next;
     setHostDraftDefaults(next);
   }), [selectedDeviceId]);
-  // 在途读取:切 agent 时等它读完再选模型,避免先落目录默认、又因已手动切换而再也补不回来。
   const hostDraftDefaultsLoadRef = useRef<{
     deviceId: string;
     byAgent: Partial<Record<NewSessionAgentKind, Promise<void>>>;
@@ -102,8 +101,6 @@ export function useNewSessionHostDefaults({
           return maker.getNewMakerDefaults(agentKind);
         }, { maxAttempts: 2 }).catch(() => undefined);
         if (!isCurrent()) return null;
-        // 被控端刚启动、渲染进程还没推来草稿时回 {}:稍后重读,不把它当成「从未选过模型」;
-        // 有限次后(含不带该字段的旧被控端)按无默认处理。读取失败不重读。
         if (defaults === undefined || isHostDraftDefaultsReady(defaults) || attempt >= 2) {
           if (!isHostDraftDefaultsReady(defaults)) {
             if (cached) return { runtime: cached.byAgent[agentKind] ?? null };
@@ -124,8 +121,6 @@ export function useNewSessionHostDefaults({
       const { runtime } = result;
       const liveModelGroup =
         modelGroupUpdateSeqRef.current === modelGroupSeqAtStart ? result.selectedModelGroup : undefined;
-      // Publish each engine as soon as it settles. Leaving this page while an
-      // unrelated engine is slow must not discard a successful default.
       const snapshot: NewSessionHostDefaults = {
         deviceId,
         byAgent: { ...hostDraftDefaultsRef.current?.byAgent, [kind]: runtime, ...hostChoiceOverridesRef.current.get(deviceId) },
@@ -135,9 +130,6 @@ export function useNewSessionHostDefaults({
             ? { selectedModelGroup: hostDraftDefaultsRef.current.selectedModelGroup }
             : {}),
       };
-      // A failed optional engine must not discard another engine's successful read.
-      // Unknown engines stay absent from the cross-page cache; this visit may still
-      // fall back after the read has failed, as before.
       const cacheable: NewSessionHostDefaults = {
         deviceId,
         byAgent: {
@@ -153,7 +145,6 @@ export function useNewSessionHostDefaults({
         byAgent: { ...snapshot.byAgent, ...remembered?.byAgent, ...hostChoiceOverridesRef.current.get(deviceId) },
         ...(remembered?.selectedModelGroup !== undefined ? { selectedModelGroup: remembered.selectedModelGroup } : {}),
       };
-      // 同步更新镜像:等待中的切 agent 回调在下一次渲染前就要读到结果。
       hostDraftDefaultsRef.current = next;
       setHostDraftDefaults(next);
       if (liveModelGroup !== undefined) {
@@ -171,8 +162,6 @@ export function useNewSessionHostDefaults({
       unsubscribe();
     };
   }, [deviceLinkStatus, maker, openLink, selectedDeviceId, outboxOwner]);
-  // 只等目标 agent 的默认读完(读完、失败都算);没有在途读取(离线 / 未选设备)时不等,
-  // 按目录默认继续。effect 重跑会换一份新的在途读取,跟着等新的那份(有限次)。
   const waitHostDraftDefaults = useCallback(async (deviceId: string, agentKind: NewSessionAgentKind) => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (hostDraftDefaultsRef.current?.deviceId === deviceId
@@ -184,8 +173,6 @@ export function useNewSessionHostDefaults({
   }, []);
   const hostDefaultsSettled = !!selectedDeviceId && hostDraftDefaults?.deviceId === selectedDeviceId
     && draft.agentKind in hostDraftDefaults.byAgent;
-  // 本页已写回被控电脑的选择(按设备、agent):优先于读取结果,避免选择前发出的读取
-  // 晚到后把旧模型带回来(切到别的 agent 再切回时)。
   const hostChoiceOverridesRef = useRef(new Map<string, Partial<Record<NewSessionAgentKind, NewSessionRuntime>>>());
   const hostChoiceOwnerRef = useRef(outboxOwner);
   if (hostChoiceOwnerRef.current !== outboxOwner) {
@@ -205,10 +192,6 @@ export function useNewSessionHostDefaults({
     },
     [],
   );
-  // 在新建任务页选的模型 / 档位写回被控电脑的新建任务默认(与桌面远程新建同一写法
-  // maker:apply-new-maker-draft-pref active=true),下次在这台电脑上新建任务——不论手机、
-  // 桌面还是远程桌面——默认都是它。由选择入口发请求,本 effect 在草稿提交后读最终值写出;
-  // 写失败不打扰,本页草稿照常生效。远程 Agent(模型属于另一台电脑)不写回被控电脑。
   const [hostChoiceRequest, setHostChoiceRequest] = useState<{ seq: number; markModelChoice: boolean } | null>(null);
   const hostChoiceSentSeqRef = useRef(0);
   const requestHostChoiceWrite = useCallback((markModelChoice: boolean) => {
@@ -231,7 +214,6 @@ export function useNewSessionHostDefaults({
       fast: fastMode,
       ...(clearModelGroup ? { modelGroup: null } : {}),
     }).catch(() => undefined);
-    // 记下本页选择:切到别的 agent 再切回时取到它,不被在途或更早的读取结果覆盖。
     const overrides = hostChoiceOverridesRef.current;
     overrides.set(selectedDeviceId, {
       ...overrides.get(selectedDeviceId),

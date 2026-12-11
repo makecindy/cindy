@@ -161,7 +161,6 @@ describe('payloadSummary', () => {
       ],
     });
 
-    // 中间空行计入改动行；结尾换行不额外多算一行。
     expect(buildPayloadToolDiff('Write', { file_path: '/repo/a.txt', content: 'a\n\nb' })?.insertions).toBe(3);
     expect(buildPayloadToolDiff('Write', { file_path: '/repo/a.txt', content: 'a\n' })?.insertions).toBe(1);
 
@@ -170,7 +169,6 @@ describe('payloadSummary', () => {
   });
 
   it('builds pi edit diffs from both the declared edits[] and the legacy top-level shape', () => {
-    // 声明 schema 形态:{ path, edits: [{ oldText, newText }] }。
     expect(buildPayloadToolDiff('edit', {
       path: '/repo/app.ts',
       edits: [
@@ -187,7 +185,6 @@ describe('payloadSummary', () => {
       ],
     });
 
-    // legacy 顶层单段:{ path, oldText, newText } —— 必须产出真实 diff 而非空段。
     expect(buildPayloadToolDiff('edit', {
       path: '/repo/app.ts',
       oldText: 'old A\nold B',
@@ -199,7 +196,6 @@ describe('payloadSummary', () => {
       segments: [{ key: 'edit:0', oldString: 'old A\nold B', newString: 'new A' }],
     });
 
-    // pi write 用 path + content。
     expect(buildPayloadToolDiff('write', {
       path: '/repo/new.ts',
       content: 'line A\nline B',
@@ -418,8 +414,6 @@ describe('payloadSummary', () => {
       previewText: '内联图片数据 · PNG · 2 B',
     });
 
-    // 约 1 MiB 的内联图片:档位要按取整后的展示值选,不能留在 KB 档显示 "1024 KB"。
-    // 1048575 字节的 base64 载荷,按解码后的字节数计(无 padding)。
     const nearMibB64 = 'A'.repeat(1398100);
     expect(summarizeMessagePayloadBody(buildAttachmentPayload({
       kind: 'image',
@@ -580,7 +574,6 @@ describe('payloadSummary', () => {
     expect(media).toEqual([
       { kind: 'audio', previewable: false, title: '雨后城市', url: 'cindy-media://blobs/aa.mp3' },
     ]);
-    // fallback 数组同样双协议。
     expect(extractPayloadToolResultMedia(JSON.stringify({
       xdt_audio_urls: ['cindy-media://blobs/bb.mp3', 'file:///etc/x.mp3'],
     }))).toEqual([
@@ -614,7 +607,6 @@ describe('payloadSummary', () => {
         url: 'cindy-media://blobs/1122334455aa.mp4',
       },
     ]);
-    // 非托管协议仍然被过滤,不放行任意 scheme
     expect(extractPayloadToolResultMedia(JSON.stringify({
       xdt_image_url: 'file:///etc/passwd',
       xdt_image_urls: ['javascript:alert(1)'],
@@ -657,19 +649,11 @@ describe('payloadSummary', () => {
 
     expect(payloadMediaKindLabel('audio')).toBe('音频');
     expect(isPayloadDesktopLocalMediaUrl('xdt-audio://track')).toBe(true);
-    // 媒体总仓 blob 地址走 remote-media resolver 取件,同属"桌面端本机媒体"
     expect(isPayloadDesktopLocalMediaUrl('cindy-media://blobs/aa11bb22.png')).toBe(true);
     expect(isPayloadDirectPreviewableUrl('cindy-media://blobs/aa11bb22.png')).toBe(false);
     expect(isPayloadDirectPreviewableUrl('data:image/png;base64,aaa')).toBe(true);
   });
 
-  // Test value: parseToolResultPayload runs on every tool result when desktop
-  // builds ask-user context and when mobile normalizes a transcript. It now
-  // skips JSON.parse unless the first non-whitespace character is `{`, since
-  // plain-text tool output would otherwise throw (~10us each). Nothing else
-  // tested this parser directly. These cases fix the boundary: JSON objects
-  // led by RFC 8259 whitespace still parse; text, arrays and other JSON values
-  // stay null. Minimal failing input: "\n {...}". Tier: unit.
   it('parses tool result objects led by JSON whitespace and rejects everything else', () => {
     const envelope = { ok: true, result: { xdt_card_turn_end: true, xdt_card_id: 'card-1' } };
     for (const text of [JSON.stringify(envelope), ` \t\r\n${JSON.stringify(envelope, null, 2)}\n`]) {
@@ -683,19 +667,6 @@ describe('payloadSummary', () => {
   });
 });
 
-/*
- * 测试价值（fix 历史 → 性质）
- * - 生产入口与可观察结果：聊天里内联图片的「· 1.0 MB」（summarizeMessagePayloadBody）、文件预览的
- *   formatByteSize、工具结果压缩说明的 formatToolResultCompactionBytes，以及 Write/Edit 卡片的 +N/-N。
- * - Bug 依据：d57c4de8f97 / 874d9d7028f（档位按未取整值选，1048575 B 显示成「1024 KB」，三处各修一次）；
- *   1fadcc491cd（中间空行不计入 +N/-N）。
- * - 现有覆盖缺口：相邻用例只钉 1048575 一个边界；这里对所有字节数断言：展示值 < 1024（最高档除外）、
- *   换算回字节后误差 ≤ 5%、随字节数单调不减；行数等于「按换行切分、去掉结尾哨兵」的参考模型。
- * - 回退验证（换入各 fix 的父版本，四条性质全部失败）：874d9d7028f 前 formatByteSize / 内联图片在
- *   1048575 B 显示「1024.0 KB」「1024 KB」；d57c4de8f97 前 formatToolResultCompactionBytes 同一输入失败；
- *   1fadcc491cd 前 Write 内容 `"\na"` 只计 +1。
- * - tier：unit（纯函数，固定 seed）；单文件实测约 0.6 秒（内联图片性质构造 ≤2.8 MB 字符串，限 40 次）。
- */
 describe('properties from fix history', () => {
   const UNIT = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 } as Record<string, number>;
   const parseLabel = (label: string) => {
@@ -703,7 +674,6 @@ describe('properties from fix history', () => {
     expect(match, label).not.toBeNull();
     return { value: Number(match![1]), unit: match![2], bytes: Number(match![1]) * UNIT[match![2]] };
   };
-  // 偏向各档边界附近：k·1024^u ± 小偏移。
   const bytes = fc.oneof(
     fc.integer({ min: 1, max: 4 * 1024 ** 3 }),
     fc
@@ -731,7 +701,6 @@ describe('properties from fix history', () => {
   });
 
   it('inline image payload sizes follow the same unit rule', () => {
-    // 只取 KB/MB 边界附近，base64 载荷保持在 ~2.8 MB 以内控制耗时。
     const size = fc.oneof(
       fc.integer({ min: 1, max: 4096 }),
       fc.integer({ min: -400, max: 400 }).map((delta) => 1024 ** 2 + delta),

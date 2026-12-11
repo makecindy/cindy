@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import type { WindowsListenerIdentity } from './windowsLlamaListener.js';
+import type { createWindowsLlamaRecovery } from './windowsLlamaRecovery.js';
 import { llamaCppProcessCommand } from './llamaCppProcess.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import {
@@ -8,6 +10,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
@@ -19,7 +22,6 @@ import { promisify } from 'node:util';
 import {
   LLAMACPP_DEFAULT_CONTEXT,
   llamaCppModelPreset,
-  LLAMACPP_MANAGED_ORIGIN,
   LLAMACPP_MANAGED_PORT,
   validLlamaCppRepo,
   validLlamaCppFile,
@@ -29,6 +31,7 @@ import {
 } from '../../shared/llamaCpp.js';
 import {
   downloadLlamaCppAsset,
+  type LlamaCppDownloadPorts,
   LlamaCppResumeReadError,
   hfDownloadUrl,
   llamaCppPlatform,
@@ -36,11 +39,11 @@ import {
   resolveLlamaCppRelease,
   selectGgufShards,
 } from './llamaCppDownloads.js';
-import { windowsTarBin } from './ollamaInstall.js';
+import { windowsTarBin } from './windowsTarBin.js';
 import {
   createDownloadProgressReporter,
   type DownloadProgressReporter,
-} from '../downloader/index.js';
+} from '../downloader/service.js';
 import { readModelContextLimits } from '../maker-host/model-context-limit-store.js';
 import { assertManagedLlamaCppProvider } from './managedLlamaCppProvider.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
@@ -51,6 +54,8 @@ import {
   type ReviewOwnerLivenessHandle,
 } from '../reviewer/reviewOwnerLiveness.js';
 
+type Writer = <T>(operation: () => Promise<T>) => Promise<T>;
+const direct: Writer = operation => operation();
 const exec = promisify(execFile);
 function isMissingOrCorruptRecord(error: unknown): boolean {
   return error instanceof SyntaxError || (error as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -83,7 +88,10 @@ export function createLlamaCppService(
   userDataDir: string,
   contextLimits: () => Record<string, number> = () => ({}),
   validateConnection: () => Promise<void> = async () => {},
+  port: number = LLAMACPP_MANAGED_PORT,
+  windowsRecovery?: ReturnType<typeof createWindowsLlamaRecovery>,
 ) {
+  const origin = `http://127.0.0.1:${port}`;
   const root = path.join(userDataDir, 'llamacpp-runtime');
   const modelsRoot = path.join(root, 'models');
   let child: ChildProcess | undefined;
@@ -105,6 +113,9 @@ export function createLlamaCppService(
       if (typeof saved?.binary !== 'string' || typeof saved?.version !== 'string') return;
       const binary = path.resolve(root, saved.binary);
       if (!binary.startsWith(`${root}${path.sep}`) || !(await stat(binary)).isFile()) return;
+      const physicalRoot = await realpath(root);
+      const target = await realpath(binary);
+      if (!target.startsWith(physicalRoot + path.sep)) throw new Error('RUNTIME_OWNED_ELSEWHERE');
       return { binary, version: saved.version };
     } catch (error) {
       if (isMissingOrCorruptRecord(error)) return;
@@ -136,8 +147,6 @@ export function createLlamaCppService(
         )
           result.push(record);
       } catch (error) {
-        // Missing/corrupt records are not models; I/O failures are not evidence
-        // of removal and must never publish a partial authoritative inventory.
         if (!isMissingOrCorruptRecord(error)) throw error;
       }
     }
@@ -150,14 +159,13 @@ export function createLlamaCppService(
     let externalHealthy = false;
     if (externalOwner === 'alive') {
       try {
-        const health = await fetch(`${LLAMACPP_MANAGED_ORIGIN}/health`, {
+        const health = await fetch(`${origin}/health`, {
           signal: AbortSignal.timeout(3000),
           redirect: 'error',
         });
         await health.body?.cancel();
         externalHealthy = health.ok;
       } catch {
-        // A live owner still blocks mutation when its model server is unavailable.
       }
     }
     return {
@@ -192,8 +200,6 @@ export function createLlamaCppService(
         if (!lock.held) throw new Error('BUSY');
         if (await hasExternalOwner()) throw new Error('RUNTIME_OWNED_ELSEWHERE');
         signal.throwIfAborted();
-        // Deletion shares this lock. A stale window must not install/download
-        // or change context after the managed connection has been removed.
         await validateConnection();
         signal.throwIfAborted();
         return fn();
@@ -204,6 +210,7 @@ export function createLlamaCppService(
   async function exclusive<T>(
     kind: NonNullable<LlamaCppSnapshot['operation']>['kind'],
     fn: (signal: AbortSignal) => Promise<T>,
+    writer: Writer = direct,
   ): Promise<T> {
     if (operation || disposing || stopping) throw new Error('BUSY');
     const current = new AbortController();
@@ -224,7 +231,7 @@ export function createLlamaCppService(
       resolveSettled = resolve;
     });
     try {
-      if (kind === 'start') return await fn(current.signal);
+      if (kind === 'start') return await writer(() => fn(current.signal));
       return await mutateConfiguration(current.signal, () => fn(current.signal));
     } finally {
       controller = undefined;
@@ -266,7 +273,6 @@ export function createLlamaCppService(
       let exited = false;
       let treeSettled = !windows;
       const timeout = setTimeout(() => {
-        // The caller stops waiting, but late exit/tree completion still owns cleanup.
         clearTimeout(force);
         reject(new Error('STOP_TIMEOUT'));
       }, 4_000);
@@ -278,7 +284,6 @@ export function createLlamaCppService(
       const done = () => {
         if (!exited || !treeSettled) return;
         cleanup();
-        // Removal may immediately probe the proof; finish closing it before returning.
         void Promise.resolve(ownerProof === proof ? closeOwnerProof() : undefined).then(resolve);
       };
       const onExit = () => {
@@ -292,8 +297,6 @@ export function createLlamaCppService(
       };
       previous.once('exit', onExit);
       if (windows) {
-        // Do not kill the router first: taskkill needs its live parent identity
-        // to enumerate workers. Router exit alone does not settle tree cleanup.
         killProcessTree(previous.pid, previous, (treeTerminated) => {
           if (!treeTerminated) return;
           treeSettled = true;
@@ -302,10 +305,10 @@ export function createLlamaCppService(
       } else previous.kill('SIGTERM');
     });
   }
-  async function install(): Promise<void> {
+  async function install(ports: LlamaCppDownloadPorts): Promise<void> {
     return exclusive('install', async (signal) => {
       if (await installed()) return;
-      const asset = await resolveLlamaCppRelease(signal);
+      const asset = await resolveLlamaCppRelease(signal, ports);
       await mkdir(root, { recursive: true });
       const staging = await mkdtemp(path.join(root, 'install-'));
       let unpublished: string | undefined;
@@ -326,6 +329,7 @@ export function createLlamaCppService(
           },
           false,
           { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
+          ports,
         );
         reporter.setPhase('installing');
         const unpacked = path.join(staging, 'unpacked');
@@ -348,10 +352,6 @@ export function createLlamaCppService(
             binary: path.relative(root, path.join(destination, relative)),
           }),
         );
-        // installed() already rejected this manifest under the configuration
-        // lock. Discard only that unusable pointer before publishing, so Windows
-        // never has to rename over an existing file. A failed repair stays
-        // uninstalled; there is no healthy installation to back up or restore.
         await rm(manifest, { force: true });
         await rename(path.join(staging, 'current.json'), manifest);
         unpublished = undefined;
@@ -364,10 +364,10 @@ export function createLlamaCppService(
       }
     });
   }
-  async function download(input: LlamaCppDownloadInput): Promise<void> {
+  async function download(input: LlamaCppDownloadInput, ports: LlamaCppDownloadPorts): Promise<void> {
     return exclusive('download', async (signal) => {
       operation!.model = input;
-      const repository = await resolveHfRepository(input.repo, signal);
+      const repository = await resolveHfRepository(input.repo, signal, ports);
       const shards = selectGgufShards(repository.files, input.file);
       const id = managedModelId(input.repo, shards[0]!.name);
       if ((await models()).some((m) => m.id === id)) return;
@@ -403,7 +403,6 @@ export function createLlamaCppService(
                 'hf',
                 AbortSignal.any([signal, attempt.signal]),
                 (n, event) => {
-                  // A transfer stopped by pause may still report its last bytes.
                   if (operation!.paused) return;
                   operation!.completed = completed + n;
                   operation!.bytesPerSecond = event?.speedBps ?? 0;
@@ -414,11 +413,10 @@ export function createLlamaCppService(
                   onRetry: reporter.callbacks.onRetry,
                   onVerifying: reporter.callbacks.onVerifying,
                 },
+                ports,
               );
               break;
             } catch (error) {
-              // Reuse the paused operation so neither this loop nor its outer cleanup
-              // discards an unreadable prefix. Only an explicit resume retries it.
               if (!signal.aborted && error instanceof LlamaCppResumeReadError) pause();
               if (signal.aborted || attempt.signal.reason !== 'DOWNLOAD_PAUSED') throw error;
             } finally {
@@ -433,8 +431,6 @@ export function createLlamaCppService(
         try {
           await rename(staging, path.join(modelsRoot, id));
         } catch (error) {
-          // Another instance may have atomically published this model first.
-          // Never remove its directory; only our private staging is disposable.
           if (
             !['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(
               (error as NodeJS.ErrnoException).code ?? '',
@@ -462,7 +458,6 @@ export function createLlamaCppService(
   }
   async function reuseRuntime(reload: boolean, signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted();
-    // Running services keep their configuration until an explicit restart.
     if (child) return ready && !reload;
     let owner;
     try {
@@ -483,7 +478,7 @@ export function createLlamaCppService(
     if (status === 'ended') return false;
     if (status !== 'alive') throw new Error('BUSY');
     if (reload) throw new Error('BUSY');
-    const health = await fetch(`${LLAMACPP_MANAGED_ORIGIN}/health`, {
+    const health = await fetch(`${origin}/health`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
       redirect: 'error',
     });
@@ -492,10 +487,8 @@ export function createLlamaCppService(
     if (!health.ok) throw new Error('BUSY');
     return true;
   }
-  async function start(reload = false): Promise<void> {
+  async function start(reload = false, assertWritable: () => void = () => {}, writer: Writer = direct): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
-    // A download owns mutation, not inference. This branch may only reuse the
-    // existing child; its operation signal prevents a late read surviving stop.
     if (operation?.kind === 'download' && child && controller) {
       const signal = controller.signal;
       const running = child;
@@ -504,41 +497,47 @@ export function createLlamaCppService(
     }
     if (starting) {
       await starting;
-      return start(reload);
+      return start(reload, assertWritable, writer);
     }
     starting = exclusive('start', async (signal) => {
-      // Borrowing a running service is read-only, even while its owner holds
-      // the configuration lock for a large download. All reads remain canceled
-      // by the existing start operation; mutations still recheck under the lock.
+      signal.throwIfAborted();
+      assertWritable();
       if (await reuseRuntime(reload, signal)) return;
       signal.throwIfAborted();
+      assertWritable();
       await mkdir(root, { recursive: true });
       return withCrossProcessLock(
         path.join(root, 'server-start.lock'),
-        { label: 'llamacpp startup', waitMs: 35_000 },
+        { label: 'llamacpp startup', waitMs: 35_000, beforeAttempt: assertWritable },
         async (lock) => {
           if (!lock.held) throw new Error('BUSY');
-          // Own the entire startup, including its first filesystem read. Stop
-          // cancels this same operation; late scans cannot resurrect a runtime.
           signal.throwIfAborted();
-          // A different instance may have deleted the connection while this
-          // start waited. Read the provider again under the same lock as delete.
           await validateConnection();
           signal.throwIfAborted();
           if (await reuseRuntime(reload, signal)) return;
           const preset = await currentPreset(signal);
           const runtime = await installed();
           if (!runtime) throw new Error('NOT_INSTALLED');
+          assertWritable();
           await stopAndWait();
+          assertWritable();
           await mkdir(modelsRoot, { recursive: true });
           const presets = path.join(root, 'models.ini');
+          assertWritable();
           await writeFile(presets, preset);
-          // Never claim or stop another application's server on the managed port.
-          await new Promise<void>((resolve, reject) => {
+          const checkPort = () => new Promise<void>((resolve, reject) => {
             const probe = createServer();
-            probe.once('error', () => reject(new Error('PORT_CONFLICT')));
-            probe.listen(LLAMACPP_MANAGED_PORT, '127.0.0.1', () => probe.close(() => resolve()));
+            probe.once('error', reject);
+            probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()));
           });
+          try {
+            await checkPort();
+          } catch (error) {
+            if (!windowsRecovery || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw new Error('PORT_CONFLICT');
+            const record = await readFile(path.join(root, 'server-owner.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null);
+            await windowsRecovery.reclaim(port, record, signal, assertWritable);
+            await checkPort().catch(() => { throw new Error('PORT_CONFLICT'); });
+          }
           signal.throwIfAborted();
           const env = Object.fromEntries(
             Object.entries(process.env).filter(([key]) => {
@@ -553,7 +552,7 @@ export function createLlamaCppService(
             '--host',
             '127.0.0.1',
             '--port',
-            String(LLAMACPP_MANAGED_PORT),
+            String(port),
             '--models-dir',
             modelsRoot,
             '--models-max',
@@ -564,6 +563,7 @@ export function createLlamaCppService(
             '1',
             '--jinja',
           ]);
+          assertWritable();
           const running = spawn(command.binary, command.args, {
             cwd: path.dirname(runtime.binary),
             env: { ...env, LLAMA_CACHE: path.join(root, 'cache') },
@@ -577,8 +577,6 @@ export function createLlamaCppService(
             failed = true;
             if (child === running) {
               child = undefined;
-              // Once stop begins, its exit + tree barrier owns proof cleanup,
-              // including completion after STOP_TIMEOUT.
               if (ready) closeOwnerProof();
               ready = false;
             }
@@ -587,8 +585,6 @@ export function createLlamaCppService(
             failed = true;
             if (child === running) {
               child = undefined;
-              // Once stop begins, its exit + tree barrier owns proof cleanup,
-              // including completion after STOP_TIMEOUT.
               if (ready) closeOwnerProof();
               ready = false;
             }
@@ -599,42 +595,41 @@ export function createLlamaCppService(
               if (failed) throw new Error('START_FAILED');
               let healthy = false;
               try {
-                const res = await fetch(`${LLAMACPP_MANAGED_ORIGIN}/health`, {
+                const res = await fetch(`${origin}/health`, {
                   signal: AbortSignal.any([signal, AbortSignal.timeout(500)]),
                   redirect: 'error',
                 });
                 await res.body?.cancel();
                 healthy = res.ok;
               } catch {
-                /* wait for owned child to bind */
               }
               signal.throwIfAborted();
               if (failed || child !== running) throw new Error('START_FAILED');
               if (healthy) {
-                // Only health polling retries. Publication owns a local proof
-                // until it succeeds; every failed/late completion closes it.
                 const proof = await startReviewOwnerLiveness();
                 try {
                   signal.throwIfAborted();
                   if (failed || child !== running) throw new Error('START_FAILED');
                   const ownerFile = path.join(root, 'server-owner.json');
-                  const temporary = `${ownerFile}.${randomUUID()}.tmp`;
-                  try {
-                    await writeFile(
-                      temporary,
-                      JSON.stringify({ identity: proof.identity, preset }),
-                      {
-                        mode: 0o600,
-                        flag: 'wx',
-                      },
-                    );
-                    signal.throwIfAborted();
-                    if (failed || child !== running) throw new Error('START_FAILED');
-                    // Never truncate the last probeable identity. A failed
-                    // replacement leaves it intact; there is no delete fallback.
-                    await rename(temporary, ownerFile);
-                  } finally {
-                    await rm(temporary, { force: true });
+                  const publishOwner = async (windowsListener?: WindowsListenerIdentity) => {
+                    const temporary = ownerFile + '.' + randomUUID() + '.tmp';
+                    try {
+                      signal.throwIfAborted();
+                      if (failed || child !== running) throw new Error('START_FAILED');
+                      assertWritable();
+                      await writeFile(temporary, JSON.stringify({ identity: proof.identity, preset, windowsListener }), { mode: 0o600, flag: 'wx' });
+                      signal.throwIfAborted();
+                      if (failed || child !== running) throw new Error('START_FAILED');
+                      assertWritable();
+                      await rename(temporary, ownerFile);
+                    } finally {
+                      await rm(temporary, { force: true });
+                    }
+                  };
+                  await publishOwner();
+                  if (windowsRecovery) {
+                    const identity = await windowsRecovery.capture(port, running.pid, signal);
+                    if (identity) await publishOwner(identity);
                   }
                   signal.throwIfAborted();
                   if (failed || child !== running) throw new Error('START_FAILED');
@@ -655,25 +650,29 @@ export function createLlamaCppService(
         },
         signal,
       );
-    });
+    }, writer);
     try {
       await starting;
     } finally {
       starting = undefined;
     }
   }
-  async function stopRequested(afterStop?: () => Promise<void>): Promise<void> {
+  async function stopRequested(afterStop?: () => Promise<void>, assertWritable?: () => void, writer: Writer = direct): Promise<void> {
     if (stopping) {
       await stopping;
-      if (afterStop) return stopRequested(afterStop);
+      if (afterStop) return stopRequested(afterStop, assertWritable, writer);
       return;
     }
     stopping = (async () => {
+      assertWritable?.();
       cancel();
       await settled;
       await starting?.catch(() => {});
-      await stopAndWait();
-      await afterStop?.();
+      await writer(async () => {
+        assertWritable?.();
+        await stopAndWait();
+        await afterStop?.();
+      });
     })();
     try {
       await stopping;
@@ -732,7 +731,6 @@ export function getManagedLlamaCppService(userDataDir: string): LlamaCppService 
     assertManagedLlamaCppProvider,
   ));
 }
-/** Deletion must not create a runtime merely to stop it. */
 export async function stopManagedLlamaCppService(
   deleteConnection: () => Promise<void>,
 ): Promise<void> {

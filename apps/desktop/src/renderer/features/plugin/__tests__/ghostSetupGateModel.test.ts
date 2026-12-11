@@ -1,14 +1,8 @@
-/**
- * Setup gate dialog description formatting coverage (missing vs reauth wording).
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { GhostSetupStatus } from '../../../../shared/ghost';
 import { formatSetupGateDescription } from '../lib/ghostSetupGateModel';
 
-/** 假翻译器:分隔符返回真实中文值,正文 key 返回「key + 插值」便于断言。 */
 const t = (key: string, options?: Record<string, unknown>) => {
   if (key === 'settings.ghosts.setupGate.anySeparator') return ' 或 ';
   if (key === 'settings.ghosts.setupGate.groupSeparator') return '、';

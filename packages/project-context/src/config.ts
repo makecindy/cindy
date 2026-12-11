@@ -4,10 +4,6 @@ import yaml from 'js-yaml';
 import type { ConfigFile } from './types.js';
 
 export const CONTEXT_DIR = '.cindy/project-knowledge';
-/**
- * 品牌迁移前的旧目录约定（2026-07-20 起硬切为 `.cindy/`）。只在命令入口做一次性
- * 搬迁（rename），除此之外代码不再识别 `.xdmaker` 路径。
- */
 export const LEGACY_CONTEXT_ROOT = '.xdmaker';
 export const CONTEXT_ROOT = '.cindy';
 export const CONFIG_FILENAME = 'config.yaml';
@@ -15,13 +11,6 @@ export const MANIFEST_FILENAME = 'manifest.yaml';
 export const MODULES_SUBDIR = 'modules';
 export const CONCERNS_SUBDIR = 'concerns';
 export const LOCK_FILENAME = '.lock';
-/**
- * Pre-rendered TOC for session-time injection. Written by init/update/refresh after
- * manifest is updated. Consumers (e.g. apps/desktop) read this file directly instead
- * of dynamically extracting summaries from every .md at session start. Source of
- * truth for module summaries remains the `## 是什么` H2 section of each module .md;
- * this file is a derived artifact, regenerated whenever knowledge changes.
- */
 export const TOC_FILENAME = 'TOC.md';
 
 const DEFAULT_CONFIG: ConfigFile = {
@@ -60,11 +49,6 @@ export function resolvePaths(repoRoot: string): ResolvedPaths {
   };
 }
 
-/**
- * 一次性把旧 `.xdmaker/` 目录搬迁为 `.cindy/`（幂等，失败静默——调用方随后会按
- * `.cindy` 缺失的语义正常报错/初始化）。`.cindy` 已存在时逐个搬缺失的子项，
- * 搬空后删掉旧空壳；非空说明两边都有同名子项，保留旧目录让用户自行处置。
- */
 export function migrateLegacyContextRoot(repoRoot: string): void {
   const oldRoot = path.join(repoRoot, LEGACY_CONTEXT_ROOT);
   const newRoot = path.join(repoRoot, CONTEXT_ROOT);

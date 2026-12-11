@@ -1,6 +1,3 @@
-// Unit: the actual remote action handler rejected official Feishu/Lark URLs as X links.
-// Existing provider parser tests never exercised dispatch. A valid Feishu connect URL is
-// the minimal regression; cross-provider URLs and unavailable actions remain rejected.
 import { describe, expect, it, vi } from 'vitest';
 import { providerActionUrlFromIpc } from '../providerActionUrlIpc.js';
 

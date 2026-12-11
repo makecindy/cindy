@@ -1,13 +1,3 @@
-/**
- * Test value (engineering-conventions §3.2)
- * Basis: P1-1 end-to-end two-phase worktree provisioning and realpath concurrency serialization
- * against a real disposable Git repository.
- * Coverage gap: unit tests mock git/WorktreeManager; real git worktree add + symlink alias
- * serialization + DB workingDir rebinding + orphan cleanup on cancel must work on real disk.
- * Minimal failing input: two concurrent provisioning requests on a real temp git repo and its
- * symlink alias, verifying serialized git creation and distinct on-disk checkouts.
- * Tier: git-integration (real Git with disposable temp repository; no network or account).
- */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -114,7 +104,6 @@ describe('handoffProvisioning real-git integration', () => {
                 onStageChange: opts?.onStageChange,
               }),
             createId: () => sessionId,
-            // No remote in temp repo; skip network fetch deterministically.
             resolveFreshSource: async (_base, fallback) => ({ sourceBranch: fallback, fetched: false }),
           },
           undefined,
@@ -154,7 +143,6 @@ describe('handoffProvisioning real-git integration', () => {
     expect(locks.get('git-prov-2')).toBe(false);
     expect(service.listSnapshots()).toEqual([]);
 
-    // Both worktrees exist on disk as valid git checkouts with distinct branches.
     expect(await fs.readFile(path.join(path1!, 'README.md'), 'utf8')).toBe('hello\n');
     expect(await fs.readFile(path.join(path2!, 'README.md'), 'utf8')).toBe('hello\n');
     const branch1 = git(path1!, 'rev-parse', '--abbrev-ref', 'HEAD');
@@ -163,7 +151,6 @@ describe('handoffProvisioning real-git integration', () => {
     expect(branch2).not.toBe('main');
     expect(branch1).not.toBe(branch2);
 
-    // Clean up created worktrees through WorktreeManager.
     await worktreeManager.removeWorktreeForSession('git-prov-1');
     await worktreeManager.removeWorktreeForSession('git-prov-2');
   });

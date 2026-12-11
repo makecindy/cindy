@@ -42,9 +42,9 @@
     "kind": "Berechtigung",
     "deny": "Ablehnen",
     "denyAccessibility": "Berechtigungsanfrage ablehnen",
-    "alwaysAllow": "Für diese Sitzung immer erlauben",
-    "alwaysAllowAccessibility": "Berechtigungsanfragen in dieser Sitzung immer erlauben",
-    "alwaysAllowConfirm": "Erlaubnis für diese Sitzung bestätigen",
+    "alwaysAllow": "Für diese Aufgabe immer erlauben",
+    "alwaysAllowAccessibility": "Berechtigungsanfragen in dieser Aufgabe immer erlauben",
+    "alwaysAllowConfirm": "Erlaubnis für diese Aufgabe bestätigen",
     "allowOnce": "Einmal erlauben",
     "allowOnceAccessibility": "Berechtigungsanfrage einmal erlauben",
     "allowOnceConfirm": "Einmalige Erlaubnis bestätigen",
@@ -63,7 +63,13 @@
       "auto": "Ein KI-Modell genehmigt Aktionen. Das kann zusätzliche Wartezeit erfordern; bei Bedarf bestätigst du.",
       "bypass": "Routineaktionen sind direkt erlaubt, einschließlich Dateien außerhalb des Arbeitsbereichs und Netzwerkbefehlen.",
       "plan": "Analysiert und plant, ohne Dateien zu ändern."
-    }
+    },
+    "trustShareTitle": "{{name}} vertrauen",
+    "trustShareTitleWithProvider": "{{name}} ({{provider}}) vertrauen",
+    "trustShareScope": "Gilt für diese Freigabe auf dem Computer der Aufgabe. Künftige Rückfragen entfallen.",
+    "trustShareAction": "Vertrauen & erlauben",
+    "trustShareConfirm": "Zum Vertrauen & Erlauben erneut tippen",
+    "trustShareAccessibility": "Dieser Freigabe von {{name}} vertrauen und Aktion erlauben"
   },
   "planMode": {
     "label": "Planmodus",
@@ -182,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "Sitzungsnamen müssen bestätigt werden",
+      "title": "Aufgabennamen müssen bestätigt werden",
       "label": "Umbenennen"
     },
     "ghost_grant_confirm": {
@@ -320,7 +326,7 @@
       "INLINE_INVALID": "Diese Konfiguration ist ungültig. Prüfe sie und versuche es erneut.",
       "INLINE_UNAVAILABLE": "Diese Cindy-Version kann diese Konfiguration nicht im Chat speichern. Aktualisiere Cindy und versuche es erneut.",
       "SAVE_FAILED": "Diese Konfiguration konnte nicht gespeichert werden. Versuche es erneut.",
-      "WINDOW_CLOSED": "Das Fenster, in dem die Einrichtung gestartet wurde, wurde geschlossen. Kehre zur Sitzung zurück und versuche es erneut.",
+      "WINDOW_CLOSED": "Das Fenster, in dem die Einrichtung gestartet wurde, wurde geschlossen. Kehre zur Aufgabe zurück und versuche es erneut.",
       "TARGET_UNAVAILABLE": "Dieses Plugin ist deaktiviert, deinstalliert oder nicht verfügbar. Prüfe das Plugin und versuche es erneut.",
       "ASSESSMENT_FAILED": "Der Einrichtungsstatus konnte nicht aktualisiert werden. Versuche es erneut.",
       "TIMEOUT": "Zeitüberschreitung bei der Einrichtung. Versuche es erneut."
@@ -545,7 +551,7 @@
     "anonymous": "Anonym",
     "useAnonymous": "Anonym einreichen",
     "envLine": "Client-Umgebung (wird beim Absenden automatisch angehängt): Client {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · UI-Sprache {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Modell-ID {{modelId}} (diese Sitzung)",
+    "runtimeLine": "Harness {{harness}} · Modell-ID {{modelId}} (diese Aufgabe)",
     "regionLine": "Build-Region: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

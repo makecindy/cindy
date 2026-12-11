@@ -8,8 +8,6 @@ export interface PeerStreamFileResult extends DeviceFileResult {
   isAvailable(): boolean;
   serve(range: string | null, signal?: AbortSignal): Promise<Response>;
 }
-/** Seekable byte stream over the file data channel. Small signaling replies carry
- * metadata only; source version and authorization are rechecked on every range. */
 export async function openRemotePeerMediaStream(device: string, url: string,
   invoke: Parameters<typeof tryPeerFileRange>[2], metadata: DeviceFileResult,
   current: () => boolean, signal?: AbortSignal): Promise<PeerStreamFileResult | null> {
@@ -57,8 +55,6 @@ export async function openRemotePeerMediaStream(device: string, url: string,
             controller.enqueue(bytes); offset = to + 1;
             if (offset > end) controller.close();
           } catch (error) {
-            // A failed transport must be reprobed on reopen, allowing OSS fallback.
-            // Abandoning one response (e.g. seek) must not poison the shared reader.
             if (!combined.aborted && current()) { available = false; first = null; }
             controller.error(error);
           }

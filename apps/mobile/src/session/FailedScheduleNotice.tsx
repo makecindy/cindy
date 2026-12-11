@@ -14,7 +14,6 @@ import { useTranslation } from 'react-i18next';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { spacing } from '@/theme/tokens';
 
-/** Only a local display preference: never writes a run or a read receipt. */
 export function FailedScheduleNotice({
   source,
   run,
@@ -46,7 +45,6 @@ export function FailedScheduleNotice({
           )
             setDismissed(value);
         } catch {
-          /* Invalid preferences do not hide history. */
         }
       })
       .catch(() => undefined)

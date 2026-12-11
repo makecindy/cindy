@@ -1,14 +1,4 @@
 import { usageEngineKey } from '../../../../shared/usagePluginEngine';
-/**
- * UsageBreakdownTables — 用量历史页的两张明细表: 按 agent / harness 与按模型。
- *
- * 两张表共用同一套表格样式与分类配色 (usageHistoryColors), 因此放在同一个文件里,
- * 避免为了共享 5 行 class 再拆一层。
- *
- * 缓存命中率与 shared/turnUsageDetails.ts 的逐轮口径一致 (见 usageHistoryStats.cacheHitRate),
- * 但**不着色**: DESIGN.md §2 的 --warning-accent 是 sanctioned-consumers-only, 用量页的
- * 效率指标不在名单内。要给"偏低"一个视觉信号, 得先在规范里登记这个消费者。
- */
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,18 +16,11 @@ import { formatUsagePercent } from './formatUsagePercent';
 import { Badge } from '@/components/ui/badge';
 
 const UNKNOWN_VALUE = '—';
-// 表格样式、色块与占比格也给「远程与分享」页的用量表复用(provider-groups.md §7)，两处保持同一套。
 export const TH_CLASS =
   'whitespace-nowrap border-b border-[var(--border-default)] pb-2 pl-3 text-right text-12 font-medium text-[var(--text-secondary)]';
 export const TD_CLASS =
   'whitespace-nowrap border-b border-[var(--border-default)] py-2 pl-3 text-right text-13 tabular-nums';
 
-/**
- * 首列 (agent / model) 是唯一可收缩的列, 实现与 UsageTaskTable 的任务列相同:
- * `w-full + max-w-0` 让它先塌到 0 (打破"按最长内容取列宽"的默认行为) 再领走
- * 其余列分完后剩下的空间, 内层的 truncate 由此生效 (见 #3393 的同一段分析)。
- * pl-3 是列间距, 否则相邻两列的数字会贴到一起; 首列自身取 pl-0。
- */
 export const FIRST_COL_CLASS = 'w-full max-w-0 pl-0';
 
 export function Swatch({ color }: { color: string }): React.JSX.Element {
@@ -82,7 +65,6 @@ export function UsageAgentTable({
 
   return (
     <div>
-      {/* 占比条与各行共用 harness 身份色；尺寸与既有布局一致。 */}
       <div className="mb-3 flex h-2 overflow-hidden rounded-[2px]">
         {rows.map((row) => (
           <div
@@ -198,7 +180,6 @@ export function UsageModelTable({
                   <span className="truncate font-medium" title={row.model}>
                     {row.modelLabel ?? formatModelShort(row.model)}
                   </span>
-                  {/* 同一模型 id 可能跨 agent 撞名, 标签让两行区分得开 */}
                   <Badge tone="outline">
                     {row.agentKind === 'acp' && <Swatch color={usageHistoryAgentColor(row.agentKind, row.providerId)} />}
                     {engineLabel(row, t)}

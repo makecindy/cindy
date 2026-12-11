@@ -1,12 +1,3 @@
-/**
- * Local persistent disk cache for server plugin marketplace icons indexed by content `sha256`.
- *
- * Marketplace icon URLs (`url` / `thumbnailUrl`) are short-lived presigned HTTPS links that
- * rotate across refreshes and restarts, defeating Chromium's HTTP URL cache. Storing raster
- * icons in `cindy-media` integration cache under `plugin-market-icon:<variant>:<sha256>` lets
- * subsequent renders and restarts resolve straight to immutable `cindy-media://blobs/<hash>.<ext>`
- * with zero network traffic.
- */
 import { createHash } from 'node:crypto';
 
 export const PLUGIN_MARKET_ICON_CACHE = 'plugin-market-icon';

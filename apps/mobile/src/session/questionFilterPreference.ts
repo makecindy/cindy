@@ -25,7 +25,6 @@ export function setQuestionFilterPreference(value: boolean): Promise<void> {
   return writes;
 }
 
-/** Device-local UI preference, independent of task and account. */
 export function useQuestionFilterPreference(): boolean {
   const value = useSyncExternalStore(subscribe, snapshot, snapshot);
   useEffect(() => { void load(); }, []);

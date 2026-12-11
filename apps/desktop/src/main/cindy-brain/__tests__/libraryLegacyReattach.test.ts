@@ -141,7 +141,6 @@ describe('legacy library reattach', () => {
       const journal = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
       if (journal) await finishLegacyLibraryReattach(journal, deps());
       if (stopAt <= 3) {
-        // Stopped before the journal was written: nothing moved.
         expect(journal).toBeNull();
         expect(fs.readFileSync(path.join(root, 'libraries', TO, 'marker.txt'), 'utf8')).toBe('new');
         return;
@@ -150,10 +149,6 @@ describe('legacy library reattach', () => {
     },
   );
 
-  // Production start/read/finish, unit tier: the Windows CI replacement regression
-  // also applies to staging. Native inode allocation here may stay within Number's
-  // safe range; model two distinct 64-bit IDs that round to the same Number while
-  // retaining real directory renames, journal I/O and recovery.
   it.each([
     ['libraries', 'native'], ['library-staging', 'native'],
     ['libraries', '64-bit'], ['library-staging', '64-bit'],
@@ -168,7 +163,6 @@ describe('legacy library reattach', () => {
         simulateDirectoryInodes((dir) => dir === current ? ino + (replaced ? 1n : 0n) : undefined);
       }
       await interruptBeforeMoves();
-      // Keep the original inode alive so the replacement cannot reuse it.
       fs.renameSync(current, path.join(root, 'moved-away'));
       replaced = true;
       plantLibrary(current, TO, 'replacement');
@@ -183,9 +177,6 @@ describe('legacy library reattach', () => {
     },
   );
 
-  // Compatibility gap: the existing crash matrix writes only the latest journal.
-  // Real start/read/finish with a v1 disk fixture must resume exact old numbers,
-  // retain ambiguous old data, and still finish already-completed moves (below).
   it.each(['exact', 'signed exact', 'rounded library', 'rounded staging'] as const)(
     'replays a v1 journal safely with %s identities', async (scenario) => {
       plantDefaultPair();
@@ -227,10 +218,6 @@ describe('legacy library reattach', () => {
     },
   );
 
-  // Rollback contract, unit tier: the released v1 reader must recover the owner
-  // IDs before trying any moves. Its projection ignores unknown precise fields;
-  // null legacy identities prevent it from recycling either current directory.
-  // The new reader must then resume the same disk journal without data loss.
   it.each([4, 5])('keeps the v1 rollback envelope usable after stopping at check %i', async (stopAt) => {
     plantDefaultPair();
     let checks = 0;
@@ -257,9 +244,6 @@ describe('legacy library reattach', () => {
     expectReattached();
   });
 
-  // Node uses BigInt64Array for stat data: inode bit 63 can produce a negative
-  // bigint. Its own persisted journal must remain readable after interruption.
-  // Also retain the earlier v2 reader for interrupted pre-release upgrades.
   it.each([
     [1, 2n ** 60n + 1n], [1, BigInt.asIntN(64, 9223372036854776191n)],
     [2, 2n ** 60n + 1n], [2, BigInt.asIntN(64, 9223372036854776191n)],
@@ -380,7 +364,6 @@ describe('legacy library reattach', () => {
   it('treats an existing trash target as done, even with rounded v1 identities', async () => {
     plantDefaultPair();
     await startLegacyLibraryReattach({ fromId: FROM, toId: TO, oldLocation: 'default', now: 7 }, deps());
-    // Even ambiguous v1 identities need no comparison after both trash moves.
     const stat = fs.lstatSync(path.join(root, 'libraries', TO));
     const stagingStat = fs.lstatSync(path.join(root, 'library-staging', TO));
     await finishLegacyLibraryReattach({

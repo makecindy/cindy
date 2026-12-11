@@ -22,7 +22,6 @@ function runs(count: number, status: 'completed' | 'running' = 'running'): Subag
   };
 }
 
-/** Historical rows for a task that has since switched to Pi. */
 function nonPiRuns(...providers: Array<'claude-code' | 'codex'>): SubagentRunsListResponse {
   return {
     supported: true,
@@ -64,7 +63,6 @@ function harness(): Harness {
   };
 }
 
-/** Let the discovery promise chain settle without advancing timers. */
 async function settle(): Promise<void> {
   for (let i = 0; i < 6; i += 1) await Promise.resolve();
 }
@@ -95,7 +93,6 @@ describe('startSubagentTabDiscovery', () => {
 
     expect(h.listRemote).toHaveBeenCalledWith('device-a');
     expect(h.listLocal).not.toHaveBeenCalled();
-    // A remote task has no change push for this channel, so it never subscribes.
     expect(h.subscribeLocalChanges).not.toHaveBeenCalled();
     expect(h.registerTab).toHaveBeenCalledOnce();
     dispose();
@@ -117,13 +114,11 @@ describe('startSubagentTabDiscovery', () => {
     await settle();
     expect(h.registerTab).not.toHaveBeenCalled();
 
-    // Second read finds runs and registers.
     await vi.advanceTimersByTimeAsync(REMOTE_SUBAGENT_DISCOVERY_POLL_MS);
     await settle();
     expect(h.listRemote).toHaveBeenCalledTimes(2);
     expect(h.registerTab).toHaveBeenCalledOnce();
 
-    // Registration is a one-shot goal: no further reads, no repeat registration.
     await vi.advanceTimersByTimeAsync(REMOTE_SUBAGENT_DISCOVERY_POLL_MS * 4);
     await settle();
     expect(h.listRemote).toHaveBeenCalledTimes(2);
@@ -162,8 +157,6 @@ describe('startSubagentTabDiscovery', () => {
   });
 
   describe('Host change push', () => {
-    // Every open remote task used to pay a list read every 5s for the life of its
-    // view, Pi or not. A Host that declares `changePush` is read on its push instead.
     function remoteHarness() {
       const h = harness();
       let onRemote: (() => void) | null = null;
@@ -183,20 +176,16 @@ describe('startSubagentTabDiscovery', () => {
         pushFallbackPollMs: 60_000,
       });
       await settle();
-      // Initial read, plus the one catch-up read after the listener was installed.
       expect(h.listRemote).toHaveBeenCalledTimes(2);
       expect(h.subscribeRemoteChanges).toHaveBeenCalledOnce();
-      // The 5s discovery cadence no longer applies.
       await vi.advanceTimersByTimeAsync(REMOTE_SUBAGENT_DISCOVERY_POLL_MS * 4);
       await settle();
       expect(h.listRemote).toHaveBeenCalledTimes(2);
-      // The Host's push triggers the read that registers the tab.
       h.listRemote.mockResolvedValue({ ...runs(1), changePush: true });
       h.emitRemoteChange();
       await settle();
       expect(h.listRemote).toHaveBeenCalledTimes(3);
       expect(h.registerTab).toHaveBeenCalledOnce();
-      // One-shot without a presence consumer: the push subscription is released too.
       expect(h.unsubscribeRemote).toHaveBeenCalled();
       dispose();
     });
@@ -215,13 +204,11 @@ describe('startSubagentTabDiscovery', () => {
         pushFallbackPollMs: 1_000,
       });
       await settle();
-      expect(presence).toEqual([false, false]); // initial + post-subscription catch-up
-      // Fallback read after the push-backed cadence, not the 5s one.
+      expect(presence).toEqual([false, false]);
       h.listRemote.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
       await vi.advanceTimersByTimeAsync(1_000);
       await settle();
       expect(h.listRemote).toHaveBeenCalledTimes(3);
-      // A push during that read is answered by exactly one follow-up read.
       h.emitRemoteChange();
       h.emitRemoteChange();
       h.listRemote.mockResolvedValue({ ...runs(1), changePush: true });
@@ -236,8 +223,6 @@ describe('startSubagentTabDiscovery', () => {
 
     it('catches a change pushed between the Host snapshot and the listener install', async () => {
       const h = remoteHarness();
-      // The first reply predates a run that appeared right after the Host captured it;
-      // its push was emitted before any listener existed.
       h.listRemote.mockResolvedValueOnce({ ...EMPTY, changePush: true });
       h.listRemote.mockResolvedValue({ ...runs(1), changePush: true });
       const dispose = startSubagentTabDiscovery({
@@ -248,7 +233,6 @@ describe('startSubagentTabDiscovery', () => {
         pushFallbackPollMs: 60_000,
       });
       await settle();
-      // Registered from the catch-up read, not after the 60s fallback.
       expect(h.listRemote).toHaveBeenCalledTimes(2);
       expect(h.registerTab).toHaveBeenCalledOnce();
       dispose();
@@ -313,7 +297,6 @@ describe('startSubagentTabDiscovery', () => {
     expect(h.listRemote).not.toHaveBeenCalled();
     expect(h.registerTab).not.toHaveBeenCalled();
 
-    // No poll exists for a local task.
     await vi.advanceTimersByTimeAsync(REMOTE_SUBAGENT_DISCOVERY_POLL_MS * 3);
     await settle();
     expect(h.listLocal).toHaveBeenCalledTimes(1);
@@ -321,19 +304,10 @@ describe('startSubagentTabDiscovery', () => {
     h.emitLocalChange();
     await settle();
     expect(h.registerTab).toHaveBeenCalledOnce();
-    // One-shot: the change subscription is released after registration.
     expect(h.unsubscribe).toHaveBeenCalled();
     dispose();
   });
 
-  /**
-   * The entry used to be decided by the parent's *current* harness. Switching a
-   * Pi task to Claude Code or Codex leaves its detached runners going — they
-   * hold credentials and write the workspace — while the tab that monitors them
-   * and offers the per-child stop vanished. Ownership is what the disk says, so
-   * discovery is what answers it, and the answer has to keep being answered:
-   * once cleanup removes the records the entry must go away again.
-   */
   describe('durable-run presence for the sidebar entry', () => {
     it('reports a task that owns runs, whatever harness it is on now', async () => {
       const h = harness();
@@ -358,8 +332,6 @@ describe('startSubagentTabDiscovery', () => {
     });
 
     it('reports no presence for a task with no Pi runs, and opens nothing', async () => {
-      // The gate is widened to every task, so this is what keeps it from
-      // becoming an entry on every Claude Code and Codex session.
       const h = harness();
       h.listLocal.mockResolvedValue(EMPTY);
       const presence: boolean[] = [];
@@ -382,8 +354,6 @@ describe('startSubagentTabDiscovery', () => {
     });
 
     it('falls back once the records are gone', async () => {
-      // Cleanup after the parent task was deleted. The tab must stop being
-      // declared available rather than lingering as a dead entry.
       const h = harness();
       h.listLocal.mockResolvedValueOnce(runs(1)).mockResolvedValue(EMPTY);
       const presence: boolean[] = [];
@@ -401,20 +371,16 @@ describe('startSubagentTabDiscovery', () => {
       await settle();
       expect(presence).toEqual([true]);
 
-      // The subscription outlives registration for a presence consumer.
       expect(h.unsubscribe).not.toHaveBeenCalled();
       h.emitLocalChange();
       await settle();
 
       expect(presence).toEqual([true, false]);
-      // Still one-shot where it counts: no second tab registration.
       expect(h.registerTab).toHaveBeenCalledOnce();
       dispose();
     });
 
     it('keeps terminal runs counted, exactly as a Pi task shows them', async () => {
-      // Terminal rows are still rows: a Pi task keeps its tab for reviewing
-      // them, and a task that moved off Pi has to behave the same.
       const h = harness();
       h.listLocal.mockResolvedValue(runs(1, 'completed'));
       const presence: boolean[] = [];
@@ -435,7 +401,6 @@ describe('startSubagentTabDiscovery', () => {
 
       expect(presence).toEqual([true, true]);
       expect(h.registerTab).not.toHaveBeenCalled();
-      // A short-lived run can already be complete when the change is read.
       h.listLocal.mockResolvedValue(runs(2, 'completed'));
       h.emitLocalChange();
       await settle();
@@ -451,10 +416,6 @@ describe('startSubagentTabDiscovery', () => {
     });
 
     it('keeps a slow remote presence poll after registering, and sees the falling edge', async () => {
-      // A remote task has no change push at all, so stopping here left presence
-      // pinned true forever: a remote `/clear`, a rewind past the Subagent's
-      // start, or its deletion cleanup could never reach the controller, and the
-      // entry outlived its records until the session was unloaded.
       const h = harness();
       h.listRemote.mockResolvedValueOnce(runs(1)).mockResolvedValue(EMPTY);
       const presence: boolean[] = [];
@@ -474,18 +435,14 @@ describe('startSubagentTabDiscovery', () => {
       expect(presence).toEqual([true]);
       expect(h.registerTab).toHaveBeenCalledOnce();
 
-      // Discovery's own cadence no longer applies: the next read is on the
-      // slower presence one, and it reports the records going away.
       await vi.advanceTimersByTimeAsync(1_000);
       await settle();
       expect(presence).toEqual([true, false]);
 
-      // And it keeps answering, so a later re-appearance is seen too.
       h.listRemote.mockResolvedValue(runs(1));
       await vi.advanceTimersByTimeAsync(1_000);
       await settle();
       expect(presence.at(-1)).toBe(true);
-      // Still one-shot where it counts.
       expect(h.registerTab).toHaveBeenCalledOnce();
       dispose();
     });
@@ -507,8 +464,6 @@ describe('startSubagentTabDiscovery', () => {
     });
 
     it('polls presence more slowly than it polls for discovery', () => {
-      // Discovery decides whether a tab appears at all and a user is waiting on
-      // it; this only decides when a stale entry disappears, and nobody is.
       expect(REMOTE_SUBAGENT_PRESENCE_POLL_MS).toBeGreaterThan(REMOTE_SUBAGENT_DISCOVERY_POLL_MS);
     });
 
@@ -559,13 +514,6 @@ describe('startSubagentTabDiscovery', () => {
     });
   });
 
-  /**
-   * The module above is where the decision lives; this is the wiring that feeds
-   * it. `CCAgentSessionView` is far too heavy to mount here (it pulls in the
-   * whole session runtime), so the two invariants that were wrong are checked
-   * on its source — the same approach used by the route component's private
-   * contract checks.
-   */
   describe('CCAgentSessionView wiring', () => {
     const source = readFileSync(
       path.resolve(__dirname, '../CCAgentSessionView.tsx'),
@@ -573,19 +521,11 @@ describe('startSubagentTabDiscovery', () => {
     ).replace(/\r\n/g, '\n');
 
     it('reads on a whole-session invalidation, not just a per-run change', () => {
-      // `/clear` and a rewind past the Subagent's start emit one push with
-      // `runId: null` — the records are gone. The subscriber dropped exactly
-      // that shape, so nothing re-read the list and a task that had switched
-      // to Claude Code or Codex kept declaring an entry for runs that no
-      // longer existed. `sessionId` is a real id on that payload; only `runId`
-      // is nullable, so the scoping is unchanged.
       const subscribe = source.slice(
         source.indexOf('subscribeLocalChanges: (onChanged) =>'),
         source.indexOf('registerTab: () => openSubagentsTab('),
       );
       expect(subscribe).not.toContain('payload.runId === null');
-      // Shares the panel's predicate rather than keeping a second copy that can
-      // drift from it.
       expect(subscribe).toContain('isCurrentSubagentRunsChange(payload, ownerStamp, sessionId)');
       expect(source).toContain(
         "import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';",
@@ -597,12 +537,8 @@ describe('startSubagentTabDiscovery', () => {
         source.indexOf('return startSubagentTabDiscovery({') - 900,
         source.indexOf('return startSubagentTabDiscovery({'),
       );
-      // The gate that hid a Pi task's live children the moment it switched to
-      // Claude Code or Codex. Ownership is decided by the list, not the harness.
       expect(effect).toContain('if (awaitingCreation || !ownsWindowRoute || !viewVisible || !sessionId) return;');
       expect(effect).not.toContain("session?.agentKind !== 'pi'");
-      // And the effect no longer re-runs on a harness switch, because it no
-      // longer reads one.
       const deps = source.slice(source.indexOf('return startSubagentTabDiscovery({'));
       const depsLine = deps.slice(0, deps.indexOf('\n\n'));
       expect(depsLine).toContain('}, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);');
@@ -613,22 +549,10 @@ describe('startSubagentTabDiscovery', () => {
       expect(source).toContain(
         "(session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent",
       );
-      // The harness alone is not enough: `agents/pi` treats a session with a
-      // `remoteHostId` as remote and never installs the durable Subagent
-      // extension for it, so an SSH-hosted Pi task can never own a run.
-      // Declaring the entry from `agentKind` alone opened a tab that stays
-      // empty forever and whose controls address the local filesystem rather
-      // than the remote host. `subagentRunsPresent` stays ungated: device-link
-      // is supported and discovers remotely, and an SSH task's local list is
-      // always empty so it cannot come back through that branch.
       expect(source).not.toContain(
         "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
       );
-      // Unresolved session still reads as "not known yet" rather than
-      // "unavailable" — the shell distinguishes the two.
       expect(source).not.toContain("subagentsAvailable={session ? session.agentKind === 'pi' : undefined}");
-      // Presence is keyed by the session it was observed for, so navigating to
-      // another task cannot inherit the previous one's answer.
       expect(source).toContain(
         "const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;",
       );
@@ -653,11 +577,6 @@ describe('startSubagentTabDiscovery', () => {
     dispose();
   });
 
-  /**
-   * A device-link invoke defaults to a 30s timeout, so a fixed 5s interval could
-   * keep ~6 reads in flight against an unreachable device — all of them queued
-   * on the same reliable transport the user's stop/steer controls use.
-   */
   it('does not start a second remote read while the first is still in flight', async () => {
     const h = harness();
     let release!: (value: SubagentRunsListResponse) => void;
@@ -677,12 +596,10 @@ describe('startSubagentTabDiscovery', () => {
     await settle();
     expect(h.listRemote).toHaveBeenCalledTimes(1);
 
-    // Several cadences pass while the first read is still pending.
     await vi.advanceTimersByTimeAsync(REMOTE_SUBAGENT_DISCOVERY_POLL_MS * 5);
     await settle();
     expect(h.listRemote).toHaveBeenCalledTimes(1);
 
-    // Only after it settles does the next round get armed.
     release?.(EMPTY);
     await settle();
     expect(h.listRemote).toHaveBeenCalledTimes(1);
@@ -693,8 +610,6 @@ describe('startSubagentTabDiscovery', () => {
   });
 
   it('keeps polling after a failed remote read', async () => {
-    // A dropped link is exactly what this poll is waiting to recover from, so a
-    // rejection must re-arm the chain rather than end it.
     const h = harness();
     h.listRemote.mockRejectedValueOnce(new Error('link down')).mockResolvedValue(EMPTY);
 

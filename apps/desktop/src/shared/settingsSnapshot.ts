@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { settingsSnapshotReportV2Schema, validateSettingsSnapshotBudget } from './settingsSnapshotV2.js';
 export * from './settingsSnapshotV2.js';
 
-/** CIS 设置快照的客户端本地契约；与服务端 settings-snapshot.ts 及 fixture 成对维护。 */
 export const SETTINGS_SNAPSHOT_SCHEMA_VERSION = 1 as const;
 export const SETTINGS_SNAPSHOT_MAX_BYTES = 8 * 1024;
 export const SETTINGS_SNAPSHOT_PUBLISH_INTERVAL_MS = 60_000;
@@ -12,7 +11,6 @@ export const settingsSnapshotSourceSchema = z.enum(['default', 'override']);
 const field = <T extends z.core.$ZodType>(value: T) => z.strictObject({
   value, source: settingsSnapshotSourceSchema,
 });
-/** 只接收结构化目录标识，不安全或自定义原始值由投影端省略。 */
 export const settingsSnapshotIdentifierSchema = z.string().min(1).max(96)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u)
   .refine(value => !/^(?:sk-|Bearer|cpca_|cpcr_|eyJ|https?|localhost$)/iu.test(value));
@@ -61,21 +59,18 @@ export const settingsSnapshotReportSchema = z.strictObject({
   domains: settingsSnapshotDomainsSchema,
 });
 export type SettingsSnapshotReport = z.infer<typeof settingsSnapshotReportSchema>;
-/** 整份替换的双版本入口；不改变原 v1 parser/export 的语义。 */
 export const settingsSnapshotAnyReportSchema = z.union([settingsSnapshotReportSchema, settingsSnapshotReportV2Schema])
   .superRefine((report, ctx) => {
     if (!validateSettingsSnapshotBudget(report).ok) ctx.addIssue({ code: 'custom', message: 'SNAPSHOT_BUDGET_EXCEEDED' });
   });
 export type SettingsSnapshotAnyReport = z.infer<typeof settingsSnapshotAnyReportSchema>;
 export type SettingsSnapshotDomains = z.infer<typeof settingsSnapshotDomainsSchema>;
-/** 接收回执只含服务端水位和时间，不回传配置或身份。 */
 export interface SettingsSnapshotReceipt {
   revision: number;
   receivedAtMs: number;
   expiresAtMs: number;
 }
 
-/** 两仓共同的非秘密 fixture，不加入身份、路径、指令正文或原始错误。 */
 export const SETTINGS_SNAPSHOT_COMPATIBILITY_FIXTURE: SettingsSnapshotReport = {
   schemaVersion: 1,
   reportId: '00000000-0000-4000-8000-000000000001',

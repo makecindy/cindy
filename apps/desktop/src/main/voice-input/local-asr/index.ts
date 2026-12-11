@@ -10,24 +10,12 @@ import { LocalAsrModelStore } from './localAsrModelStore.js';
 
 const log = createLogger('voice-local-asr');
 
-/** Platforms sherpa-onnx-node ships a prebuilt addon for and Cindy packages. */
 const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
-/**
- * Own subdirectory: the speaker-filter store prunes unknown `.onnx` files in
- * `voice-models/` itself, which would otherwise delete this model.
- */
 const MODEL_DIR = path.join('voice-models', 'asr');
 
-/**
- * Offline voice input: downloads Cindy's chosen on-device model when the user
- * turns it on, and runs recognition in a worker. Settings decide when it is
- * used (fallback when the cloud is unreachable, or always); this service only
- * says whether it can be.
- */
 class LocalAsrService {
   readonly supported = SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`);
   private readonly store = new LocalAsrModelStore({
-    // Model files carry no personal data and are shared by every account on this device.
     dir: () => path.join(app.getPath('userData'), MODEL_DIR),
     cdnBaseUrl: () => {
       try {
@@ -71,7 +59,6 @@ class LocalAsrService {
   downloadModel(): void {
     if (!this.supported) return;
     void this.store.ensureDownloaded().catch(() => {
-      // State and a classified error are already recorded and broadcast.
     });
   }
 
@@ -79,7 +66,6 @@ class LocalAsrService {
     this.store.cancelDownload();
   }
 
-  /** Frees the model's memory, e.g. when the user turns offline input off. */
   releaseEngine(reason: string): void {
     this.engine.shutdown(reason);
   }
@@ -97,7 +83,6 @@ class LocalAsrService {
         try {
           listener();
         } catch {
-          // A listener failure must not stop the status push.
         }
       }
     }

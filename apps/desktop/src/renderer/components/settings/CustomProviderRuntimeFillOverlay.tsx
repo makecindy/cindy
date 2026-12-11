@@ -51,7 +51,6 @@ function runtimeFillUrlSummary(value: string, fallback: string): string {
     url.hash = '';
     return url.toString().replace(/\/$/, '') || fallback;
   } catch {
-    // Avoid echoing an unfinished string that may contain token-like URL material.
     return fallback;
   }
 }
@@ -62,7 +61,6 @@ function runtimeFillRequestPathSummary(value: string, fallback: string): string 
   try {
     return new URL(trimmed, 'https://runtime.invalid').pathname || fallback;
   } catch {
-    // An invalid draft may still contain a query token. Never reflect it into the DOM.
     return fallback;
   }
 }

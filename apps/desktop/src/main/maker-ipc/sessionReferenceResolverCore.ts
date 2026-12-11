@@ -1,11 +1,3 @@
-/**
- * 会话引用解析器。
- *
- * 普通会话链接（无 `messageClientId`）只传递 sessionId，由模型按需调用
- * `get_task_digest` / `get_chat_history` 读取；已在正文内联的消息芯片
- * 同样不再重复注入。这里仅对未内联的原始 `?message=` 锚点读取那一条目标消息，
- * 整次用户请求共享约 8k token 的硬预算。
- */
 import { and, eq, gt, inArray, isNull, type SQL } from 'drizzle-orm';
 import type { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -21,7 +13,6 @@ import {
   type AgentInputSessionReferenceMessage,
 } from '../../shared/agentInputQueue.js';
 
-/** The cross-device reads (the desktop: device-link/index.ts), passed in by the caller. */
 export interface SessionReferenceRemotePorts {
   getSelfDeviceId: typeof getSelfDeviceId;
   invokeRemote: typeof remoteInvoke;
@@ -85,7 +76,6 @@ function timestampToMs(value: unknown): number | undefined {
   return undefined;
 }
 
-/** 保守 token 估算：CJK/非 ASCII 按 1 token，ASCII 按约 4 字符 1 token。 */
 export function estimateReferenceTokens(text: string): number {
   let wide = 0;
   let ascii = 0;
@@ -135,7 +125,6 @@ function fitAnchorToTokenBudget(
   };
 }
 
-/** Enforce the budget on the exact JSON that will be injected, including escaping and metadata. */
 function fitSerializedPayloadBudget(
   input: readonly AgentInputSessionReferenceContext[],
 ): AgentInputSessionReferenceContext[] {
@@ -361,11 +350,6 @@ async function resolveRemoteAnchor(
   };
 }
 
-/**
- * 解析未内联的原始 `?message=` 锚点引用（每个锚点仅注入目标单条消息）。
- * 普通会话引用与已内联消息芯片直接跳过；超过 `MAX_SESSION_REFERENCES` 的锚点
- * 仅解析前 8 条，不因数量超限拒绝整条消息。
- */
 export async function resolveSessionReferencesWithPorts(
   remote: SessionReferenceRemotePorts,
   refs: readonly AgentInputSessionRef[] | undefined,
@@ -389,9 +373,6 @@ export async function resolveSessionReferencesWithPorts(
     }
     const refsLeft = selectedRefs.length - index;
     const tokenBudget = Math.max(1, Math.floor(remainingTokens / refsLeft));
-    // 深链是可复制的字符串:控制端生成的 `?device=` 链接可能被带回归属设备
-    // 本机粘贴发送,此时 deviceId 指向本机自己——按本地会话解析,不能对自己
-    // 发起 device-link 隧道(本机不是自己的控制端,必然失败)。
     const remoteDeviceId = ref.deviceId && ref.deviceId !== remote.getSelfDeviceId()
       ? ref.deviceId
       : undefined;

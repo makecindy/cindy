@@ -1,50 +1,21 @@
 import { parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 
-/**
- * In-memory tracker for peers that recently sent a graceful shutdown notice
- * (`link-close` with `reason: 'shutdown'`).
- *
- * Pure module (Desktop + Node Host friendly, zero Electron dependency):
- * - Bounded in size (LRU eviction) and TTL (`PEER_RESTART_NOTICE_TTL_MS`).
- * - Maps scoped provider-share host peers (`providerShareHostPeer(shareId, deviceId)`)
- *   to their logical share route (`share:<shareId>`) as well, without broadcasting or
- *   leaking identities across accounts.
- * - Cleared immediately on peer recovery (`presence-changed(online)`,
- *   `link-accept`, or successful probe), on terminal close (`revoked`,
- *   `toggle-off`, `user`), or on account boundary / link teardown.
- */
-
 export const PEER_RESTART_NOTICE_TTL_MS = 2 * 60_000;
 export const MAX_TRACKED_RESTARTING_PEERS = 256;
 
 interface RestartEntry {
   expiresAt: number;
-  /**
-   * True once the peer has come back online or re-accepted a link.
-   * Separating `recovered` from deletion lets waiters wake immediately (and stops
-   * `beforeSend` from blocking healthy sends) while keeping post-restart grant
-   * recovery (`wasRecentlyRestarted`) eligible until a valid poll/caps succeeds
-   * or the TTL / terminal close clears it.
-   */
   recovered: boolean;
 }
 
 export interface PeerRestartNoticeTracker {
-  /** Record that a peer initiated a graceful shutdown (likely restarting). */
   noteRestarting(peerId: string, aliases?: readonly string[]): void;
-  /** Mark peer as back online and immediately wake any listeners waiting on it (keeps `wasRecentlyRestarted` until authorized or TTL). */
   noteRecovered(peerId: string, aliases?: readonly string[]): void;
-  /** Clear remaining post-restart grant-recovery grace once an authorized poll/caps succeeds. */
   noteAuthorized(peerId: string, aliases?: readonly string[]): void;
-  /** Clear restart state on intentional/terminal close (revoked, toggle-off, user, share paused/removed). */
   noteTerminallyClosed(peerId: string, aliases?: readonly string[]): void;
-  /** True while the peer is still down/restarting (unexpired shutdown notice and not yet reconnected). */
   isRestarting(key: string): boolean;
-  /** True while an unexpired restart notice exists (including just after reconnect, before authorized poll/caps succeeds). */
   wasRecentlyRestarted(key: string): boolean;
-  /** Subscribe to an immediate wakeup when `key` comes back online. Returns unsubscribe. */
   onRecovered(key: string, listener: () => void): () => void;
-  /** Reset all state and listeners on link teardown / account switch. */
   reset(): void;
 }
 
@@ -70,20 +41,12 @@ export interface PeerRestartClientObserver {
   onFrame(frame: { kind: string; src?: string; payload?: unknown }): boolean;
 }
 
-/**
- * Map a `link-close` reason to a peer restart observation hint.
- * Restart hints only accelerate wakeups/backoff/UI — never an authorization gate.
- */
 export function classifyPeerRestartLinkCloseReason(reason: unknown): 'restarting' | 'terminally-closed' | null {
   if (reason === 'shutdown') return 'restarting';
   if (reason === 'revoked' || reason === 'toggle-off' || reason === 'user') return 'terminally-closed';
   return null;
 }
 
-/**
- * Unified `DeviceLinkClient` observation adapter shared by primary-region and
- * cross-region clients so both emit identical scoped-peer restart/recovery hints.
- */
 export function createPeerRestartClientObserver(
   emit: (event: PeerRestartObservationEvent) => void,
   isCurrent: () => boolean = () => true,
@@ -125,7 +88,6 @@ export function createPeerRestartNoticeTracker(options?: {
   now?: () => number;
   ttlMs?: number;
   maxEntries?: number;
-  /** Optional account/endpoint scope fence; changing scope clears all tracked entries & listeners. */
   getScope?: () => string;
 }): PeerRestartNoticeTracker {
   const now = options?.now ?? (() => performance.now());
@@ -154,7 +116,6 @@ export function createPeerRestartNoticeTracker(options?: {
   };
 
   const setRestartingKey = (key: string, expiresAt: number): void => {
-    // Refresh insertion order for LRU eviction.
     restarting.delete(key);
     restarting.set(key, { expiresAt, recovered: false });
     while (restarting.size > maxEntries) {
@@ -200,7 +161,6 @@ export function createPeerRestartNoticeTracker(options?: {
         return true;
       }
     }
-    // For `share:<shareId>`, also check if any scoped host peer for that share matches.
     if (key.startsWith('share:')) {
       const shareId = key.slice('share:'.length);
       for (const [existing, existingEntry] of restarting) {
@@ -223,7 +183,6 @@ export function createPeerRestartNoticeTracker(options?: {
       try {
         listener();
       } catch {
-        // Recovery wakeups are best-effort hints; a failing listener must not break others.
       }
     }
   };
@@ -247,8 +206,6 @@ export function createPeerRestartNoticeTracker(options?: {
       const candidateShares = new Set<string>();
       const explicitShares: string[] = [];
 
-      // Process concrete peers first so `hasEntry(shareKey, false)` reflects
-      // whether any sibling executor under the same share is still restarting.
       for (const key of keys) {
         if (key.startsWith('share:')) {
           explicitShares.push(key);
@@ -263,9 +220,6 @@ export function createPeerRestartNoticeTracker(options?: {
         }
       }
 
-      // If a raw deviceId recovered, also mark/wake any scoped share-host peer
-      // whose underlying host deviceId matches. Only queue `share:<shareId>` when
-      // a previously-restarting host peer actually transitioned to recovered.
       if (peerId && !parseProviderSharePeer(peerId) && !peerId.startsWith('share:')) {
         const matchedPeers = new Set<string>();
         for (const existing of restarting.keys()) {
@@ -298,9 +252,6 @@ export function createPeerRestartNoticeTracker(options?: {
         candidateShares.add(shareKey);
       }
 
-      // `share:S` is an aggregate hint: never wake `share:S` listeners while another
-      // executor under the same share is still unrecovered, so healthy sibling activity
-      // cannot prematurely burn an offline executor's startup retry budget.
       for (const shareKey of candidateShares) {
         if (!fired.has(shareKey) && !hasEntry(shareKey, false)) {
           fired.add(shareKey);
@@ -311,8 +262,6 @@ export function createPeerRestartNoticeTracker(options?: {
 
     noteAuthorized(peerId, aliases) {
       syncScope();
-      // Clear only the concrete peer(s) that succeeded poll/caps; sibling
-      // executors serving the same logical share keep their own restart state.
       for (const key of directKeys(peerId, aliases)) {
         restarting.delete(key);
       }
@@ -372,16 +321,6 @@ export interface ReceivedShareRestartRow {
   hostOnline?: boolean;
 }
 
-/**
- * Reconcile received-share online/removal observations into `PeerRestartNoticeTracker`.
- *
- * Uses the usable view (`getReceivedShares()`), the retained view
- * (`getReceivedShares({ retainUnavailable: true })`), and the authoritative
- * membership set (`getConfirmedReceivedShareIds()`). Missing rows clear a share's
- * restart grace ONLY when membership is authoritatively confirmed (never when a
- * partial source failure omits rows). Explicit `status !== 'active'` (paused)
- * still clears immediately.
- */
 export function reconcileReceivedShareRestartState(
   tracker: Pick<PeerRestartNoticeTracker, 'noteRecovered' | 'noteTerminallyClosed'>,
   lastObservedShareOnline: Map<string, boolean>,
@@ -403,8 +342,6 @@ export function reconcileReceivedShareRestartState(
       tracker.noteTerminallyClosed(shareKey, aliases);
       continue;
     }
-    // Retained active share currently masked by transient REST list unavailability:
-    // keep existing restart/recovery state intact until an authoritative list returns.
     if (!usableIds.has(share.shareId)) continue;
     const online = (share.hostDeviceOnline ?? share.hostOnline) === true;
     const prev = lastObservedShareOnline.get(share.shareId);

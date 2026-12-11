@@ -1,67 +1,30 @@
 import { copyFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-/**
- * chat-file.ts — 聊天流文件类交互的远程取回编排(`maker:chat-file:fetch` 的业务体)。
- * ---------------------------------------------------------------------------
- * 聊天消息里的文件 chip / 文本预览 / "打开文件" / "打开所在目录" 在远程会话
- * (device-link / SSH)下不能拿远端绝对路径直打本机文件系统(轻则 not found,
- * 重则误开本机同路径文件)。本模块把「远端绝对路径 → 本地缓存副本」收口成单一
- * 编排点,renderer 拿到 cachePath 后的所有本机操作(openPath / showItemInFolder /
- * copyMediaToClipboard / READ_CACHED 文本预览)都对缓存副本进行。
- *
- * 分流规则:
- *   - ssh  + workdir 内 → file-service stat + 分片拉取(与侧边栏共享缓存桶);
- *                         workdir 内 symlink 指向 workdir 外合法目标时回落只读绝对路径通道;
- *   - ssh  + workdir 外 → file-service statAbs + readFileChunkAbs 只读分片拉取
- *                         (受敏感路径黑名单约束,命中黑名单返回 FORBIDDEN);
- *   - device + workdir 内 → 被控端 stat + exportFile / media:fetch;
- *   - device + workdir 外 → media:fetch 任意绝对路径通道(xdt-file://?path=,
- *                           二跳 SSH 会话附带 sessionId/remoteHostId/workdir)。
- *
- * abs→rel 换算只在这里做一次(单一实现点):POSIX 与 Windows(device 被控端
- * 可能是 Windows)两种风格按 workdir 形态判定;`..` 段一律拒绝。
- *
- * 依赖全部注入(ChatFileDeps),单测不触 electron / SSH / relay;生产默认值由
- * index.ts 注册处组装。
- */
 
 import { toWorkdirRel } from '../../shared/workdirPath.js';
 import type { FetchProgressFn, RemoteFileIdentity } from './remote-file-cache.js';
 import { deviceSshCachePathIdentity, fetchRemoteFileToCache, findStaleCached } from './remote-file-cache.js';
 
-// abs→rel 换算已抽到 shared/workdirPath(renderer 目录 chip 定位共用),
-// re-export 维持既有引用面(单测 / index.ts)。
 export { toWorkdirRel } from '../../shared/workdirPath.js';
 
-/** 聊天文件取回的远程来源(local 不进本模块——renderer 侧直接走本机路径)。 */
 export type ChatFileOrigin =
   | {
       kind: 'device';
       deviceId: string;
-      /** 二跳(Desktop A → Desktop B → SSH):被控端上的 SSH 会话上下文。 */
       ssh?: { sessionId: string; remoteHostId: string };
     }
   | { kind: 'ssh'; remoteHostId: string };
 
 export interface ChatFileFetchArgs {
   origin: ChatFileOrigin;
-  /** 会话工作目录(远端机器上的绝对路径;device 被控端可能是 Windows 风格)。 */
   workdir: string;
-  /** 目标文件在远端机器上的绝对路径。 */
   absPath: string;
-  /** Local IPC correlation for transfer progress; never forwarded to the remote device. */
   requestId?: string;
-  /** Optional generated-command evidence window, using timestamps from the owning device. */
   modifiedWindow?: { startMs: number; endMs: number | null };
 }
 
-/** Bound renderer-provided correlation IDs before repeating them in progress events. */
 export { fileTransferRequestId as chatFileProgressRequestId } from './transfer-progress.js';
 
-/**
- * 返回形态走规则 13 的 `{success}` 例外:失败时 renderer 需要按 code 分流降级
- * UX(禁止访问 / 不存在 / 可重试失败),throw 编码反而丢结构。
- */
 export type ChatFileFetchResult =
   | { ok: true; cachePath: string; stale: boolean; size: number }
   | {
@@ -70,27 +33,20 @@ export type ChatFileFetchResult =
       message?: string;
     };
 
-/** 远端 stat 结果(file-service 与 device-op statEntry 同形投影)。 */
 export interface ChatFileStat {
   type: 'file' | 'directory';
   size: number;
   mtimeMs: number;
 }
 
-/** 远端绝对路径 stat 结果(file-service statAbs 返回,含展开规范化后的 absPath)。 */
 export interface ChatFileAbsStat extends ChatFileStat {
   absPath: string;
 }
 
-/** 可注入依赖(单测替换;生产默认值见 index.ts 注册处)。 */
 export interface ChatFileDeps {
-  /** SSH:file-service stat(workdir 相对路径)。 */
   sshStat(hostId: string, workdir: string, relPath: string): Promise<ChatFileStat>;
-  /** SSH:file-service statAbs(workdir 外只读绝对路径 / `~` 展开,受敏感路径黑名单约束)。 */
   sshStatAbs?(hostId: string, absPath: string): Promise<ChatFileAbsStat>;
-  /** device:被控端 stat(FILE_BROWSER_REMOTE_OP_CHANNEL op:'stat')。 */
   deviceStat(deviceId: string, workdir: string, relPath: string): Promise<ChatFileStat>;
-  /** workdir 内大文件取回(fetchRemoteBigFile:ssh 分片 / device exportFile 两段式)。 */
   fetchBigFile(
     args: {
       workdir: string;
@@ -104,7 +60,6 @@ export interface ChatFileDeps {
     onProgress: FetchProgressFn,
     signal?: AbortSignal,
   ): Promise<string>;
-  /** SSH workdir 外只读大文件取回(readFileChunkAbs 分片落缓存)。 */
   fetchSshAbsFile?(
     args: {
       remoteHostId: string;
@@ -115,7 +70,6 @@ export interface ChatFileDeps {
     onProgress: FetchProgressFn,
     signal?: AbortSignal,
   ): Promise<string>;
-  /** device workdir 外:被控端 media:fetch(任意绝对路径上 OSS)。 */
   deviceMediaFetch(
     deviceId: string,
     url: string,
@@ -125,7 +79,6 @@ export interface ChatFileDeps {
     | { ossKey: string; size: number; inlineBase64?: string }
     | { ossKey: string; size: number; path: string; dispose(): Promise<void> }
   >;
-  /** OSS 对象流式直下到本地文件。 */
   downloadToFile(
     key: string,
     destPath: string,
@@ -133,13 +86,11 @@ export interface ChatFileDeps {
     onProgress?: (downloadedBytes: number) => void,
     signal?: AbortSignal,
   ): Promise<void>;
-  /** 用后删 OSS 对象(best-effort)。 */
   removeRemote(key: string): void;
   fetchToCache: typeof fetchRemoteFileToCache;
   findStale: typeof findStaleCached;
 }
 
-/** device workdir 外取件用的原始媒体 URL(被控端 mediaFetch 的 ?path= 通道)。 */
 export function buildDevicePathUrl(
   absPath: string,
   ssh?: { sessionId: string; remoteHostId: string; workdir: string },
@@ -153,14 +104,6 @@ export function buildDevicePathUrl(
   );
 }
 
-/**
- * 远端路径存在性判定(chip 点亮预检):
- *  - file      → 是文件,chip 点亮,点击走文件打开链路;
- *  - directory → 是目录,chip 点亮,点击定位进侧边栏文件浏览器(workdir 外可右键下载);
- *  - nonfile   → 确定不可点(不存在 / 命中敏感路径黑名单),保持纯文本;
- *  - unknown   → 无法判定(链路断 / device workdir 外无 stat 通道),由 renderer
- *                乐观按文件点亮——点击链路自带 NOT_FOUND / FORBIDDEN / stale 兜底。
- */
 export type ChatFileStatVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
 
 function errorSummary(err: unknown): string {
@@ -186,8 +129,6 @@ function isValidSshAbsPath(absPath: string): boolean {
   );
 }
 
-/** 错误消息 → 「确定不存在/禁止访问」还是「链路/未知」。传输类错误绝不能当 nonfile
- *  (会把整条消息的 chip 全灭掉,断链时连缓存副本都点不进去)。 */
 function classifyStatError(err: unknown): ChatFileStatVerdict {
   if (isForbiddenError(err)) return 'forbidden';
   if (isNotFoundError(err)) return 'nonfile';
@@ -205,7 +146,6 @@ export interface ChatHomeResolveResult {
   kind?: 'file' | 'directory';
 }
 
-/** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs,受敏感路径黑名单约束)。 */
 export async function resolveChatHomePath(
   args: ChatHomeResolveArgs,
   deps: Pick<ChatFileDeps, 'sshStatAbs'>,
@@ -232,10 +172,6 @@ export async function resolveChatHomePath(
   }
 }
 
-/**
- * chip 点亮预检主逻辑。只做精确 stat(不做远程搜索/BFS——那是本机 smart
- * resolve 的能力,远程按 workdir join 的路径判定)。
- */
 export async function statChatFile(
   args: ChatFileFetchArgs,
   deps: Pick<ChatFileDeps, 'sshStat' | 'deviceStat' | 'sshStatAbs'>,
@@ -290,20 +226,16 @@ export async function statChatFile(
     }
   }
   if (origin.kind !== 'device' || !origin.deviceId) return 'nonfile';
-  // device workdir 外:stat 通道是 workdir 相对的,验证不了;media:fetch 全量
-  // 取回只为预检太贵 → unknown(乐观点亮)。
   if (origin.ssh || !relPath) return 'unknown';
   try {
     const stat = await deps.deviceStat(origin.deviceId, workdir, relPath);
     return verdictFor(stat);
   } catch (err) {
-    // workdir 内 symlink 指向 workdir 外合法目标:点击时会回落 media:fetch,保持乐观点亮。
     if (isSymlinkEscapeError(err)) return 'unknown';
     return classifyStatError(err);
   }
 }
 
-/** 取回失败时按路径身份捞最近一次成功副本(断线兜底,与 FETCH_REMOTE 同语义)。 */
 async function staleFallback(
   deps: ChatFileDeps,
   id: Pick<RemoteFileIdentity, 'transport' | 'endpointId' | 'workdir' | 'relPath'>,
@@ -316,7 +248,6 @@ async function staleFallback(
   return { ok: false, code: 'FETCH_FAILED', message: String(err) };
 }
 
-/** SSH workdir 外(或 workdir 内 symlink 逃逸)的只读绝对路径取回。 */
 async function fetchSshAbsChatFile(
   remoteHostId: string,
   absPath: string,
@@ -363,15 +294,10 @@ async function fetchSshAbsChatFile(
   }
 }
 
-/**
- * 聊天文件取回主编排。见文件头分流规则;所有失败路径都返回结构化 code,
- * 不 throw(renderer 按 code 分流降级 UX)。
- */
 export async function fetchChatFile(
   args: ChatFileFetchArgs,
   onProgress: FetchProgressFn,
   deps: ChatFileDeps,
-  /** 调用方放弃(如下载的发起窗口已关闭)时中止取回;取消不走历史副本兜底。 */
   signal?: AbortSignal,
 ): Promise<ChatFileFetchResult> {
   const { origin, workdir, absPath } = args ?? ({} as ChatFileFetchArgs);
@@ -400,8 +326,6 @@ export async function fetchChatFile(
         return fetchSshAbsChatFile(origin.remoteHostId, absPath, onProgress, deps, signal);
       }
       if (isForbiddenError(err)) return { ok: false, code: 'FORBIDDEN', message: String(err) };
-      // 传输类失败(链路断)≠ 文件不存在:先按路径身份捞历史副本(断线也能
-      // 打开已看过的文件),miss 才报错;真 ENOENT 直接 NOT_FOUND。
       if (isNotFoundError(err)) {
         return { ok: false, code: 'NOT_FOUND', message: String(err) };
       }
@@ -437,7 +361,6 @@ export async function fetchChatFile(
     }
   }
 
-  // device 来源
   const sshCtx = origin.ssh ? { ...origin.ssh, workdir } : undefined;
   let fallthroughToDeviceMedia = Boolean(sshCtx) || !relPath;
   if (relPath && !sshCtx) {
@@ -450,7 +373,6 @@ export async function fetchChatFile(
       } else if (isForbiddenError(err)) {
         return { ok: false, code: 'FORBIDDEN', message: String(err) };
       } else if (isNotFoundError(err)) {
-        // 同 ssh 分支:传输类 stat 失败走 stale 兜底,只有真 ENOENT 才 NOT_FOUND。
         return { ok: false, code: 'NOT_FOUND', message: String(err) };
       } else {
         return staleFallback(
@@ -493,9 +415,6 @@ export async function fetchChatFile(
 
   if (!fallthroughToDeviceMedia) return { ok: false, code: 'FETCH_FAILED' };
 
-  // device workdir 外(或 workdir 内 symlink 指向 workdir 外):media:fetch 任意绝对路径通道。
-  // identity 无 mtime(被控端不给 stat 到 workdir 外),以 path+size 去重——同路径同大小复用缓存副本。
-  // relPath 统一正斜杠(Windows 被控端反斜杠路径的 basename/展示归一)。
   const cacheRel = absPath.replace(/\\/g, '/');
   const pathIdentity = sshCtx ? deviceSshCachePathIdentity(origin.deviceId, sshCtx, absPath) : {
     transport: 'device' as const,
@@ -505,14 +424,9 @@ export async function fetchChatFile(
   };
   const identity: RemoteFileIdentity = {
     ...pathIdentity,
-    size: 0, // 占位;拿到 media:fetch 的 size 后重建
+    size: 0,
     mtimeMs: 0,
   };
-  // 缓存命中(同 path+size)/ 并发去重 / fetchToCache 在 executor 执行前抛错时,
-  // executor 都不会跑——而 media:fetch 已让被控端上传了一个新 OSS 对象
-  // (xdt-file:// 通道恒新鲜上传,无去重缓存),没人消费就必须补删,否则每次
-  // 命中 / 失败泄漏一个对象。uploadedKey/consumed 必须提在 try 外,catch 分支
-  // 才能对"上传成功但未被消费"的错误路径做同样的 best-effort 清理。
   let uploadedKey: string | null = null;
   let consumed = false;
   try {

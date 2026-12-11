@@ -1,14 +1,3 @@
-// 测试价值
-// - 生产入口与可观察结果：scripts/ci-desktop-related.mjs（Desktop CI 反向依赖裁剪、
-//   targeted 单测选择、assignByDuration 分片切分与 Vitest CLI 参数构造）。
-// - Bug／规则依据：Desktop 4,600+ 单测在 8 片 Windows/Linux 上构成 CI 关键路径；必须确保
-//   静态裁剪覆盖静态/动态/别名/vi.mock/import.meta.glob 依赖与历史 sourceReads 基线，同时对
-//   删除文件、共享 test harness、非 JS/TS 文件、超预算命令长度一律确定性回退 full。
-// - 现有覆盖缺口：新增的 Desktop 反向依赖裁剪与分片执行器此前无任何测试覆盖。
-// - 最小失败输入：漏解析 `@/` 别名或 `import.meta.glob`、漏并入 baseline sourceReads、
-//   反向依赖触及 `src/test/` 未回退 full、或单片命令长度超 24KB 未回退 full。
-// - tier：runner（纯内存依赖图与确定性分片单测，不读写生产源码）。
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -130,7 +119,6 @@ test("planScopedDesktopUnitFiles resolves transitive reverse imports, aliases, g
 	assert.equal(plan.shardBins.length, 4);
 	assert.deepEqual(plan.shardBins.flat().sort(), plan.selectedFiles);
 
-	// Verify import.meta.glob reverse edge selects catalog.test.ts when a globbed file changes.
 	const globPlan = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/components/settings/foo.settings-search.ts"],
@@ -157,7 +145,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 		"apps/desktop/src/renderer/styles/app.css": "body {}",
 	});
 
-	// 1. Reverse closure reaching apps/desktop/src/test/** must fall back to full.
 	const testHarness = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/lib/helper.ts"],
@@ -170,7 +157,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 	assert.equal(testHarness.mode, "full");
 	assert.match(testHarness.reason, /shared test harness/);
 
-	// 2. Deleted/missing file falls back to full.
 	const deleted = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/lib/removed.ts"],
@@ -183,7 +169,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 	assert.equal(deleted.mode, "full");
 	assert.match(deleted.reason, /deleted or missing/);
 
-	// 3. Non-JS/TS file falls back to full.
 	const css = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/styles/app.css"],
@@ -195,7 +180,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 	});
 	assert.equal(css.mode, "full");
 
-	// 4. Unreadable test-hygiene baseline falls back to full when production file changed.
 	const unreadableBaseline = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/lib/leaf.ts"],
@@ -208,7 +192,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 	assert.equal(unreadableBaseline.mode, "full");
 	assert.match(unreadableBaseline.reason, /baseline unreadable/);
 
-	// 5. Exceeding maxScopedTests falls back to full.
 	const tooManyTests = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/lib/leaf.ts"],
@@ -222,7 +205,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 	assert.equal(tooManyTests.mode, "full");
 	assert.match(tooManyTests.reason, /exceeds scoped limit/);
 
-	// 6. Exceeding Windows command-line budget on any shard falls back to full deterministically.
 	const cmdBudget = planScopedDesktopUnitFiles({
 		root: "/virtual",
 		changedFiles: ["apps/desktop/src/renderer/lib/leaf.ts"],
@@ -236,7 +218,6 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 	assert.equal(cmdBudget.mode, "full");
 	assert.match(cmdBudget.reason, /command length/);
 
-	// 7. Wide/entrypoint paths are never accepted as safe scoped source files.
 	for (const unsafe of [
 		"apps/desktop/src/main/index.ts",
 		"apps/desktop/src/renderer/main.tsx",
@@ -275,7 +256,6 @@ test("planTargetedDesktopUnitFiles runs changed unit tests plus importers and re
 		"apps/desktop/src/main/__tests__/b.test.ts",
 	]);
 
-	// Excluded tiers (localDb, guard) must never be accepted as targeted unit tests.
 	for (const excluded of [
 		"apps/desktop/src/main/localDb/__tests__/db.test.ts",
 		"apps/desktop/src/renderer/__tests__/toastZIndex.test.ts",
@@ -309,7 +289,6 @@ test("selectDesktopShardFiles partitions deterministically by timings and buildE
 	const binsB = selectDesktopShardFiles([...files].reverse(), 2, timings);
 	assert.deepEqual(binsA, binsB);
 	assert.deepEqual(binsA.flat().sort(), [...files].sort());
-	// The 5000ms file gets its own shard while med1+med2+fast share the other.
 	assert.deepEqual(binsA[0], ["apps/desktop/src/main/__tests__/slow.test.ts"]);
 
 	const args = buildExplicitDesktopVitestArgs({

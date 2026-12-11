@@ -1,12 +1,3 @@
-/**
- * useClaudeSubscriptionUsage 纯函数单测。
- *
- * resolvePersistedClaudeSubscriptionRead: mount 时 getClaudeSubscription 返回值的
- * 归一化 —— 关键回归是 null 必须映射为 'clear'(main 侧登出 / 换号指纹失配已清快照,
- * 若清除广播先于 hook 订阅发生, renderer 不清 module cache 会把上一个账号的余量
- * 一直顶在 chip 上)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -35,8 +26,6 @@ describe('resolvePersistedClaudeSubscriptionRead', () => {
 });
 
 describe('reduceClaudeSubscriptionPush', () => {
-  // module 常驻订阅与组件订阅共用: null 清空 (登出/换号广播, 即使所有 chip 已卸载
-  // 也要清 module 缓存, 防止下次 mount seed 旧账号数据), 快照覆盖, 异常保留现状。
   const current = { fiveHour: { utilization: 10 } };
 
   it('clears on null broadcasts', () => {

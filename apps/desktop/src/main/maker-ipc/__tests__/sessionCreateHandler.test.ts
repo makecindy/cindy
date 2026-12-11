@@ -34,14 +34,6 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('maker session CREATE_SESSION IPC handler', () => {
-  // 测试价值
-  // - 生产入口与可观察结果：经 MAKER_INVOKE.CREATE_SESSION 验证带 deferRuntimeStart: true 的普通本机
-  //   dialogue 只走 prepareSession 持久化并返回 session、不阻塞等待 bootstrapSession；其余调用方与已有
-  //   id 仍走原生 bootstrapSession，持久化失败绝不广播 created。
-  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（手机普通对话先建记录、首条输入再启动 Agent）。
-  // - 现有覆盖缺口：原有用例只覆盖 bootstrapSession 主路径，未覆盖 deferRuntimeStart 准入条件、回退与失败语义。
-  // - 最小失败输入：1) pending bootstrapSession + deferRuntimeStart 普通 dialogue；2) 6 类非普通 dialogue 变体；3) prepareSession 返回 null / reject。
-  // - tier：unit（内存 IpcHarness，毫秒级）。
   it('durably opens a deferred dialogue without starting the Agent', async () => {
     const harness = new IpcHarness();
     const prepared = {
@@ -270,8 +262,6 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     ['[REMOTE_PROVIDER_UNSUPPORTED] provider "p" has no claude-code route on this desktop', 'REMOTE_PROVIDER_UNSUPPORTED'],
     ['[REMOTE_NATIVE_OAUTH_UNAVAILABLE] Anthropic subscription is not connected on this desktop', 'REMOTE_NATIVE_OAUTH_UNAVAILABLE'],
     ['[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE] /repo/.claude/settings.json sets ANTHROPIC_BASE_URL', 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE'],
-    // 轮 40-w4-t3 HIGH:远端 Pi 会话启动时 Cindy AI gateway 未就绪 —— 必须映射
-    // 到 IPC code, renderer 走 5 语言可行动文案, 不显示 raw 英文。
     ['[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)', 'REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE'],
   ])('maps remote route error %s to %s', async (message, code) => {
     const harness = new IpcHarness();
@@ -394,8 +384,6 @@ describe('maker session CREATE_SESSION IPC handler', () => {
   });
 });
 
-// Unit, F6: a validated terminal request may resume after the old creation finished.
-// Capture its attempt before validation awaits; never cancel a replacement with the same UUID.
 it('a late terminal cancellation snapshot cannot cancel a replacement or sibling creation', async () => {
   const owner = {};
   let finishOld!: () => void, finishNew!: () => void, finishSibling!: () => void;
@@ -413,8 +401,6 @@ it('a late terminal cancellation snapshot cannot cancel a replacement or sibling
   expect(newState).toBe('resolved'); expect(siblingState).toBe('resolved');
 });
 
-// Unit, F6: once bootstrap returns, cancellation still owns that exact handle
-// until IPC publication. Delayed role persistence must not send/broadcast it.
 it('closes the returned instance once when terminal cancellation interrupts publication', async () => {
   const harness = new IpcHarness(), owner = {};
   let finishRole!: () => void;

@@ -1,14 +1,3 @@
-/**
- * Pi 来源适配器（原生续做）。
- *
- * - 历史：`~/.pi/agent/sessions/--<目录>--/<时间>_<编号>.jsonl`（可被 PI_CODING_AGENT_SESSION_DIR
- *   或 settings.json 的 sessionDir 改写）。格式有公开文档与版本号（v3）：首行 session 头，
- *   其后每条记录带 id / parentId 组成一棵树，分支都在同一个文件里；
- * - 显示：取当前分支（最后一条记录沿 parentId 回到根）；
- * - 复制：放进 Cindy 的 pi-agent-home，只改写首行的编号与工作目录，整棵树原样保留；
- *   Cindy 用文件绝对路径作为 Pi 的续做编号。
- */
-
 import { createReadStream, promises as fsp, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +34,7 @@ function piSessionRoots(homeDir = os.homedir()): string[] {
     if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
       roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, homeDir)));
     }
-  } catch { /* 没有 settings.json */ }
+  } catch { }
   return [...roots];
 }
 
@@ -60,7 +49,6 @@ interface PiEntry {
   raw: Record<string, unknown>;
 }
 
-/** 读整棵树并取当前分支（最后一条可续接的记录沿 parentId 回到根）。 */
 async function activeBranch(file: string, ctx?: ReadContext): Promise<{ header: Record<string, unknown> | null; path: PiEntry[] }> {
   const entries = new Map<string, PiEntry>();
   let header: Record<string, unknown> | null = null;
@@ -102,7 +90,6 @@ function piText(content: unknown): string {
   return content.filter((b) => isRecord(b) && b.type === 'text' && typeof b.text === 'string').map((b) => (b as { text: string }).text).join('\n\n');
 }
 
-/** Pi 分支上的一条记录 → Cindy 消息（与 Cindy 自己的 Pi 树重建同口径）。 */
 export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMessage[] {
   if (entry.type !== 'message' || !isRecord(entry.raw.message)) return [];
   const m = entry.raw.message;
@@ -195,7 +182,6 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   for (const entry of branch.path) yield* parsePiEntry(entry, session.sourceSessionId);
 }
 
-/** 副本编号按账号 + 目标任务 + 原编号生成（见 Claude Code 的同名说明）。 */
 function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: string; target: string } {
   const newId = migrationNativeContext(
     `session-import:pi:${ctx.ownerId ?? ''}:${ctx.cindySessionId}:${sourceSessionId}`,

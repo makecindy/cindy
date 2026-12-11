@@ -19,7 +19,7 @@ import {
 } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
-import { useBotDmThreadList } from '@/features/bots/botDmThreads';
+import { isDmThreadUnavailable, useBotDmThreadList } from '@/features/bots/botDmThreads';
 import {
   BotDmThreadPanel,
   type BotDmThreadPanelState,
@@ -172,9 +172,10 @@ export function DmThreadTabBody({
         }
         reload();
       })
-      .catch(() => {
+      .catch((error) => {
         if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(owner)) return;
-        setPanelState({ kind: 'failed', message: t('bots.dmThread.openFailed') });
+        setPanelState(isDmThreadUnavailable(error)
+          ? { kind: 'unavailable' } : { kind: 'failed', message: t('bots.dmThread.openFailed') });
       });
   }, [ctx, reload, rootSessionId, state.botId, state.rootClientId, t]);
 

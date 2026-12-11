@@ -1,4 +1,3 @@
-// Cross-platform wire validation: do not rely on Intl.Segmenter, absent in Hermes.
 import { expect, it } from "vitest";
 import {
   validProjectIcon,
@@ -9,9 +8,14 @@ import {
   isProjectImageDraft,
   parseAutomaticProjectIcon,
   parseProjectIconReadOptions,
+  PROJECT_ICON_SOFT_COLORS,
+  PROJECT_ICON_GRADIENT_COLORS,
+  PROJECT_ICON_GRADIENT_STOP_COUNTS,
+  parseProjectLetters,
+  parseProjectSymbol,
 } from "../projectIcons";
 import { projectSymbolDrawing } from "../projectSymbolIcons";
-import { hostProjectSymbols, hostSupportsProjectIcon } from "../projectAliasSync";
+import { hostProjectSymbols, hostProjectIconColors, hostSupportsProjectIcon } from "../projectAliasSync";
 it.each([
   ...PROJECT_EMOJIS,
   "👩🏽‍💻",
@@ -98,7 +102,6 @@ it("parses opt-in compact project icon delivery options and clamps sizes", () =>
   ).toBeUndefined();
 });
 
-// A generated picker default must fit the existing two-character wire contract on both clients.
 it.each([
   ["Cindy", "C"],
   ["cindy-demo", "CD"],
@@ -116,8 +119,6 @@ it.each([
   expect(validProjectIcon(`text:${letters}`)).toBe(true);
 });
 
-// User-requested automatic identity color: normalization must not change a project's color.
-// Existing tests cover initials/wire validation only; unit minimum: "Cindy" vs full-width/case/space.
 it("keeps automatic project colors stable across normalized names", () => {
   expect(defaultProjectColor("  ＣＩＮＤＹ  ")).toBe(
     defaultProjectColor("cindy"),
@@ -127,8 +128,6 @@ it("keeps automatic project colors stable across normalized names", () => {
   expect(defaultProjectColor("a")).not.toBe(defaultProjectColor("b"));
 });
 
-// Cindy's marks in the symbol picker: with the default color CindyMark keeps the
-// application's red earring; a chosen color (red included) shows the earring cut out.
 it("keeps CindyMark's red earring for the default color only", () => {
   expect(validProjectIcon("symbol:CindyMark")).toBe(true);
   expect(validProjectIcon("symbol:BrandArrow:blue")).toBe(true);
@@ -142,15 +141,12 @@ it("keeps CindyMark's red earring for the default color only", () => {
   expect(projectSymbolDrawing("Folder", "default")).toMatchObject({ id: "Folder", filled: false });
 });
 
-// A host older than settingsVersion 10 rejects the brand symbols on save, so a newer
-// controller must not offer them there; the other symbols stay available.
 it("offers the brand symbols only to hosts that can save them", () => {
   const names = (version?: number) => hostProjectSymbols(version).map((item) => item.name);
   expect(names(9)).not.toContain("CindyMark");
   expect(names(9)).not.toContain("BrandArrow");
   expect(names(undefined)).toContain("Folder");
   expect(names(10).slice(0, 2)).toEqual(["CindyMark", "BrandArrow"]);
-  // Remote writes (the project tools' create and update) use the same rule.
   expect(hostSupportsProjectIcon("symbol:CindyMark", 9)).toBe(false);
   expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", undefined)).toBe(false);
   expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", 10)).toBe(true);
@@ -158,8 +154,24 @@ it("offers the brand symbols only to hosts that can save them", () => {
   expect(hostSupportsProjectIcon(undefined, 2)).toBe(true);
 });
 
-// CodeQL #503: replace the suffix regexp while preserving cross-platform labels.
-// Unit: existing icon/wire cases never called directory-name extraction.
+it("keeps legacy vivid colors and gates new project colors at settings version 11", () => {
+  expect(PROJECT_ICON_SOFT_COLORS).toHaveLength(12);
+  expect(PROJECT_ICON_GRADIENT_COLORS).toHaveLength(10);
+  expect(PROJECT_ICON_GRADIENT_STOP_COUNTS).toEqual([2, 3, 2, 2, 2, 2, 4, 4, 4, 3]);
+  expect(hostProjectIconColors(10)).toContain('blue');
+  expect(hostProjectIconColors(10)).not.toContain('peach');
+  expect(hostProjectIconColors(10)).not.toContain('gradient-holo');
+  expect(hostProjectIconColors(11, true)).toContain('peach');
+  expect(hostProjectIconColors(11, true)).not.toContain('gradient-holo');
+  expect(parseProjectSymbol('symbol:CindyMark:gradient-holo')?.color).toBe('gradient-holo');
+  expect(parseProjectLetters('text:CY:peach')?.color).toBe('peach');
+  expect(parseProjectLetters('text:CY:gradient-holo')).toBeNull();
+  expect(hostSupportsProjectIcon('symbol:Folder:peach', 10)).toBe(false);
+  expect(hostSupportsProjectIcon('symbol:Folder:gradient-holo', 10)).toBe(false);
+  expect(hostSupportsProjectIcon('symbol:Folder:gradient-holo', 11)).toBe(true);
+  expect(projectSymbolDrawing('CindyMark', 'gradient-holo').node.some(([, attrs]) => attrs.fill === '#F70121')).toBe(false);
+});
+
 it.each([
   ["/repo/project///", "project"],
   ["C:\\repo\\project\\", "project"],

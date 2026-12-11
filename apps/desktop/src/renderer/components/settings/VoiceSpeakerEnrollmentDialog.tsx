@@ -32,16 +32,10 @@ type EnrollError = { key: EnrollErrorKey; clipIndex?: number };
 interface VoiceSpeakerEnrollmentDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The microphone chosen for dictation; enrollment must record from it. */
   microphoneDeviceId: string | null;
   onEnrolled: (status: VoiceSpeakerFilterStatus) => void;
 }
 
-/**
- * Reads three short passages aloud to build the voiceprint. Each clip records
- * up to 30 seconds or until the user finishes; any clip can be re-recorded, and main
- * points at the clip to redo when one does not match the others.
- */
 export function VoiceSpeakerEnrollmentDialog({
   open,
   onOpenChange,
@@ -50,7 +44,6 @@ export function VoiceSpeakerEnrollmentDialog({
 }: VoiceSpeakerEnrollmentDialogProps) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage || i18n.language;
-  // The model covers Chinese and English; classical editions read their modern passages aloud.
   const modernLanguage = isClassicalLocale(language) ? modernLocaleOf(language) : language;
   const passageLanguage = modernLanguage === 'zh-CN' || modernLanguage === 'zh-TW' ? modernLanguage : 'en';
   const [clips, setClips] = useState<Array<ArrayBuffer | null>>(() => CLIP_INDEXES.map(() => null));
@@ -85,10 +78,8 @@ export function VoiceSpeakerEnrollmentDialog({
     if (!open) reset();
   }, [open, reset]);
 
-  // Never leave the microphone open behind an unmounted dialog.
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Recording disables the buttons and drops focus; hand it back to the next step.
   const wasBusy = useRef(false);
   useEffect(() => {
     const busy = recording || submitting;
@@ -189,7 +180,6 @@ export function VoiceSpeakerEnrollmentDialog({
     <Dialog.Root
       open={open}
       onOpenChange={(next) => {
-        // Saving cannot be interrupted; closing mid-recording just discards it.
         if (!next && submitting) return;
         if (!next) abortRef.current?.abort();
         onOpenChange(next);
@@ -202,7 +192,6 @@ export function VoiceSpeakerEnrollmentDialog({
         />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
-          // Land on the primary action, not on the first passage chip.
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

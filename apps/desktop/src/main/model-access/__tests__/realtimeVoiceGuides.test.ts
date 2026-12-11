@@ -10,8 +10,6 @@ const response = (kind = 'realtime_voice') => ({
   modelId, guide: { schemaVersion: 1, kind, realtimeVoice },
 });
 
-// Unit: overlapping settings/call reads share a single authenticated path.
-// A retired HTTP response may not supply the voice for a newer catalog/account.
 it('merges concurrent reads, caches the result and discards old scopes', async () => {
   let owner = 'first';
   let catalog = {};
@@ -43,7 +41,6 @@ it('merges concurrent reads, caches the result and discards old scopes', async (
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-// Missing/network responses and other kinds all degrade once per snapshot.
 it.each(['404', 'network', 'wrong kind', 'wrong model', 'invalid default'])('treats %s as no guide', async (failure) => {
   const fetch = vi.fn(async () => {
     if (failure === '404' || failure === 'network') throw new Error(failure);
@@ -71,8 +68,11 @@ it('refreshes a cached guide and merges overlapping forced reads', async () => {
   const refresh = cache.load(modelId, true);
   expect(cache.load(modelId, true)).toBe(refresh);
   const next = { ...realtimeVoice, speed: { min: 0.5, max: 2, default: 1 } };
-  fresh.resolve({ ...response(), guide: { ...response().guide, realtimeVoice: next } });
-  await expect(refresh).resolves.toEqual(next);
-  await expect(cache.load(modelId)).resolves.toEqual(next);
+  fresh.resolve({
+    ...response(),
+    guide: { ...response().guide, revision: 'guide-r2', realtimeVoice: next },
+  });
+  await expect(refresh).resolves.toEqual({ ...next, revision: 'guide-r2' });
+  await expect(cache.load(modelId)).resolves.toEqual({ ...next, revision: 'guide-r2' });
   expect(fetch).toHaveBeenCalledTimes(2);
 });

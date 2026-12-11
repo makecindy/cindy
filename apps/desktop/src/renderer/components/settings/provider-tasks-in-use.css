@@ -9,8 +9,6 @@
   .provider-task-number { animation: none; }
 }
 
-/* The 12px row inset, 16px status column and 10px gap put the hairline
-   exactly under the title; keep it inside the group, outside the status lane. */
 .provider-task-row:not(:last-child)::after {
   content: '';
   position: absolute;

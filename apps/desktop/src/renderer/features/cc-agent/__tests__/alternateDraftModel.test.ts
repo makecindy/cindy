@@ -16,7 +16,6 @@ const remote: AlternateDraftModel = {
   fast: false, favoriteUid: null, agentDevice: { deviceId: 'example-device', name: 'Example computer' },
 };
 
-// Unit regression: restore the same unfinished draft after its page is unmounted.
 describe('alternate draft selection lifetime', () => {
   beforeEach(() => {
     setAlternateDraftModel(NEW_MAKER_DRAFT_KEY, null, true);
@@ -36,8 +35,6 @@ describe('alternate draft selection lifetime', () => {
     expect(alternateDraftModelFor('draft-a', 12, true)).toBeNull();
   });
 
-  // Unit: 新建页的内存读写入口。既有用例只覆盖本机替代清空。按模型选择规则，发送完成
-  // 清掉草稿后，同账号再新建应沿用远程替代。最小输入为远程替代 → 清草稿 → 重新读取。
   it('offers the last remote alternate to the next draft of the same owner until another model is chosen', () => {
     setAlternateDraftModel(NEW_MAKER_DRAFT_KEY, remote, true);
     setAlternateDraftModel(NEW_MAKER_DRAFT_KEY, null, true);
@@ -52,9 +49,6 @@ describe('alternate draft selection lifetime', () => {
     expect(alternateDraftModelFor(NEW_MAKER_DRAFT_KEY, 12, true)).toBeNull();
   });
 
-  // Unit: 控制其他电脑或恢复失败任务时，使用同一生产入口改选模型。
-  // 最小输入为记住本机新建页的远程替代 → 另一个草稿改选 → 回到本机读取。
-  // 首版会把本机记忆带进其他草稿，且其他草稿改选会清掉这份记忆。
   it.each([
     [NEW_MAKER_DRAFT_KEY, false],
     ['remote-create-draft-123', false],
@@ -70,9 +64,6 @@ describe('alternate draft selection lifetime', () => {
     expect(alternateDraftModelFor(NEW_MAKER_DRAFT_KEY, 12, true)).toEqual(remote);
   });
 
-  // Unit regression: applying a one-task built-in alternate model must mask saved
-  // pluginEngine / pluginModel / modelGroup without mutating savedDraft, otherwise
-  // a stale remote plugin engine blocks send with newChat.pluginEngines.unavailable.
   it('masks saved plugin and model-group modes when applying a one-task alternate model', () => {
     const savedDraft = {
       vendor: 'cc',
@@ -119,11 +110,6 @@ describe('alternate draft selection lifetime', () => {
     expect(savedDraft.pluginEngine).toEqual({ providerId: 'acp:remote', deviceId: 'offline-mac', modelId: 'engine-model' });
   });
 
-  // Value: when the saved default model is unavailable and the user picks a merged source route
-  // row, `onAttach` attaches that route onto the temporary alternate model so `applyAlternateDraftModel`
-  // preserves the explicit route instead of forcing `modelGroup: null, sourcePinned: true`.
-  // Gap: prior test only checked a concrete alternate model masking a stale saved route.
-  // Minimal input: `setAlternateDraftModel` -> `attachAlternateDraftModelGroup` -> `applyAlternateDraftModel`; tier: unit.
   it('preserves an explicitly attached merged source route on a temporary alternate draft model', () => {
     const savedDraft = {
       vendor: 'cc',

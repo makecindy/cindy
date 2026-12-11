@@ -49,18 +49,15 @@ describe('BrowserChrome tooltip lifecycle', () => {
       } else {
         expect(tip.querySelector('kbd')).toBeNull();
       }
-      expect(view.container.contains(tip)).toBe(false); // Real Tip/Radix body portal.
+      expect(view.container.contains(tip)).toBe(false);
     }
 
-    // The actual retained-host boundary; no synthetic blur/pointerleave closes it.
     view.rerender(createElement(BrowserChrome, { ...props, visible: false }));
     expect(screen.queryByRole('tooltip')).toBeNull();
-    // Return before the original 500ms deadline, without new pointer/focus input.
     view.rerender(createElement(BrowserChrome, props));
     await tick(600);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Reacquire the visible control and intentionally request its normal tip.
     if (interaction === 'focus') act(() => trigger().focus());
     else hover();
     await tick(550);

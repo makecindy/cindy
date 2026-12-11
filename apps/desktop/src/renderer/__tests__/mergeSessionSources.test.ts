@@ -1,7 +1,3 @@
-/**
- * mergeSessionSources 单测 —— 合并本地 + device-link 远程镜像会话源。
- * 守住远程 orca lead/worker 能被 orca 路由/视图解析到(本地优先、远程补充、引用稳定)。
- */
 import { describe, expect, it } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { mergeSessionSources } from '@/features/cc-agent/lib/mergeSessionSources';

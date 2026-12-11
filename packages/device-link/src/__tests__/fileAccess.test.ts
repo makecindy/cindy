@@ -8,9 +8,6 @@ const metadata = {
   transferRequired: true,
 };
 describe("shared file read policy", () => {
-  // Unit: old peers omit video MIME mappings; preserve both authorization and the
-  // WeakMap-bound staging lease when reconciling metadata with downloaded bytes.
-  // Unit: retained file-channel streams precede OSS; old hosts keep the fallback.
   it.each(['stream', 'old-host', 'cancel'] as const)('selects a negotiated player stream: %s', async mode => {
     const prepared = { ossKey: '', size: 2_000_000, mimeType: 'video/mp4', transferRequired: true };
     const stream = { ...prepared, transferRequired: false };
@@ -51,7 +48,6 @@ describe("shared file read policy", () => {
     if (mode === 'cancelled') abort.abort();
     else current = false;
     expect(await readDeviceFile(options)).toBe(cached);
-    // The reopened request must publish before the obsolete host read settles.
     try { await vi.waitFor(() => expect(retain).toHaveBeenCalledExactlyOnceWith(fresh)); }
     finally { reply(cached); }
     await vi.waitFor(() => expect(discard).toHaveBeenCalledWith(cached));
@@ -201,7 +197,6 @@ describe("shared file read policy", () => {
     expect(fallback).toHaveBeenCalledTimes(needsUrl ? 1 : 0);
     expect(peer).not.toHaveBeenCalled();
 
-    // Download/share consumers still receive complete inline bytes without uploading.
     fallback.mockClear();
     expect(await readDeviceFile({
       prepare: async () => prepared, peer, fallback, stream: false,

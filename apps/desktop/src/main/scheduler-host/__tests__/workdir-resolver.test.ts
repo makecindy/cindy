@@ -1,9 +1,3 @@
-/**
- * workdir-resolver 单测 —— schedule ephemeral worktree 的源分支解析与池化接线。
- * worktree 模块全 mock:验证 freshBase 解析结果(sourceBranch + fetched)如实传入
- * WorktreePool.acquireWorktree——fetched 状态用于池复用路径跳过二次 fetch。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Schedule } from '@cindy/maker-scheduler';

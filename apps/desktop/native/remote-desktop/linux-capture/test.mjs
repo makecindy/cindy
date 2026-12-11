@@ -6,7 +6,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-// Synthetic pixels only: no compositor connection, screenshot or input event.
 test('native capture bounds buffers and scales padded rows without distortion', () => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-capture-test-'));
   const source = path.dirname(fileURLToPath(import.meta.url));
@@ -17,8 +16,6 @@ test('native capture bounds buffers and scales padded rows without distortion', 
   }
   try {
     run(process.execPath, [path.join(source, 'build.mjs'), output]);
-    // Including the implementation exercises actual pixel/bounds code while
-    // leaving its normal main (and all Wayland calls) unexecuted.
     const testSource = path.join(output, 'test.c');
     fs.writeFileSync(
       testSource,
@@ -144,7 +141,6 @@ int main(void) {
     const flags = run('pkg-config', ['--cflags', '--libs', 'wayland-client', 'libpng']).split(
       /\s+/,
     );
-    // Compile the optional X11 backend under the sanitizers too, as build.mjs does.
     const x11 = spawnSync('pkg-config', ['--cflags', '--libs', 'x11', 'xfixes', 'xext'], {
       encoding: 'utf8',
     });
@@ -191,7 +187,6 @@ int main(void) {
     assert.deepEqual([moved.cursor.x, moved.cursor.y, moved.cursor.hotX], [0.5, 0.5, 1]);
     assert.notEqual(changed.jpeg, moved.jpeg);
     assert.notEqual(changed.cursor.png, moved.cursor.png);
-    // The optional GNOME helper is built only on hosts with PipeWire headers.
     if (fs.existsSync(path.join(output, 'cindy-linux-gnome-capture'))) {
       const flags = run('pkg-config', [
         '--cflags',

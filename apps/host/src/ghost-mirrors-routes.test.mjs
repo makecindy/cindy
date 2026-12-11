@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：createHostServer 的真实回环 HTTP → createHostService →
- *   /api/ghosts/mirrors 与 /api/ghosts/composer-list 的生产读取（真实 ghosts-ipc-service 投影）。
- * - Bug／规则依据：4B-4 的 6 条 S:mirror 预取必须只服务可信本机客户端、在 profileHold 期间可读且
- *   零业务写，切号后不得把上一个 owner 的镜像当作当前 owner 的数据返回。
- * - 现有覆盖缺口：server.test.mjs 未覆盖这两条新路由；mirror 单测只测桌面缓存。
- * - 最小失败输入：带 Origin 头 / 缺实例头的请求、hold 中的预取、切号前后的同一路由。
- * - tier：进程内联调（真实 loopback HTTP + 临时 userDataDir + 假 runtime，无 Electron）。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -105,16 +95,12 @@ test('ghost mirror routes are trusted-only, hold-readable and owner-scoped', { t
   t.after(() => { server.closeAllConnections?.() ?? server.close(); });
   const port = server.address().port;
 
-  // 1. Only the trusted native client may read either route: an Origin header or a missing
-  //    instance pin both fall back to PERMISSION_DENIED before any projection runs.
   const untrustedOrigin = await request(port, '/api/ghosts/mirrors', { method: 'POST', body: {}, headers: { origin: 'http://127.0.0.1:9' } });
   assert.equal(untrustedOrigin.status, 403);
   assert.equal(untrustedOrigin.body.error, 'origin_not_allowed');
   const wrongInstance = await request(port, '/api/ghosts/mirrors', { method: 'POST', body: {}, headers: { 'x-cindy-host-instance': 'other-host' } });
   assert.equal(wrongInstance.status, 409);
 
-  // A caller that reached the service but is not the trusted native client (for example a
-  // remote device-link caller) is refused before either projection runs.
   const directService = createHostService({
     profileHold: () => null,
     ghostMirrors: () => assert.fail('the projection must not run for an untrusted caller'),
@@ -128,8 +114,6 @@ test('ghost mirror routes are trusted-only, hold-readable and owner-scoped', { t
     );
   }
 
-  // 2. While the desktop holds the profile the prefetch is still served, and both routes
-  //    leave the business profile byte-identical.
   const beforeHold = tree(profile);
   held = true;
   const heldMirrors = await request(port, '/api/ghosts/mirrors', { method: 'POST', body: {} });
@@ -149,8 +133,6 @@ test('ghost mirror routes are trusted-only, hold-readable and owner-scoped', { t
   assert.ok(Array.isArray(heldComposer.body), 'composer list is an entry array');
   assert.deepEqual(tree(profile), beforeHold, 'held prefetch must not write the profile');
 
-  // The composer list is account-bound: a body without the owner stamp, or for another owner,
-  // is refused instead of delivering the active account list.
   const missingOwner = await request(port, '/api/ghosts/composer-list', { method: 'POST', body: {} });
   assert.equal(missingOwner.status, 409, JSON.stringify(missingOwner.body));
   assert.equal(missingOwner.body.error, 'OWNER_CHANGED');
@@ -161,15 +143,12 @@ test('ghost mirror routes are trusted-only, hold-readable and owner-scoped', { t
   assert.equal(staleOwner.body.error, 'OWNER_CHANGED');
   held = false;
 
-  // 3. The allowance is route-specific: an ordinary write path still refuses while held.
   held = true;
   const heldOther = await request(port, '/api/plugins/install', { method: 'POST', body: {} });
   assert.equal(heldOther.status, 409, JSON.stringify(heldOther.body));
   assert.equal(heldOther.body.error, 'PRECONDITION_FAILED');
   held = false;
 
-  // 4. After an account switch the same route serves only the new owner: the stamp and every
-  //    owner-derived field move together, never a mixed payload.
   owner = { id: 'owner-b', generation: 2 };
   const ownerBMirrors = await request(port, '/api/ghosts/mirrors', { method: 'POST', body: {} });
   assert.equal(ownerBMirrors.status, 200, JSON.stringify(ownerBMirrors.body));

@@ -1,6 +1,3 @@
-/** Unit: FeishuIM.readHistoryImages must return the requested screenshot, never another
- * chat/topic or a late download after account change. Existing inbound tests do not invoke
- * on-demand history; minimal regression is one om_* image outside the initial context window. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const f = vi.hoisted(() => ({ epoch: 1, get: vi.fn(), download: vi.fn() }));
 vi.mock('../outbound.js', () => ({

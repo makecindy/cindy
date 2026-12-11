@@ -1,20 +1,11 @@
-/**
- * sessionLampAggregation — 聚合灯语的口径测试
- * ---------------------------------------------------------------------------
- * 该 helper 是 rail 段钮 / rail 浮层面板项目行 / 展开态项目行 / 「对话」组行 /
- * 设备段头共用的唯一事实源。这里钉住三件事:
- *   1. tone 优先级:error > awaiting > done;urgent(定时任务失败未读)提升为 error;
- *   2. 未读集合之外的会话不点灯(attention kind 存在也不行);
- *   3. device-link 远程镜像并入:running / needs-interaction / error / 完成未读
- *      与本地链路合并取最高档(否则远程「行亮而上层入口不亮」)。
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { aggregateSessionLamps, dotToneOf, remoteLampOf } from '../sessionLampAggregation';
 
@@ -100,6 +91,41 @@ describe('aggregateSessionLamps', () => {
 });
 
 describe('remoteLampOf', () => {
+  it('rolls remote Worker running into its visible Lead and group without crossing devices', () => {
+    remoteProjectsStore.setDeviceSessions('orca-host', 'Orca host', [{
+      id: 'worker', status: 'active', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: 'lead',
+      workspaceKind: 'project', workingDir: '/project',
+    } as Session], 'active');
+    try {
+      applyRemoteSessionActivity('orca-host', { sessionId: 'worker', phase: 'running', attention: false, compactDetail: '' });
+      expect(remoteLampOf('lead', 'orca-host')).toEqual({ running: true, tone: null });
+      expect(remoteLampOf('lead', 'other-host')).toBeNull();
+      expect(aggregateSessionLamps([{ id: 'lead', deviceLinkDeviceId: 'orca-host' }], ctx({})))
+        .toEqual({ running: true, dotTone: null });
+      applyRemoteSessionActivity('orca-host', { sessionId: 'worker', phase: 'completed', attention: false, compactDetail: '' });
+      expect(remoteLampOf('lead', 'orca-host')).toBeNull();
+    } finally {
+      remoteProjectsStore.removeDevice('orca-host');
+    }
+  });
+  it('rolls running Worker activity into its Lead even when the source is absent from visible rows', () => {
+    const host = 'hidden-worker-host';
+    const worker = {
+      id: 'hidden-worker', status: 'active', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: 'lead',
+      source: 'cindy-make', workspaceKind: 'project', workingDir: '/project',
+    } as Session;
+    remoteProjectsStore.setDeviceSessions(host, 'Host', [worker], 'active');
+    try {
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions().some(row => row.id === worker.id)).toBe(false);
+      expect(remoteProjectsStore.getMergedRemoteSessions().some(row => row.id === worker.id)).toBe(true);
+      applyRemoteSessionActivity(host, { sessionId: worker.id, phase: 'running', compactDetail: '', attention: false });
+      expect(remoteLampOf('lead', host)).toEqual({ running: true, tone: null });
+      applyRemoteSessionActivity(host, { sessionId: worker.id, phase: 'completed', compactDetail: '', attention: false });
+      expect(remoteLampOf('lead', host)).toBeNull();
+    } finally {
+      remoteProjectsStore.removeDevice(host);
+    }
+  });
   it('无镜像条目 → null;error phase → error tone', () => {
     expect(remoteLampOf('nope', undefined)).toBeNull();
     applyRemoteSessionActivity('device-1', {

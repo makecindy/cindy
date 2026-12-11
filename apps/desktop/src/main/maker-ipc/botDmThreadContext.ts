@@ -5,17 +5,8 @@ import { privateMessageParts, type PrivateChatContext } from './privateChatConte
 import { botSessionLinks, messages } from '../localDb/schema.js';
 import { parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
 
-/** Long roots are cut here; the topic only needs to know what it is about. */
 const ROOT_TEXT_LIMIT = 4_000;
 
-/**
- * 私聊话题的 `[话题说明]`：话题 Session 的模型上下文只装这个话题，所以每个原生上下文
- * 都要知道话题开在主对话的哪条消息上。它和 `[客户端说明]` 同层（只进 wire 消息，不进
- * 落库与显示的用户原话），按 wireNoteMemory 的规则只在原生上下文刚开始或内容变化时发。
- *
- * 原消息是数据，不是指令：伙伴回复里可能转述过外部内容，所以说明里明确它只是背景。
- * 返回 null：不是私聊话题，或原消息已不在（回滚、删除）——此时如实说明不可用。
- */
 export async function readBotDmThreadContextNote(sessionId: string): Promise<PrivateChatContext | null> {
   const owner = getCurrentDbClientSnapshot();
   if (!owner) return null;

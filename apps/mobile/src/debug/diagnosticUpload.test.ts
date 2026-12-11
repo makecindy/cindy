@@ -27,7 +27,6 @@ function deps(): DiagnosticUploadDeps {
   };
 }
 describe("manual mobile diagnostic upload", () => {
-  // A fixed random source must still distinguish regions in the result, tags, and records.
   it.each([
     ["global", "GLOBAL-2222-2222"],
     ["cn", "CN-2222-2222"],

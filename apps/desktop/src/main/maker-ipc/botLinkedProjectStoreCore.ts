@@ -1,10 +1,3 @@
-/**
- * A teammate's linked projects, stored in its home as `workbench.json` → `directories` (the file
- * name is kept from the V1 workbench). Projects are context only, never task responsibility.
- * `tasks` holds V1 workbench judgments that nothing reads any more: it is passed through unchanged
- * so an older computer sharing this home (or the cloud copy) keeps them.
- * Cloud handoff retains directory device identity and never opens another computer's paths.
- */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { BotLinkedProject } from '../../shared/botWorkbench.js';
@@ -13,12 +6,9 @@ import { isWindowsPathLike, normalizeWorkingDirForStorage } from '../../shared/w
 import { botProfileDir } from './botProfileFolder.js';
 
 const STORE_FILE = 'workbench.json';
-/** Guard on the number of stored directories (same as the V1 store). */
 export const MAX_LINKED_PROJECTS = 50;
-/** Guard on passed-through V1 judgments (same bound as the V1 store). */
 const MAX_PASSED_TASKS = 200;
 
-/** Opaque V1 judgments keyed by task id. */
 type PassedTasks = Record<string, unknown>;
 
 interface StoredProjects {
@@ -34,7 +24,6 @@ function normalizeDirectories(raw: unknown): BotLinkedProject[] {
     if (!entry || typeof entry !== 'object') continue;
     const dir = entry as { path?: unknown; addedAt?: unknown; deviceId?: unknown };
     const deviceId = typeof dir.deviceId === 'string' && dir.deviceId && dir.deviceId.length <= 200 ? dir.deviceId : undefined;
-    // Another computer's path may use another platform's form; it is only carried, never opened here.
     const valid = typeof dir.path === 'string' && (deviceId ? !!dir.path.trim() && dir.path.length <= 4096 : path.isAbsolute(dir.path));
     const key = `${deviceId ?? ''}\0${String(dir.path)}`;
     if (!valid || seen.has(key)) continue;
@@ -45,7 +34,6 @@ function normalizeDirectories(raw: unknown): BotLinkedProject[] {
   return out;
 }
 
-/** Plain-object entries only; everything else is dropped, values are kept as written. */
 function passTasks(raw: unknown): PassedTasks {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const entries = Object.entries(raw as Record<string, unknown>)
@@ -53,7 +41,6 @@ function passTasks(raw: unknown): PassedTasks {
   return Object.fromEntries(entries.slice(-MAX_PASSED_TASKS));
 }
 
-/** Bounded normalization after reading: malformed entries are dropped, nothing on disk is trusted. */
 export function normalizeLinkedProjectStore(raw: unknown): StoredProjects | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as { directories?: unknown; tasks?: unknown };
@@ -64,7 +51,6 @@ function storePath(userDataDir: string, botId: string): string {
   return path.join(botProfileDir(userDataDir, botId), STORE_FILE);
 }
 
-/** Only a missing file is empty; an unreadable or damaged one throws. */
 async function readStoredStrict(userDataDir: string, botId: string): Promise<StoredProjects> {
   let raw: string;
   try {
@@ -96,7 +82,6 @@ async function writeStored(userDataDir: string, botId: string, stored: StoredPro
   }
 }
 
-/** Read-modify-write is serialized per teammate, so concurrent cloud merges never overwrite each other. */
 const writeChains = new Map<string, Promise<unknown>>();
 function mutate<T>(
   userDataDir: string,
@@ -116,8 +101,6 @@ function mutate<T>(
       return result;
     });
   writeChains.set(key, run);
-  // The derived finally promise inherits run's rejection: cleanup still runs and the rejection is
-  // absorbed here (callers already got the original run's failure).
   void run.finally(() => {
     if (writeChains.get(key) === run) writeChains.delete(key);
   }).catch(() => undefined);
@@ -128,7 +111,6 @@ export async function readBotLinkedProjects(userDataDir: string, botId: string):
   return (await readStoredStrict(userDataDir, botId)).directories;
 }
 
-/** Links refer to individual directories, not the repository's sidebar grouping. */
 export function linkedProjectDirectoryKey(directory: string): string {
   const normalized = normalizeWorkingDirForStorage(directory) ?? directory;
   return process.platform === 'win32' && isWindowsPathLike(normalized) ? normalized.toLowerCase() : normalized;
@@ -153,18 +135,12 @@ export async function setBotLinkedProject(
   guard();
 }
 
-/** V1 judgments that mean the same on any computer (pull requests, issues, ideas). */
 const PORTABLE_TASK = /^(pr|issue|idea):/;
 
-/**
- * The store as it travels with the companion (cloud-companions.md §2, `companion.workbench.v1`):
- * every folder with the computer it is on, and the portable V1 judgments unchanged.
- */
 export async function readCompanionWorkbench(userDataDir: string, botId: string, selfDeviceId: string): Promise<{
   directories: Array<{ path: string; addedAt: string; deviceId: string }>;
   tasks: PassedTasks;
 }> {
-  // Strict: a damaged file must not read as "no projects" (the cloud copy would be tombstoned).
   const stored = await readStoredStrict(userDataDir, botId);
   return {
     directories: stored.directories.map((dir) => ({ path: dir.path, addedAt: dir.addedAt, deviceId: dir.deviceId ?? selfDeviceId })),
@@ -172,11 +148,6 @@ export async function readCompanionWorkbench(userDataDir: string, botId: string,
   };
 }
 
-/**
- * The companion moved here: the folders and portable judgments from the cloud join what is here;
- * the cloud wins. With `replace` (this computer synced them before) they take the place of what
- * is here; judgments that never travel stay. Project content is read on demand, never during handoff.
- */
 export async function mergeCompanionWorkbench(userDataDir: string, botId: string, selfDeviceId: string, cloud: unknown,
   options: { replace?: boolean; assertCurrent?: () => void } = {}): Promise<void> {
   const value = cloud && typeof cloud === 'object' ? cloud as { directories?: unknown; tasks?: unknown } : {};

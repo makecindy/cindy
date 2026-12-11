@@ -20,11 +20,9 @@ export default {
 
     await ui.capture('all-scenarios');
 
-    // Capture the primary card cropped tightly so the user can inspect exact proportions at 2x.
     const primaryCard = page.locator('[data-card-case="smart-route-fallback"]').getByTestId('quota-hover-card');
     await ui.capture('primary-fallback-card', { clip: await primaryCard.boundingBox() });
 
-    // Verify smooth disclosure toggle opens UsageCostDetails cleanly.
     const toggle = primaryCard.getByTestId('quota-cost-details-toggle');
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');

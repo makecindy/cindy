@@ -10,7 +10,6 @@ import { throwIpcError } from './utils/ipcValidate.js';
 
 const log = createLogger('create-project-from-task');
 
-// Windows rules apply everywhere: project folders are often synced between computers.
 const INVALID_NAME_CHAR = /[<>:"/\\|?*\u0000-\u001f]/;
 const INVALID_NAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/g;
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -32,7 +31,6 @@ export function validateProjectFolderName(raw: unknown): string {
   return name;
 }
 
-/** A starting point for the name field; empty when the title cannot become a folder name. */
 export function suggestProjectFolderName(title: string | null): string {
   const name = (title ?? '')
     .replace(INVALID_NAME_CHARS, ' ')
@@ -62,13 +60,11 @@ async function moveEntry(from: string, to: string): Promise<void> {
     await fs.rm(to, { recursive: true, force: true });
     throw error;
   }
-  // The copy is complete; a leftover source entry is harmless, failing now would lose the copy.
   await fs.rm(from, { recursive: true, force: true }).catch((error: NodeJS.ErrnoException) => {
     log.warn('moved entry left a source copy behind', { code: error.code });
   });
 }
 
-/** Best effort: an entry that cannot move back stays in the target and is logged. */
 async function restoreEntries(from: string, to: string, names: readonly string[]): Promise<void> {
   for (const name of [...names].reverse()) {
     await moveEntry(path.join(from, name), path.join(to, name)).catch((error: NodeJS.ErrnoException) => {
@@ -77,7 +73,6 @@ async function restoreEntries(from: string, to: string, names: readonly string[]
   }
 }
 
-/** Moves every entry; on failure puts back what already moved and rethrows. */
 async function moveEntries(source: string, target: string): Promise<string[]> {
   const moved: string[] = [];
   try {
@@ -107,7 +102,6 @@ export interface TaskForProjectCreation {
 export interface CreateProjectFromTaskDeps {
   withTaskLock<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
   readTask(sessionId: string): Promise<TaskForProjectCreation>;
-  /** The same eligibility checks as every other task move. */
   assertMovable(sessionId: string): Promise<void>;
   isManagedDialogueWorkspace(workingDir: string): boolean;
   validateProjectDirectory(directory: string): Promise<ControlResult<{ workingDir: string }, string>>;
@@ -116,11 +110,6 @@ export interface CreateProjectFromTaskDeps {
   moveTask(sessionId: string, directory: string): Promise<ControlResult<CreateProjectFromTaskResult['session'], string>>;
 }
 
-/**
- * Check → create folder → move managed dialogue files → register → move the task.
- * Any failure after the folder exists puts the files back and removes the folder,
- * so the task and its files never end up in different places.
- */
 export async function createProjectFromTask(
   deps: CreateProjectFromTaskDeps,
   input: { sessionId: string; name: string; parentDir: string; createParent: boolean },
@@ -155,8 +144,6 @@ export async function createProjectFromTask(
       return { workingDir: registered, session: { workingDir: cwd, projectDir }, movedEntries: moved.length };
     } catch (error) {
       if (movingTask && registered) {
-        // A failed move may already be committed (e.g. the account changed right after the
-        // write). Only roll back when the task is known to still point at its old directory.
         const directory = registered;
         const committed = await deps.readTask(input.sessionId).then(
           (task) => task.workspaceKind === 'project' && workingDirEquals(task.projectDir ?? task.workingDir, directory)
@@ -182,7 +169,6 @@ export async function createProjectFromTask(
   });
 }
 
-/** IPC bodies. Locations come only from the resolved root or this process's own picker. */
 export function createProjectFromTaskHandlers(deps: {
   service: CreateProjectFromTaskDeps;
   resolveRoot(): Promise<ProjectsRootState>;
@@ -214,7 +200,7 @@ export function createProjectFromTaskHandlers(deps: {
       if (selected) pickedDirectories.add(path.normalize(selected));
       return selected ? path.normalize(selected) : null;
     },
-    create: async (input: unknown) => {
+    create: async (input: unknown, writeRoot = deps.writeRoot) => {
       const value = (input ?? {}) as Record<string, unknown>;
       const sessionId = sessionIdOf(value.sessionId);
       if (typeof value.parentDir !== 'string') throwIpcError('INVALID_PARAMS', 'parentDir is required.');
@@ -228,12 +214,10 @@ export function createProjectFromTaskHandlers(deps: {
         sessionId,
         name: typeof value.name === 'string' ? value.name : '',
         parentDir,
-        // Only ~/Projects is created on demand; a missing chosen folder may be an unmounted drive.
         createParent: isRoot && root.source === 'default',
       });
       if (value.remember === true && !(isRoot && root.source === 'setting')) {
-        // The project already exists; a failed preference write must not report the creation as failed.
-        await deps.writeRoot(parentDir).catch((error: unknown) => {
+        await writeRoot(parentDir).catch((error: unknown) => {
           log.warn('could not save the projects root after creating a project', { error: String(error) });
         });
       }

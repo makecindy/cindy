@@ -76,7 +76,6 @@ it.each(['127.0.0.1', '::1'])(
     const closing = listener.close();
     expect(listener.close()).toBe(closing);
     await closing;
-    // Both ports are released, including on an idempotent cancellation.
     expect([...sockets.servers.values()].every((server) => !server.listening)).toBe(true);
   },
 );
@@ -141,8 +140,6 @@ it('fails the whole localhost setup on a port conflict and leaves its owner alon
   ) {
     const options = args[0] as ListenOptions;
     expect(options.port).toBe(port);
-    // Keep the occupied IPv6 port real; do not depend on that numeric port also
-    // being free on IPv4 just to exercise partial-setup cleanup.
     return Reflect.apply(original, this, [
       { ...options, port: options.host === '127.0.0.1' ? 0 : port },
       ...args.slice(1),

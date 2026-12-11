@@ -4,6 +4,7 @@ import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
 import type { RemoteResourceBlock } from '@cindy/device-link';
 import { parseMailCard } from '@cindy/maker-shared/ghost-card-form';
+import { PLUGIN_CARD_PENDING_PRIMITIVE } from '@cindy/maker-shared/ghost-card-action';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource, listRemoteCollection } from '@/device-link/remoteResources';
@@ -32,8 +33,6 @@ function isSupersededCardBlocks(blocks: readonly RemoteResourceBlock[] | undefin
 }
 
 function hasLivePrStatus(blocks: readonly RemoteResourceBlock[] | undefined): boolean {
-  // Live PR state arrives either as a status slot or only on a PR link's `prState` (the title icon).
-  // A card the plugin moved is hidden, so nobody sees its status: stop refreshing it.
   return !!blocks?.some(block => {
     if (block.primitive !== 'plugin-card-actions') return false;
     const data = block.data as { prStatus?: unknown; items?: unknown; supersededBy?: unknown } | undefined;
@@ -44,13 +43,9 @@ function hasLivePrStatus(blocks: readonly RemoteResourceBlock[] | undefined): bo
   });
 }
 
-// Discovery shares only in-flight reads, never authorization or a cross-account
-// snapshot. Card content continues through the existing bounded/persisted cache.
 const spawnReads = new Map<string, { promise: Promise<string[]>; consumers: Set<() => boolean>; stale: boolean }>();
-const MAX_SPAWN_CARDS = 5000; // Matches the execution computer's card-store ceiling.
+const MAX_SPAWN_CARDS = 5000;
 
-/** Discover persisted children on entry/reconnect and coalesce scoped changes.
- * No polling: leaving the task/backgrounding releases listeners and queued work. */
 export function usePluginSpawnCards(deviceId: string | undefined, sessionId: string, rootCallId: string, enabled = true) {
   const { invoke, status, connectionEpoch, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const { accountGeneration } = useAuth();
@@ -74,8 +69,6 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
       const expected = generation;
       let pending = spawnReads.get(scope);
       try {
-        // Re-entry must not adopt an orphaned/pre-notification snapshot merely
-        // because the account and connection happen to have the same key.
         if (pending && (pending.stale || ![...pending.consumers].some(isCurrent => isCurrent()))) pending = undefined;
         if (!pending) {
           const consumers = new Set([valid]);
@@ -111,8 +104,6 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
           setFailure({ binding, error: false });
         }
       } catch {
-        // Keep confirmed children and expose the existing card retry control;
-        // transient failures do not create a background retry loop.
         if (valid() && expected === generation) setFailure({ binding, error: true });
       } finally {
         pending?.consumers.delete(valid);
@@ -123,9 +114,6 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
     const schedule = (invalidate = true) => {
       if (!valid()) return;
       if (invalidate) {
-        // A content notice means another pass is needed, not that IDs already
-        // read in this owner/root scope are invalid. Lifecycle changes fence
-        // replies separately, so continuous progress cannot starve discovery.
         const pending = spawnReads.get(scope);
         if (pending) pending.stale = true;
       }
@@ -156,15 +144,10 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
   };
 }
 
-/** Card content and Host-projected actions are scoped to account + device + task.
- * Cached in process memory across list virtualization unmounts and page navigation,
- * refreshing after foreground/reconnect and host invalidation; stale replies cannot
- * replace a recycled row or another account's card. */
 export function usePluginResultCard(deviceId: string | undefined, sessionId: string, callId: string, followMailReplacement = false, includeSpawnCards = false) {
   const resource = useSessionPluginResource(deviceId, sessionId, callId, 'plugin-results', 'card', followMailReplacement);
   const spawned = usePluginSpawnCards(deviceId, sessionId, callId, includeSpawnCards && !followMailReplacement);
   const retry = useCallback(() => { resource.retry(); spawned.retry(); }, [resource.retry, spawned.retry]);
-  // A card the plugin moved to a newer call (or a replaced mail view) is shown only at its new place.
   const hidden = isSupersededCardBlocks(resource.blocks);
   return { ...resource, hidden, spawnCallIds: spawned.callIds, error: resource.error || spawned.error, retry };
 }
@@ -177,7 +160,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
   const subscriberId = useId();
   const [attempt, setAttempt] = useState(0);
   const [localError, setLocalError] = useState<{ binding: string; error: boolean }>();
-  // Fallback only when a single payload exceeds the cache byte ceiling and is intentionally skipped from cache.
   const [uncached, setUncached] = useState<{ binding: string; clearEpoch: number; deviceEpoch: number; snapshot: PluginResourceSnapshot }>();
   const binding = buildPluginResourceCacheKey(accountGeneration, deviceId, sessionId, callId, collectionId, kind, followMailReplacement);
   const current = useRef(binding); current.current = binding;
@@ -240,7 +222,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         connectionEpoch,
         isActive: valid,
         loader: async (isStillCurrent) => {
-          const read = (next: string) => getRemoteResource(invoke, { deviceId, deviceName: deviceId }, { collectionId, kind, id: JSON.stringify([sessionId, next]) }, undefined, collectionId === 'plugin-results' ? ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich', 'plugin-card-session-links', 'plugin-card-structured'] : []);
+          const read = (next: string) => getRemoteResource(invoke, { deviceId, deviceName: deviceId }, { collectionId, kind, id: JSON.stringify([sessionId, next]) }, undefined, collectionId === 'plugin-results' ? ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich', 'plugin-card-session-links', 'plugin-card-structured', PLUGIN_CARD_PENDING_PRIMITIVE] : []);
           let next = callId, resource = await read(next);
           if (followMailReplacement) {
             const identity = (blocks: RemoteResourceBlock[] | undefined) => {
@@ -257,8 +239,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
               visited.add(next);
               resource = await read(next);
               card = identity(resource.blocks);
-              // Host verifies task ownership on every resource read; additionally
-              // reject a replacement belonging to another installation or draft.
               if (!card || card.pluginId !== first!.pluginId || card.mail.accountId !== first!.mail.accountId || card.mail.draftId !== first!.mail.draftId)
                 throw new Error('NOT_FOUND: Mail replacement unavailable');
             }
@@ -308,7 +288,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         );
         if (!stillCurrent) return;
         const unavailable = isPluginResourceUnavailableError(error);
-        // A card gone for good stops the refresh; a transient failure keeps it going so the next minute retries.
         if (unavailable && valid()) {
           pollsPrStatus = false;
           setUncached(undefined);
@@ -316,7 +295,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         if (valid()) setLocalError({ binding, error: true });
       }
     };
-    // A read that a newer one overtook must not touch the refresh timer: the newer read schedules its own.
     const loadAndSchedule = async (options: { force: boolean }) => {
       const before = generation;
       await load(options.force);
@@ -326,7 +304,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       if (source !== deviceId || payload.collectionId !== collectionId) return;
       if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.kind === kind && (ref.id === id || ref.id === resolvedId))) return;
       invalidatePluginResourceCache(source, payload);
-      // Pre-push in-flight reads were already fenced above; force=false lets co-mounted subscribers share one refresh.
       if (!timer) timer = setTimeout(() => { timer = undefined; void loadAndSchedule({ force: false }); }, 200);
     });
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `${collectionId}:${id}:${subscriberId}`, topic: 'sessions', subscribe, unsubscribe });

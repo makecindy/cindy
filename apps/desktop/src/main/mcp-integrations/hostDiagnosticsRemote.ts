@@ -1,10 +1,3 @@
-/**
- * 跨电脑只读宿主诊断发送端（经既有 `maker:session:handoff` 通道）。
- *
- * - 先探测 `task-action-capability` 的 `hostDiagnosticsVersion === 1`，旧版电脑或未接入宿主明确
- *   返回 `REMOTE_UNSUPPORTED`，不新增 Device Link 通道或中继依赖。
- * - 只读接口，不修改目标电脑状态；返回结果统一带 `scope: 'remote'` 与 `deviceId`。
- */
 import {
   DeviceLinkError,
   DL_SESSION_HANDOFF_CHANNEL,

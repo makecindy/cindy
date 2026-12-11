@@ -3,16 +3,6 @@ import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-/**
- * GoalIndicator —— 会话内 /goal 进行中的状态 chip(composer 上方)。
- *
- * 数据来自 useGoalStatus(getGoalStatus + onGoalStatusChanged push)。无 goal 时
- * 返回 null(不渲染、不占位)。展示:状态 + 目标文本(截断)+ 轮数 + token 用量 +
- * Pause/Resume + 清除按钮。
- *
- * 颜色全走主题 token(规则 16):常规态用 surface-chip / text-secondary;blocked /
- * budgetLimited 用 error 系(规则 16 明确豁免的语义色,跨主题一致);Resume 用 accent。
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Pause, Play, SquarePen, Target, Trash2 } from 'lucide-react';
@@ -37,12 +27,10 @@ interface GoalIndicatorProps {
   sessionId: string | null | undefined;
 }
 
-/** 非常规态(需用户注意)用 error 前景色。 */
 function isAttentionStatus(status: GoalStatusPayload['status']): boolean {
   return status === 'blocked' || status === 'budgetLimited' || status === 'usageLimited';
 }
 
-/** 运行时长折算小时、天后保留分钟,低位补零以保持计时宽度稳定。 */
 function formatElapsed(ms: number, t?: TFunction): string {
   return formatSessionDuration(Math.floor(ms / 1000) * 1000, t, {
     minimumSeconds: 0,
@@ -51,7 +39,6 @@ function formatElapsed(ms: number, t?: TFunction): string {
   });
 }
 
-/** 限额重置时刻 → 本地"时:分"(跨天则带日期);拿不到返回空。 */
 function formatResetTime(resetAtMs: number | null): string {
   if (resetAtMs == null || !Number.isFinite(resetAtMs)) return '';
   const d = new Date(resetAtMs);
@@ -113,7 +100,6 @@ function GoalEditor({
   const trimmedObjective = voice.displayText.trim();
   const isValid = trimmedObjective.length > 0;
   const busy = saving || stoppingVoice;
-  // 与 chip 的 isAttentionStatus 一致:blocked / budgetLimited / usageLimited 都算"需关注"。
   const attention = isAttentionStatus(goal.status);
 
   const save = async () => {
@@ -185,7 +171,6 @@ function GoalEditor({
         <AlertDialog.Content
           className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 p-4"
           onOpenAutoFocus={(event) => {
-            // 打开时焦点直接落在目标输入框。
             event.preventDefault();
             textareaRef.current?.focus();
           }}
@@ -222,7 +207,6 @@ function GoalEditor({
                 placeholder={t('goal.editGoal.objectivePlaceholder')}
                 onChange={(event) => setObjective(event.target.value)}
                 onKeyDown={(event) => {
-                  // 跟聊天输入框一致:Enter 保存,Shift+Enter 换行;IME 组字中的 Enter 不触发。
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     void save();
@@ -272,7 +256,6 @@ function GoalEditor({
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
   const { t } = useTranslation();
   const goal = useGoalStatus(sessionId);
-  // 实时运行时长:仅 active 时每秒 tick(非 active 冻结时长无意义,不显示也不计时)。
   const active = goal?.status === 'active';
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -284,9 +267,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   if (!goal || !sessionId) return null;
 
   const attention = isAttentionStatus(goal.status);
-  // 过载与账号限流共用 usageLimited(都是可恢复 + 到点自动续跑), 但说法必须分开:
-  // 账号从没被限流时说「用量受限 / X 点恢复」是假信息 —— 那个时刻只是"现在 + 60s 后
-  // 重试", 不是任何额度重置点(review #844 codex P1)。
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
   const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
   const statusLabel = isCapacityBackoff
@@ -294,8 +274,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
     : isNetworkWaiting
       ? t('goal.status.networkWaiting')
       : t(`goal.status.${goal.status}`);
-  // 只算一次: formatResetTime 内部会取 new Date()(判"是否今天"), 条件与插值各算一次不仅
-  // 多余, 跨午夜那一刻两次结果还可能不一致(copilot 低置信提示; 双取是既有写法)。
   const resetTimeText = formatResetTime(goal.usageResetAt);
   const elapsedMs = active ? Math.max(0, nowMs - goal.startedAt) : 0;
   const reason = goal.lastReason?.trim();
@@ -327,7 +305,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
           border: `1px solid ${attention ? 'var(--error-border)' : 'var(--border-default)'}`,
         }}
       >
-        {/* 目标 icon(替代状态点):标识这是目标模式;attention 态用 error 色。 */}
         <Target
           size={13}
           strokeWidth={2}
@@ -335,14 +312,12 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
           className="shrink-0"
           style={{ color: attention ? 'var(--error-fg)' : 'var(--text-secondary)' }}
         />
-        {/* 状态标签 */}
         <span
           className="shrink-0 font-medium"
           style={{ color: attention ? 'var(--error-fg)' : 'var(--text-secondary)' }}
         >
           {statusLabel}
         </span>
-        {/* usageLimited:显示恢复 / 重试时刻(知道才显示)。过载那条是重试时刻, 不是额度重置。 */}
         {goal.status === 'usageLimited' && resetTimeText && (
           <span className="shrink-0" style={{ color: 'var(--error-fg)' }}>
             {t(
@@ -355,7 +330,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             )}
           </span>
         )}
-        {/* 目标文本(截断) */}
         <span
           className="min-w-0 flex-1 truncate"
           style={{ color: 'var(--text-primary)' }}
@@ -363,13 +337,11 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         >
           {goal.objective}
         </span>
-        {/* 续跑轮数。设了 maxTurns 时直接显示 used/max,让默认上限可见。 */}
         <span className="shrink-0 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
           {goal.maxTurns == null
             ? t('goal.turns', { used: goal.turnsUsed })
             : t('goal.turnsWithMax', { used: goal.turnsUsed, max: goal.maxTurns })}
         </span>
-        {/* 实时运行时长(仅 active 时每秒刷新) */}
         {active && (
           <span
             className="shrink-0 tabular-nums"
@@ -380,7 +352,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
           </span>
         )}
         <GoalEditor sessionId={sessionId} goal={goal} />
-        {/* 暂停(仅 active):保留计数停续跑,可 resume */}
         {goal.status === 'active' && (
           <button
             type="button"
@@ -395,7 +366,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             <Pause size={12} strokeWidth={2} />
           </button>
         )}
-        {/* 恢复(paused / blocked / usageLimited):保留计数继续推进 */}
         {(goal.status === 'paused' ||
           goal.status === 'blocked' ||
           goal.status === 'usageLimited') && (
@@ -412,7 +382,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             <Play size={12} strokeWidth={2.5} />
           </button>
         )}
-        {/* 清除 */}
         <button
           type="button"
           aria-label={t('goal.clear')}

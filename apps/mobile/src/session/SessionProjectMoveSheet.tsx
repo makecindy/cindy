@@ -20,7 +20,6 @@ export function sessionAllowsProjectMove(session?: RemoteSession | null): boolea
     && !isSharedTaskPeer(session.canonicalDeviceId ?? '');
 }
 
-/** Pin the selected task, and wait for the original native sheet to finish dismissing. */
 export function useSessionProjectMoveSheet() {
   const pending = useRef<{ session: RemoteSession; deviceId?: string; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
   const [target, setTarget] = useState<typeof pending.current>(null);
@@ -42,7 +41,6 @@ export function useSessionProjectMoveSheet() {
   };
 }
 
-/** Uses the existing host move transaction; no metadata patch can bypass its live guards. */
 function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }: {
   session: RemoteSession;
   preferredDeviceId?: string;
@@ -121,20 +119,18 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
       let result: RemoteDirectoryListResult;
       try { result = await readDirectory(path); }
       catch (err) {
-        // A moved or deleted task cwd must not strand the initial folder picker.
         if (!fallbackToHome || !path || path === '~' || !currentRead()) throw err;
         result = await readDirectory('~');
       }
       if (!currentRead()) return;
       setDirectory(result);
       setLoading(false);
-      // Show the folder immediately while Windows finishes enumerating its drives.
       for (let attempt = 0; shouldRetryRemoteBrowseDrives(result.drivesPending, attempt); attempt += 1) {
         if (!currentRead()) return;
         try {
           result = await invoke<RemoteDirectoryListResult>(devices.rpcDeviceId, 'fs:list-dir',
             [{ path: result.resolvedPath }], { preSend: assertCurrentRead });
-        } catch { return; } // A drive refresh failure does not invalidate the loaded folder.
+        } catch { return; }
         if (!currentRead()) return;
         setDirectory(result);
       }
@@ -174,7 +170,6 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
       setPage(null);
     } catch (err) {
       if (current()) {
-        // A lost reply may follow a completed move. Refresh instead of replaying the write.
         remoteSessionStore.requestReseed(devices.shardId);
         setActionError(failureText(err));
       }

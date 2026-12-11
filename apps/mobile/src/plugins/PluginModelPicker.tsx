@@ -31,7 +31,6 @@ import {
   type MobilePluginEngineSelection,
 } from "@/session/pluginEngines";
 
-/** Native selector reads the execution computer's catalog; no local defaults are written. */
 export function PluginModelPicker({
   request,
   deviceId,

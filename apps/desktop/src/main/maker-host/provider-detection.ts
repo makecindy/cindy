@@ -16,7 +16,6 @@ const PROBES: readonly Probe[] = [
 ];
 
 async function readIdentity(response: Response): Promise<unknown> {
-  // A cloned stream's cancel waits for its sibling. Do not deadlock the directory reader.
   if (!response.ok || !response.body) { void response.body?.cancel().catch(() => undefined); return; }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -33,7 +32,6 @@ async function readIdentity(response: Response): Promise<unknown> {
   } finally { void reader.cancel().catch(() => undefined); }
 }
 
-/** Bounded read-only probes. All credentials stay in memory; errors never include responses. */
 export async function detectProviderDeployment(
   spec: ProviderModelsFetchSpec,
   signal: AbortSignal,
@@ -49,9 +47,8 @@ export async function detectProviderDeployment(
   let candidates: DeploymentProvider[] = [];
   const wrappedFetch: typeof fetch = async (url, init) => {
     const response = await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]) });
-    // Only a plain account-visible OpenAI directory supplies cross-check evidence.
     if (String(url) === root + '/v1/models') {
-      try { evidence.models = await readIdentity(response.clone()); candidates = detectDeploymentProviders(evidence); } catch { /* optional clue */ }
+      try { evidence.models = await readIdentity(response.clone()); candidates = detectDeploymentProviders(evidence); } catch { }
     }
     return response;
   };
@@ -72,7 +69,7 @@ export async function detectProviderDeployment(
           signal: AbortSignal.any([identitySignal, timeoutSignal(3000)]) });
         evidence[probe.id] = await readIdentity(response);
         candidates = detectDeploymentProviders(evidence);
-      } catch { /* Missing/forbidden diagnostics only disable identification. */ }
+      } catch { }
     }
   };
   await Promise.all([worker(), worker()]);
@@ -81,6 +78,5 @@ export async function detectProviderDeployment(
   if (catalog.models && candidates.length === 1) catalog.models = enrichDetectedModels(catalog.models, candidates[0], evidence);
   return { candidates, reason: candidates.length > 1 ? 'conflict' : candidates.length === 1 ? 'matched'
     : deadline.aborted ? 'budget_exhausted' : 'insufficient_evidence',
-    // Return only existing classified errors/model metadata, never diagnostic/billing JSON.
     catalog: signal.aborted ? undefined : { ok: catalog.ok, models: catalog.models, code: catalog.code, status: catalog.status } };
 }

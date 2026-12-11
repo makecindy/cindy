@@ -3,17 +3,11 @@ import { ActivityIndicator, Pressable, StyleSheet, View, type StyleProp, type Vi
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** Visible height of card buttons; hitSlop brings the touch target to 44 (K5). */
 const HEIGHT = 38;
 const HIT_SLOP = { top: 3, bottom: 3 } as const;
-// A width, not a percentage flexBasis: Fabric does not re-lay out a basis that changes from 0 to '100%'.
 const STACKED = { flexBasis: 'auto', width: '100%' } as const;
 const StackContext = createContext<{ stacked: boolean; onWrap(): void } | null>(null);
 
-/**
- * Companion card button (K5): 38pt pill, 15/20 medium label centered. Primary is the inverse CTA fill;
- * secondary is a quiet chip fill without a border. Rows of these share the width equally.
- */
 export function CompanionCardButton({ label, onPress, primary = false, busy = false, disabled = false, accessibilityLabel, testID, style }: {
   label: string;
   onPress(): void;
@@ -39,11 +33,6 @@ export function CompanionCardButton({ label, onPress, primary = false, busy = fa
   </Pressable>;
 }
 
-/**
- * Equal-width row of card buttons, secondary first and primary last. If any label would wrap at that
- * width (long English / Japanese copy on a narrow card), the whole group switches once to one
- * full-width button per row, like the teammate permission card.
- */
 export function CompanionCardActions({ children, style, onStacked }: {
   children: ReactNode; style?: StyleProp<ViewStyle>; onStacked?(): void;
 }) {

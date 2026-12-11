@@ -20,7 +20,6 @@ export function BotGroupReactionBar({ messageId, reactions, align = 'left', canT
   messageId: string;
   reactions: readonly ChatReaction[] | undefined;
   align?: 'left' | 'right';
-  /** Controls tap-to-toggle only; long-press inspection stays available in read-only/offline groups. */
   canToggle?: boolean;
   onToggle(emoji: string, nextPresent: boolean): void;
   onInspect(initialEmoji?: string): void;
@@ -84,13 +83,11 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
   const [selectedEmoji, setSelectedEmoji] = useState<string | undefined>(initialEmoji);
   const [reactors, setReactors] = useState<{ loading: boolean; list: BotGroupReactor[]; failed: boolean } | null>(null);
 
-  // Initialize tab selection only when opening the sheet or switching target message/initial emoji.
   useEffect(() => {
     if (visible) setSelectedEmoji(initialEmoji ?? reactions?.[0]?.emoji);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, messageId, initialEmoji]);
 
-  // Keep current tab across optimistic reaction updates; only fall back if that emoji disappears.
   useEffect(() => {
     if (!visible || mode !== 'details') return;
     if (!reactions?.length) { setSelectedEmoji(undefined); return; }

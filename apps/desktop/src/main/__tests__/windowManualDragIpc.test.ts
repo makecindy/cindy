@@ -12,11 +12,6 @@ import { markAppContentWindow } from '../windowFocusClassifier';
 import { WindowManualDragController } from '../windowManualDrag';
 import { registerWindowManualDragIpc } from '../windowManualDragIpc';
 
-// #15211 review: exercise the production event listeners and real sender guard.
-// Controller/guard suites separately missed an assertion escaping ipcMain.on.
-// Minimal failure: a disposed senderFrame getter on a late stop. tier: unit.
-// Separate fixture because this tests Electron IPC registration and authorization;
-// windowManualDrag.test.ts intentionally has no Electron dependency.
 describe('manual window drag IPC', () => {
   const cursor = { x: 500, y: 300 };
   const controller = new WindowManualDragController({

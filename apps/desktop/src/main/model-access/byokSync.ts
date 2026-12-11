@@ -12,9 +12,7 @@ import {
 } from '@cindy/model-providers';
 
 export interface ByokOwner {
-  /** Include the auth generation and region, not just a membership ID. */
   scope: string;
-  /** Stable identity + region for encrypted restart snapshots, excluding the process generation. */
   cacheScope?: string;
   organizationId: string;
 }
@@ -26,9 +24,6 @@ export interface ByokConnection {
 export interface ByokSyncDependencies {
   cache?: ByokCache;
   fetch(path: string, options: { method: 'GET'; cache: 'no-store' }): Promise<unknown>;
-  /** Synchronous, Main-only transaction: stage secrets, then publish matching routes.
-   * On failure leave no partially updated route/secret pair; never forward this payload to IPC.
-   */
   replace(
     owner: ByokOwner | null,
     connections: readonly ByokConnection[],
@@ -38,19 +33,6 @@ export interface ByokSyncDependencies {
 import type { ByokStatus as ByokSyncStatus } from '../../shared/modelAccess.js';
 
 const TIMEOUT_MS = 20_000;
-/**
- * `pending` 是服务端明确表示的中间态(旧 Key 已撤销、新 Key 尚未签发,见
- * MAS byok/credentials.ts 的 revoke / recover 分支),不是失败。这一轮不会安装路由,
- * 所以需要一个有界的自愈重试把连接补回来。
- *
- * 间隔取 30 秒:大于服务端签发宽限期 `ISSUE_RECOVERY_GRACE_MS`(默认
- * `MODEL_GATEWAY_TIMEOUT_MS × 2` = 20 秒),所以每次重试都已越过宽限期,不会被
- * 宽限期空转掉。recover 分支需要「先撤销再签发」两次请求才能收敛,3 次预算足够。
- * 重试有上限,不构成常驻轮询;定时器 unref,不阻止进程退出。
- *
- * 重试只重读凭据端点:目录此时已发布且未变,重拉目录只会多占一次
- * `byok-member-access` 限流额度(默认 60 秒 10 次,含用户手动刷新)。
- */
 export const PENDING_RETRY_DELAY_MS = 30_000;
 export const PENDING_RETRY_LIMIT = 3;
 function deadline<T>(promise: Promise<T>): Promise<T> {
@@ -64,7 +46,6 @@ function deadline<T>(promise: Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Identity-scoped synchronization. The caller owns persistence and active-catalog publication. */
 export function createByokSync(deps: ByokSyncDependencies) {
   let owner: ByokOwner | null = null;
   let epoch = 0;
@@ -75,11 +56,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let inflight: Promise<void> | null = null;
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRetryAttempts = 0;
-  /**
-   * Index into BYOK_PROVIDERS_PATHS of the newest directory version this owner's server accepted.
-   * An older server answers 400 once per owner; later refreshes start at the accepted version
-   * instead of re-probing, so the steady state stays at one directory request per refresh.
-   */
   let directoryVersion = 0;
 
   function current(generation: number) {
@@ -116,15 +92,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
     if (pendingRetryTimer) clearTimeout(pendingRetryTimer);
     pendingRetryTimer = null;
   }
-  /** 只在服务端明确返回 pending 时排自愈重试;其他状态(含 failed)都不排。 */
   function hasPendingProvider(): boolean {
     return status.providers.some((item) => item.state === 'pending');
   }
-  /**
-   * 重试只重读凭据端点:目录已发布且未变,重拉目录既无意义也会多占限流额度。
-   * 预算由最近一次 sync 重置,重试自身递增,所以每轮最多补 3 次,
-   * 既不会累积成无限轮询,也不会把不同一轮的 pending 累加成一个上限。
-   */
   function schedulePendingRetry(generation: number) {
     clearPendingRetry();
     if (
@@ -145,12 +115,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
           );
           if (!current(generation)) return;
           applyCredentials(raw);
-          // 仍然 pending 就继续用剩余预算补;已收敛则不再排。
           if (hasPendingProvider()) schedulePendingRetry(generation);
         } catch {
-          // 瞬时失败不能走 updateStatus('failed'):它只重建 ready|unavailable,
-          // 会把 pending 叠层抹掉,hasPendingProvider() 变 false,剩余预算作废。
-          // 已有可用连接这条路径本来就不会被 publish 掉。
           if (current(generation) && hasPendingProvider()) schedulePendingRetry(generation);
         }
       }).catch(() => undefined);
@@ -169,7 +135,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
           raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, options));
           break;
         } catch (error) {
-          // Old servers reject newer schema versions with 400: step down v3 → v2 → v1.
           if (
             current(generation) &&
             version + 1 < BYOK_PROVIDERS_PATHS.length &&
@@ -187,7 +152,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');
       directoryVersion = version;
-      // A directory may switch versions or update presentation while keeping its routing revision.
       if (
         catalog?.revision === parsed.value.revision &&
         !isDeepStrictEqual(
@@ -198,7 +162,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
         throw new Error('BYOK_DIRECTORY_REVISION_CONFLICT');
       }
       const nextCatalog = parsed.value;
-      // Revoke removed routes and invalidate changed connections before fetching any new key.
       const retained = nextCatalog.providers.flatMap((provider) => {
         const existing = connections.find(
           (entry) =>
@@ -207,8 +170,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
         );
         return existing ? [{ provider, credential: existing.credential }] : [];
       });
-      // Publish the new directory atomically, then persist it after `catalog` points at the same
-      // snapshot. Otherwise `publish` briefly writes the old revision with the new provider list.
       publish(retained, nextCatalog.providers, false);
       catalog = nextCatalog;
       if (owner) deps.cache?.save(owner, catalog, connections);
@@ -235,7 +196,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
       const credential = parsed.value.credentials.find((entry) => entry.providerId === provider.id);
       if (credential?.connectionRevision !== provider.connectionRevision) continue;
       if (credential.status === 'ready') next.push({ provider, credential });
-      // A declared failure or missing item is not permission to keep using an old key.
     }
     publish(next);
     updateStatus('ready');
@@ -250,11 +210,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
   }
 
   return {
-    /** Call on logout/account/region generation changes before any new network request. */
     setOwner(next: ByokOwner | null) {
       if (owner?.scope === next?.scope && owner?.organizationId === next?.organizationId) return;
       epoch++;
-      // Clear the old routes while the old owner is still installed.
       deps.replace(owner, []);
       owner = next;
       catalog = null;
@@ -262,10 +220,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
       status = { state: 'idle', providers: [] };
       queue = Promise.resolve();
       inflight = null;
-      // 旧身份的 pending 重试预算不能带到新身份;定时器也必须停掉。
       clearPendingRetry();
       pendingRetryAttempts = 0;
-      // A different account or region may reach a different server generation.
       directoryVersion = 0;
       if (next) {
         const cached = deps.cache?.load(next);
@@ -286,7 +242,6 @@ export function createByokSync(deps: ByokSyncDependencies) {
       if (!owner) return Promise.resolve();
       if (inflight) return inflight;
       const generation = epoch;
-      // 每次显式同步重置 pending 重试预算,并作废上一轮尚未触发的重试。
       clearPendingRetry();
       pendingRetryAttempts = 0;
       const run = enqueue(() => refresh(generation));

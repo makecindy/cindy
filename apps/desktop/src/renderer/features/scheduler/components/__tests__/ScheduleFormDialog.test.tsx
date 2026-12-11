@@ -7,11 +7,6 @@ import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
 import { __resetForTest as resetDraft } from '@/state/newMakerDraft';
 
-// PR #6832: exercise the real form's save/effect path. Pure form-logic tests cannot
-// catch the dialog wiring a remote choice to the local catalog. Minimal inputs:
-// a remote-only model, or same-ID models with conflicting effort/Fast capabilities.
-// Tier: unit/jsdom; separate from hook-only tests because this renders the dialog.
-// Standalone Windows run: 3.14s Vitest / 4.21s process wall time (5 cases).
 const state = vi.hoisted(() => ({
   warning: vi.fn(),
   error: vi.fn(),
@@ -132,16 +127,11 @@ function mount(initial: Schedule) {
     save: () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' })) };
 }
 
-// Saving an SSH override used to expose an English exception in a transient toast.
-// Exercise the real submit rejection: curated guidance stays visible, diagnostic
-// details are available on demand and the form remains editable. Unit/jsdom tier.
 it('keeps localized switch guidance and redacted diagnostics after a rejected save', async () => {
   const h = mount(schedule());
   h.onSubmit.mockRejectedValueOnce(new Error('[SSH_HARNESS_SWITCH_UNSUPPORTED] technical diagnostic api_key=private-value'));
   h.save();
   await waitFor(() => expect(screen.getByText('chat.remoteError.SSH_HARNESS_SWITCH_UNSUPPORTED')).toBeTruthy());
-  // The notice can be above the viewport when saving a long form. Keep the
-  // shared alert toast, with curated copy rather than the diagnostic/secret.
   expect(state.error).toHaveBeenCalledExactlyOnceWith('chat.remoteError.SSH_HARNESS_SWITCH_UNSUPPORTED');
   expect(screen.queryByText(/technical diagnostic/)).toBeNull();
   fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
@@ -171,7 +161,6 @@ beforeEach(() => {
   state.pluginEngineCatalogues = new Map();
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
-    // Opening the editor must work without loading profiles or resuming invitations (PR 10847).
     list: vi.fn(async () => { throw new Error('full roster unavailable'); }),
     ownsProject: async () => true,
   } }, gitContext: { githubAppStatus: async () => ({ available: true, login: null }) }, maker: { schedule: {
@@ -194,11 +183,6 @@ it('keeps the saved sender visible but does not offer an unavailable group sende
   expect(screen.getByRole('button', { name: 'Legacy group' })).toBeTruthy();
 });
 
-// User-reported: a plugin engine received through a provider share (`share:<id>`) could be used
-// for new tasks but never appeared in the automation model picker, because the dialog only read
-// sources from useModelRouteDevices (built-in provider shares). Main already admits such routes.
-// Entry: the real dialog's picker props. Minimal failing input: one received plugin-engine share
-// with a remotely offered engine and no other sources. Tier: unit/jsdom.
 it('creates and reopens an automation with a plugin engine received through a provider share', async () => {
   state.pluginEngineShares = [{ deviceId: 'share:s1', name: 'Shared by Magi' }];
   state.pluginEngineCatalogues = new Map([['share:s1', [{
@@ -227,8 +211,6 @@ it('creates and reopens an automation with a plugin engine received through a pr
   }), true));
 });
 
-// User-requested form grouping / unit: run options share the form with the content. Existing
-// model tests do not protect configured run options when another field is edited and saved.
 it('preserves configured run options when saving after editing the title', async () => {
   const expireAt = new Date(2027, 4, 1, 18, 30).getTime();
   const h = mount(
@@ -260,8 +242,6 @@ it('preserves configured run options when saving after editing the title', async
   );
 });
 
-// Unit: the optional deadline popover must update and clear the saved deadline,
-// including after the popover has been closed.
 it('edits and clears a deadline through its compact picker', async () => {
   const h = mount(schedule());
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.deadline.label' }));
@@ -279,7 +259,6 @@ it('edits and clears a deadline through its compact picker', async () => {
   await waitFor(() => expect(h.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ expireAt: null }), true));
 });
 
-// An invalid pre-run command must stay editable in place after Save fails.
 it('reports an invalid pre-run command and accepts its correction without losing the form', async () => {
   const h = mount(schedule({ preRunHook: { command: 'node check.mjs' } }));
   fireEvent.change(await screen.findByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder'), { target: { value: '' } });
@@ -303,9 +282,6 @@ it('reports an invalid pre-run command and accepts its correction without losing
   );
 });
 
-// PR #8950 review: loaded=false also means a failed fail-open lookup. Previous
-// fixtures coupled roster readiness to catalog readiness, missing this deadlock.
-// Unit/jsdom: pending -> rejected roster, usable catalog, real form submission.
 it('allows calibrated creation after a roster lookup fails, but waits while it is pending', async () => {
   state.rosterLoading = true;
   state.vendors = new Set();
@@ -329,8 +305,6 @@ it('allows calibrated creation after a roster lookup fails, but waits while it i
   }), false));
 });
 
-// PR #6830, unit/jsdom: a bound remote task must not hide an explicit local
-// model-only selection from the real hook-generation IPC request.
 it('sends the explicit local Harness and location when generating a bound hook', async () => {
   const generatePreRunHook = vi.fn(async () => ({ ok: false, reason: 'no_candidate', attempts: [] }));
   vi.stubGlobal('electronAPI', { maker: { schedule: { generatePreRunHook, webhookReceiver: async () => 'cloud' } } });
@@ -345,8 +319,6 @@ it('sends the explicit local Harness and location when generating a bound hook',
   })));
 });
 
-// PR 15400, unit/jsdom: a missing Node dependency must render the localized
-// repair text after Generate rejects with the desktop IPC error.
 it('translates the missing Node dependency when generating a hook', async () => {
   const generatePreRunHook = vi.fn().mockRejectedValue(new Error('[INTERNAL] HOOK_NODE_REQUIRED'));
   vi.stubGlobal('electronAPI', { maker: { schedule: { generatePreRunHook, webhookReceiver: async () => 'cloud' } } });
@@ -357,23 +329,17 @@ it('translates the missing Node dependency when generating a hook', async () => 
   await waitFor(() => expect(state.error).toHaveBeenCalledWith('schedulerNodeMissing.generate'));
 });
 
-// A saved Webhook remains selected but its address settings cannot be configured while signed out.
-// Saving unrelated fields must preserve it so receiving resumes after signing in.
 it('keeps the saved Webhook trigger while signed out', async () => {
   vi.stubGlobal('electronAPI', { maker: { schedule: { webhookReceiver: async () => 'signed-out' } } });
   const form = mount(schedule({ webhookTrigger: { endpointId: 'endpoint', events: ['check_suite'] } }));
   expect(screen.getByRole('radio', { name: 'scheduler.editor.trigger.event' }).getAttribute('aria-checked')).toBe('true');
   expect(screen.queryByRole('combobox', { name: 'scheduler.editor.webhook.sourceLabel' })).toBeNull();
   form.save();
-  // 没有保存过发送方的任务按默认的 GitHub 写回，接收行为不变。
   await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
     webhookTrigger: { events: ['check_suite'], source: { preset: 'github' } },
   }), true));
 });
 
-// docs/product-rules/plugin-event-triggers.md, unit/jsdom: plugin events need no account. Signed
-// out with an event-declaring plugin installed, the event trigger stays available, offers only
-// plugin events, and saves the chosen plugin without a stale top-level event filter.
 it('offers plugin events while signed out and saves the chosen plugin', async () => {
   const listEventSources = vi.fn(async () => [{ plugin: 'public/chat', name: 'Chat', state: 'listening',
     events: [{ type: 'message.received', name: 'Message', fields: ['chatId'] }, { type: 'mention', name: 'Mention', fields: [] }] }]);
@@ -383,7 +349,6 @@ it('offers plugin events while signed out and saves the chosen plugin', async ()
   });
   const form = mount(schedule());
   const trigger = await screen.findByRole('radio', { name: 'scheduler.editor.trigger.event' });
-  // Before the plugin list arrives a single PR is the only usable source; wait for the plugins.
   await waitFor(() => expect(listEventSources).toHaveBeenCalled());
   await act(async () => { await listEventSources.mock.results[0]!.value; });
   fireEvent.click(trigger);
@@ -392,7 +357,6 @@ it('offers plugin events while signed out and saves the chosen plugin', async ()
   await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
     manual: true, webhookTrigger: { events: [], source: { preset: 'plugin', sources: [{ plugin: 'public/chat', events: ['mention'] }] } },
   }), true));
-  // Narrow to one chat; an empty condition row is not saved.
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.webhook.plugin.filterAdd' }));
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.webhook.plugin.filterAdd' }));
   fireEvent.change(screen.getAllByRole('textbox', { name: 'scheduler.editor.webhook.plugin.filterValue' })[0]!, { target: { value: 'c1' } });
@@ -403,9 +367,6 @@ it('offers plugin events while signed out and saves the chosen plugin', async ()
   }), true));
 });
 
-// 2026-11-24 product decision (supersedes 2026-11-04), unit/jsdom: every event source may add a
-// timed check as a fallback. Exercise the real form in both execution modes, including switching
-// back to timed and manual, which must clear the event trigger.
 it.each(['agent', 'script'] as const)('lets an event trigger add timed checks for %s execution', async (executionMode) => {
   const form = mount(schedule({ executionMode,
     ...(executionMode === 'script' ? { workspaceKind: 'project' as const, workingDir: '/test-project', scriptConfig: { command: 'node check.cjs', capabilities: [] } } : {}),
@@ -432,12 +393,36 @@ it.each(['agent', 'script'] as const)('lets an event trigger add timed checks fo
   }), true));
 });
 
-// 2026-11-24: a single PR is the narrower scope of the GitHub event source. Choosing it must save
-// prTrigger (not a Webhook), round-trip timed checks, and switching away must remove the rule.
+it('explains GitHub review and pre-run script limits without blocking save', async () => {
+  const prTrigger = { url: 'https://github.com/example/project/pull/23', change: 'review' as const };
+  const form = mount(schedule({ manual: false, prTrigger, preRunHook: { command: 'node check.mjs' } }));
+  expect(await screen.findByText('scheduler.prTrigger.githubReviewHint')).toBeTruthy();
+  expect(screen.getByText('scheduler.prTrigger.githubHookTimedHint')).toBeTruthy();
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+    prTrigger, preRunHook: expect.objectContaining({ command: 'node check.mjs' }),
+  }), true));
+  fireEvent.click(screen.getByRole('combobox', { name: 'scheduler.prTrigger.condition' }));
+  fireEvent.click(screen.getByRole('option', { name: 'scheduler.prTrigger.any' }));
+  expect(screen.queryByText('scheduler.prTrigger.githubReviewHint')).toBeNull();
+  expect(screen.queryByText('scheduler.prTrigger.githubHookTimedHint')).toBeNull();
+});
+
+it.each([
+  { url: 'https://github.com/example/project/pull/23', change: 'review', manual: true, hook: true, expected: 'scheduler.prTrigger.githubHookEventHint' },
+  { url: 'https://github.com/example/project/pull/23', change: 'review', manual: false, hook: false, expected: null },
+  { url: 'https://git.example.com/group/app/-/merge_requests/23', change: 'review', manual: false, hook: true, expected: null },
+] as const)('shows combination guidance only for a GitHub PR with a hook: $url $manual $hook', async ({ url, change, manual, hook, expected }) => {
+  mount(schedule({ manual, prTrigger: { url, change }, preRunHook: hook ? { command: 'node check.mjs' } : undefined }));
+  await screen.findByRole('combobox', { name: 'scheduler.prTrigger.condition' });
+  if (expected) expect(screen.getByText(expected)).toBeTruthy();
+  else expect(screen.queryByText(/scheduler\.prTrigger\.githubHook/)).toBeNull();
+  if (url.includes('git.example.com')) expect(screen.queryByText('scheduler.prTrigger.githubReviewHint')).toBeNull();
+});
+
 it('saves a single PR with optional timed checks and can remove the rule', async () => {
   const form = mount(schedule({}));
   fireEvent.click(await screen.findByRole('radio', { name: 'scheduler.editor.trigger.event' }));
-  // GitHub is one sender; one PR or Issue is its narrower scope, entered in a single field.
   fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.webhook.scope.item' }));
   const url = 'https://github.com/example/project/pull/23';
   fireEvent.change(screen.getByRole('textbox', { name: 'scheduler.editor.webhook.item.label' }), { target: { value: url } });
@@ -450,8 +435,6 @@ it('saves a single PR with optional timed checks and can remove the rule', async
   await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
     manual: false, prTrigger: { url, change: 'any' },
   }), true));
-  // Back to the repository scope restores the previous repository connection (here the default
-  // manual Webhook), not a stale PR rule.
   fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.webhook.scope.repository' }));
   form.save();
   await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -462,8 +445,6 @@ it('saves a single PR with optional timed checks and can remove the rule', async
   await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ prTrigger: null, webhookTrigger: null }), true));
 });
 
-// 2026-11-24: PR and Issue share numbers, so one field takes a number or link and Cindy asks GitHub
-// which it is. An Issue saves the App source narrowed to that number with its condition's events.
 it('identifies an Issue from owner/repo#number and saves it as a numbered GitHub App source', async () => {
   const resolveGithubItem = vi.fn(async () => ({ ok: true, kind: 'issue', title: 'Crash on start', state: 'open' }));
   vi.stubGlobal('electronAPI', { gitContext: { githubAppStatus: async () => ({ available: true, login: null }), resolveGithubItem },
@@ -491,7 +472,6 @@ it('clears a previously saved GitHub item as soon as the input is edited and blo
   const form = mount(schedule({ manual: true, prTrigger: { url: 'https://github.com/example/project/pull/1', change: 'any' } }));
   const input = await screen.findByRole('textbox', { name: 'scheduler.editor.webhook.item.label' });
   fireEvent.change(input, { target: { value: 'Example/Project#99' } });
-  // Clicking Save immediately (before the 400ms debounce or network response) must not persist PR #1.
   form.save();
   expect(form.onSubmit).not.toHaveBeenCalled();
   expect(screen.getByText('scheduler.editor.webhook.item.resolving')).toBeTruthy();
@@ -505,8 +485,6 @@ it('clears a previously saved GitHub item as soon as the input is edited and blo
   }), true));
 });
 
-// 2026-11-24: GitLab is one sender like GitHub. A specific MR (link) becomes a state-followed prTrigger with
-// a timed check switched on (GitLab has no push); a specific issue an address sender narrowed to project + number.
 it.each([
   ['https://gitlab.example.com/Group/App/-/merge_requests/12', {
     manual: false, recurring: true, cronExpr: '*/10 * * * *',
@@ -527,8 +505,6 @@ it.each([
   await waitFor(() => expect(form.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining(expected), true));
 });
 
-// 2026-11-24: with the GitLab plugin installed, GitLab works without a Cindy account or Webhook setup:
-// a whole project or a specific issue is saved as the GitLab plugin's event source with conditions.
 describe('GitLab through the GitLab plugin', () => {
   const gitlabPlugin = () => {
     const listEventSources = vi.fn(async () => [{ plugin: 'cindy-gitlab', name: 'GitLab', state: 'listening', events: [
@@ -642,7 +618,6 @@ it('asks for a sigil when a GitLab item is only a number', async () => {
   await waitFor(() => expect(form.onSubmit).not.toHaveBeenCalled());
 });
 
-// Without an account or event plugins, the event trigger falls back to the source that needs neither.
 it('offers a single PR as the event source while signed out without event plugins', async () => {
   vi.stubGlobal('electronAPI', { gitContext: { githubAppStatus: async () => ({ available: true, login: null }) },
     maker: { schedule: { webhookReceiver: async () => 'signed-out' } } });
@@ -656,7 +631,6 @@ it('offers a single PR as the event source while signed out without event plugin
   }), true));
 });
 
-// PR 12168, unit/jsdom: an MR prTrigger needs a background timed check even if saved with manual=true.
 it('enables periodic checks when reopening a manual GitLab MR prTrigger', async () => {
   const url = 'https://git.example.test/team/repo/-/merge_requests/7';
   const form = mount(schedule({ manual: true, recurring: false, prTrigger: { url, change: 'any' } }));
@@ -667,8 +641,6 @@ it('enables periodic checks when reopening a manual GitLab MR prTrigger', async 
   }), true));
 });
 
-// PR 11309, unit/jsdom: an event-only PR automation created via the API can have recurring=false.
-// Saving from the real editor must send a valid recurring schedule when timed checks are enabled.
 it('enables recurring timed checks for a saved event-only PR automation', async () => {
   const prTrigger = { url: 'https://github.com/example/project/pull/23', change: 'merged' as const };
   const form = mount(schedule({ manual: true, recurring: false, prTrigger }));
@@ -694,10 +666,6 @@ it('preserves both triggers when editing an existing timed Webhook', async () =>
   expect(form.onSubmit.mock.lastCall?.[0]).not.toHaveProperty('prTrigger');
 });
 
-// Event picker, unit/jsdom: real form submission must retain filters outside the
-// suggestion catalog and serialize a clicked action. Prior cases only saved
-// existing text; a catalog-only picker could silently drop the unknown filter.
-// Standalone Windows run including the 14 dialog cases: 4.76s Vitest, 832ms tests.
 it('selects an event by label while preserving an unlisted saved filter', async () => {
   const picker = 'scheduler.editor.webhook.eventPicker';
   const form = mount(schedule({ manual: true, webhookTrigger: {
@@ -713,9 +681,6 @@ it('selects an event by label while preserving an unlisted saved filter', async 
   }), true));
 });
 
-// Removing the last tag must not broaden receiving to all events implicitly.
-// The minimal failure is a saved one-event filter; cancel retains it, and only
-// the explicit All choice serializes an empty list (the scheduler's all contract).
 it('requires an explicit all-events choice before clearing the last filter', async () => {
   const picker = 'scheduler.editor.webhook.eventPicker';
   const form = mount(schedule({ manual: true, webhookTrigger: {
@@ -770,9 +735,6 @@ it('rejects a model missing from the selected remote catalog', () => {
   expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.modelUnavailable');
 });
 
-// PR #11881 review r4651232118: a schedule following a mode was refused because its saved
-// fallback model had become unavailable, though each run picks from the mode. Minimal input:
-// the unavailable-model schedule above plus a mode; it saves while the mode exists, not after deletion.
 it.each([
   { modes: ['daily'], saves: true },
   { modes: [], saves: false },
@@ -788,10 +750,6 @@ it.each([
   }
 });
 
-// PR #8950 P1: old peers explicitly lacking provider:list still expose model
-// capabilities. Prior remote fixtures always returned a provider catalog.
-// Unit/jsdom: real edit/save must accept a supported legacy model, while rejecting
-// a missing capability or a modern catalog failure; saved routing stays unchanged.
 it.each([
   { status: 'unsupported' as const, model: 'remote-only', saves: true },
   { status: 'unsupported' as const, model: 'removed', saves: false },
@@ -824,8 +782,6 @@ it('preserves remote preferences while its catalog refresh is still loading', as
   }), true));
 });
 
-// Merge review, unit/jsdom: providers refresh with a new array while a template
-// draft is open. The real initialization effect must not replay over user edits.
 it('keeps edited template fields across catalog refreshes and reapplies on reopening', () => {
   const template: ScheduleTemplate = { id: 'initial', name: 'Template title', prompt: 'Template prompt',
     description: '', category: 'code-quality', source: 'builtin', agentKind: 'codex', model: 'shared', providerId: 'source' };
@@ -834,7 +790,6 @@ it('keeps edited template fields across catalog refreshes and reapplies on reope
   const view = render(element());
   fireEvent.change(screen.getByDisplayValue('Template title'), { target: { value: 'Edited title' } });
   fireEvent.change(screen.getByDisplayValue('Template prompt'), { target: { value: 'Edited prompt' } });
-  // The useProviders fixture returns a fresh catalog array on each render.
   view.rerender(element());
   expect(screen.getByDisplayValue('Edited title')).toBeTruthy();
   expect(screen.getByDisplayValue('Edited prompt')).toBeTruthy();
@@ -844,11 +799,6 @@ it('keeps edited template fields across catalog refreshes and reapplies on reope
   expect(screen.getByDisplayValue('Template prompt')).toBeTruthy();
 });
 
-// Reported stale automation default: real dialog effects must validate remembered
-// engine/source/model together after loading. Existing tests only cover explicit
-// remote selections. Minimal input: removed model or source, high effort vs low.
-// Tier: unit/jsdom; assertions cover displayed selection and submitted values.
-// Standalone final run: 4.10s Vitest, 384ms test execution (13 cases).
 it.each([
   { agentKind: 'codex', model: 'removed', providerId: 'source' },
   { agentKind: 'codex', model: 'shared', providerId: 'removed-source' },
@@ -884,10 +834,6 @@ it('preserves a saved invalid source and effort while showing the failure before
   expect(selection).toMatchObject({ providerId: 'removed-source', modelValue: 'shared', effortValue: 'high' });
 });
 
-// PR #8950 P1: provider membership alone can pick a model rejected by the settled
-// Harness capabilities. Earlier fixtures used identical catalog/capability lists.
-// Unit/jsdom: exercise real default calibration and submit after capability loading.
-// Standalone run: 26 cases, 5.12s Vitest / 634ms test execution.
 it.each([true, false])('filters stale catalog defaults through capabilities (remembered=%s)', async (remembered) => {
   state.localModels.push({ id: 'supported', efforts: ['low'], defaultEffort: 'low', supportsFastMode: false });
   state.localCapabilities.codex = [{ id: 'shared', efforts: ['high'] }];
@@ -947,8 +893,6 @@ it('clears an implicit default when no runtime is available, but preserves an ex
   });
 });
 
-// Acceptance caught a default-hidden Claude bridge selected outside the picker.
-// Unit/jsdom: real create form, unlike prior fixtures where every model was visible.
 it.each([false, true])('uses a visible route for a model-less template (user hidden=%s)', async (userHidden) => {
   state.claudeModels = [{ id: 'chatgpt/shared', defaultEnabled: userHidden, efforts: ['low'] }];
   if (userHidden) state.hiddenModels.add('chatgpt/shared');
@@ -968,9 +912,6 @@ it.each([false, true])('uses a visible route for a model-less template (user hid
   }),false));
 });
 
-// Review P1: history without a source passed visibility checks via B but was
-// later resolved back to hidden source A. Prior fixtures had only one source.
-// Unit/jsdom: real form submission must pin B and use B's effort capabilities.
 it.each(['schedule', 'chat'])('pins the visible source for source-less %s history', async (history) => {
   state.localModels = [{ id: 'shared', defaultEnabled: false, efforts: ['high'], defaultEffort: 'high', supportsFastMode: false }];
   state.alternativeProviders = [{
@@ -997,8 +938,6 @@ it.each(['schedule', 'chat'])('pins the visible source for source-less %s histor
   }), false));
 });
 
-// Review P1: filtering a hidden Auto copy can resemble a catalog relocation.
-// Unit/jsdom: a template's explicit source must still constrain the saved route.
 it('does not relocate hidden Auto history outside a template source constraint', () => {
   state.localModels = [];
   state.alternativeProviders = ['xd', 'pool'].map((id): ProviderView => ({
@@ -1023,9 +962,6 @@ it('does not relocate hidden Auto history outside a template source constraint',
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
-// 2026-11-15 connection-choice UX, unit/jsdom: the existing legacy tests cover
-// omitted sources, not a new default or changing modes. Save the real dialog to
-// protect the persisted source and repository scope, without contacting GitHub.
 it('defaults new Webhooks to Cindy and saves the selected connection method', async () => {
   const onSubmit = vi.fn(async () => {});
   render(<ScheduleFormDialog open initial={null} initialValues={{ name: 'Events', prompt: 'Check events',
@@ -1049,10 +985,6 @@ it('defaults new Webhooks to Cindy and saves the selected connection method', as
   expect((screen.getByRole('textbox', { name: key + 'repositoriesLabel' }) as HTMLTextAreaElement).value).toBe('example/project');
 });
 
-// issue 10224: the prompt card keeps its original three lines, so a long automation
-// prompt is edited in a panel-filling editor opened from it. Unit/jsdom: the toggle,
-// live text, a single field and the focus hand-back are the user-visible results a
-// second hidden textarea or a dropped focus would break.
 it('edits a long prompt in the expanded editor and returns focus on collapse', async () => {
   const h = mount(schedule({ prompt: 'first\nsecond\nthird\nfourth' }));
   const expand = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.expandPrompt' });
@@ -1073,8 +1005,6 @@ it('edits a long prompt in the expanded editor and returns focus on collapse', a
   ));
 });
 
-// User decision 2026-11-16 / unit: use the real editor save path. Old snapshots
-// must change only after an explicit buddy-inheritance choice, never on opening.
 it.each([false, true])('keeps an old default route unless the owner selects buddy inheritance (%s)', async (chooseFollow) => {
   const upsertSchedule = vi.fn(async (_input: { config: Record<string, unknown> }) => ({}));
   Object.assign(window.electronAPI.maker, { projectAutomation: { upsertSchedule } });
@@ -1100,7 +1030,6 @@ it.each([false, true])('keeps an old default route unless the owner selects budd
     preRunHook: initial.preRunHook, persistentSession: true, followTeammateModel: chooseFollow });
   expect(config.model).toBe(chooseFollow ? undefined : 'shared');
   expect(config.providerId).toBe(chooseFollow ? undefined : 'source');
-  // Ordinary saves must preserve the saved speed tier; the follow choice clears it.
   expect(config.fastMode).toBe(chooseFollow ? undefined : 'ultrafast');
 });
 
@@ -1115,7 +1044,6 @@ it('reads a saved buddy-follow marker without inferring it from an empty model',
   expect(screen.getByRole('button', { name: 'scheduler.chips.model.followTeammate' }).dataset.active).toBe('false');
 });
 
-// Partial project metadata must never turn an unreadable saved choice into a default.
 it.each(['ownership', 'config'])('keeps saving disabled when review %s cannot be read completely', async (failure) => {
   if (failure === 'ownership') {
     Object.assign(window.electronAPI.localDb.bots, { ownsProject: async () => { throw new Error('query failed'); } });
@@ -1139,4 +1067,55 @@ it('does not offer buddy inheritance for a lookalike project outside the active 
   await waitFor(() => expect((screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }) as HTMLButtonElement).disabled).toBe(false));
   expect(screen.queryByRole('button', { name: 'scheduler.chips.model.followTeammate' })).toBeNull();
   expect(readFile).not.toHaveBeenCalled();
+});
+
+it('loads remote host plugin engine catalogue so remote ACP automations can be saved', async () => {
+  const remoteEngine = {
+    key: 'ghost:remote-acp',
+    providerId: 'acp-plugin:ghost:remote-acp',
+    ghostId: 'ghost',
+    harnessId: 'remote-acp',
+    name: 'Remote ACP',
+    availability: { state: 'available' as const },
+    models: [{ id: 'acp-pro', displayName: 'ACP Pro' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:list-plugin-engines') return [remoteEngine];
+        return [];
+      }),
+    },
+  });
+  const onSubmit = vi.fn(async () => {});
+  const initial = schedule({
+    name: 'Remote plugin task',
+    agentKind: 'acp',
+    providerId: 'acp-plugin:ghost:remote-acp',
+    model: 'acp-pro',
+    modelAgentKind: 'acp',
+    modelAgentDeviceId: '',
+  });
+  render(
+    <ScheduleFormDialog
+      open
+      initial={initial}
+      targetDeviceId="studio"
+      targetDeviceName="Studio"
+      selectableDevices={[{ deviceId: 'studio', name: 'Studio', platform: 'darwin', online: true }]}
+      onOpenChange={() => {}}
+      onSubmit={onSubmit}
+    />,
+  );
+  await screen.findByRole('button', { name: 'Remote ACP acp-pro' });
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  expect(state.warning).not.toHaveBeenCalled();
 });

@@ -1,12 +1,3 @@
-/**
- * 任务导入来源（其他 AI 编程工具）的显示名与单色图形路径，Desktop 与 Mobile 共用。
- *
- * Claude Code / Codex / Pi 由各端已有的 Agent mark 绘制，OpenCode、DeepSeek 复用供应商 Logo
- * 路径（@cindy/model-providers/branding），Antigravity 复用 branding.ts 的 ANTIGRAVITY_MARK_PATH。
- * Cursor / Qwen Code / Kimi Code / Gemini CLI / WorkBuddy 来自 Lobe Icons（MIT），Factory 取官网
- * favicon 的前景图形，其余新增来源使用 24×24 单色实心几何图形。全部按 evenodd 单色填充。
- */
-
 import { ANTIGRAVITY_MARK_PATH } from './branding.js';
 
 export type ImportSourceKey =
@@ -15,7 +6,6 @@ export type ImportSourceKey =
   | 'qwen' | 'kimi' | 'factory' | 'workbuddy' | 'deepseek'
   | 't3' | 'orca' | 'paseo';
 
-/** 来源的显示名（产品名，不翻译）。 */
 export const IMPORT_SOURCE_NAMES: Record<ImportSourceKey, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
@@ -45,7 +35,6 @@ export interface ImportSourceMarkSpec {
   paths: string[];
 }
 
-/** 兜底单色图标：旧端收到未来新增来源时安全渲染，避免空对象报错。 */
 export const FALLBACK_IMPORT_SOURCE_MARK: ImportSourceMarkSpec = {
   viewBox: '0 0 24 24',
   paths: ['M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2zm0 2v12h14V6H5zm3 3h8v2H8V9zm0 4h5v2H8v-2z'],
@@ -53,7 +42,6 @@ export const FALLBACK_IMPORT_SOURCE_MARK: ImportSourceMarkSpec = {
 
 type PathSourceKey = Exclude<ImportSourceKey, 'claude' | 'codex' | 'pi' | 'opencode' | 'deepseek'>;
 
-/** 由路径绘制的来源图形（不含复用 Agent mark 或供应商 Logo 的来源）。 */
 export const IMPORT_SOURCE_MARKS: Record<PathSourceKey, ImportSourceMarkSpec> = {
   antigravity: {
     viewBox: '0 0 24 24',

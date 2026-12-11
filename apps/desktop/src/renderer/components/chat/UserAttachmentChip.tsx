@@ -10,6 +10,7 @@ import {
   DropdownMenuItem,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { toast } from '@/lib/toast';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import {
   isSafetyDowngradedAttachment,
@@ -20,30 +21,33 @@ import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { activateInlineLinkFromKeyboard, linkMenuPosition } from './linkInteraction';
 
-/**
- * UserAttachmentChip — 用户消息下方的文件附件 chip(与正文里的 `@file` 引用
- * chip 是两种呈现;此前只有 onClick,右键无反应,与 UserFileChip 交互不一致,
- * Issue #1811 讨论中实捉)。左键保持既有行为:安全降级附件走另存流程,其余
- * 文本预览 / 交系统默认应用。右键:
- *   - 普通附件 → 共享文件 chip 菜单(复制 / 路径 / 定位等,与 UserFileChip 同款);
- *   - 安全降级附件 → 仅「另存为…」单项。受控 `.bin` 副本的路径不该经「复制
- *     文件路径 / 打开所在目录」外泄,打开类动作更会绕过降级本身。
- */
 export function UserAttachmentChip({
   file,
   onOpenTextPreview,
+  resolvePath,
 }: {
   file: { name: string; path: string };
-  /** 文本预览分支的回调:父组件记录 chip 元素(关闭预览后焦点复位)并开 lightbox。 */
-  onOpenTextPreview: (chip: HTMLElement) => void;
+  onOpenTextPreview: (chip: HTMLElement, path: string) => void;
+  resolvePath?: () => Promise<string>;
 }) {
   const { t } = useTranslation();
   const sessionFileCtx = useChatSessionFile();
   const downloadOnly = isSafetyDowngradedAttachment(file);
-  // Rules-of-hooks:两个菜单 hook/状态都无条件建,按 downloadOnly 选用其一。
+  const getPath = resolvePath ?? (() => file.path);
+  const openPreview = async (chip: HTMLElement) => {
+    const path = await getPath();
+    if (await shouldOpenTextLightboxForOrigin(sessionFileCtx, path)) onOpenTextPreview(chip, path);
+  };
+  const save = async () => {
+    try {
+      await saveChatAttachmentWithToasts(sessionFileCtx, { ...file, path: await getPath() });
+    } catch {
+      toast.error(t('chat.userMessage.attachmentSaveFailed'));
+    }
+  };
   const ctxMenu = useFileChipContextMenu({
     fileName: file.name,
-    getAbsPath: () => file.path,
+    getAbsPath: getPath,
     canOpenInBrowser: isBrowserOpenablePath(file.path),
   });
   const [saveMenuPos, setSaveMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -71,7 +75,7 @@ export function UserAttachmentChip({
         <DropdownMenuItem
           onClick={() => {
             setSaveMenuPos(null);
-            void saveChatAttachmentWithToasts(sessionFileCtx, file);
+            void save();
           }}
         >
           <Download className="mr-2 h-4 w-4" />
@@ -92,21 +96,16 @@ export function UserAttachmentChip({
         onKeyDown={activateInlineLinkFromKeyboard}
         onClick={async (e) => {
           if (downloadOnly) {
-            await saveChatAttachmentWithToasts(sessionFileCtx, file);
+            await save();
             return;
           }
           const chip = e.currentTarget;
-          ctxMenu.onActivate(e, async () => {
-            if (!(await shouldOpenTextLightboxForOrigin(sessionFileCtx, file.path))) return;
-            onOpenTextPreview(chip);
-          });
+          ctxMenu.onActivate(e, () => openPreview(chip));
         }}
         onAuxClick={(event) => {
           if (event.button !== 1 || downloadOnly) return;
           const chip = event.currentTarget;
-          ctxMenu.onActivate(event, async () => {
-            if (await shouldOpenTextLightboxForOrigin(sessionFileCtx, file.path)) onOpenTextPreview(chip);
-          });
+          ctxMenu.onActivate(event, () => openPreview(chip));
         }}
         onContextMenu={(e) => {
           if (downloadOnly) {

@@ -19,7 +19,6 @@ vi.mock('expo-image-manipulator', () => ({
   SaveFormat: { JPEG: 'jpeg' },
 }));
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -70,7 +69,6 @@ describe('mobileImageAttachment', () => {
   it('rejects missing uri and invalid sizes with user-facing errors', () => {
     expect(() => buildMobileImageAttachmentCandidate({ uri: '' }, 0)).toThrow('没有读取到可上传的图片');
     expect(() => assertMobileImageSize(0)).toThrow('图片为空');
-    // 与桌面一致不设图片体积上限;OSS 保底上限由上传层按是否能直连判断。
     expect(() => assertMobileImageSize(3 * 1024 ** 3)).not.toThrow();
   });
 });
@@ -91,14 +89,12 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       fileSize: 321,
       mimeType: null,
     }, 0, { convertToJpeg });
-    // 入队当帧:原始 uri / 名字不动,托盘预览用得上。
     expect(candidate).toMatchObject({ uri: 'file:///tmp/IMG_0001.HEIF', name: 'IMG_0001.HEIF', size: 321 });
     expect(convertToJpeg).not.toHaveBeenCalled();
     await expect(candidate.resolve!()).resolves.toEqual({
       uri: 'file:///tmp/converted.jpg',
       name: 'IMG_0001.jpg',
       mimeType: 'image/jpeg',
-      // 转码后 size 必须归 0:管线据此 stat 真实大小,否则沿用原 HEIC 字节数会撞大小校验。
       size: 0,
       skipPreprocess: true,
     });

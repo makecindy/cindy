@@ -26,17 +26,18 @@ export interface McpAppsServicePorts {
   review?(sessionId: string, serverId: string, tool: string, args: Record<string, unknown>,
     originDescription?: string, toolDefinition?: Pick<Tool, 'name' | 'description' | 'inputSchema'>): Promise<AutoReviewDecision>;
   allowPendingPage?(sessionId: string, requestId: string): void;
+  captureNewInput?: McpAppsHostDeps['captureNewInput'];
   send: McpAppsHostDeps['sendMessage'];
   pluginFiles?: McpAppsHostDeps['pluginFiles'];
   downloadFile?: McpAppsHostDeps['downloadFile'];
   composerDrag?: boolean;
+  localPluginEnvironment: McpAppsHostDeps['localPluginEnvironment'];
   composerCaller?: McpAppsHostDeps['composerCaller'];
   hasComposerAttachment?: McpAppsHostDeps['hasComposerAttachment'];
   sendComposerAttachment?: McpAppsHostDeps['sendComposerAttachment'];
   disposeDocument?: McpAppsHostDeps['disposeDocument'];
 }
 
-/** Shared card persistence and page-tool approval. Wire delivery belongs to each launcher. */
 export function createMcpAppsService(ports: McpAppsServicePorts) {
   const { currentOwner, readAppServer, getMcpAppRevisionKey, request, review, allowPendingPage, send } = ports;
   const assertSession = async (sessionId: string) => {
@@ -51,11 +52,6 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
       throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     return { owner, session };
   };
-  /**
-   * One approval path for calls a surface makes on the user's behalf (MCP App pages and
-   * answer-component buttons): plan mode denies, Full Access passes, the plugin's own
-   * approval policy applies, Auto mode asks the reviewer, otherwise the user confirms.
-   */
   const authorizeCall = async ({ sessionId, tool, args, signal, pluginCall, serverId, revision, remember, stillCurrent, label, reviewOrigin, metadata }: {
     sessionId: string;
     tool: Pick<Tool, 'name' | 'title' | 'description' | 'inputSchema' | 'annotations'>;
@@ -64,7 +60,6 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     pluginCall?: { ghost_id: string; namespace?: string | null; tool: string; args: Record<string, unknown> };
     serverId: string;
     revision?: string;
-    /** Offer "allow for this task" (kept in memory per task/server/tool/revision). */
     remember: boolean;
     stillCurrent(): boolean;
     label: string;
@@ -190,6 +185,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
   const host = new McpAppsHost({
     downloadFile: ports.downloadFile,
     composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
+    localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
     composerCaller: ports.composerCaller,
     hasComposerAttachment: ports.hasComposerAttachment,
     sendComposerAttachment: ports.sendComposerAttachment,
@@ -276,7 +272,6 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
           isCurrent: () => currentOwner() === owner,
         });
       } else {
-        // Only the pending card may be inserted. Completion cannot resurrect a deleted grant.
         if (record.result !== undefined || record.cancelled !== undefined)
           throw new Error('MCP_APP_CARD_UNAVAILABLE');
         await ports.writeMessage(
@@ -294,8 +289,6 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     },
     authorizeTool: async (sessionId, tool, args, signal, source) => {
       const config = source ? readAppServer(source.serverId) : undefined;
-      // Use the same trusted ghost_call envelope as model tool classification.
-      // Plugin identity comes from Main's registry, never page arguments/annotations.
       const pluginCall = config?.plugin ? {
         ghost_id: config.plugin.ghostId ?? config.plugin.instance,
         ...(config.plugin.namespace !== undefined ? { namespace: config.plugin.namespace } : {}),
@@ -317,6 +310,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         metadata: (scope) => (source ? { mcpApp: { ...source, scope } } : {}),
       });
     },
+    captureNewInput: ports.captureNewInput,
     sendMessage: send,
     disposeDocument: ports.disposeDocument,
     audit: (method) => createLogger('mcp-apps').debug('App request', { method }),

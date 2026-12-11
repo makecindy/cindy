@@ -1,8 +1,3 @@
-/**
- * WeCom QR one-click bot registration protocol tests.
- * Verifies official endpoint parsing, origin guard against spoofed auth_url,
- * and polling transitions (init -> scanned -> success / expired).
- */
 import { describe, expect, it, vi } from "vitest";
 
 import {

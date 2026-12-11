@@ -211,8 +211,6 @@ it('releases preparation after a gallery decode failure', async () => {
   expect(onChange).not.toHaveBeenCalled();
 });
 
-// Unit: the production picker must gate uploaded bytes on crop confirmation.
-// Gallery tests did not cover this boundary; minimal input is one non-square PNG.
 const cropIO = vi.hoisted(() => ({ load: vi.fn(), export: vi.fn() }));
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: cropIO.load,

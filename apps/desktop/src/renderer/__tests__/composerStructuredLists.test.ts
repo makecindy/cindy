@@ -274,10 +274,6 @@ describe('composer structured list input rules', () => {
     },
   );
 
-  // User report: typing a marker before a soft line break moved the following
-  // line into the list, so Shift+Enter on an empty third item added a fourth.
-  // Existing input-rule tests only type at the end. Unit: real input rules and
-  // newline handler, with one break after the line being converted.
   it.each([
     { afterIntro: false, existingItemText: '', followingText: '后面的正文' },
     { afterIntro: true, existingItemText: '第一项', followingText: '后面的正文' },
@@ -330,12 +326,6 @@ describe('composer structured list input rules', () => {
     expect(doc.childCount).toBe(listIndex + 3);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：handleComposerListEnter 在 smart 模式下，结构化列表（multiline=true）按 Enter 续写下一列表项，单行（multiline=false）不拦截 Enter。
-  // - Bug／规则依据：smart 模式进入列表后按 Enter 必须续写列表而非提前发送。
-  // - 现有覆盖缺口：此前仅测试 enter + Shift+Enter 与 modifier-enter，未覆盖 smart 模式的 multiline 参数分流。
-  // - 最小失败输入：单条 bulletList 文档传入 preference='smart' 与 multiline=true/false 并派发 plain Enter。
-  // - tier：unit/jsdom。
   it('continues structured lists on plain Enter in smart mode when multiline is active', () => {
     const editor = makeEditor({
       type: 'doc',
@@ -1911,7 +1901,6 @@ describe('composer structured list serialization', () => {
     }]);
   });
 
-  // 近况里点一条待办插进来的 chip：发出去要带稳定 Todo ID，不能被当成文件提及。
   it('serializes a teammate Todo chip as a structured reference carrying its id', () => {
     const href = 'cindy://bot-todo/bot-1/todo-7';
     const editor = makeEditor({
@@ -1941,21 +1930,6 @@ describe('composer structured list serialization', () => {
   });
 });
 
-/*
- * 测试价值（修复历史 → 性质）
- * - 生产入口与可观察结果：plainTextToComposerDocument / normalizeComposerDocumentJSON 载入真实
- *   tiptap 编辑器后由 serializeEditorContent 发出的文本；handleStructuredListBreak 与输入规则。
- *   用户看到的是粘贴或恢复草稿后「发出去的文字」是否与原文逐字一致，以及 Enter / 手输序号的行为。
- * - Bug 依据：2026-07-28 列表修复串（94921035513 编号与圆点、b3ab5d19566 有序分隔空白、
- *   4cbf5db2f96 标记与代码块、e699a4218d0 列表格式与草稿、9044b4a2970 多行边界、
- *   f9cf4eed623 / 374e37eee56 序列化与空项、d100d3ce86b 围栏），5ef716c3d73（零宽字符空项）、
- *   ac5e077c683（三位以上数字加顿号不成列表）。
- * - 现有覆盖缺口：上方用例每条钉一种标记／分隔符组合；这批修复一再是「另一种组合在
- *   文本 → 结构 → 文本 往返里丢字或改字」，这里对标记、分隔符、序号、围栏与正文组合生成输入。
- * - 最小失败输入：`1.\tx`、`• x`、`- ` 结尾空项、` ``` ` 后的 `- x`、`- \u200b` 后按 Enter。
- * - tier：unit（jsdom，复用文件内同一编辑器 harness，单编辑器 setContent 循环）。
- *   实测耗时：新增块约 1 秒，整文件约 4 秒（文件既有 ~3.7 秒）。
- */
 describe('properties from fix history', () => {
   const sep = fc.constantFrom(' ', '  ', '\t');
   const body = fc.constantFrom('', 'a', '中文 x', 'b  c', '`x`', '[ ] task');
@@ -1966,7 +1940,6 @@ describe('properties from fix history', () => {
     fc.tuple(fc.integer({ min: 1, max: 300 }), fc.constantFrom('', ' ', '中文')).map(([n, b]) => `${n}、${b}`),
     fc.constantFrom('', 'plain', '中文 段落', '```', '```ts', '~~~', '  - nested', '   1. nested', '1.5 is a number', '-x', '\u200b', '#1 item', '> quote'),
   );
-  // Sending trims surrounding blank lines, except a trailing empty list item keeps its separator.
   const sendable = (lines: string[]) => {
     const text = lines.join('\n');
     return text.trimStart() === text && (text.trimEnd() === text || /^(?:[-+*•]|[1-9]\d{0,8}[.)])[ \t]+$/.test(lines.at(-1)!));
@@ -1993,7 +1966,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 5ef716c3d73: an item holding only invisible characters is empty, so Enter exits the list.
   it('Enter on an item that renders nothing exits the list like an empty item', () => {
     const editor = makeEditor();
     const invisible = fc
@@ -2013,7 +1985,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // ac5e077c683: a typed ideographic-comma ordinal becomes a list only up to 99.
   it('typing N、 builds a list exactly for ordinals 1–99', () => {
     const editor = makeEditor();
     fc.assert(

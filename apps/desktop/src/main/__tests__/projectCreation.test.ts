@@ -1,7 +1,3 @@
-// Unit: project-settings v7 requires optional directories and clone failure recovery.
-// Existing registration tests require an existing folder and cannot cover allocation.
-// Minimum failures: two creates with the same name; rejected clone; owner switch.
-// Exercises prepareNewProject on isolated temporary folders with injected Git.
 import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,8 +54,6 @@ it.each([
   'bad address',
   'https://github.com/a/%2e%2e/b',
   'ssh://-oProxyCommand=x@gitlab.com/a/b',
-  // CodeQL #518: the old implicit-host regex backtracked on repeated "-.".
-  // Keep malformed input at the parser's public 4096-character boundary.
   '-.'.repeat(2048),
   '-.'.repeat(2000) + '/',
 ])('rejects non-repository or credential-bearing input %s', (input) => {
@@ -77,7 +71,6 @@ it('allocates non-conflicting directories atomically without replacing existing 
   );
   expect(await readFile(path.join(root, 'Demo', 'keep'), 'utf8')).toBe('mine');
 });
-// Unit: the create form needs the first free sibling and whether it may offer to reuse the base.
 it('checks only the sanitized siblings and skips files as well as directories', async () => {
   await mkdir(path.join(root, 'A-B'));
   await writeFile(path.join(root, 'A-B-2'), 'existing project');
@@ -87,7 +80,6 @@ it('checks only the sanitized siblings and skips files as well as directories', 
   expect((await inspectProjectFolder('A-B-2', root)).existingKind).toBe('other');
   expect(await readdir(root)).toEqual(['A-B', 'A-B-2']);
 });
-// #15174: choosing the occupied folder itself must reuse it and preserve its files.
 it('uses the explicitly selected non-empty folder even when its name matches the project', async () => {
   const folder = path.join(root, 'Demo');
   await mkdir(folder);
@@ -116,8 +108,6 @@ it('clones with argument boundaries and keeps SSH ports', async () => {
     prepared.directory,
   ]);
 });
-// #15173 (unit): a partial clone can fail at Cindy's deadline or exit with a
-// Git diagnostic mentioning a timeout. Only the former reports the deadline.
 it.each([
   [300_000, true, 'Git reported no clone progress for 5 minutes. The clone timed out.'],
   [3_600_000, false, 'Repository clone timed out after 60 minutes.'],
@@ -137,9 +127,6 @@ it.each([
   ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
 });
-// #15627 (unit): the existing timeout test assumes cleanup succeeds. Inject
-// a Windows sharing violation on the first removal and check that no second
-// recursive removal is attempted at the public path.
 it('preserves the clone timeout without retrying a busy directory by path', async () => {
   const d = deps();
   d.git.mockImplementationOnce(async (args) => {
@@ -195,9 +182,6 @@ it('makes safe folder names across platforms', () => {
   expect(projectCreationFolderName('示例 / demo')).toBe('示例 - demo');
 });
 
-// CodeQL #518: explicit-paste recognition shares the hostname scan with parsing.
-// Unit regression: plain slash names must remain names; malformed dot runs and
-// actual HTTPS/SSH/hostname addresses must not require the old ambiguous regex.
 it.each([
   ['Design/2027', false],
   ['org/repo', false],
@@ -210,7 +194,6 @@ it.each([
   expect(isExplicitProjectRepositoryAddress(input)).toBe(expected);
 });
 
-// Unit: native consent must match the URL and collision-resolved location actually given to Git.
 it('cancels before using credentials, then imports to the exact confirmed destination on retry', async () => {
   const d = deps();
   const github = vi.fn(d.github);

@@ -2,9 +2,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { expect, it, vi } from 'vitest';
 import { registerClientDesktopCommands } from '../clientIpc';
 
-// §3.2 unit: actual client registrar, two synthetic windows and a forged sender id.
-// Embedded registry coverage does not prove the client menu or its execution scope.
-it('lists only window commands and sends help to the calling window', () => {
+it('lists only window commands and sends help to the calling window', async () => {
   type Listener = Parameters<IpcMain['handle']>[1];
   const handlers = new Map<string, Listener>();
   const ipcMain = { handle: (channel: string, listener: Listener) =>
@@ -18,11 +16,11 @@ it('lists only window commands and sends help to the calling window', () => {
   });
   const list = handlers.get('maker:list-desktop-commands')!;
   const execute = handlers.get('maker:execute-desktop-command')!;
-  expect(list(trusted)).toMatchObject({
+  expect(await list(trusted)).toMatchObject({
     success: true,
     commands: [{ kind: 'desktop', name: 'help' }, { kind: 'desktop', name: 'jump-session' }],
   });
-  expect(() => list(other)).toThrow('untrusted window');
+  await expect(list(other)).rejects.toThrow('untrusted window');
   expect(() => execute(other, 'help', { sessionId: 'task' })).toThrow('untrusted window');
   expect(() => execute(trusted, 'cmd', { args: 'unused' })).toThrow('[UNSUPPORTED_CAPABILITY]');
   expect(() => execute(trusted, 'jump-session', {})).toThrow('[UNSUPPORTED_CAPABILITY]');

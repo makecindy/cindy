@@ -331,6 +331,15 @@ describe('scanAtResources context providers', () => {
     });
   });
 
+  it('keeps a rejected directory registration visible alongside other providers', async () => {
+    const error = 'Select and register the physical directory again.';
+    stubApi({ workspace: { success: false, items: [], error }, context: { success: true,
+      browserTabs: [{ tabId: 'visible', title: 'Docs', url: 'https://example.com' }], desktopWindows: [], unavailable: [] } });
+    const result = await scanAtResources('/project', 'pi', 20, undefined, undefined, { includeLocalContext: true });
+    expect(result.error).toBe(error);
+    expect(result.items.map(item => item.type)).toContain('browser-tab');
+  });
+
   it('keeps local context when the workspace provider fails', async () => {
     stubApi({
       workspaceError: new Error('workspace unavailable'),

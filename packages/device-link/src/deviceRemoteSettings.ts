@@ -1,25 +1,5 @@
-/**
- * Remote device settings over Device Link (same-account devices):
- * allows one computer on the same account to read and update Cindy settings
- * (general, personalization, models/providers, IM bots, built-in tools,
- * computer use, storage, about) on another online controllable computer
- * (Mac, Windows, Linux desktop, headless Host, or cloud host) without opening
- * remote desktop and without depending on CIS.
- *
- * Security & compatibility:
- * - Same-account computers only: shared-task guests and provider-share guests
- *   are rejected by the target's dispatch with CHANNEL_NOT_ALLOWED.
- * - Requires target `remoteControlEnabled === true` and controller not revoked.
- * - Reuses the host-settings domain/revision/operationId journal and
- *   session-scoped management ticket engine; never opens arbitrary IPC.
- * - Uses existing Device Link invoke/invoke-result frames; official and
- *   self-hosted relays forward transparently with no relay changes needed.
- * - Older targets without this channel return CHANNEL_NOT_ALLOWED; controllers
- *   gracefully degrade to already-supported tabs (schedules, plugins/skills).
- */
 export const DEVICE_REMOTE_SETTINGS_CHANNEL = 'device-link:remote-settings:v1';
 export const DEVICE_REMOTE_SETTINGS_VERSION = 1;
-/** Reading multiple domains or executing an interactive management action. */
 export const DEVICE_REMOTE_SETTINGS_TIMEOUT_MS = 30_000;
 
 export type DeviceRemoteSettingsRequest =

@@ -1,8 +1,3 @@
-/**
- * The private chat's topics around its timeline: provides the topic list to the message bubbles
- * and shows the open topic beside the chat (docs/product-rules/cindy-bots-runtime.md「私聊话题」).
- * Only the companion's own main Chat on this computer has topics.
- */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -22,7 +17,7 @@ import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
-import { isBotDmThreadUnread, useBotDmThreadList } from './botDmThreads';
+import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from './botDmThreads';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles } from './botStore';
@@ -37,14 +32,11 @@ function topicTitle(text: string | undefined): string {
   return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line;
 }
 
-/** Group topics animate the panel open; the private chat renders it as soon as it is ready. */
 const NO_THREAD_OPEN_ANIMATION = () => {};
 
 export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, children }: {
-  /** False for read-only copies, history and channel routes: no topics there. */
   enabled: boolean;
   bot: BotChatIdentity;
-  /** The companion's main Chat (the timeline the topics hang off). */
   rootSessionId: string;
   mentions: readonly ComposerBotMention[];
   children: ReactNode;
@@ -60,7 +52,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const topicProjections = useMemo(() => (profile?.sessions ?? []).filter((session) =>
     session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === rootSessionId), [profile?.sessions, rootSessionId]);
   const topicSessionIds = useMemo(() => topicProjections.map((session) => session.id).sort(), [topicProjections]);
-  const { threads, reload, readVersion } = useBotDmThreadList(bot.id, rootSessionId, topicSessionIds, enabled && windowShown);
+  const { threads, unavailable, reload, readVersion } = useBotDmThreadList(bot.id, rootSessionId, topicSessionIds, enabled && windowShown);
 
   const sidebarBucket = useSyncExternalStore(
     useCallback(
@@ -85,7 +77,6 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       : null;
 
   const [open, setOpen] = useState<{ rootClientId: string; state: BotDmThreadPanelState } | null>(null);
-  // Same drag handle and arrow-key sizing as group topics when rendered inline.
   const threadLayoutRef = useRef<HTMLDivElement>(null);
   const threadResize = useThreadPanelResize(
     threadLayoutRef,
@@ -133,9 +124,10 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         return next;
       }, { replace: true });
       reload();
-    }).catch(() => {
+    }).catch((error) => {
       if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
-      setOpen({ rootClientId, state: { kind: 'failed', message: t('bots.dmThread.openFailed') } });
+      setOpen({ rootClientId, state: isDmThreadUnavailable(error)
+        ? { kind: 'unavailable' } : { kind: 'failed', message: t('bots.dmThread.openFailed') } });
     });
   }, [bot.id, reload, rootSessionId, setSearchParams, t]);
 
@@ -151,9 +143,6 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     reload();
   }, [reload, setSearchParams]);
 
-  // A link or notification names the topic's Session: open it, or switch to it from another open
-  // topic, once its root is known. Each link value is followed once, so closing the panel (which
-  // drops the parameter a render later) sticks; once the parameter is gone the same link works again.
   const linked = searchParams.get(BOT_DM_THREAD_PARAM);
   const handledLink = useRef<string | null>(null);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;
@@ -198,7 +187,14 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   return (
     <BotDmThreadsProvider value={value}>
       <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {enabled && unavailable && (useNativeSidebar || open?.state.kind !== 'unavailable') && (
+            <p role="status" className="shrink-0 px-5 py-2 text-13 text-[var(--text-secondary)]">
+              {t('bots.dmThread.clientUnavailable')}
+            </p>
+          )}
+          {children}
+        </div>
         {!useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel
             key={open.rootClientId}

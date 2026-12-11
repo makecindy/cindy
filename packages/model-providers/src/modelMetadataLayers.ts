@@ -10,14 +10,10 @@ import type {
   ModelNativeApi,
 } from "./modelAccessBean.js";
 
-// Projection-only provenance; a symbol keeps it out of the public metadata schema
-// and JSON storage. CatalogModel carries the serializable verification flag.
 const inheritedContextWindow = Symbol('inheritedContextWindow');
 type ResolvedModelMetadata = ModelMetadata & { [inheritedContextWindow]?: true };
 
-/** Data only. Membership, credentials, routing and billed prices never inherit. */
 export interface ModelMetadata {
-  /** Manufacturer language, independent of the connection's execution protocol. */
   nativeApi?: ModelNativeApi | null;
   mode?: string;
   modalities?: { input: string[]; output: string[] };
@@ -26,7 +22,6 @@ export interface ModelMetadata {
   description?: string;
   group?: string;
   contextWindow?: number;
-  /** Upstream capacity, distinct from the recommended working window. */
   contextWindowMax?: number;
   maxOutputTokens?: number;
   efforts?: ModelEffort[];
@@ -34,9 +29,7 @@ export interface ModelMetadata {
   supportsFastMode?: boolean;
   supportsImageInput?: boolean;
   supportsToolCalls?: boolean;
-  /** Upstream can support reasoning without publishing selectable levels. */
   supportsReasoning?: boolean;
-  /** Explicit wire value for the off state, outside the selectable effort list. */
   reasoningOffEffort?: "none";
   reasoningRequired?: boolean;
 }
@@ -44,7 +37,6 @@ export interface BaseModel {
   id: string;
   aliases: string[];
   defaults: ModelMetadata;
-  /** V5 manufacturer reference tariffs; never actual account billing. */
   referencePriceGroups?: ModelReferencePriceGroup[];
 }
 export const MODEL_METADATA_FIELDS = [
@@ -138,7 +130,6 @@ export function pickModelMetadata(value: object | undefined): ModelMetadata {
   }
   return result as ModelMetadata;
 }
-/** Undefined inherits; false, null and [] remain explicit values. Arrays replace. */
 export function mergeModelMetadata(
   ...layers: (ModelMetadata | undefined)[]
 ): ModelMetadata {
@@ -146,8 +137,6 @@ export function mergeModelMetadata(
   for (const layer of layers) {
     const fields = pickModelMetadata(layer);
     Object.assign(result, fields);
-    // An explicit image-input denial supersedes lower-priority input modalities.
-    // Do not mutate the source catalog or discard unrelated output capabilities.
     if (fields.supportsImageInput === false && fields.modalities === undefined &&
         result.modalities?.input.includes('image')) {
       result.modalities = {
@@ -155,8 +144,6 @@ export function mergeModelMetadata(
         input: result.modalities.input.filter((modality) => modality !== 'image'),
       };
     }
-    // A higher-priority explicit enable restores image after a lower-layer denial.
-    // Same-layer modalities remain authoritative; never invent an output list.
     if (fields.supportsImageInput === true && fields.modalities === undefined &&
         result.modalities && !result.modalities.input.includes('image')) {
       result.modalities = {
@@ -245,8 +232,6 @@ export function resolveModelMetadata(
           findBaseModel(registry, modelId)?.defaults,
           providerDefaults,
         );
-  // Public family capabilities also cover subscription discovery. Exact/live data and
-  // server corrections below still win; inheritance never adds account membership.
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
     ...previousModelGenerations(ids.at(-1)!, registry?.baseModels?.flatMap(model =>
       [model.id, ...model.aliases].map(id => ({ id, defaults: model.defaults }))) ?? [], model => model.id)
@@ -266,25 +251,16 @@ export function resolveModelMetadata(
     interfaceDefaults,
     agent && matched ? pickModelMetadata(matched.entry.perAgent?.[agent as keyof NonNullable<typeof matched.entry.perAgent>]) : undefined,
     currentLive,
-    // A Harness's suggested default is not a model capability. Keep the shared
-    // model intent (including explicit route/Harness exceptions), then adapt it
-    // to the live effort membership below. Explicit force/user settings still win.
     defaults.defaultEffort !== undefined
       ? { defaultEffort: defaults.defaultEffort }
       : undefined,
-    // Explicit Harness declarations are configuration, not discovery suggestions.
-    // Apply before force/user overrides and the shared capability clamp.
     { defaultEffort: declaredDefaultEffort },
     matched?.route.forceOverrides,
     user,
   );
-  // Resolve the pair only after all layers: a maximum-only report is a usable
-  // fallback, not a verified working-window report. Never replace a known window.
   const hasOwnWorkingWindow = [defaults, interfaceDefaults, currentLive, matched?.route.forceOverrides, user]
     .some(source => source?.contextWindow !== undefined);
   if (!hasOwnWorkingWindow && currentLive?.contextWindowMax !== undefined) {
-    // This model's reported maximum takes precedence over a predecessor's
-    // working-window fallback, without claiming a verified working window.
     result.contextWindow = result.contextWindowMax;
     result[inheritedContextWindow] = true;
   }
@@ -292,9 +268,6 @@ export function resolveModelMetadata(
     result.contextWindow = result.contextWindowMax;
     result[inheritedContextWindow] = true;
   }
-  // A maximum-only report can be below a public/preset working default.
-  // Tighten that default to this connection's capacity instead of discarding
-  // the live maximum. Explicit user/force windows still own their semantics.
   if (currentLive?.contextWindowMax !== undefined && currentLive.contextWindow === undefined &&
       user?.contextWindow === undefined && matched?.route.forceOverrides?.contextWindow === undefined &&
       result.contextWindow !== undefined && result.contextWindow > currentLive.contextWindowMax) {
@@ -332,7 +305,6 @@ export function resolveModelMetadata(
   return result;
 }
 
-/** Legacy consumers receive fully expanded entries without losing saved IDs or routes. */
 export function expandedRegistryEntries(
   registry: ModelRegistry,
 ): ModelRegistryEntry[] {
@@ -345,8 +317,6 @@ export function expandedRegistryEntries(
         registryEntryDefaults(registry, entry, route),
         route.forceOverrides,
       );
-      // Legacy schemas cannot encode a runtime clear against a group default.
-      // Move that default to the other runtimes so omission remains an actual clear.
       const runtimeClear =
         metadata.defaultEffort != null &&
         route.agents.some(
@@ -368,7 +338,6 @@ export function expandedRegistryEntries(
                 registryEntryDefaults(registry, entry, route, agent),
                 route.forceOverrides,
               );
-              // Older wire schemas cannot express a null default. Omission preserves their contract.
               const { defaultEffort, ...fields } = effective;
               const { defaultEffort: _oldDefault, ...remainingOverride } =
                 override ?? {};
@@ -413,7 +382,6 @@ export function expandedRegistryEntries(
       if (previous) previous.routes.push(route);
       else groups.set(key, { ...expanded, routes: [route] });
     }
-    // Old schemas have entry-level metadata. Split only divergent routes; upstream IDs stay intact.
     return [...groups.values()].map((value, index) => {
       let id = entry.id;
       if (index > 0) {
@@ -488,14 +456,11 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
-  /** Imported gateway IDs are opaque, including when source labels are later unavailable. */
   opaqueModelId?: true;
-  /** Main-issued receipt for a successful response, including source-field removal. */
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
   id: string;
   name: string;
-  /** Account entitlement, never inherited as public model metadata. */
   supportsUltrafastMode?: boolean;
   contextWindow?: number;
   discoveredCost?: import("./types.js").ModelCost;
@@ -507,40 +472,27 @@ export function mergeDiscoveredRuntimeModels(
   hideNew = false,
 ) {
   const models = existing.map((model) => ({ ...model }));
-  // 新发现的型号排在已有型号之前(保持接口返回的相对顺序)，已有型号位置不动。
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
   const seen = new Set<string>();
   for (const model of discovered) {
     if (!model.id || !model.name || seen.has(model.id)) continue;
     seen.add(model.id);
     const index = models.findIndex((m) => m.id === model.id);
-    // Unlike descriptive metadata, a refreshed account entitlement must not stick
-    // when the latest response no longer declares it.
     const accountCapabilities = model.supportsUltrafastMode !== undefined ||
       (index >= 0 && models[index].supportsUltrafastMode !== undefined)
       ? { supportsUltrafastMode: model.supportsUltrafastMode === true } : {};
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
     const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
-    // A reasoning capability inventory describes this response, not the last
-    // response that happened to publish levels or an explicit off value.
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }
     if (incomingMetadata.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
-    // Older parsers inferred [] from incomplete supported_parameters. There is no
-    // provenance to distinguish that from a real denial in the saved snapshot.
-    // Require a refreshed declaration to retain an empty discovered effort list;
-    // user overrides live outside this layer and are never removed here.
-    // A response that carries a reasoning inventory but no levels also replaces
-    // older levels at once, not one refresh later.
     if (incomingMetadata.efforts === undefined &&
         (incomingMetadata.supportsReasoning !== undefined ||
           previousMetadata?.supportsReasoning !== undefined || previousMetadata?.efforts?.length === 0)) {
       delete discoveredMetadata.efforts;
     }
-    // Sparse refreshes can supply either half of this pair. Validate after merging
-    // with the last snapshot, without shrinking its working window to a bad maximum.
     if (discoveredMetadata.contextWindow !== undefined &&
         discoveredMetadata.contextWindowMax !== undefined &&
         discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
@@ -575,7 +527,6 @@ export function mergeDiscoveredRuntimeModels(
   return [...added, ...models];
 }
 
-/** Explicit runtime user fields, shared by initial construction and local public overlays. */
 export function runtimeUserModelMetadata(
   m: import("./types.js").ProviderRuntimeModelConfig,
 ): ModelMetadata {
@@ -597,14 +548,12 @@ export function runtimeUserModelMetadata(
   });
 }
 
-/** Select a whole tariff; missing cache fields never borrow from another source. */
 export function referencePricesForRoute(
   registry: ModelRegistry,
   entry: ModelRegistryEntry,
   route: ModelRegistryRoute,
   officialOnly = false,
 ) {
-  // Before V5 the official tariff lived on the route.
   if (
     registry.schemaVersion < 5 ||
     (!officialOnly && route.referencePrices !== undefined)

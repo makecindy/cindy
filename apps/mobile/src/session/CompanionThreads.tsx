@@ -23,8 +23,6 @@ export interface CompanionThreads {
 
 const CONTROLS_UNREADY_DISPLAY_DELAY_MS = 1_500;
 
-/** Topics belong to the host's canonical Bot chat. The resident message surface
- * retains presentation reads; actions still use the current route's authority. */
 export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, enabled, avatar, controlsReady = true, active = true }: {
   deviceId: string; deviceName: string; botId: string; sessionId: string; enabled: boolean; avatar: ReactNode; controlsReady?: boolean; active?: boolean;
 }): CompanionThreads | undefined {
@@ -73,17 +71,9 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
     })();
   }, [active, botId, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);
   const threads = useMemo(() => new Map((query.value ?? []).map(thread => [thread.rootClientId, thread])), [query.value]);
-  // Message rows read this object through LegendList extraData, so a new identity re-renders
-  // every visible row. `open` is rebuilt with the connection scope and link state; rows always
-  // call the latest one, and the object only changes with what the rows show.
   const openRef = useRef(open);
   openRef.current = open;
   const stableOpen = useCallback((message: NormalizedRemoteMessage) => openRef.current(message), []);
-  // The task page drops `controlsReady` during every background sync (several times per
-  // running turn). `open` still refuses then; the menu only shows it as unavailable when it
-  // stays unready, so short refreshes do not re-render every message row. The grace applies
-  // only to controls validated under the same account, connection, task, focus and visibility:
-  // a replaced route or reconnect shows the action unavailable at once.
   const readyScope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId, enabled, query.online, focused, active]);
   const validatedScopeRef = useRef<string | null>(controlsReady ? readyScope : null);
   if (controlsReady) validatedScopeRef.current = readyScope;
@@ -108,7 +98,6 @@ export function CompanionThreadSummary({ message, topics }: { message: Normalize
     lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} /> : null;
 }
 
-/** The root stays in the same scroll area as replies; raw wire notes never become UI text. */
 export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled }: {
   deviceId: string; rootSessionId: string; rootClientId: string; companionName: string; enabled: boolean;
 }) {

@@ -26,14 +26,16 @@ describe('Settings About social links', () => {
 
     expect(messages.settings.about.social).toMatchObject({
       title: expect.any(String),
-      discordLabel: expect.any(String),
-      discordDescription: expect.any(String),
+      officialGroupLabel: expect.any(String),
+      officialGroupDescription: expect.any(String),
       xLabel: expect.any(String),
       xDescription: expect.any(String),
       xiaohongshuLabel: expect.any(String),
       xiaohongshuDescription: expect.any(String),
       openFailed: expect.any(String),
     });
+    expect(messages.settings.about.social?.discordLabel).toBeUndefined();
+    expect(messages.settings.about.social?.discordDescription).toBeUndefined();
     expect(messages.settings.about.social?.xiaohongshuDescription).toBe(
       expectedXiaohongshuDescriptions[locale],
     );

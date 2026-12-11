@@ -127,5 +127,25 @@
     "noMatches": "沒有符合的去向",
     "clearSearch": "清除搜尋",
     "loadingDevices": "正在讀取電腦…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "放開 傳送",
+    "releaseToCancel": "放開 取消",
+    "releaseToEdit": "放開 編輯",
+    "secondsLeft": "還能說 {{seconds}} 秒",
+    "tapToSend": "說完點「傳送」",
+    "tapLimitReached": "已說滿 {{seconds}} 秒，點「傳送」",
+    "cancel": "取消",
+    "edit": "編輯",
+    "send": "傳送",
+    "listening": "正在聽",
+    "preparing": "正在準備語音辨識…",
+    "accessibilityAction": "按住說話",
+    "notice": {
+      "notHeard": "沒聽清楚，再說一次",
+      "micDenied": "需要先允許使用麥克風",
+      "unsupported": "這台裝置暫時無法使用本機語音辨識",
+      "failed": "沒能開始聆聽，請再按住試一次"
+    }
   }
 }

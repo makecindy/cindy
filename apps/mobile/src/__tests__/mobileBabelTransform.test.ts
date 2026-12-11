@@ -12,7 +12,6 @@ afterEach(() => vi.unstubAllEnvs());
 
 function compileWorklet(dev: boolean) {
   const { ast } = transformer.transform({
-    // The Worklets development transform reads this file for its source map.
     filename: __filename,
     src: "function calculate() { 'worklet'; return 42; }",
     options: {

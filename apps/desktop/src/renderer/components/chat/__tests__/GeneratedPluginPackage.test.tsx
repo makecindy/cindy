@@ -69,8 +69,6 @@ function CurrentPath() {
   return <output>{useLocation().pathname}</output>;
 }
 
-// D2: a task-only package forwards its click and verified revision to the accepting sidebar.
-// The existing cases only open persistent plugin views. tier: unit DOM.
 it.each(['existing', 'sidebar', 'window', 'page', 'existing-panel', 'new-panel', 'task'] as const)(
   'opens the installed plugin view in the expected place (%s)', async (target) => {
     const panel = target === 'existing-panel' || target === 'new-panel';

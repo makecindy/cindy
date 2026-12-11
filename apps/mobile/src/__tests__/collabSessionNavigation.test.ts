@@ -14,10 +14,8 @@ import {
   type CollabSessionTarget,
 } from "@/session/collabSessionNavigation";
 import { recentTaskKey } from "@/session/recentTasks";
-// 真实 router 实现:本 bug 的机制就在它的 PUSH 分支里,用真件跑一遍才能防回归。
 import { StackRouter } from "expo-router/build/react-navigation/routers/StackRouter";
 
-// Windows checkout 下源码可能是 CRLF;断言跨平台统一按 LF 归一。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, "\n");
 
@@ -93,7 +91,6 @@ describe("collaboration session navigation decision", () => {
     );
 
     expect(navigateToCollabSession(navigator, lead, "worker-1")).toBe("popTo");
-    // 硬约束:栈里已有目标任务时绝不 push —— 那会把「返回 Lead」变成栈重排。
     expect(navigator.push).not.toHaveBeenCalled();
     expect(navigator.dismissTo).toHaveBeenCalledExactlyOnceWith(lead);
   });
@@ -126,14 +123,12 @@ describe("collaboration session navigation decision", () => {
     expect(withState.push).not.toHaveBeenCalled();
     expect(withState.dismissTo).not.toHaveBeenCalled();
 
-    // 拿不到导航状态时退化成 push:这是旧行为,不会凭空回退到某个猜测的屏。
     const stateless = fakeNavigator(undefined);
     expect(navigateToCollabSession(stateless, lead, "worker-1")).toBe("push");
     expect(stateless.push).toHaveBeenCalledOnce();
   });
 
   it("matches the stacked route with the same id the Stack getId derives", () => {
-    // 跨电脑的同名任务不算命中;嵌套 navigator 也要找得到。
     const nested: CollabSessionStateLike = {
       routes: [
         route(lead, "L"),
@@ -154,8 +149,6 @@ describe("collaboration session navigation decision", () => {
   });
 });
 
-// 用真实 StackRouter 跑一遍 Lead <-> Worker 往返,把生产现象钉成断言:
-// 旧口径(每次 push)返回手势落回 Worker;新口径(dismissTo 回退)返回手势落回列表。
 describe("collaboration navigation against the real StackRouter", () => {
   const getId = ({ params }: { params?: Record<string, unknown> }) =>
     recentTaskKey(params ?? {});
@@ -196,7 +189,6 @@ describe("collaboration navigation against the real StackRouter", () => {
     deviceName: target.deviceName,
   });
 
-  /** 真 router + 真 action:供 navigator 的 push / dismissTo 落地。 */
   const createDriver = () => {
     const router = StackRouter({});
     let state = startState();
@@ -226,11 +218,6 @@ describe("collaboration navigation against the real StackRouter", () => {
     };
   };
 
-  /**
-   * 生产路径:每次跳转都由 navigateToCollabSession 自己读栈决定动作，测试不复刻
-   * 判断逻辑 —— 否则决策口改成 push 也不会让这里变红。`currentSessionId` 跟着前进，
-   * 与真实会话页传入的是同一个值。每一步都录一帧栈快照，供逐步断言。
-   */
   const driveThroughDecision = () => {
     const driver = createDriver();
     const navigator: CollabSessionNavigator = {
@@ -254,11 +241,6 @@ describe("collaboration navigation against the real StackRouter", () => {
     return { steps, beforeBack, afterBack: sessionIds(driver.state) };
   };
 
-  /**
-   * 回归对照:故意绕过决策口，把每次跳转都做成旧的裸 PUSH，用来证明上面的断言确实
-   * 能捕捉这个缺陷(若哪天 push 行为不再改写历史，这条会一起变绿，说明对照组该重写)。
-   * 它不是生产路径。同样逐步录快照。
-   */
   const driveWithLegacyPush = () => {
     const driver = createDriver();
     const steps: { stack: string[] }[] = [];
@@ -278,7 +260,6 @@ describe("collaboration navigation against the real StackRouter", () => {
 
   it("reproduces the reordered history when a stacked session is pushed again", () => {
     const legacy = driveWithLegacyPush();
-    // 逐步对账:前两步正常压栈,第一次「返回 Lead」开始把顺序对调。
     expect(legacy.steps.map((step) => step.stack)).toEqual([
       ["device-list", "lead-1"],
       ["device-list", "lead-1", "worker-1"],
@@ -286,15 +267,12 @@ describe("collaboration navigation against the real StackRouter", () => {
       ["device-list", "lead-1", "worker-1"],
       ["device-list", "worker-1", "lead-1"],
     ]);
-    // 「返回 Lead」把 Lead 提到顶、Worker 掉到它下面 —— 用户看到的「右滑又进了 Worker」。
     expect(legacy.beforeBack).toEqual(["device-list", "worker-1", "lead-1"]);
     expect(legacy.afterBack).toEqual(["device-list", "worker-1"]);
   });
 
   it("keeps the history truthful when a stacked session is popped back to", () => {
     const fixed = driveThroughDecision();
-    // 逐步对账:两轮都真的发生了(Worker 先压栈、返回时回退),首次进 Worker 与
-    // 复位后的二次进 Worker 各自可验，不会因为只看末态而漏掉中间跳转。
     expect(fixed.steps.map((step) => step.plan)).toEqual([
       "push",
       "push",
@@ -314,14 +292,13 @@ describe("collaboration navigation against the real StackRouter", () => {
   });
 });
 
-// 调用点契约:协同跳转必须经过上面的决策口,不能再有裸 push。
 describe("collaboration navigation wiring", () => {
   const source = readTextLf(
     resolve(process.cwd(), "app/sessions/[sessionId].tsx"),
     "utf8",
   );
   const start = source.indexOf("const openCollabSession = useCallback");
-  const end = source.indexOf("// 来源目录在协同 hook 之后才取得", start);
+  const end = source.indexOf("const collabProvidersRef = useRef", start);
 
   it("routes collab navigation through the popTo/push decision", () => {
     expect(start).toBeGreaterThan(-1);
@@ -334,11 +311,9 @@ describe("collaboration navigation wiring", () => {
     expect(block).toContain("getState: () => navigation.getState(),");
     expect(block).toContain("push: (target) => pushSessionDrillDown(router, {");
     expect(block).toContain("dismissTo: (target) => router.dismissTo({");
-    // 旧的裸 push(直接拿目标 id 组 params)已不存在:那正是命中「同 id 复用 + 移到栈顶」的那一行。
     expect(block).not.toContain(
       "params: { sessionId: targetSessionId, deviceId, deviceName }",
     );
-    // getRootState 只存在于容器 ref,useNavigation 返回的对象上没有:写了就是运行时 TypeError。
     expect(source).not.toContain("navigation.getRootState()");
   });
 });

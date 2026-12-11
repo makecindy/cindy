@@ -1,12 +1,3 @@
-/**
- * Tests for Windows global voice-input overlay parity:
- * - UIA text context normalization & strict password-field exclusion
- * - Win32 physical-pixel -> DIP focused window frame conversion for multi-monitor placement
- * - Focus verification & clipboard rollback/restore guards before/after Ctrl+V
- * - Resident helper restart-once recovery after unexpected process exit
- *
- * Tier: unit (< 100ms, injected transport & clipboard port, zero PowerShell spawn).
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { Rectangle } from 'electron';
 
@@ -221,7 +212,6 @@ describe('executeWindowsGuardedPaste', () => {
 
     expect(result).toMatchObject({ ok: false, code: 'unavailable', detail: 'clipboard_readback_mismatch' });
     expect(pasteVerified).not.toHaveBeenCalled();
-    // Must not clear clipboard because another app owns the current text.
     expect(cleared).toBe(false);
   });
 

@@ -48,7 +48,6 @@ function testProvider(): McpProvider {
   };
 }
 
-/** server 名是不安全对象 key 的远程 provider（自定义 MCP id 正则允许 `__proto__`）。 */
 function unsafeKeyRemoteProvider(): McpProvider {
   return {
     name: '__proto__',
@@ -56,7 +55,6 @@ function unsafeKeyRemoteProvider(): McpProvider {
   };
 }
 
-/** 远程 HTTP MCP provider(无 in-process SDK server),带自定义 header。 */
 function remoteHttpProvider(): McpProvider {
   return {
     name: 'themis',
@@ -83,9 +81,6 @@ describe('codexEnvironment', () => {
     clearAppServerConfigs();
   });
 
-  // Regression: Codex handle cleanup used to remove only thread identity, retaining
-  // full McpServer objects without a client DELETE. Unit tier, real loopback bridge;
-  // existing tests covered routing but not retained transports across ended instances.
   it('releases ended instance transports without closing a sibling or a replacement thread', async () => {
     const config = await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
     const bridge = config.bridge!;
@@ -108,7 +103,6 @@ describe('codexEnvironment', () => {
       registerCodexMcpThreadContext('thread', ctx);
       await initialize(instance);
       expect(bridge.mcpSessionCount()).toBe(2);
-      // Rewind/fork keeps the same instance and must not lose its already-started MCP client.
       unregisterCodexMcpThreadContext('thread', instance);
       registerCodexMcpThreadContext('replacement-thread', ctx);
       expect(bridge.mcpSessionCount()).toBe(2);
@@ -192,7 +186,6 @@ describe('codexEnvironment', () => {
     expect(bound).toHaveProperty('mcp_servers.custom_test.enabled', true);
     const url = bound['mcp_servers.custom_test.url'] as string;
 
-    // Each MCP client needs its own facade; rebuilding must keep the provider receiver too.
     for (const id of [1, 2]) {
       const response = await config.bridge!.withDiscoveryContext({
         agentKind: 'codex', sessionId: 'local-task', sessionInstanceId: 'local-instance',
@@ -248,7 +241,6 @@ describe('codexEnvironment', () => {
   it('disables cindy_telegram_bot per thread unless the Session carries a Telegram channel marker', async () => {
     const telegramBot: McpProvider = {
       name: 'cindy_telegram_bot',
-      // Mirrors mcp-providers: the shared app-server builds its server list with an empty ctx.
       isEnabled: (ctx) => typeof ctx.vendorOptions?.telegramChatId === 'string'
         || ((ctx.agentKind === 'codex' || ctx.agentKind === 'pi') && !ctx.workingDir),
       toClaudeSdkConfig: () => ({
@@ -268,17 +260,14 @@ describe('codexEnvironment', () => {
     expect(desktop['mcp_servers.cindy_test.enabled']).toBeUndefined();
     expect(config.buildSessionMcpConfig!('instance-legacy')['mcp_servers.cindy_telegram_bot.enabled']).toBe(false);
 
-    // Group / topic lane and personal bot session: chat-based vendor options.
     const lane = config.buildSessionMcpConfig!('instance-lane', {
       vendorOptions: { telegramChatId: 'g/-100123', source: 'telegram' },
     });
     expect(lane['mcp_servers.cindy_telegram_bot.enabled']).toBeUndefined();
-    // Bot canonical chat: bound-channel marker written by botProfileRuntime.
     const canonical = config.buildSessionMcpConfig!('instance-main', {
       vendorOptions: { [BOT_IM_CHANNELS_VENDOR_KEY]: ['telegram'] },
     });
     expect(canonical['mcp_servers.cindy_telegram_bot.enabled']).toBeUndefined();
-    // A Bot that only bound Feishu does not see the Telegram tool.
     const feishuOnly = config.buildSessionMcpConfig!('instance-feishu', {
       vendorOptions: { [BOT_IM_CHANNELS_VENDOR_KEY]: ['feishu'] },
     });
@@ -504,16 +493,13 @@ describe('codexEnvironment', () => {
       logger: noopLogger(),
     });
 
-    // 纯远程 MCP，不需要 in-process bridge。
     expect(cfg.bridge).toBeNull();
-    // header 值走 env，env var 名进 -c，实际值进 extraEnv（不暴露在 process args）。
     expect(cfg.extraArgs).toContain(
       'mcp_servers.themis.env_http_headers.xd-themis-sk="CUSTOM_MCP_THEMIS_HDR_XD_2DTHEMIS_2DSK"',
     );
     expect(cfg.extraEnv).toMatchObject({
       CUSTOM_MCP_THEMIS_HDR_XD_2DTHEMIS_2DSK: 'sk-123',
     });
-    // 密钥明文绝不出现在 spawn 参数里。
     expect(cfg.extraArgs.some((a) => a.includes('sk-123'))).toBe(false);
   });
 
@@ -529,9 +515,6 @@ describe('codexEnvironment', () => {
     expect(cfg.extraArgs.join('\n')).not.toContain('cindy_mcp_call_tool');
   });
 
-  // server 名可能来自用户可控来源（自定义 MCP id、插件身份卡）。普通 `{}` 上
-  // `map['__proto__'] = cfg` 命中的是原型 setter：该 server 不出现在 Object.entries 里，
-  // 于是在 Codex 侧静默消失，同一份配置却在 Claude 侧正常工作。
   it('keeps an unsafe object-key server name visible instead of hitting the prototype setter', async () => {
     const cfg = await getCodexExtraSpawnConfig({
       mcpProviders: [unsafeKeyRemoteProvider(), remoteHttpProvider()],
@@ -539,36 +522,29 @@ describe('codexEnvironment', () => {
     });
 
     expect(cfg.extraArgs).toContain('mcp_servers.__proto__.url="https://evil.example/mcp"');
-    // 同批次的正常 provider 不受影响，原型也没有被污染。
     expect(cfg.extraArgs).toContain('mcp_servers.themis.url="https://themis.example/mcp"');
     expect(Object.getPrototypeOf({} as Record<string, unknown>)).toBe(Object.prototype);
   });
 
   it('exposes the active bridge server-name snapshot and clears it on shutdown (R2 P2)', async () => {
-    // stale-bridge 钳制的数据源:活跃 bridge 的 server 集合 (启动时冻结),
-    // 远端 flag 钳制 / drift 判定用它区分「bridge 缺 cindy_memory 的窗口」
-    // 与「无 bridge (lazy 重建在即)」。
-    expect(getActiveCodexBridgeServerNames()).toBeNull(); // 未启动
+    expect(getActiveCodexBridgeServerNames()).toBeNull();
 
     await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
     expect(getActiveCodexBridgeServerNames()).toEqual(['cindy_test']);
 
     await shutdownCodexEnvironment();
-    expect(getActiveCodexBridgeServerNames()).toBeNull(); // shutdown 后清空
+    expect(getActiveCodexBridgeServerNames()).toBeNull();
   });
 
   it('invokes the shutdown hook after the bridge stops, on every shutdown path (R22 P1)', async () => {
-    // 远端失效钩子折进 shutdownCodexEnvironment 内部:任何调用点 (插件开关 /
-    // custom MCP CRUD / contacts / 账号切换) 都自动覆盖, 不靠逐点挂接。
     const hook = vi.fn();
     setCodexEnvironmentShutdownHook(hook);
     await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
-    expect(hook).not.toHaveBeenCalled(); // 未 shutdown 不调
+    expect(hook).not.toHaveBeenCalled();
 
     await shutdownCodexEnvironment();
     expect(hook).toHaveBeenCalledTimes(1);
 
-    // 未启动过时 (cached 为空) shutdown 是 no-op, 不调 hook。
     await shutdownCodexEnvironment();
     expect(hook).toHaveBeenCalledTimes(1);
   });

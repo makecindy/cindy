@@ -7,7 +7,6 @@ import { errorPayload, okPayload } from './_payload.js';
 export interface CreateTeammateCallbacks {
   create(params: {
     callerSessionId: string;
-    /** This turn's runtime instance; lets the host check who started the turn on IM lanes. */
     callerSessionInstanceId?: string;
     name: string;
     description: string;

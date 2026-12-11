@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 import type { IMMessageEvent, WecomIM } from '@cindy/im';
-import { decodeWecomLane } from '@cindy/im';
+import { decodeWecomLane, encodeWecomGroupLane } from '@cindy/im';
 
+import { companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute';
 import { captureImContext } from '../../../shared/imMessageSource';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import {
@@ -31,7 +32,6 @@ function sessionSafeUserId(userId: string): string {
 
 const log = createLogger('im:wecom-adapter');
 
-/** 群 lane 的 chatId; 私聊或坏掉的 lane 返回 null。 */
 function groupChatIdOf(userId: string): string | null {
   try {
     const lane = decodeWecomLane(userId);
@@ -41,7 +41,6 @@ function groupChatIdOf(userId: string): string | null {
   }
 }
 
-/** 引用回复块 —— 与共享层对没有 prepareAgentTurnText 的渠道的兜底完全一致。 */
 function replyContextParts(event: IMMessageEvent): {
   replyBlock: string;
   replyContext?: IMMessageEvent['replyContext'];
@@ -51,8 +50,6 @@ function replyContextParts(event: IMMessageEvent): {
 }
 
 export interface WecomAdapterOptions {
-  /** 伙伴自有连接: 本人私聊进伙伴主任务, 群按 lane 一条专线。 */
-  /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
 }
 
@@ -60,10 +57,13 @@ export function buildWecomAdapter(
   wecomIm: WecomIM,
   _interactions: WecomTextInteractions | null,
   config: ImOrchestratorConfig,
-  _options: WecomAdapterOptions = {},
+  options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
-  // 群 lane → 入站 contextId(窗口 provider 用); 出站终稿按同一身份入窗, 没见过入站的
-  // lane(后台轮次转播)回落到已连接的 bot id。
+  const connectedBotContext = (botId: string) => {
+    const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+    const status = wecomIm.getStatus();
+    return botId && companion === botId && status.kind === 'connected' && wecomIm.getOwnerUserId() ? status.appId : null;
+  };
   const laneBotIds = new Map<string, string>();
   const botIdForLane = (userId: string): string => {
     const known = laneBotIds.get(userId);
@@ -79,8 +79,6 @@ export function buildWecomAdapter(
       im: wecomIm,
       commitFinal: async (output) => {
         await wecomIm.commitFinal(output);
-        // 群消息本地窗口(与 Telegram 同一张表): 机器人自己发出的终稿也入窗, 下次群里
-        // @ 时作为背景; 报错文案不入窗。入窗失败只告警, 不影响已发出的回复。
         const chatId = groupChatIdOf(output.userId);
         const botId = chatId ? botIdForLane(output.userId) : '';
         if (!chatId || !botId || output.terminal === 'error' || !output.text.trim()) return;
@@ -115,7 +113,6 @@ export function buildWecomAdapter(
       }),
     },
     processingEmoji: '',
-    // /project: 把当前会话切到侧栏的某个项目里干活(与个人飞书、Telegram 同款)。
     projectSwitching: true,
     groupHistoryAccessFor: (event) => {
       const chatId = groupChatIdOf(event.senderId);
@@ -126,9 +123,20 @@ export function buildWecomAdapter(
       source: 'wecom',
       wecomConversationId: userId,
     }),
-    // 伙伴自有连接: 企业微信传输层只放行 TOFU 用户(单聊首个发言人)的消息, 所以
-    // 私聊一律是用户 → 伙伴主任务; 群(用户在群里 @)按 chat 一条专线。非本人私聊
-    // 在传输层就被挡住, 这里仍按用户 id 判一次, 不靠「传输层一定挡住」。
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.wecomDirectReply;
+      const appId = connectedBotContext(botId);
+      return appId && direct?.companionId === botId && direct.botContextId === appId &&
+        direct.userId === wecomIm.getOwnerUserId() ? direct.userId : undefined;
+    },
+    connectedChatForLane(botId, routeKey) {
+      const appId = connectedBotContext(botId);
+      if (!appId) return undefined;
+      const prefix = companionConnectionRouteKeyPrefix('wecom', appId) + 'g:';
+      if (!routeKey.startsWith(prefix)) return undefined;
+      const chatId = routeKey.slice(prefix.length);
+      return /^[A-Za-z0-9_-]+$/.test(chatId) ? encodeWecomGroupLane(chatId) : undefined;
+    },
     companionLane: (userId) => {
       let lane: ReturnType<typeof decodeWecomLane> | null = null;
       try {
@@ -140,14 +148,10 @@ export function buildWecomAdapter(
       const owner = wecomIm.getOwnerUserId();
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
-    // 群成员触发的轮次(个人机器人「群成员也能提问」、伙伴连接都不会把成员标成用户): 破坏性动作要用户
-    // 确认, 完全访问的会话临时降到 Auto。用户自己的群轮次与私聊照旧按会话权限档。
     turnPermissionPolicyFor: (event) =>
       event.speaker && event.speaker.isOwner !== true
         ? createWecomGuestTurnPermissionPolicy(event.messageId)
         : undefined,
-    // 群(用户在群里 @ 机器人): 先把这条入窗, 再拼「自上次以来群里的消息」前缀, 游标在
-    // 消息被受理后 commit(与 Telegram 同一套语义)。私聊只保留引用回复块, 与共享层的兜底一致。
     prepareAgentTurnText: async (event) => {
       const { replyBlock, replyContext } = replyContextParts(event);
       const chatId = groupChatIdOf(event.senderId);
@@ -166,7 +170,6 @@ export function buildWecomAdapter(
         const oldest = laneBotIds.keys().next().value;
         if (oldest !== undefined) laneBotIds.delete(oldest);
       }
-      // 窗口是尽力而为的背景: 入窗或拼装失败只告警, 本轮照常带引用块与正文。
       const assembly = await (async () => {
         await WECOM_PERSONAL_GROUP_WINDOW.record({
           botId,

@@ -11,7 +11,6 @@ import {
   useTheme,
 } from "@/theme";
 
-/** RN content shared by the Android device, workspace and directory pickers. */
 export function NewTaskSelectionRow({
   title,
   subtitle,

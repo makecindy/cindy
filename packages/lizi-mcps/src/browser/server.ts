@@ -16,11 +16,6 @@ const D_LIST_TOOLS =
   '传 category=browser → 返回浏览器工具的完整规则(登录墙交接、站点配方、读接口请求、读图、代理、切换浏览器、上传文件等)。' +
   '不传 category → 返回所有类目+每个类目工具数量。';
 
-// The everyday loop lives in the tool description so the first call can be the real one. Read as a tool
-// result instead, it cost every task one model round and about ten thousand tokens that no other task can
-// reuse (measured on real sites: 4.3 rounds and 13.4 s a task against 2.6 and 9.7 with it up front).
-// Keep it to what every backend does and to what most tasks need; the long tail stays in the rules that
-// list_tools returns, and the last paragraph names when to fetch them.
 const D_CALL_TOOL =
   '调用浏览器工具:call_tool({name:"browser", args:{action,…}})。常规读页面和操作页面按下面的用法直接调用,不需要先 list_tools;参数写错会返回 JSON Schema 用于修正。\n' +
   '【读】只要页面上的文字:{action:"read",url:"https://…"} 打开页面、等内容出现、返回可见文字并关闭标签页;' +
@@ -49,12 +44,8 @@ function registerListToolsEntry(server: McpServer, registry: BrowserToolRegistry
     async ({ category }) => {
       if (category) {
         const tools = registry.list(category);
-        // Bundle each shared rule body ONCE per response (top-level `rules` map
-        // keyed by rule key). Tools reference rule keys via their `rules: [...]`
-        // field; resolve every key referenced in this category.
         const ruleKeys = registry.collectRuleKeys(category);
         const bundledRules: Record<string, string> = {};
-        // Tailored to the active target; remembered so a later status can say the rules are for another one.
         const backend = deps.getBackendKind?.();
         registry.rulesBackend = backend ?? 'all';
         for (const key of ruleKeys) {
@@ -126,7 +117,6 @@ function buildBrowserHostTools(
   };
 }
 
-/** Per-call hostTools runtime without McpServer; keeps per-call BrowserResultCache isolation. */
 export function createBrowserHostTools(deps: BrowserMcpDeps): HostToolRuntime {
   const registry = new BrowserToolRegistry();
   registerBrowserTools(registry, deps);

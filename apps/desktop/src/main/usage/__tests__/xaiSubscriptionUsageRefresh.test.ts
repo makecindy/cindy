@@ -60,7 +60,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(recordSnapshot).toHaveBeenCalledWith(fresh);
   });
 
-  // #12353 / unit: a cached balance or an unidentified snapshot must not reopen scheduled generations.
   it.each([
     { identified: true, before: 0, after: 10, from: 'Free', to: 'Free', expected: 1 },
     { identified: false, before: 0, after: 10, from: 'Free', to: 'Free', expected: 0 },
@@ -77,7 +76,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(recover).toHaveBeenCalledTimes(sample.expected);
   });
 
-  // #13553 / unit: a failed scheduler store operation must not discard a successful vendor quota refresh.
   it('records the fresh account snapshot even if clearing the scheduler hold fails', async () => {
     const cached = { ...makeSnapshot(1), prepaidBalance: 0, accountFingerprint: 'account' };
     const fresh = { ...cached, updatedAt: 2, prepaidBalance: 10 };
@@ -312,19 +310,16 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // Passive poll (activity: false) stays on 25m idle cadence.
     now += 8 * 60_000;
     reader.triggerRefresh({ activity: false });
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // Crossing resetsAt at +10m triggers a single re-check.
     now += 2 * 60_000;
     await reader.read();
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    // Stale reset does not loop; idle polls wait 25m.
     now += 24 * 60_000;
     await reader.read();
     await settle();
@@ -334,7 +329,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(3);
 
-    // Turn activity (default activity: true) switches to 3m active cadence.
     now += 2 * 60_000;
     reader.triggerRefresh();
     await settle();
@@ -344,7 +338,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(4);
 
-    // Manual refresh respects 15s cooldown then bypasses the 25m idle window.
     now += 10_000;
     reader.triggerRefresh({ manual: true });
     await settle();
@@ -365,7 +358,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     deps.now = () => now;
     const reader = createXaiSubscriptionUsageReader(deps);
 
-    // Initial transient null -> enters 5m backoff instead of 25m idle throttle.
     await reader.read();
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
@@ -375,7 +367,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // At +5m: retries, gets generic error -> doubles backoff to 10m.
     now += 60_000;
     await reader.read();
     await settle();
@@ -387,7 +378,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    // At +10m: retries and succeeds.
     now += 60_000;
     await reader.read();
     await settle();

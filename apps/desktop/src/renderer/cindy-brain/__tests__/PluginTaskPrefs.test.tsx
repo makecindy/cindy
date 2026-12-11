@@ -21,7 +21,6 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => [] }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  // Like the real hook: a controlled computer that lists its own sources reads them through itself.
   useModelRouteDevices: ({ controlledDeviceId }: { controlledDeviceId: string | null }) => ({
     leadAgentDeviceId: null,
     devices: [{ deviceId: 'share:abc', name: 'Shared' }],
@@ -80,7 +79,6 @@ beforeEach(() => {
   state.auxiliaryModelLabel = 'Grok 4.6';
   state.ready = undefined;
   state.listeners.clear();
-  // The real store replaces the whole card; the next synchronous mirror read sees it.
   state.save.mockReset().mockImplementation(async (_id, config) => {
     state.config = (config ?? {}) as Record<string, unknown>;
     return { config: state.config };
@@ -99,8 +97,6 @@ beforeEach(() => {
   } };
 });
 afterEach(cleanup);
-// unit: the shared picker must expose and persist the ordinary three modes,
-// without silently changing a retained legacy setting just by opening the page.
 it('offers full access and saves only after the user changes the legacy choice', async () => {
   state.config = { permissionMode: 'acceptEdits' };
   render(<PluginTaskPrefs ghostId="plugin" />);
@@ -111,15 +107,12 @@ it('offers full access and saves only after the user changes the legacy choice',
   fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions' }));
 });
-// Client mode: the mirror answers an empty card until the Host snapshot lands. Saving then
-// would post `{}` as the authoritative whole-card config and erase the saved model.
 it('blocks a whole-card save until the client-mode snapshot lands, then re-reads it', async () => {
   state.ready = false;
   render(<PluginTaskPrefs ghostId="plugin" />);
   fireEvent.click(screen.getByTestId('permission-mode-auto'));
   expect(state.save).not.toHaveBeenCalled();
 
-  // Snapshot arrives: the same mounted card re-reads through the same synchronous entry.
   state.ready = true;
   state.config = { agentKind: 'codex', providerId: 'openai', model: 'synth-model' };
   act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
@@ -147,9 +140,6 @@ it('re-reads once after subscribing so a snapshot that lands in the gap is not m
   }));
 });
 
-// Client mode: a whole-card save receipt describes the request, not the mirror. A Host
-// notification that lands mid-save must be merged after the receipt, or the card unlocks on
-// a stale value and the next edit posts an empty whole-card config. tier: unit (jsdom).
 it('keeps the card locked when a not-ready notification lands during a whole-card save', async () => {
   state.config = { permissionMode: 'ask' };
   let settle!: (value: { config: Record<string, unknown> }) => void;
@@ -159,10 +149,8 @@ it('keeps the card locked when a not-ready notification lands during a whole-car
   fireEvent.click(screen.getByTestId('permission-mode-auto'));
   await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
 
-  // The Host reports it cannot read a preference source while the save is in flight.
   state.ready = false;
   act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
-  // The receipt was computed before that notification and must not unlock the card.
   await act(async () => { settle({ config: { permissionMode: 'auto' } }); });
 
   await waitFor(() => expect((screen.getByTestId('permission') as HTMLButtonElement).disabled).toBe(true));
@@ -170,8 +158,6 @@ it('keeps the card locked when a not-ready notification lands during a whole-car
   expect(state.save).toHaveBeenCalledTimes(1);
 });
 
-// Client mode: the stale receipt of an earlier save must not overwrite a model the mirror
-// restored while it was in flight, or the next permission-only edit erases the saved model.
 it('re-reads the mirror after a stale save receipt so the next edit keeps the recovered model', async () => {
   state.config = { permissionMode: 'ask' };
   let settle!: (value: { config: Record<string, unknown> }) => void;
@@ -181,10 +167,8 @@ it('re-reads the mirror after a stale save receipt so the next edit keeps the re
   fireEvent.click(screen.getByTestId('permission-mode-auto'));
   await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
 
-  // The authoritative mirror recovers the plugin's saved model while the save is in flight.
   state.config = { agentKind: 'codex', providerId: 'openai', model: 'fixture-old-model', permissionMode: 'ask' };
   act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
-  // The receipt predates that recovery and arrives without the model.
   await act(async () => { settle({ config: { permissionMode: 'ask' } }); });
 
   expect(screen.getByTestId('model').textContent).toBe('codex/openai/fixture-old-model');
@@ -211,7 +195,6 @@ it('follows the system auxiliary model by default, without previewing a new-task
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.title')).toBeTruthy();
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.desc')).toBeTruthy();
   expect(screen.getByTestId('permission').textContent).toBe('ask');
-  // Following the default is already the state; selecting it again writes nothing.
   fireEvent.click(screen.getByTestId('follow'));
   expect(state.save).not.toHaveBeenCalled();
 });
@@ -229,8 +212,6 @@ it('saves the complete selected combination as the plugin model', async () => {
   }));
   expect(screen.getByTestId('model').textContent).toBe('codex/openai/chosen');
 });
-// Rule (2026-11-16, model-selector-unified.md): a task-creating plugin lists other computers and
-// shares like an ordinary task, and a row there is saved with its run location. tier: unit.
 it('saves a remote row together with its run location and explains the quick-answer fallback', async () => {
   render(<PluginTaskPrefs ghostId="plugin" />);
   fireEvent.click(screen.getByTestId('remote-row'));
@@ -239,12 +220,6 @@ it('saves a remote row together with its run location and explains the quick-ans
   }));
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')).toBeTruthy();
 });
-// Production entry: the real PluginTaskPrefs hands the saved route's catalog to the model field
-// (ModelSelector's deviceId contract: non-empty = resolve the trigger on that catalog).
-// Bug: a model saved from another computer or a received share was saved, but the field resolved it
-// on the plugin computer's own catalog and showed "model info unavailable". Gap: the case above
-// checks only the save, not how the saved route is shown again. Minimal failing input: a saved
-// agentDeviceId 'share:abc', locally or on a controlled plugin computer. tier: unit (jsdom).
 it.each([
   ['a saved share on this computer resolves on its own catalog', 'share:abc', false, true, 'share:abc'],
   ['a saved share of a controlled computer is read through that computer', 'share:abc', true, true,
@@ -263,10 +238,6 @@ it.each([
   } } : {})} />);
   expect(screen.getByTestId('trigger-catalog').textContent).toBe(expected);
 });
-// Test value (unit/jsdom): model-groups.md §6.3 requires reopening to fetch the remote
-// snapshot. The existing panel test covers mounting the selector, but not the settings
-// caller's wiring. A transient failure in the first GET must still allow a successful
-// GET from the model field. The picker double only exposes the read and returned routes.
 it('reloads remote plugin routes from the model field after the initial read fails', async () => {
   const owner = getDataOwnerGeneration();
   setDataOwnerGeneration('plugin-prefs-test', owner.generation + 1);
@@ -357,8 +328,6 @@ it('saves a plugin-engine (acp) selection with fastMode false for task-capable p
   }));
 });
 
-// 回归依据：PluginTaskPrefs 此前对合并供应商路由走 onAttach，既跳过实时选路又触发二次保存；
-// 改为 onPickMerged 后须 dry-run 解析带 effort/fastMode 上下文并单次落盘，快问快答模式限定本机。tier: unit。
 it('resolves merged provider routes via onPickMerged with context and localOnly when showTaskRows is false', async () => {
   const resolve = vi.fn(async () => ({
     outcome: 'routed',

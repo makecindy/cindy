@@ -10,8 +10,6 @@ vi.mock('electron', () => ({ ipcRenderer: { sendSync: bridge.sendSync } }));
 
 import { workerPrefsOwnerScopeKey } from '../workerPrefsOwnerScope';
 
-// Unit: the sandbox bridge only accepts a main-derived opaque scope and caches
-// it so repeated popover renders do not make repeated synchronous IPC calls.
 it('gets one validated owner scope from main for repeated reads', () => {
   bridge.sendSync.mockReturnValue('b'.repeat(20));
   expect(workerPrefsOwnerScopeKey('scope-test-owner')).toBe('b'.repeat(20));
@@ -41,8 +39,6 @@ function runtimeImports(file: string): string[] {
   });
 }
 
-// Guard: both windows bundle local runtime imports into sandbox preloads. A
-// Node built-in anywhere in that source graph prevents electronAPI exposure.
 it('keeps Node built-ins out of both sandbox preload source graphs', () => {
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const entries = [path.join(src, 'preload.ts'), path.join(src, 'sidebarWindowPreload.ts')];

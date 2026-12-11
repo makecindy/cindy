@@ -2,7 +2,6 @@ import { parseSessionStatusIds, type PluginObserveTask, type PluginSessionStatus
 
 export interface PluginObserveAdapter {
   projectTasks(project: string): Promise<PluginObserveTask[]>;
-  /** Rejects with TARGET_UNAVAILABLE unless projectTasks could list the task; calls guard right before opening. */
   openTask(taskId: string, guard: () => void): Promise<void>;
   openSession?(sessionId: string, deviceId: string | undefined, guard: () => void): Promise<void>;
   sessionStatus?(sessionIds: string[], deviceId: string | undefined, guard: () => void): Promise<PluginSessionStatus[]>;
@@ -15,10 +14,6 @@ const fail = (code: string) => ({ ok: false as const, error: { code, message: co
 const idParam = (value: unknown) =>
   typeof value === 'string' && value.trim() !== '' && value.length <= MAX_ID_LENGTH ? value : null;
 
-/**
- * Read-only `cindy.observe`. The caller has already confirmed the plugin's
- * independent observe approval; `assertAuthorized` re-checks it after each await.
- */
 export async function handlePluginObserveRequest(
   adapter: PluginObserveAdapter | null,
   payload: unknown,

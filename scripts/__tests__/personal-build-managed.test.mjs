@@ -10,10 +10,6 @@ import { checkCheckout } from '../personal-build/checkout-guard.mjs';
 import { run } from '../personal-build.mjs';
 import { personalLaunchCommand } from '../personal-build/automatic.mjs';
 
-// Script integration tier. Legacy update errors could overwrite work or roll old code onto a
-// partially migrated database. Exercise the actual shell engine in disposable Git worktrees;
-// pnpm checks are substituted, SQLite and Git are real. No application or user DB is touched.
-// Existing portable composition tests do not exercise this lifecycle. Standalone budget <5s.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const temp = t => { const p = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-managed-')); t.after(() => fs.rmSync(p, { recursive: true, force: true })); return p; };
 const put = (p, s) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, s); };
@@ -21,8 +17,6 @@ const put = (p, s) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.w
 test('supervised terminal forwards the same credential certificate as the legacy resolver', { skip: process.platform !== 'darwin' }, t => {
   const root = temp(t), bin = path.join(root, 'bin'), data = path.join(root, 'profile');
   fs.mkdirSync(bin); fs.mkdirSync(data);
-  // Apple names signing identities by the SHA-1 fingerprint of the certificate; this is the fingerprint of
-  // the stubbed fixture bytes below (printf "fixture certificate, not a real credential" | shasum -a 1).
   const previous = '39D80FB7DBAD88F2C9CAD8CD560F6C31611D8F04', other = 'B'.repeat(40);
   const stub = (name, body) => { put(path.join(bin, name), '#!/bin/sh\n' + body); fs.chmodSync(path.join(bin, name), 0o755); };
   stub('security', `printf '%s\\n' '  1) ${previous} "Apple Development: Fixture"' '  2) ${other} "Apple Development: Other"'`);
@@ -40,7 +34,6 @@ test('supervised terminal forwards the same credential certificate as the legacy
   };
   assert.equal(start({ CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY: other }), other);
   assert.equal(start({ TEST_SHELL_IDENTITY: previous }), previous);
-  // Multiple identities must not pick an arbitrary certificate.
   assert.equal(start({}), '');
   put(path.join(data, 'remote-desktop/native-credentials/old/cindy-macos-remote-credentials'), 'fixture');
   assert.equal(start({}), previous);
@@ -60,7 +53,6 @@ test('deployed bundle is self-contained and paths with spaces survive dispatch',
   const root = temp(t), bundle = path.join(root, 'tool bundle'); toolBundle(bundle);
   const help = run(process.execPath, [path.join(bundle, 'personal-build.mjs'), 'help'], root);
   assert.match(help, /sync-plugins/);
-  // Deployed tools retain the real classifier even when an old release has no guard code.
   const guard=run(process.execPath,['--input-type=module','-e',
     `const m=await import(process.argv[1]);m.assertNoRestartTargets([], '/old/release', ['/old/release']);
      const p={pid:42,command:'/Applications/Cindy.app/Contents/MacOS/Electron /old/release/apps/desktop'};
@@ -95,8 +87,6 @@ test('deployed bundle is self-contained and paths with spaces survive dispatch',
   assert.ok(new RegExp(env.PERSONAL_ELECTRON_RE).test(path.join(c.runtime.clientDir, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')));
 });
 
-// Legacy gates identify the app by process name; a native build runs from the shared runtime cache.
-// Minimal input: one checkout with a native receipt plus another checkout using the same runtime.
 test('legacy process identity covers a native build\'s shared runtime for its own checkout only', { skip: process.platform !== 'darwin' && 'macOS-only native runtime' }, t => {
   const root = temp(t), client = path.join(root, 'client'), runtime = path.join(root, 'runtime');
   put(path.join(client, 'apps/desktop/resources/personal-native.json'), JSON.stringify({ state: 'built', runtime: { directory: runtime } }));
@@ -123,7 +113,6 @@ test('real engine stages, preserves edits, switches, rolls back and blocks parti
   git('worktree', 'add', '--detach', client, previous);
   put(path.join(bin, 'pnpm'), '#!/bin/sh\n[ "${CHECK_FAIL:-}" != 1 ]\n'); fs.chmodSync(path.join(bin, 'pnpm'), 0o755);
   const tools = path.resolve(here, '../personal-build');
-  // ZDOTDIR keeps the developer's ~/.zshenv from putting a real pnpm ahead of the stub.
   const env = { ...process.env, ZDOTDIR: root, PATH: `${bin}:${process.env.PATH}`, PERSONAL_STATE_DIR: state, PERSONAL_SOURCE_DIR: source, PERSONAL_CLIENT_DIR: client, PERSONAL_STAGING_DIR: path.join(root, 'stage'), PERSONAL_DATA_DIR: data, PERSONAL_PREVIOUS_REF: 'personal-build/fixture/previous', PERSONAL_TARGET: target, PERSONAL_MODE: 'shared', PERSONAL_TOOLS_DIR: tools };
   const engine = (mode, extra = {}) => spawnSync('zsh', [path.join(tools, 'mac-engine.zsh'), mode], { env: { ...env, ...extra }, encoding: 'utf8' });
   let result = engine('stage'); assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -134,7 +123,6 @@ test('real engine stages, preserves edits, switches, rolls back and blocks parti
   result = engine('apply', { CHECK_FAIL: '1' }); assert.notEqual(result.status, 0); assert.equal(run('git', ['rev-parse', 'HEAD'], client), previous);
   result = engine('apply'); assert.equal(result.status, 0, result.stdout + result.stderr); assert.equal(run('git', ['rev-parse', 'HEAD'], client), target);
   result = engine('rollback'); assert.equal(result.status, 0, result.stdout + result.stderr); assert.equal(run('git', ['rev-parse', 'HEAD'], client), previous);
-  // Real SQLite mismatch blocks a switch; an explicit failing migration must retain target code.
   run('sqlite3', [path.join(data, 'cindy-fixture.db'), 'CREATE TABLE migration_history(seq INT,file_name TEXT); INSERT INTO migration_history VALUES(0,"wrong.sql");'], root);
   assert.notEqual(engine('apply').status, 0); assert.equal(run('git', ['rev-parse', 'HEAD'], client), previous);
   put(path.join(state, 'migration.zsh'), '#!/bin/zsh\nexit 1\n');

@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit: the real hook must not repaint model lists for unchanged countdowns,
-// must expire model-specific buckets, and must suspend work when not active.
-// Existing picker tests replace this hook, so they cannot cover its timers.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -166,8 +163,6 @@ it("stops clocks and polling while inactive, then refreshes on resume", async ()
   expect(view.now).toBe(60000);
 });
 
-// Regression: the menu used account A's identity with account B's pooled quota.
-// Real hook, fake transport: paused A + ready B, then pause B while menu stays open.
 it("keeps candidate identity and quota together and invalidates them on account changes", async () => {
   const account = (identity: string, paused: boolean, used: number) => ({
     identity, status: "ready", paused, running: 0, limit: 4,
@@ -206,8 +201,6 @@ it("does not mistake an old host's missing task binding for permission to use an
   await act(async () => root.render(createElement(Probe, { taskId: "existing" })));
   expect(view.quotas.openai.accountIdentity).toBeNull();
   expect(view.quotas.openai.remaining).toBeUndefined();
-  // Explicitly unconfigured pools still use the legacy single-account reader,
-  // even on an older peer with no task binding field (same rule as Desktop).
   h.invoke.mockImplementation(async (_device: string, channel: string) => channel === "maker:subscription-accounts"
     ? { providerId: "openai", configured: false, accounts: [] }
     : { account: { planType: "pro" }, rateLimits: { secondary: window(86400) } });
@@ -216,7 +209,6 @@ it("does not mistake an old host's missing task binding for permission to use an
   expect(view.quotas.openai.remaining).toBe(80);
 });
 
-// User report: allocation ambiguity/busy capacity must not erase known quota.
 it('keeps separate pool quotas, excludes paused accounts, and expires each window', async () => {
   const account = (identity: string, used: number, paused = false, accountKey?: string) => ({ identity, accountKey,
     status: 'ready', paused, running: identity === 'busy' ? 4 : 0, limit: 4,
@@ -232,8 +224,6 @@ it('keeps separate pool quotas, excludes paused accounts, and expires each windo
   expect(view.quotas.openai.members?.map(member => member.remaining)).toEqual([undefined, undefined]);
 });
 
-// PR #9891 review / unit: successful data must survive a transient poll error;
-// prior tests only rejected after the pool was already empty.
 it("retains the last successful quota after a transient pool read failure", async () => {
   await mount();
   h.invoke.mockRejectedValue(new Error("timeout"));
@@ -242,7 +232,6 @@ it("retains the last successful quota after a transient pool read failure", asyn
   expect(view.quotas.openai.remaining).toBe(80);
 });
 
-// Old-host missing channel may degrade, while a permission/transport error may not.
 it.each([true, false])("uses legacy quota only for an explicitly absent pool channel (%s)", async (unsupported) => {
   h.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === "maker:subscription-accounts") throw new Error(unsupported
@@ -255,7 +244,6 @@ it.each([true, false])("uses legacy quota only for an explicitly absent pool cha
   expect(h.invoke.mock.calls.some(call => call[1] === "maker:usage:codex-rate-limits")).toBe(unsupported);
 });
 
-// The compact pool header floors hours whereas the old detail countdown rounds up.
 it("updates the pool summary at the six-hour boundary without a network poll", async () => {
   h.invoke.mockResolvedValue({ providerId: 'openai', configured: true, accounts: [1,2].map(id => ({
     identity: `${id}@example.test`, status: 'ready', paused: false, running: 0, limit: 4,
@@ -279,7 +267,6 @@ it("reads an independent subscription's account pool, not the default login", as
   expect(view.quotas['openai-sub-second']).toMatchObject({ accountIdentity: 'second@example.test', remaining: 80 });
 });
 
-// Regression (unit): synthetic `sroute:` providers never own a per-provider usage or pool endpoint.
 it("skips synthetic sroute: providers when reading mobile model quotas", async () => {
   await mount([
     {
@@ -293,8 +280,6 @@ it("skips synthetic sroute: providers when reading mobile model quotas", async (
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// Regression (unit): created subscription pool providers (production shape: oauth without auth.native)
-// read their quota from maker:subscription-accounts and never fall through to per-provider usage channels.
 it("reads created subscriptionPool providers from pool only and never falls through to per-provider channels", async () => {
   const createdOpenAi = {
     id: 'openai-sub-pool',
@@ -348,8 +333,6 @@ it("reads created subscriptionPool providers from pool only and never falls thro
   expect(view.quotas['openai-sub-pool']).toBeUndefined();
 });
 
-// Unit: useMobileModelQuotas must read account usage for selectable plugin engines with
-// reportsUsage=true and ignore engines that do not report usage or are unavailable.
 it("reads usage for selectable reporting plugin engines through the shared usage channel", async () => {
   setMobileAuthOwner("plugin-quota-acct");
   const updatedAt = 1_700_000_000_000;
@@ -403,8 +386,6 @@ it("reads usage for selectable reporting plugin engines through the shared usage
   expect(view.pluginEngineQuotas["acp-plugin:down:cli"]).toBeUndefined();
 });
 
-// Regression (#12247 review): on a computer with no built-in subscription sources, plugin engine
-// windows must still drive the local display clock while visible and refresh `now` on reopen.
 it("advances display clock for plugin-only computers and refreshes now on reopen without extra reads", async () => {
   vi.useFakeTimers();
   const baseNow = new Date("2026-11-23T10:00:00.000Z").getTime();
@@ -444,7 +425,6 @@ it("advances display clock for plugin-only computers and refreshes now on reopen
     expect(view.now).toBeGreaterThanOrEqual(baseNow + 90_000);
     expect(h.invoke).toHaveBeenCalledTimes(1);
 
-    // Hide the picker for an hour: clock stops while hidden, then refreshes immediately on reopen.
     await act(async () => {
       root.render(createElement(Probe, { sources: [], visible: false, pluginEngines: engines }));
     });
@@ -463,9 +443,6 @@ it("advances display clock for plugin-only computers and refreshes now on reopen
   }
 });
 
-// Regression (#12247 review P1): when no plugin engines report usage (or while loading),
-// useMobilePluginEngineQuotas must return a stable empty reference so the visibility effect
-// never triggers a render -> setNow -> render feedback loop.
 it("keeps a stable empty pluginEngineQuotas reference and does not loop renders when no plugin reports usage", async () => {
   setMobileAuthOwner("no-plugin-acct");
   await act(async () => {
@@ -473,23 +450,18 @@ it("keeps a stable empty pluginEngineQuotas reference and does not loop renders 
   });
   const firstRef = view.pluginEngineQuotas;
   const countAfterMount = renders;
-  // Advance time across several milliseconds and re-render with equivalent props: reference stays stable.
   vi.advanceTimersByTime(5);
   await act(async () => {
     root.render(createElement(Probe, { sources: [], visible: true, pluginEngines: [] }));
   });
   expect(view.pluginEngineQuotas).toBe(firstRef);
   expect(renders).toBe(countAfterMount + 1);
-  // No pending timers or extra effect-driven renders.
   await act(async () => {
     vi.advanceTimersByTime(5_000);
   });
   expect(renders).toBe(countAfterMount + 1);
 });
 
-// Regression (#13331 review P2): maker:model-catalog:read strips reportsUsage from all remote
-// plugin engines. Same-account remote computers must check their direct plugin-engine catalogue
-// once and fetch usage directly when reportsUsage=true; shares must never be queried.
 it("discovers reportsUsage directly for same-account remote plugin engines while keeping shares disabled", async () => {
   setMobileAuthOwner("remote-plugin-quota-acct");
   const updatedAt = 1_700_000_000_000;
@@ -525,7 +497,6 @@ it("discovers reportsUsage directly for same-account remote plugin engines while
     }
     return null;
   });
-  // Remote entries come from maker:model-catalog:read with reportsUsage stripped.
   const remoteEngines: MobilePluginEngine[] = [
     {
       key: "dsh:dsh",
@@ -596,8 +567,6 @@ it("passes deviceId to useDeviceLink so retained direct links read quotas while 
   expect(view.poolsReady).toBe(true);
 });
 
-// Real shared hook for the picker and the task menu. A covered reading must survive the
-// shorter window's reset without another Device Link request or an unrelated UI update.
 it('expires fallback quotas while open and stops local expiry work while hidden', async () => {
   const engine = 'acp-plugin:antigravity:agy';
   const share = 'share:abc';
@@ -631,8 +600,6 @@ it('expires fallback quotas while open and stops local expiry work while hidden'
   expect(h.invoke).toHaveBeenCalledTimes(1);
 });
 
-// Regression: the task's readable accounts need to expire even without fallback probes;
-// the picker must use both sources' deadlines when a route combines those accounts with a share.
 it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an open %s without new host reads', async (surface) => {
   const share = 'share:abc';
   const routeId = 'auto:anthropic';
@@ -677,13 +644,10 @@ it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an o
   }
   const isTask = surface === 'task menu';
   await act(async () => root.render(createElement(isTask ? Task : Picker)));
-  // 2026-12-05 多号池规则：b (60%) 与分享 (80%) 仍可运行，不因单号 a 的 5h=0% 拉低整池；
-  // Task 2 个本机号按周限 (80%, 60%) → 70%；Picker 3 个号 (80%, 60%, 80%) → 73%。
   expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 2 }] });
   expect(vi.getTimerCount()).toBe(1);
   expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual([isTask ? 'maker:subscription-accounts' : 'model-groups:resolve']);
   await advance(1_000);
-  // 1s 后账号 a 的 5h 过期，周限余量保持稳定 (70% / 73%)。
   expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 2 }] });
   await advance(1_000);
   expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 10 }] });
@@ -728,20 +692,17 @@ it('merges newly arriving remote catalogs incrementally without clearing existin
   expect(h.invoke).toHaveBeenCalledTimes(1);
   expect(view.quotas.openai.remaining).toBe(80);
 
-  // Remote device 1 arrives: only remote-1 is queried; host quota stays visible immediately.
   const remote1 = { deviceId: 'remote-1', providers };
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: [remote1] })));
   expect(h.invoke).toHaveBeenCalledTimes(2);
   expect(h.invoke).toHaveBeenLastCalledWith('remote-1', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
   expect(view.quotas.openai.remaining).toBe(80);
 
-  // Remote device 2 arrives while remote-1 is still pending: neither host nor remote-1 is re-queried.
   const remote2 = { deviceId: 'remote-2', providers };
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: [remote1, remote2] })));
   expect(h.invoke).toHaveBeenCalledTimes(3);
   expect(h.invoke).toHaveBeenLastCalledWith('remote-2', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
 
-  // remote-1 resolves while remote-2 is still hanging: remote-1 renders immediately (no HOL blocking).
   await act(async () => {
     gates.get('remote-1')!(poolFor('r1@example.test', 35));
     await Promise.resolve();
@@ -785,7 +746,6 @@ it('caps cross-device quota RPC concurrency to 4 and short-circuits when hidden'
   });
 
   const remoteCatalogs = Array.from({ length: 6 }, (_, i) => ({ deviceId: `dev-${i + 1}`, providers }));
-  // Hidden initially: zero RPCs, zero timers, stable reference across re-renders.
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: false })));
   const hiddenSnap1 = view;
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: false })));
@@ -793,12 +753,10 @@ it('caps cross-device quota RPC concurrency to 4 and short-circuits when hidden'
   expect(h.invoke).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
 
-  // Open: 7 total devices (host + 6 remotes), capped at 4 in-flight at once.
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
   expect(h.invoke).toHaveBeenCalledTimes(4);
   expect(maxInFlight).toBe(4);
 
-  // Resolving 1 pumps the 5th immediately.
   await act(async () => {
     pending.shift()!();
     await Promise.resolve();
@@ -836,19 +794,15 @@ it('isolates old in-flight requests across connectionEpoch reconnect and quick c
   }));
 
   const remoteCatalogs = Array.from({ length: 4 }, (_, i) => ({ deviceId: `dev-${i + 1}`, providers }));
-  // Batch 1: 5 total devices -> 4 in flight, 1 queued.
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
   expect(calls).toHaveLength(4);
   const batch1 = calls.splice(0, 4);
 
-  // Reconnect (connectionEpoch bumps) while all 4 requests from batch 1 are still pending.
   h.connectionEpoch = 2;
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
   expect(calls).toHaveLength(4);
   const batch2 = calls.slice();
 
-  // Settle all 4 stale batch-1 requests: must NOT write stale state, must NOT decrement batch-2 running,
-  // and must NOT launch batch-2's 5th queued device early.
   await act(async () => {
     for (const req of batch1) req.resolve(poolFor('stale-batch1@example.test', 95));
     await Promise.resolve();
@@ -857,19 +811,15 @@ it('isolates old in-flight requests across connectionEpoch reconnect and quick c
   expect(view.quotas.openai.accountIdentity).toBeNull();
   expect(view.quotas.openai.remaining).toBeUndefined();
 
-  // Re-trigger incremental sync with an added 6th device: batch 2 still has 4 active in-flight slots,
-  // so neither the 5th nor 6th starts early and none of batch-2's in-flight keys are duplicated.
   const expanded = [...remoteCatalogs, { deviceId: 'dev-5', providers }];
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: expanded, visible: true })));
   expect(calls).toHaveLength(4);
 
-  // Quick close -> reopen while batch 2 is still in flight creates a fresh batch 3.
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: expanded, visible: false })));
   await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: expanded, visible: true })));
   expect(calls).toHaveLength(8);
   const batch3 = calls.slice(4);
 
-  // Late batch-2 settlements must not corrupt batch 3's concurrency cap or write stale data.
   await act(async () => {
     for (const req of batch2) req.resolve(poolFor('stale-batch2@example.test', 90));
     await Promise.resolve();
@@ -877,7 +827,6 @@ it('isolates old in-flight requests across connectionEpoch reconnect and quick c
   expect(calls).toHaveLength(8);
   expect(view.quotas.openai.accountIdentity).toBeNull();
 
-  // Completing one batch-3 request pumps exactly one queued item (from 4 -> 5 in batch 3) and updates state.
   await act(async () => {
     batch3[0].resolve(poolFor('fresh-batch3@example.test', 15));
     await Promise.resolve();
@@ -929,8 +878,6 @@ it('keeps actual unsettled wire RPC concurrency <= 4 across account-change burst
   expect(maxUnsettled).toBe(4);
   const oldHostCall = calls.find((c) => c.deviceId === 'host')!;
 
-  // Burst of account-change notifications while all 4 wire RPCs are still unsettled:
-  // must NOT launch a 5th concurrent RPC and must dedupe repeated notifications in queue.
   await act(async () => {
     for (const listener of h.changed) {
       listener('host');
@@ -943,16 +890,12 @@ it('keeps actual unsettled wire RPC concurrency <= 4 across account-change burst
   expect(unsettled).toBe(4);
   expect(maxUnsettled).toBe(4);
 
-  // Rapid spec replacements on host while all 4 wire RPCs remain unsettled:
-  // still <= 4 concurrent wire RPCs, and queued host entry coalesces to latest spec (hostV3).
   await act(async () => root.render(createElement(Probe, { sources: hostV2, remoteCatalogs, visible: true })));
   await act(async () => root.render(createElement(Probe, { sources: hostV3, remoteCatalogs, visible: true })));
   expect(calls).toHaveLength(4);
   expect(unsettled).toBe(4);
   expect(maxUnsettled).toBe(4);
 
-  // When dev-1 settles first, the freed real wire slot dispatches exactly ONE prioritized
-  // replacement for host (hostV3, ahead of queued dev-4) while oldHostCall is still hanging.
   const dev1Call = calls.find((c) => c.deviceId === 'dev-1')!;
   await act(async () => {
     dev1Call.settle(poolFor('dev1@example.test', 10));
@@ -963,9 +906,6 @@ it('keeps actual unsettled wire RPC concurrency <= 4 across account-change burst
   expect(unsettled).toBe(4);
   expect(maxUnsettled).toBe(4);
 
-  // Now oldHostCall settles late while replacement hostV3 (calls[4]) is still in flight:
-  // stale response is discarded, calls[4]'s inFlightByKey is preserved (not duplicated on re-sync),
-  // and only oldHostCall's own wire slot is freed to pump queued dev-4.
   await act(async () => {
     oldHostCall.settle(poolFor('stale-v1@example.test', 99));
     await Promise.resolve();
@@ -977,8 +917,6 @@ it('keeps actual unsettled wire RPC concurrency <= 4 across account-change burst
   expect(view.quotas.openai.accountIdentity).toBeNull();
   expect(view.quotas.openai.remaining).toBeUndefined();
 
-  // Adding another remote while 4 wire RPCs (including replacement hostV3) are still unsettled
-  // must NOT duplicate host or exceed cap 4.
   await act(async () => root.render(createElement(Probe, {
     sources: hostV3,
     remoteCatalogs: [...remoteCatalogs, { deviceId: 'dev-5', providers }],
@@ -987,7 +925,6 @@ it('keeps actual unsettled wire RPC concurrency <= 4 across account-change burst
   expect(calls).toHaveLength(6);
   expect(maxUnsettled).toBe(4);
 
-  // Settle the replacement hostV3 RPC: state updates cleanly and pumps queued dev-5.
   await act(async () => {
     calls[4].settle(poolFor('v3@example.test', 25));
     await Promise.resolve();
@@ -1036,7 +973,6 @@ it('invalidates removed or replaced provider specs (identity/pool changes) while
   const remoteOnline = [{ deviceId: 'remote-a', providers }];
   const remoteOffline = [{ deviceId: 'remote-a', providers, offline: true }];
 
-  // Initial load: both host (alice) and remote-a resolve.
   await act(async () => root.render(createElement(Probe, { sources: hostAlice, remoteCatalogs: remoteOnline })));
   expect(view.quotas.openai.accountIdentity).toBe('alice@old.test');
   expect(view.quotas.openai.remaining).toBe(80);
@@ -1044,12 +980,10 @@ it('invalidates removed or replaced provider specs (identity/pool changes) while
   expect(view.quotaOf('remote-a', 'openai')?.remaining).toBe(70);
   expect(h.invoke).toHaveBeenCalledTimes(2);
 
-  // Remove remote-a (offline): remote-a quota disappears immediately, host stays intact.
   await act(async () => root.render(createElement(Probe, { sources: hostAlice, remoteCatalogs: remoteOffline })));
   expect(view.quotaOf('remote-a', 'openai')).toBeUndefined();
   expect(view.quotas.openai.accountIdentity).toBe('alice@old.test');
 
-  // Re-add remote-a: must trigger a fresh fetch (never reuse stale pre-offline value) while host is NOT re-fetched.
   mode = 'defer';
   await act(async () => root.render(createElement(Probe, { sources: hostAlice, remoteCatalogs: remoteOnline })));
   expect(h.invoke).toHaveBeenCalledTimes(3);
@@ -1063,7 +997,6 @@ it('invalidates removed or replaced provider specs (identity/pool changes) while
   expect(view.quotaOf('remote-a', 'openai')?.accountIdentity).toBe('remote-a@v2.test');
   expect(view.quotaOf('remote-a', 'openai')?.remaining).toBe(60);
 
-  // Start a deferred read for hostAlice (simulating in-flight poll) then replace host provider with hostBob whose read fails.
   await act(async () => {
     for (const listener of h.changed) listener('host');
     await Promise.resolve();
@@ -1074,15 +1007,12 @@ it('invalidates removed or replaced provider specs (identity/pool changes) while
 
   mode = 'reject-host';
   await act(async () => root.render(createElement(Probe, { sources: hostBob, remoteCatalogs: remoteOnline })));
-  // Untouched remote-a stays intact and is not re-queried.
   expect(view.quotaOf('remote-a', 'openai')?.accountIdentity).toBe('remote-a@v2.test');
   expect(view.quotaOf('remote-a', 'openai')?.remaining).toBe(60);
-  // Even though hostBob's read failed, host must NOT keep stale alice identity/quota or pool balance.
   expect(view.quotas.openai.accountIdentity).toBeNull();
   expect(view.quotas.openai.remaining).toBeUndefined();
   expect(view.balancePoolOf(null, 'openai')).toBeUndefined();
 
-  // Late response from old hostAlice read arrives after hostBob replaced it: must be discarded.
   await act(async () => {
     lateAliceRead.resolve(poolFor('alice@old.test', 10));
     await Promise.resolve();

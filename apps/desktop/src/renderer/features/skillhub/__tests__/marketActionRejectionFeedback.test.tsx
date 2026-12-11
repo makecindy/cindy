@@ -1,7 +1,4 @@
 /** @vitest-environment jsdom */
-// Test value: a Host that refuses destructive SkillHub management must surface the
-// localized failure in the window, not reject silently. The real hook/dialog callbacks
-// and the real market error mapping run; only IPC, confirm, auth and toasts are faked.
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,6 +52,7 @@ beforeEach(() => {
   io.error.mockReset();
   io.success.mockReset();
   io.confirm.mockReset();
+  io.reload.mockReset();
   io.confirm.mockResolvedValue(true);
 });
 
@@ -102,6 +100,7 @@ describe('SkillHub management IPC rejections', () => {
         currentTier="private"
         onOpenChange={() => {}}
         onSaved={() => {}}
+        onUnconfirmed={() => {}}
       />,
     );
     const save = await screen.findByRole('button', { name: i18n.t('skillhub.visibilityEditor.save') });
@@ -110,6 +109,44 @@ describe('SkillHub management IPC rejections', () => {
 
     await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
     expect(io.error).toHaveBeenCalledWith(i18n.t('skillhub.marketErrors.unsupportedCapability'));
+  });
+
+  it('shows the unconfirmed-result copy when the Host cannot prove the deletion', async () => {
+    const deletePublished = vi.fn().mockResolvedValue({
+      success: false,
+      error: 'The deletion result is unknown; refresh the market before retrying',
+      errorCode: 'REMOTE_RESULT_UNKNOWN',
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { skillhub: { deletePublished } },
+    });
+
+    const { result } = renderHook(() => useMarketManagement({ active: true, reload: io.reload, onClone: vi.fn() }));
+    await act(async () => { result.current.handleManageAction(skill, 'delete'); });
+
+    await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
+    expect(io.error).toHaveBeenCalledWith(i18n.t('skillhub.marketErrors.resultUnknown'));
+    expect(io.success).not.toHaveBeenCalled();
+    expect(io.reload).toHaveBeenCalledTimes(1);
+    expect(deletePublished).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes an unconfirmed visibility save without reporting success or sending it again', async () => {
+    const onUnconfirmed = vi.fn();
+    const onSaved = vi.fn();
+    const setPublishedVisibility = vi.fn().mockRejectedValue(createIpcError('RESULT_UNKNOWN', 'Reply missing'));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { skillhub: { setPublishedVisibility } },
+    });
+    render(<VisibilityEditorDialog open skillName="fixture-skill" currentTier="private"
+      onOpenChange={() => {}} onSaved={onSaved} onUnconfirmed={onUnconfirmed} />);
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('skillhub.visibilityEditor.save') }));
+    await waitFor(() => expect(onUnconfirmed).toHaveBeenCalledOnce());
+    expect(io.error).toHaveBeenCalledWith(i18n.t('skillhub.marketErrors.resultUnknown'));
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(setPublishedVisibility).toHaveBeenCalledOnce();
   });
 
   it('keeps the standalone success path unchanged', async () => {

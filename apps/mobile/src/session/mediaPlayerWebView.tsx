@@ -44,13 +44,11 @@ export function RemoteMediaPlayerWebView({
   testID?: string;
   title?: string;
   url: string;
-  /** 所在页是否为当前可见页:失活(翻页/压栈)时暂停播放,回到本页不自动续播。缺省 true(消息卡片等无翻页场景)。 */
   visible?: boolean;
 }) {
   const { colors } = useTheme();
   const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
   const externalAudioControls = kind === 'audio' && audioControlsRef != null;
-  // Theme changes affect the visible controls, without reloading the audio document.
   const surface = externalAudioControls ? undefined : colors.surface;
   const chip = externalAudioControls ? undefined : colors.surfaceChip;
   const source = useMemo(() => ({
@@ -91,7 +89,6 @@ export function RemoteMediaPlayerWebView({
     webViewRef.current?.stopLoading();
   }, [pausePlayback]);
 
-  // Swipe previews keep adjacent pages mounted, so pause explicitly when the page is hidden.
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) pausePlayback();
   }, [pausePlayback, visible]);
@@ -158,7 +155,6 @@ export function RemoteMediaPlayerWebView({
         mediaPlaybackRequiresUserAction={false}
         onLoadEnd={() => {
           lifecycleRef.current.onLoadEnd();
-          // A cached audio source can fire its ready events before the native bridge sees them.
           if (externalAudioControls) webViewRef.current?.postMessage(buildMediaPlayerWebViewCommand('status'));
         }}
         onLoadStart={() => {

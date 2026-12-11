@@ -254,18 +254,11 @@ describe('mergeCodexAccountUsageSnapshot', () => {
     expect(hookSource).toContain('api.onCodexAccountChanged');
     expect(hookSource).toContain('options: { clearOnNull?: boolean } = {}');
     expect(hookSource).toContain('selectCodexSlot(quotaSource');
-    // 按来源分槽: 两个数据源不得互相覆盖(main / renderer 双份实现同口径)
     expect(mainSource).toContain('function splitPersistedCodexAccountUsage(');
     expect(mainSource).toContain("incoming.source === 'openai-web'");
     expect(hookSource).toContain('function splitCodexAccountUsagePayload(');
-    // CLI turn 事件后不再拉 getAccount 触发 WHAM 刷新 (CLI chip 不显示 web 槽,
-    // 白耗后台请求; review 反馈) —— bridge 槽保鲜走 main 的 bridge turn-done
-    // 触发 + mount 读 + 悬念期催刷
     expect(hookSource).not.toContain('refreshWebUsage');
-    // module 常驻订阅的安装行为由下方 'module subscription install' 行为测试
-    // 覆盖 (renderToString 挂真 hook), 不再用脆弱的源码字符串断言 (review 反馈)。
     expect(hookSource).toContain('function ensureModuleSubscription(');
-    // web-only 组合 payload 上浮归属字段, WHAM reader 的 accountId 归属判断不失配
     expect(mainSource).toContain('accountId: web.accountId');
   });
 });
@@ -299,15 +292,12 @@ describe('splitCodexAccountUsagePayload', () => {
   });
 
   it('treats combined payloads as authoritative: empty slots clear explicitly', () => {
-    // web-only 组合 payload: app 槽显式清空(null), 不是「未携带」—— 否则换号 /
-    // 切形态后旧 app 槽数据一直挂着 (review 反馈)
     const webOnly = splitCodexAccountUsagePayload({
       accountId: 'acc-2',
       webSnapshot: { primary: { usedPercent: 5 }, source: 'openai-web' },
     } as never);
     expect(webOnly.appServer).toBeNull();
     expect(webOnly.web?.primary?.usedPercent).toBe(5);
-    // app-only 组合 payload (webSnapshot: null): web 槽显式清空
     const appOnly = splitCodexAccountUsagePayload({
       primary: { usedPercent: 82 },
       source: 'codex-app-server',
@@ -315,7 +305,6 @@ describe('splitCodexAccountUsagePayload', () => {
     } as never);
     expect(appOnly.appServer?.primary?.usedPercent).toBe(82);
     expect(appOnly.web).toBeNull();
-    // 裸快照是增量: 只携带自己的槽, 另一个槽键缺失(保留现值)
     const bare = splitCodexAccountUsagePayload({
       primary: { usedPercent: 40 },
       source: 'codex-app-server',
@@ -325,9 +314,6 @@ describe('splitCodexAccountUsagePayload', () => {
 });
 
 describe('module subscription install (behavior)', () => {
-  // 真行为测试 (review 反馈: 源码字符串断言验不出等价重构 / 回归):
-  // ensureModuleSubscription 在 hook render 阶段安装, renderToString 即可驱动
-  // (不需要 effects / jsdom)。stub window.electronAPI 统计注册次数。
   it('installs the codex usage listener once, and only for codex sessions', async () => {
     const listeners: unknown[] = [];
     const previousWindow = (globalThis as { window?: unknown }).window;
@@ -356,14 +342,11 @@ describe('module subscription install (behavior)', () => {
         freshUseAccountUsage(undefined, vendor);
         return null;
       }
-      // 非 codex 会话: 不注册
       renderToString(React.createElement(Probe, { vendor: 'cc' }));
       renderToString(React.createElement(Probe, {}));
       expect(listeners.length).toBe(0);
-      // 首个 codex 会话: 注册一次
       renderToString(React.createElement(Probe, { vendor: 'codex' }));
       expect(listeners.length).toBe(1);
-      // 幂等: 再挂 codex 实例不重复注册
       renderToString(React.createElement(Probe, { vendor: 'codex' }));
       expect(listeners.length).toBe(1);
     } finally {
@@ -373,9 +356,6 @@ describe('module subscription install (behavior)', () => {
 });
 
 describe('codex limit bucket isolation', () => {
-  // 2026-07-25 用户实报: gpt-5.6-sol 会话的 chip 显示 codex_bengalfox /
-  // GPT-5.3-Codex-Spark 桶的「8天 剩余 100%」。app-server 每次只推一个桶,
-  // 不按 limitId 隔离就会串桶。
   const SPARK_BUCKET = {
     limitId: 'codex_bengalfox',
     limitName: 'GPT-5.3-Codex-Spark',
@@ -408,7 +388,6 @@ describe('codex limit bucket isolation', () => {
     } as never);
     expect(parts.appServer?.limitId).toBe('codex');
     expect(Object.keys(parts.appServerBuckets ?? {}).sort()).toEqual(['codex', 'codex_bengalfox']);
-    // Spark 桶原样保留在表里, 不与主桶合并成杂交体
     expect(parts.appServerBuckets?.codex_bengalfox?.primary?.usedPercent).toBe(0);
     expect(parts.appServerBuckets?.codex?.primary?.usedPercent).toBe(63);
   });
@@ -421,8 +400,6 @@ describe('codex limit bucket isolation', () => {
     } as never);
     const table = parts.appServerBuckets ?? {};
     expect(Object.keys(table)).toEqual(['codex']);
-    // Object.keys 看不到原型污染 —— 显式断言注入值没经原型链泄漏出来。
-    // sanitize 用 null 原型对象兜底, 顺带断言全局 Object.prototype 未被污染。
     expect((table as Record<string, unknown>).limitId).toBeUndefined();
     expect(Object.getPrototypeOf(table)).toBeNull();
     expect(({} as Record<string, unknown>).limitId).toBeUndefined();
@@ -430,8 +407,6 @@ describe('codex limit bucket isolation', () => {
 });
 
 describe('matchCodexBucketForModel', () => {
-  // 会话归属**不能**用 account_usage 事件判定(账号级 fan-out, 见 hook 注释),
-  // 必须按当前会话模型匹配桶。
   const MAIN = { limitId: 'codex', primary: { usedPercent: 63 } };
   const SPARK = {
     limitId: 'codex_bengalfox',
@@ -446,7 +421,6 @@ describe('matchCodexBucketForModel', () => {
   });
 
   it('falls back to the generic bucket for unrelated models', () => {
-    // 用户实报场景: gpt-5.6-sol 绝不能拿到 Spark 桶
     expect(matchCodexBucketForModel(buckets, 'gpt-5.6-sol')).toBe(MAIN);
     expect(matchCodexBucketForModel(buckets, 'gpt-5.4')).toBe(MAIN);
     expect(matchCodexBucketForModel(buckets, null)).toBe(MAIN);
@@ -466,8 +440,6 @@ describe('bucket key safety and authoritative top-level slot', () => {
   });
 
   it('marks combined payloads authoritative so the top-level slot is replaced, not merged', () => {
-    // 跨桶 merge 会造出「B 的 limitId + A 的窗口」杂交体(windowless 兜底保留旧窗口),
-    // 冷启动会话回退顶层时显示错桶数据(review 反馈)。组合 payload 必须直接替换。
     const hookSource = readFileSync(
       new URL('../hooks/useAccountUsage.ts', import.meta.url),
       'utf8',
@@ -500,12 +472,10 @@ describe('bucket selection safety (review follow-up)', () => {
   const NOW = 1_785_000_000_000;
 
   it('returns null rather than a mismatched model bucket', () => {
-    // 旧格式水合只有 Spark 桶时, gpt-5.6-sol 必须什么都不显示, 而不是显示 Spark
     expect(matchCodexBucketForModel({ codex_bengalfox: SPARK }, 'gpt-5.6-sol', NOW)).toBeNull();
   });
 
   it('identifies the generic bucket by its stable key, not by a missing limitName', () => {
-    // 同桶 merge 遇到省略 limitName 的部分通知 → 名字丢了, 但它仍是 Spark 桶
     const namelessSpark = { ...SPARK, limitName: undefined };
     const buckets = { codex_bengalfox: namelessSpark, codex: MAIN };
     expect(matchCodexBucketForModel(buckets, 'gpt-5.6-sol', NOW)).toBe(MAIN);
@@ -518,7 +488,6 @@ describe('bucket selection safety (review follow-up)', () => {
     };
     expect(isCodexBucketStale(expiredSpark, NOW)).toBe(true);
     expect(isCodexBucketStale(MAIN, NOW)).toBe(false);
-    // 促销结束后的过期 Spark 桶不再被同名模型选中
     expect(
       matchCodexBucketForModel({ codex_bengalfox: expiredSpark }, 'gpt-5.3-codex-spark', NOW),
     ).toBeNull();
@@ -529,7 +498,6 @@ describe('bucket selection safety (review follow-up)', () => {
     const resetless = { limitId: 'codex', primary: { usedPercent: 5 } };
     expect(isCodexBucketStale(windowless, NOW)).toBe(false);
     expect(isCodexBucketStale(resetless, NOW)).toBe(false);
-    // 只有部分窗口带 resetsAt 时不得判陈旧(review 反馈): 缺时间戳的周窗口可能仍有效
     const partialTimestamps = {
       limitId: 'codex_bengalfox',
       primary: { usedPercent: 100, resetsAt: 1_700_000_000 },
@@ -577,7 +545,6 @@ describe('nextCodexBucketStaleAtMs', () => {
   });
 
   it('skips buckets where only some windows carry a timestamp', () => {
-    // 与 isCodexBucketStale 同口径: 这类桶永不进入陈旧, 不需要定时重选
     const partial = {
       limitId: 'z',
       primary: { usedPercent: 10, resetsAt: resetsAtSec(60_000) },
@@ -589,15 +556,12 @@ describe('nextCodexBucketStaleAtMs', () => {
 
 describe('bucket table keeps a null prototype across incremental updates', () => {
   it('never re-attaches Object.prototype when merging a turn event bucket', () => {
-    // sanitize 建立 null 原型后, 增量写入若用对象字面量 spread 会把原型换回来,
-    // 削弱防御(review 反馈)。这里用源码断言锁定实现选择。
     const hookSource = readFileSync(
       new URL('../hooks/useAccountUsage.ts', import.meta.url),
       'utf8',
     );
     expect(hookSource).toContain('function emptyBucketTable(');
     expect(hookSource).toContain('function withCodexBucket(');
-    // 增量分支不得再出现桶表字面量 spread
     expect(hookSource).not.toContain('...lastCodexAccountUsage.appServerBuckets,');
     expect(hookSource).not.toContain('appServerBuckets: {}');
   });
@@ -605,9 +569,6 @@ describe('bucket table keeps a null prototype across incremental updates', () =>
 
 describe('renderer sparse update bucket routing', () => {
   it('routes id-less sparse updates to the latest bucket, mirroring main', () => {
-    // main 侧已按 app-server 契约把缺 limitId 的稀疏更新并入最近观察到的桶;
-    // renderer 增量路径若仍按缺省桶归类, 模型专属窗口会被当通用桶暴露给其它
-    // 会话(review 反馈)。这里锁定实现选择。
     const hookSource = readFileSync(
       new URL('../hooks/useAccountUsage.ts', import.meta.url),
       'utf8',
@@ -615,7 +576,6 @@ describe('renderer sparse update bucket routing', () => {
     expect(hookSource).toContain('latestBucketKey: string | null;');
     expect(hookSource).toContain('function resolveIncrementalBucketKey(');
     expect(hookSource).toContain('return state.latestBucketKey ?? codexLimitBucketKey(incoming);');
-    // 增量分支必须走 resolveIncrementalBucketKey, 不能直接用 codexLimitBucketKey
     expect(hookSource).toContain('resolveIncrementalBucketKey(parts.appServer, state),');
     expect(hookSource).not.toContain(
       'codexLimitBucketKey(parts.appServer),\n              parts.appServer,',

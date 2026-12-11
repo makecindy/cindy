@@ -1,7 +1,11 @@
 import {
   isDeterministicRemoteRefusalError,
+  isScopedPeer,
+  isTransientPeerUnreachableError,
+  REMOTE_DISABLED_COOLDOWN_MAX_PEERS,
   RemoteDisabledPeerCooldown,
   sharedTaskHostPeer,
+  type PresenceSnapshot,
   type SharedTaskListItem,
 } from '@cindy/device-link';
 import { filterCindyMakeSharedTasks } from '@cindy/maker-shared/cindy-make-feature';
@@ -18,13 +22,8 @@ const log = createLogger('SharedTaskVisibility');
 
 const MAX_CONFIRMED_SOURCE_ENTRIES = 512;
 const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
-// Session `source` is immutable after creation; caching confirmed values avoids
-// repeat cross-device `local-db:sessions:get` probes when a host later goes
-// offline or disables remote control.
+const unavailablePresenceHosts = new Set<string>();
 const confirmedSessionSources = new Map<string, string | null>();
-// Shared recovery listeners so clearing a host's cooldown wakes EVERY mounted
-// consumer (both SharedTasksSection and useSharedTaskTasks) instead of only the
-// first listener that consumed the cooldown entry.
 const recoveryListeners = new Set<(hostDeviceId: string | null) => void>();
 let cooldownOwnerScopeKey: string | null = null;
 
@@ -34,6 +33,7 @@ function ensureCooldownOwnerScope(): RemoteDisabledPeerCooldown {
   if (cooldownOwnerScopeKey !== key) {
     cooldownOwnerScopeKey = key;
     remoteDisabledCooldown.clear();
+    unavailablePresenceHosts.clear();
     confirmedSessionSources.clear();
   }
   return remoteDisabledCooldown;
@@ -65,7 +65,6 @@ function notifyRecovery(hostDeviceId: string | null): void {
     try {
       listener(hostDeviceId);
     } catch {
-      /* Listener failures must not break sibling recovery consumers. */
     }
   }
 }
@@ -85,8 +84,8 @@ export function recordSharedTaskPeerRemoteDisabled(peer: string): void {
   ensureCooldownOwnerScope().recordDisabled(peer);
 }
 
-export function noteSharedTaskPeerPresenceDisabled(peer: string): void {
-  ensureCooldownOwnerScope().notePresenceDisabled(peer);
+export function recordSharedTaskPeerUnreachable(peer: string): void {
+  ensureCooldownOwnerScope().recordUnreachable(peer);
 }
 
 export function clearSharedTaskPeerRemoteDisabled(peer: string): boolean {
@@ -97,6 +96,24 @@ export function clearSharedTaskHostRemoteDisabled(hostDeviceId: string): boolean
   const cleared = ensureCooldownOwnerScope().clearHostDevice(hostDeviceId);
   if (cleared) notifyRecovery(hostDeviceId);
   return cleared;
+}
+
+export function handleSharedTaskHostPresence({ deviceId, online, remoteControlEnabled }: Pick<PresenceSnapshot, 'deviceId' | 'online' | 'remoteControlEnabled'>): void {
+  if (isScopedPeer(deviceId)) return;
+  const gate = ensureCooldownOwnerScope();
+  if (online !== true || remoteControlEnabled === false) {
+    if (!unavailablePresenceHosts.has(deviceId)) {
+      if (unavailablePresenceHosts.size >= REMOTE_DISABLED_COOLDOWN_MAX_PEERS) {
+        const oldest = unavailablePresenceHosts.values().next().value;
+        if (oldest !== undefined) unavailablePresenceHosts.delete(oldest);
+      }
+      unavailablePresenceHosts.add(deviceId);
+    }
+    if (online === true) gate.notePresenceDisabled(deviceId);
+    return;
+  }
+  const recovered = unavailablePresenceHosts.delete(deviceId);
+  if (gate.clearHostDevice(deviceId, { includeUnreachable: recovered })) notifyRecovery(deviceId);
 }
 
 export function clearAllSharedTaskRemoteDisabled(): void {
@@ -186,8 +203,9 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
         }
         return session;
       } catch (error) {
-        if (isCurrent() && isDeterministicRemoteRefusalError(error)) {
-          recordSharedTaskPeerRemoteDisabled(peer);
+        if (isCurrent()) {
+          if (isDeterministicRemoteRefusalError(error)) recordSharedTaskPeerRemoteDisabled(peer);
+          else if (isTransientPeerUnreachableError(error)) recordSharedTaskPeerUnreachable(peer);
         }
         throw error;
       }

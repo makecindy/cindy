@@ -1,14 +1,3 @@
-/**
- * Thread previews and main-chat shares for the Chat Server adapter.
- *
- * Previews: the room snapshot already carries the newest 100 messages of every thread,
- * so active threads cost no extra request. Only a root whose newest replies are older
- * than that window reads a bounded page of its own, cached until its reply count changes
- * or one of those replies is edited or deleted.
- *
- * Shares: a share card only names a reply. Its author, text and files always come from
- * the server's copy of that reply, which the server checks against this reader's access.
- */
 import {
   BOT_GROUP_THREAD_PREVIEW_REPLIES,
   BOT_GROUP_THREAD_PREVIEW_RESPONDERS,
@@ -25,22 +14,12 @@ export interface ThreadMessage {
   content: Array<{ type: string; text?: string; fallback?: string; namespace?: string; schemaRevision?: number; data?: Record<string, unknown>; mediaId?: string; caption?: string }>;
 }
 
-/**
- * Shared concurrent read limit across previews, share sources and 话题 summary hydration.
- * Keeps background reads polite to the Chat Server rate limiter instead of fanning out
- * parallel 6+6 bursts when opening a cold group's thread index.
- */
 const READ_CONCURRENCY = 4;
-/** Flush incremental progress after the first wave so newest threads appear immediately. */
 const PROGRESS_FLUSH_COUNT = 4;
-/** A failed read backs off from this delay, doubling, and retries on its own a few times. */
 const RETRY_MS = 30_000;
 const RETRY_ATTEMPTS = 5;
-/** Maximum automatic post-429 cooldown wakeups per room without forward progress. */
 const RATE_LIMIT_WAKEUP_ATTEMPTS = 3;
-/** Deleted replies still occupy a page, so read a little more than the preview needs. */
 const FALLBACK_PAGE = 6;
-/** A thread whose newest replies are mostly deleted reads back at most this far. */
 const FALLBACK_PAGES = 4;
 const SNAPSHOT_WINDOW = 100;
 const SUMMARY_PAGE_LIMIT = 100;
@@ -54,21 +33,9 @@ function rateLimitedRetryAt(error: unknown): number | null {
   return Math.max(serverAt, Date.now() + RETRY_MS);
 }
 
-/**
- * Cache lookups never wait for the network: a missing entry is filled in the background
- * and `filled(roomId)` asks for one more read once anything new is cached, so a room with
- * many quiet threads still opens at once and shows the counts first.
- */
 export function createThreadProjection<M extends ThreadMessage>(io: {
-  /** Newest-first page of one thread, optionally before a sequence. */
   threadPage(roomId: string, rootId: string, limit: number, before?: string): Promise<M[]>;
-  /**
-   * Non-blocking newest-first page read for the 话题 index. Defaults to `threadPage`,
-   * allowing callers to bypass serialized disk history queues so summary hydration can
-   * run concurrently without blocking main-chat room mutations.
-   */
   summaryThreadPage?(roomId: string, rootId: string, limit: number): Promise<M[]>;
-  /** One message as this reader may see it; `null` when the server says it is not visible. */
   message(roomId: string, messageId: string): Promise<M | null>;
   filled(roomId: string): void;
 }) {
@@ -80,8 +47,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   const settling = new Set<Promise<void>>();
   const failures = new Map<string, number>();
   const roomRateLimitWakeups = new Map<string, number>();
-  // One wake-up per room, aimed at the earliest pending retry; after firing it re-arms for
-  // the next one, so a quiet room still recovers every read that failed.
   const pendingRetries = new Map<string, Map<string, number>>();
   const retryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
   function armRetry(roomId: string) {
@@ -105,8 +70,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   function scheduleRetry(roomId: string, cacheKey: string, opts?: { minAt?: number; keepCooldownAfterGiveUp?: boolean }) {
     const attempt = (failures.get(cacheKey) ?? 0) + 1;
     failures.set(cacheKey, attempt);
-    // After the last automatic attempt the next push or reopening retries at once.
-    // Callers that notify on batch failure keep a short cooldown so the settle refresh cannot re-enter a tight loop.
     if (attempt > RETRY_ATTEMPTS) {
       if (opts?.keepCooldownAfterGiveUp) retryAt.set(cacheKey, Math.max(opts.minAt ?? 0, Date.now() + RETRY_MS));
       else retryAt.delete(cacheKey);
@@ -136,9 +99,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     retryTimers.clear(); pendingRetries.clear(); failures.clear(); roomRateLimitWakeups.clear();
   }
 
-  // A read that was in flight across reset() may carry stale data for any item. A per-message
-  // invalidate() raises the room version and records that message id so only in-flight reads
-  // touching that message are discarded — unrelated threads in an active group keep committing.
   let epoch = 0;
   let rateLimitedUntil = 0;
   let activeReads = 0;
@@ -207,9 +167,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
               skippedDueToRateLimit.push(cacheKey);
               continue;
             }
-            // A read that outlived a reset or a targeted invalidation of its own message(s) is
-            // dropped, and the reader is asked to read again. Unrelated edits in the same room
-            // (such as bots streaming status cards in main chat) do not discard unaffected threads.
             const outcome = await read(item);
             settledRetry(roomId, cacheKey);
             if (outcome) {
@@ -286,13 +243,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   }
 
   return {
-    /**
-     * Newest replies of every root in `page` that are known now, chronological. `snapshot`
-     * is the server's newest-first window across the main chat and all threads.
-     * Callers that filter hidden notices out of `snapshot` must pass `completeSnapshot`
-     * derived from the raw server snapshot length so a 100-message window is not mistaken
-     * for a short room.
-     */
     previews(roomId: string, page: readonly M[], snapshot: readonly M[], completeSnapshot = snapshot.length < SNAPSHOT_WINDOW): Map<string, { replies: M[]; responders: M[] }> {
       const complete = completeSnapshot;
       const inWindow = new Map<string, M[]>();
@@ -310,10 +260,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         const found = inWindow.get(root.id) ?? [];
         const cacheKey = key(roomId, root.id);
         const cached = previews.get(cacheKey);
-        // The window is a suffix of the room's sequence, so what it holds is the newest.
         if (complete || found.length >= Math.min(count, BOT_GROUP_THREAD_PREVIEW_REPLIES)) result.set(root.id, found);
-        // A same count can hide a new reply beside a deleted old one: what the window holds
-        // comes first, and the cached page only fills in below it.
         else if (cached?.replyCount === count) result.set(root.id, [...found,
           ...cached.replies.filter(reply => windowStart === null || BigInt(reply.seq) < windowStart)]);
         else if (!waiting(roomId, cacheKey)) missing.push({ cacheKey, item: root });
@@ -335,8 +282,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
           commit: () => previews.set(key(roomId, root.id), { replyCount: root.replyCount ?? 0, replies }),
         };
       });
-      // Keep the existing read budget: choose distinct authors from all rows already
-      // fetched, without reading older pages just to fill the avatar slots.
       return new Map([...result].map(([rootId, replies]) => {
         const seen = new Set<string>();
         const responders = replies.filter(reply => {
@@ -347,14 +292,9 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         return [rootId, { replies: replies.slice(0, BOT_GROUP_THREAD_PREVIEW_REPLIES).reverse(), responders }];
       }));
     },
-    /**
-     * The replies named by share cards in `page`: a message, `null` when this reader may
-     * not see it, or absent while it is still being read.
-     */
     shareSources(roomId: string, page: readonly M[], known: readonly M[]): Map<string, M | null> {
       return this.sources(roomId, page.flatMap(message => readBotGroupThreadShareCard(message)?.messageId ?? []), known);
     },
-    /** The same lookup by reply ID, for shares the reader already has on screen. */
     sources(
       roomId: string,
       messageIds: readonly string[],
@@ -380,10 +320,6 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       }, options);
       return result;
     },
-    /**
-     * Replies for historical or partially windowed Threads in the in-group 话题 index.
-     * Missing threads hydrate in the background (up to 100 replies each) and notify via `filled(roomId)`.
-     */
     summaryReplies(
       roomId: string,
       entries: ReadonlyArray<{ rootId: string; expectedReplyCount?: number; knownReplies: readonly M[] }>,
@@ -429,12 +365,10 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       }, { notifyOnFail: true, progressiveFlush: true });
       return result;
     },
-    /** True while any background source/reply hydration for this room is still in flight. */
     hasPending(roomId: string): boolean {
       for (const cacheKey of inFlight) if (cacheKey.startsWith(`${roomId}:`)) return true;
       return false;
     },
-    /** An edited or deleted message may be a cached reply or share source. */
     invalidate(roomId: string, messageId: string) {
       const nextGen = (roomGenerations.get(roomId) ?? 0) + 1;
       roomGenerations.set(roomId, nextGen);
@@ -453,15 +387,12 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       sources.delete(key(roomId, messageId));
       summaryPages.delete(`${roomId}:summary:${messageId}`);
       roomRateLimitWakeups.delete(roomId);
-      // Failed preview pages have no cached replies to identify their root. Invalidate
-      // their backoff with this room generation too; other rooms keep their deadlines.
       for (const cacheKey of failures.keys()) if (cacheKey.startsWith(`${roomId}:`)) settledRetry(roomId, cacheKey);
       for (const [cacheKey, entry] of previews)
         if (cacheKey.startsWith(`${roomId}:`) && entry.replies.some(reply => reply.id === messageId)) previews.delete(cacheKey);
       for (const [cacheKey, entry] of summaryPages)
         if (cacheKey.startsWith(`${roomId}:summary:`) && entry.replies.some(reply => reply.id === messageId)) summaryPages.delete(cacheKey);
     },
-    /** Drop all cached sources/previews/summary pages for one room (e.g. history generation reset or access change). */
     forgetRoom(roomId: string) {
       const prefix = `${roomId}:`;
       roomEpochs.set(roomId, (roomEpochs.get(roomId) ?? 0) + 1);
@@ -477,18 +408,13 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       for (const cacheKey of retryAt.keys()) if (cacheKey.startsWith(prefix)) retryAt.delete(cacheKey);
       for (const cacheKey of failures.keys()) if (cacheKey.startsWith(prefix)) failures.delete(cacheKey);
     },
-    /** Pushes may have been missed while disconnected. */
     reset() { epoch += 1; rateLimitedUntil = 0; previews.clear(); summaryPages.clear(); sources.clear(); invalidatedIds.clear(); roomEpochs.clear(); retryAt.clear(); cancelRetries(); },
-    /** The adapter is gone (account switch or quit): no wake-up may outlive it. */
     dispose() { epoch += 1; rateLimitedUntil = 0; invalidatedIds.clear(); roomEpochs.clear(); cancelRetries(); },
-    /** Raised by every reset and by invalidations in this room; views checked at an older one may be stale. */
     version(roomId: string) { return generation(roomId); },
-    /** Tests: wait for background fills started so far. */
     async settled() { while (settling.size) await Promise.all([...settling]); },
   };
 }
 
-/** A reply that can stand for itself in the main chat. */
 export function isShareableThreadReply(message: ThreadMessage): boolean {
   return !!message.threadRootId && !message.deleted && message.origin !== 'system'
     && !message.content.some(block => block.namespace === 'cindy.group-notice' || block.namespace === 'cindy.local-history');
@@ -496,7 +422,6 @@ export function isShareableThreadReply(message: ThreadMessage): boolean {
 
 const THREAD_PREVIEW_TEXT_MAX = 280;
 
-/** Reply text for a one-line preview; quote/process/task/share cards and media are excluded and Markdown links become plain labels. */
 export function threadPreviewText(message: ThreadMessage): string {
   if (readBotGroupThreadShareCard(message)) return '';
   const text = message.content
@@ -510,7 +435,6 @@ export function threadPreviewText(message: ThreadMessage): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (text.length <= THREAD_PREVIEW_TEXT_MAX) return text;
-  // Never split a surrogate pair (emoji and other astral characters are two UTF-16 units).
   const high = text.charCodeAt(THREAD_PREVIEW_TEXT_MAX - 1);
   return text.slice(0, high >= 0xd800 && high <= 0xdbff ? THREAD_PREVIEW_TEXT_MAX - 1 : THREAD_PREVIEW_TEXT_MAX);
 }

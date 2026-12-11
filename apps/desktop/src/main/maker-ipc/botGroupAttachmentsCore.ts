@@ -1,16 +1,5 @@
 import { safeAttachmentFileName } from './chatAttachmentName.js';
 export { safeAttachmentFileName } from './chatAttachmentName.js';
-/**
- * Attachments on group chat messages (docs/product-rules/bot-group-chat.md §3.1,
- * docs/dev-rules/media-storage-and-protocols.md).
- *
- * - Images live in cindy-media with a `bot-group-attachment` reference on the group, dropped
- *   in the same transaction that deletes the group. Each member's Session adds its usual
- *   `session-attachment` reference when the turn is saved.
- * - A file picked on this computer stays where it is, exactly as in a task message.
- * - A phone's upload is fetched once; when it is not an image it is kept in the group's
- *   folder (`bot-groups/<groupId>/attachments/`), which goes to the trash with the group.
- */
 
 import { chatErrorDiagnostic } from './chatServerErrors.js';
 import { randomUUID } from 'node:crypto';
@@ -71,9 +60,6 @@ function readEntry(value: unknown): AttachmentEntry | null {
   };
 }
 
-/** A name that is safe as the last segment of a path on every platform. */
-
-
 function integrityFor(ref: RemoteAttachment): AttachmentIntegrity | undefined {
   return ref.size === undefined ? undefined : { size: ref.size, sha256: ref.sha256! };
 }
@@ -91,6 +77,7 @@ export interface BotGroupAttachmentStore {
   prepare: (input: {
     groupId: string;
     attachments: readonly unknown[];
+    assertCurrent?: () => void;
     controllerDeviceId?: string;
   }) => Promise<BotGroupPreparedAttachments | BotGroupFailure>;
 }
@@ -103,39 +90,39 @@ export function createBotGroupAttachmentStoreCore(deps: {
   remote?: {
     parse(value: string): RemoteAttachment | null;
     materialize(ref: RemoteAttachment, destination: string, integrity?: AttachmentIntegrity): Promise<void>;
-    remove(key: string): Promise<unknown>;
+    remove(key: string, assertCurrent: () => void): Promise<unknown>;
     ingest: ReturnType<typeof createMediaIngest>['ingestMedia'];
   };
   log?: { warn: (message: string, fields: Record<string, unknown>) => void };
 }): BotGroupAttachmentStore {
-  const { blobStore, assertCurrent } = deps;
+  const { blobStore } = deps;
   const prepare: BotGroupAttachmentStore['prepare'] = async (input) => {
+    const assertCurrent = () => { deps.assertCurrent?.(); input.assertCurrent?.(); };
     if (input.attachments.length > BOT_GROUP_ATTACHMENTS_MAX) return invalid();
-    // One account for the whole batch: an account switch while a phone upload is fetched must
-    // neither write into nor clean up the next account's data.
-    assertCurrent?.();
+    assertCurrent();
     const db = deps.db();
     const ownerRoot = deps.ownerRoot();
     const refIds: string[] = [];
     const folders: string[] = [];
     const uploads: string[] = [];
     const discard = async () => {
-      for (const refId of refIds.splice(0)) await ledger.removeRefById(refId, db).catch(() => undefined);
-      for (const folder of folders.splice(0)) await fs.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      while (refIds.length) {
+        assertCurrent();
+        await ledger.removeRefById(refIds.shift()!, db).catch(() => undefined);
+      }
+      while (folders.length) {
+        assertCurrent();
+        await fs.rm(folders.shift()!, { recursive: true, force: true }).catch(() => undefined);
+      }
     };
 
-    /**
-     * The group's reference to an image already in the media store. Every batch keeps its
-     * own, never another send's: undoing a batch must not unpin an image a posted message shows.
-     */
     const referenceImage = async (hash: string) => {
-      assertCurrent?.();
+      assertCurrent();
       await ledger.pinBlob(hash, db);
-      assertCurrent?.();
+      assertCurrent();
       refIds.push(await ledger.addRef({ hash, refKind: 'bot-group-attachment', refId: input.groupId, originKind: 'user' }, db));
     };
 
-    /** Picked on this computer: images are already in the media store, files stay in place. */
     const local = async (entry: AttachmentEntry): Promise<BotGroupAttachment | null> => {
       if (entry.category === 'image' && entry.url?.startsWith('cindy-media://')) {
         const blob = blobStore.parseBlobUrl(entry.url);
@@ -148,12 +135,10 @@ export function createBotGroupAttachmentStoreCore(deps: {
       if (!path.isAbsolute(entry.path)) return null;
       const size = await isRegularFile(entry.path);
       if (size === null) return null;
-      // An image the media store could not take goes to the members as a plain file.
       const category = entry.category === 'image' ? 'file' : entry.category;
       return { id: entry.id, name: entry.name, category, mimeType: entry.mimeType, size, url: null, path: entry.path };
     };
 
-    /** Sent by a phone: only its own uploads are accepted, never a path on this computer. */
     const remote = async (entry: AttachmentEntry): Promise<BotGroupAttachment | null> => {
       const transfer = deps.remote;
       if (!transfer) return null;
@@ -185,6 +170,7 @@ export function createBotGroupAttachmentStoreCore(deps: {
         const category = entry.category === 'image' ? 'file' : entry.category;
         return { id: entry.id, name: entry.name, category, mimeType, size, url: null, path: file };
       } finally {
+        assertCurrent();
         await fs.rm(incoming, { force: true }).catch(() => undefined);
       }
     };
@@ -192,10 +178,10 @@ export function createBotGroupAttachmentStoreCore(deps: {
     const attachments: BotGroupAttachment[] = [];
     try {
       for (const value of input.attachments) {
-        assertCurrent?.();
+        assertCurrent();
         const entry = readEntry(value);
         const attachment = entry ? await (input.controllerDeviceId ? remote(entry) : local(entry)) : null;
-        assertCurrent?.();
+        assertCurrent();
         if (!attachment) {
           await discard();
           return invalid();
@@ -204,7 +190,6 @@ export function createBotGroupAttachmentStoreCore(deps: {
       }
     } catch (error) {
       await discard();
-      // Transfer errors carry no host paths; anything else is reported generically.
       const diagnostic = chatErrorDiagnostic(error);
       const { code } = diagnostic;
       deps.log?.warn('Chat attachment preparation failed', { groupId: input.groupId, stage: 'prepare', ...diagnostic });
@@ -214,7 +199,10 @@ export function createBotGroupAttachmentStoreCore(deps: {
       ok: true,
       attachments,
       commit: () => {
-        for (const key of uploads.splice(0)) void deps.remote?.remove(key).catch(() => undefined);
+        while (uploads.length) {
+          assertCurrent();
+          void deps.remote?.remove(uploads.shift()!, assertCurrent).catch(() => undefined);
+        }
       },
       discard,
     };

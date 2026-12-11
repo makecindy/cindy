@@ -1,4 +1,3 @@
-/** Per-list, disposable work queue and LRU. Nothing is persisted or shared across tasks. */
 export class RichContentRuntime {
   private pending = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -8,7 +7,6 @@ export class RichContentRuntime {
 
   constructor(private readonly maxBytes = 8 * 1024 * 1024) {}
 
-  /** Scroll events only move a deadline; they never cause a React tree update. */
   onScroll = () => {
     this.quietUntil = Date.now() + 180;
     if (this.timer !== undefined) clearTimeout(this.timer);
@@ -28,7 +26,6 @@ export class RichContentRuntime {
       this.timer = undefined;
       const run = this.pending.values().next().value;
       if (run) { this.pending.delete(run); run(); }
-      // Stagger native mounts instead of creating every visible WebView in one batch.
       this.quietUntil = Date.now() + 100;
       this.schedule();
     }, Math.max(40, this.quietUntil - Date.now()));

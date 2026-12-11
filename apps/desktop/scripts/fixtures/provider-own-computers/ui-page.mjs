@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import runLocation from '../provider-run-location/ui-page.mjs';
 
-/** 模型供应商页的「我的其他电脑可用」状态：只看这个供应商的「允许被远程调用」与本机是否允许被连接。 */
 export default {
   name: 'provider-own-computers',
   entry: '../provider-run-location/fixture.tsx',

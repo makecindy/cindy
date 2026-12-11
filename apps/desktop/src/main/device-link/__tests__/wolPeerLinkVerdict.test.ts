@@ -1,17 +1,3 @@
-/** 测试价值
- * - 生产入口与可观察结果：Desktop 与 Node Host 共用的 `createWolService`（`syncOnlinePeers`、`getControllerStatusSnapshot`），
- *   链路身份端口与生产一致，用 `readWolPeerLinkIdentity` 读真实的会话分路层（`routeSessionPeers` + `AgentNetSessionLinks`
- *   + 未连中转的 `DeviceLinkClient`）。断言旧版对端实际收到的 `device-link:wol:wake:v1` 请求数，也就是它日志里
- *   `blocked non-allowlisted channel` 的条数。
- * - Bug／规则依据：巡检指纹 274c40d37fb1bb0f、c18882f9c428b471：已升级的控制端约每 60 秒向旧端发一次注定被拒的 WOL
- *   请求。#15747 终审两项 P1：退出再登录后失效观察器不再挂载；Agent-Net `SESSION_REPLACED` 宽限期内出站恢复时不发 offline，
- *   缓存跨代保留。
- * - 现有覆盖缺口：wolService.test.ts 的端口都是替身，没有真实链路代次；旧实现每轮同步、每次状态快照都向旧端发请求。
- * - 最小失败输入：旧端对 WOL 通道回 `CHANNEL_NOT_ALLOWED`（not allowed remotely）。依次跑 10 轮间隔 60 秒的目录同步和
- *   3 次状态快照；`SESSION_REPLACED` 后在宽限期内恢复出站链路；`stop()`/`start()`（退出再登录）期间对端升级，目录版本未变；
- *   链路从 Device Link 换到代次同为 1 的会话；没有新链路、版本也不变时对端重启升级（#15747 终审：只能靠时间上限）；
- *   拒绝回包在途时新链路被接受；旧链路的拒绝晚于新链路已记下的结论到达；拒绝回包在途时设备被遗忘、移出目录或离线。
- * - tier：unit。两个真实 SessionPeer 在内存里相连，假定时器，临时目录在 afterEach 删除。 */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,8 +24,6 @@ const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const openPayload = { controllerName: 'test', protocolVersion: 1, appVersion: 'test' };
 const LEGACY_REJECTION = { code: 'CHANNEL_NOT_ALLOWED' as const, message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely` };
 
-/** b-controller（本机）与 a-host（被探测的另一台电脑）之间的一对内存会话，被控端按 `supportsWol` 回答 WOL 请求。
- * 默认主连接是不连中转的真实 DeviceLinkClient；`deviceLink` 换成别的主连接，`connected: false` 时会话先不建。 */
 function sessionPair(options: { deviceLink?: DeviceLinkClient; connected?: boolean } = {}) {
   const sessions: Record<'host' | 'controller', SessionPeer | null> = { host: null, controller: null };
   const receivers: Record<'host' | 'controller', ((lane: SessionLane, data: Uint8Array) => void) | null> = {
@@ -78,7 +62,6 @@ function sessionPair(options: { deviceLink?: DeviceLinkClient; connected?: boole
       ...controllerLinks.handlers('a-host'),
     });
   };
-  // 主连接：真实的 DeviceLinkClient，不连中转（socket 永不 open）；stop()/start() 按生产代码推进连接代次。
   const relayClient = new DeviceLinkClient({
     getWsUrl: () => 'wss://relay.test',
     getToken: async () => 'tok',
@@ -125,13 +108,11 @@ function sessionPair(options: { deviceLink?: DeviceLinkClient; connected?: boole
   return { router, controllerLinks, sessions, connect, host };
 }
 
-/** 经 Device Link 主连接（不走会话）回答 WOL 的另一台电脑：没有常驻链路，代次由 `generation` 给出。 */
 interface DeviceLinkPeer {
   supportsWol: boolean;
   generation: number;
   rejected: string[];
   accepted: string[];
-  /** 每个请求在回答前先经过这里（模拟回包在途时发生的事）。 */
   beforeReply?: () => Promise<void> | void;
 }
 
@@ -139,7 +120,6 @@ function deviceLinkPeer(): DeviceLinkPeer {
   return { supportsWol: false, generation: 1, rejected: [], accepted: [] };
 }
 
-/** 本机的 Device Link 主连接（不连中转）：对 a-host 的 WOL 请求交给 `peer` 回答。 */
 function legacyDeviceLink(peer: DeviceLinkPeer): DeviceLinkClient {
   const client = {
     onPresenceChanged: () => () => {},
@@ -173,7 +153,6 @@ function legacyDeviceLink(peer: DeviceLinkPeer): DeviceLinkClient {
   return client as unknown as DeviceLinkClient;
 }
 
-/** 生产端口装配的 WOL 服务（与 Desktop ipc.ts 和 Node Host 一致），时钟由用例推进。 */
 function wolServiceOver(
   router: ReturnType<typeof sessionPair>['router'],
   tempDir: string,
@@ -236,7 +215,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     let clock = 1_700_000_000_000;
     const devices: WolAccountDevice[] = [
       { deviceId: 'b-controller', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
-      // 目录里的版本在整个用例中不变：只靠链路身份让结论失效。
       { deviceId: 'a-host', online: true, platform: 'darwin', appVersion: '0.1.157', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
       { deviceId: 'sleeping-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
     ];
@@ -248,7 +226,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       isRemotePowerControlEnabled: () => false,
       readNetworkInterfaces: () => ({}),
       now: () => clock,
-      // 与 Desktop（ipc.ts configureDesktopWolTransport）和 Node Host 的端口一致。
       invokePeerWol: async (deviceId, request) => {
         const result = await router.invoke(deviceId, { channel: WOL_WAKE_CHANNEL, args: [request] }, 10_000, { background: true });
         if (result.ok) return result.result;
@@ -272,7 +249,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       await vi.advanceTimersByTimeAsync(0);
       await opened;
 
-      // 1. 同一条链路：10 分钟的目录同步加 3 次状态快照，只向旧端发 1 次请求，快照照旧标出需要更新的代理。
       await syncRounds(10);
       for (let i = 0; i < 3; i += 1) {
         const snapshot = await settle(service.getControllerStatusSnapshot());
@@ -281,7 +257,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       }
       expect(host.rejected).toEqual(['profile']);
 
-      // 2. SESSION_REPLACED：宽限期内新会话到来，出站链路在新会话上恢复，不发 offline，只推进链路代次。
       const beforeReplace = readWolPeerLinkIdentity(router, 'a-host')!;
       sessions.controller!.dispose('SESSION_REPLACED');
       sessions.host!.dispose('SESSION_REPLACED');
@@ -295,7 +270,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       await syncRounds(5);
       expect(host.rejected).toEqual(['profile', 'profile']);
 
-      // 3. 退出再登录（teardownActiveLink 的 client.stop()、onAcquire 的 client.start()），其间对端升级，目录版本还没变。
       const beforeRelogin = readWolPeerLinkIdentity(router, 'a-host')!;
       router.stop();
       sessions.controller!.dispose('SESSION_REPLACED');
@@ -356,7 +330,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       }
       expect(host.rejected).toEqual(['probe']);
 
-      // 目录行没有版本（如缓存行被省略）时不改变结论；版本变化时在同一条链路上也重新问一次。
       devices = [{ ...legacyRow, appVersion: null }];
       await settle(service.getControllerStatusSnapshot());
       expect(host.rejected).toEqual(['probe']);
@@ -371,8 +344,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       service.dispose();
     }
   });
-  // Codex 异构审查 P1：会话层与 Device Link 各数各的链路代次。旧端在 Device Link 上（代次 1）拒绝后升级，控制链路第一次
-  // 改在 Agent-Net 会话上建立，会话代次也是 1、连接代次不变、目录还没有版本：只比 getPeerLinkGeneration 会一直沿用旧结论。
   it('re-asks once when the link moves from Device Link to an Agent-Net session with the same generation number', async () => {
     const peer = deviceLinkPeer();
     const { router, controllerLinks, connect, host } = sessionPair({ deviceLink: legacyDeviceLink(peer), connected: false });
@@ -401,8 +372,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
-  // #15747 终审 P1：WOL 走后台请求，平时没有常驻链路。对端重启升级后没有新链路，个人版/开发版构建的版本号也可能不变，
-  // 链路身份与版本都分不出来，只能靠结论的时间上限（WOL_PEER_VERDICT_TTL_MS）。
   it('asks again once the verdict expires when a peer restarts upgraded without a new link or version', async () => {
     const peer = deviceLinkPeer();
     const { router } = sessionPair({ deviceLink: legacyDeviceLink(peer), connected: false });
@@ -423,8 +392,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
-  // 量化：一直不升级的旧端，每 60 秒一轮同步、持续 1 小时。main 每轮都问（60 条拒绝告警），这里每 15 分钟最多 1 条。
-  // 委托独立 daemon 时读不到链路身份（null），只按时间与版本，结果相同。
   it.each([
     ['the routed link identity', false],
     ['no link identity (delegated daemon)', true],
@@ -441,7 +408,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
-  // #15747 终审 P1：拒绝回包在途时对端的新链路被接受，回包可能属于旧链路，不能把它记到新链路上。
   it('remembers nothing when a new link is accepted while the rejection is in flight', async () => {
     const peer = deviceLinkPeer();
     let relinkDuringReply = true;
@@ -462,7 +428,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
-  // #15747 异构审查 P2：旧链路上的回包晚于新链路上已记下的拒绝到达，不能把新链路的结论删掉。
   it('keeps the verdict of the current link when a rejection from an older link arrives late', async () => {
     const peer = deviceLinkPeer();
     const held: { release?: () => void } = {};
@@ -479,7 +444,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       const late = service.getControllerStatusSnapshot();
       await vi.advanceTimersByTimeAsync(0);
       expect(held.release).toBeDefined();
-      // 回包在途时对端重新建链，新链路上的同步被拒并记下结论。
       peer.generation += 1;
       await syncRounds(1);
       expect(peer.rejected).toEqual(['profile']);
@@ -495,7 +459,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
-  // Cursor Bugbot（#15747）：旧链路上迟到的成功回包同样不能删掉新链路上已记下的结论。
   it('keeps the verdict of the current link when a success from an older link arrives late', async () => {
     const peer = deviceLinkPeer();
     peer.supportsWol = true;
@@ -513,12 +476,10 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       const late = service.getControllerStatusSnapshot();
       await vi.advanceTimersByTimeAsync(0);
       expect(held.release).toBeDefined();
-      // 回包在途时对端换成不支持 WOL 的版本重新建链，新链路上的同步被拒并记下结论。
       peer.supportsWol = false;
       peer.generation += 1;
       await syncRounds(1);
       expect(peer.rejected).toEqual(['profile']);
-      // 旧链路的回包按当时的版本作答（成功），晚于新结论到达。
       peer.supportsWol = true;
       held.release!();
       await settle(late);
@@ -532,7 +493,6 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
-  // #15747 终审 P2：请求在途时设备被遗忘、移出目录或离线，迟到的拒绝不能再写回结论。
   it('does not write back a rejection for a peer forgotten, removed from the directory or gone offline in flight', async () => {
     const peer = deviceLinkPeer();
     let release: (() => void) | null = null;
@@ -556,20 +516,17 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       await settle(work);
     };
     try {
-      // 遗忘（例如对端在线但关了远程控制）。
       await inFlight(() => service.forgetDevice('a-host'));
       await syncRounds(1);
       expect(peer.rejected).toEqual(['probe', 'profile']);
       await syncRounds(1);
       expect(peer.rejected).toHaveLength(2);
 
-      // 离线：结论立即作废，在途的拒绝也不写回。
       service.handlePeerPresenceChange({ deviceId: 'a-host', online: false });
       await inFlight(() => { service.handlePeerPresenceChange({ deviceId: 'a-host', online: false }); });
       await syncRounds(1);
       expect(peer.rejected).toEqual(['probe', 'profile', 'probe', 'profile']);
 
-      // 移出目录：没有存过 WOL 资料（第一次就被拒）也照样清掉，回到目录后重新问。
       service.handlePeerPresenceChange({ deviceId: 'a-host', online: false });
       await inFlight(async () => {
         listed = [];

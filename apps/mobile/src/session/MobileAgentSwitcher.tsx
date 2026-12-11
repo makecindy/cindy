@@ -1,7 +1,3 @@
-/**
- * ModelPickerSheet 顶部的 Agent 浏览器。
- * 切段只改变正在浏览的模型目录；选中目标模型后才登记切换意图。
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -49,7 +45,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     opacity: 0.5,
   },
   segmentPressed: mobileInteractionStyles.pressed,
-  // 分段选项:选中只换色,字重恒为 500(mobile-design-guide §3);浅色字不配粗字重,故未选中用 textSecondary。
   text: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
@@ -67,7 +62,6 @@ export interface MobileAgentSwitcherProps {
   value: MobileSessionAgentKind;
 }
 
-/** 两段切换器；异步确认期间锁住重复点击。 */
 export function MobileAgentSwitcher({ disabled = false, onChange, value }: MobileAgentSwitcherProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();

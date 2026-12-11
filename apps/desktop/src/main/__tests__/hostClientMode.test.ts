@@ -3,10 +3,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { setHostClientMode } from '../host-client-mode';
 import { ensureReady, getCurrentUserId, getRawDb } from '../localDb';
 
-/**
- * Single writer per profile: the host holds the runtime and schema leases, so a
- * local open from the Electron client would race it.
- */
 describe('localDb in host client mode', () => {
   afterEach(() => setHostClientMode(false));
 

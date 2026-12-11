@@ -1,12 +1,3 @@
-/**
- * Executable Engine × Session Type capability matrix for context-budget changes.
- *
- * Codifies the PR #15965 lesson: before removing any eager context push (history,
- * metadata, prompt blocks), verify whether every affected Engine × Session Type
- * actually has a pull path (`cindy_helper`) or requires a compact fallback, and
- * whether changing its tool surface risks Prompt Cache invalidation.
- */
-
 import type { ContextFootprintEngine } from './context-footprint.js';
 
 export const CONTEXT_CAPABILITY_ENGINES: readonly ContextFootprintEngine[] = [
@@ -50,13 +41,9 @@ export type ToolLoadingMode =
 export interface ContextCapabilityRow {
   readonly engine: ContextFootprintEngine;
   readonly sessionType: ContextSessionType;
-  /** Whether the session can call `cindy_helper` (e.g. `get_task_digest` / `get_chat_history`). */
   readonly hasCindyHelper: CapabilityAvailability;
-  /** How MCP tool schemas reach the model on this engine. */
   readonly toolLoadingMode: ToolLoadingMode;
-  /** Whether the Cindy host injects `<ghost-roster>` into system / developer / briefing prompt. */
   readonly systemPromptInjectsGhostRoster: boolean;
-  /** Whether `orca_worker_bridge` should be exposed to this session. */
   readonly mountsOrcaWorkerBridge: boolean;
   readonly notes: string;
 }
@@ -76,11 +63,9 @@ function hasHelperFor(
     return 'no';
   }
   if (engine === 'acp') {
-    // ACP depends on the external plugin engine accepting HTTP MCP servers at session/new.
     return 'conditional';
   }
   if (sessionType === 'bot-isolated') {
-    // Isolated bot profiles may freeze-allow or omit cindy_helper via botMcpPolicy.
     return 'conditional';
   }
   return 'yes';

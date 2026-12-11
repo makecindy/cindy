@@ -1,5 +1,3 @@
-// Real C ABI gate: a missing host library/Python must fail, never silently skip
-// the native interoperability suite. App builds remain separate native gates.
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,13 +18,11 @@ const filename = process.platform === 'win32' ? 'cindy_agent_net_native.dll'
   : process.platform === 'darwin' ? 'libcindy_agent_net_native.dylib' : 'libcindy_agent_net_native.so';
 const library = path.join(native, 'target', host, 'debug', filename);
 if (!existsSync(library)) throw new Error('AGENT_NET_NATIVE_LIBRARY_MISSING');
-// The Desktop's Node module around the same engine (packages/agent-net-native/node), loaded by nodeNative.integration.test.ts.
 await runBounded('cargo', ['build', '--locked', '--target', host, '--manifest-path', path.join(native, 'node', 'Cargo.toml')], { env }, 8 * 60_000);
 const nodeFilename = process.platform === 'win32' ? 'cindy_agent_net_node.dll'
   : process.platform === 'darwin' ? 'libcindy_agent_net_node.dylib' : 'libcindy_agent_net_node.so';
 const nodeBuilt = path.join(native, 'target', host, 'debug', nodeFilename);
 if (!existsSync(nodeBuilt)) throw new Error('AGENT_NET_NODE_BINDING_MISSING');
-// Node loads a native module only under the .node extension.
 const nodeBinding = path.join(mkdtempSync(path.join(tmpdir(), 'agent-net-node-')), 'agent-net.node');
 copyFileSync(nodeBuilt, nodeBinding);
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
@@ -36,11 +32,6 @@ const pnpm = (args, extraEnv = env, options = {}) => process.env.npm_execpath
   : run(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', args, { env: extraEnv, shell: process.platform === 'win32', ...options });
 pnpm(['--filter', '@cindy/agent-net', 'prepare-core']);
 
-/**
- * The test run, bounded by this script rather than by CI: its output goes to a file (a process left behind cannot hold the job's
- * output open), it is killed with everything it started when it runs past `limitMs`, and the tail of its output, with what was
- * still running, is printed either way. A job cancelled at its own limit keeps no log of the running step.
- */
 async function runBounded(command, args, options, limitMs) {
   const log = path.join(mkdtempSync(path.join(tmpdir(), 'agent-net-native-')), 'output.txt');
   const out = openSync(log, 'w');
@@ -56,7 +47,7 @@ async function runBounded(command, args, options, limitMs) {
   }, limitMs);
   const status = await new Promise(resolve => { child.on('exit', code => resolve(code)); child.on('error', () => resolve(-1)); });
   clearTimeout(timer);
-  if (process.platform !== 'win32') killTree(child.pid); // anything it left behind
+  if (process.platform !== 'win32') killTree(child.pid);
   const lines = readFileSync(log, 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split('\n');
   console.log(lines.slice(-400).map(line => line.length > 400 ? line.slice(0, 400) + ` …(${line.length} chars)` : line).join('\n'));
   console.log(`AGENT_NET_NATIVE_GATE: ${command} finished in ${Math.round((Date.now() - started) / 1000)} s, status ${status}, ${lines.length} lines of output`);
@@ -70,11 +61,9 @@ function processes() {
 }
 function killTree(pid) {
   if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  else try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
+  else try { process.kill(-pid, 'SIGKILL'); } catch { }
 }
 
-// Match the integration tier: real native processes and transport timers run
-// in one worker, rather than competing with another socket suite in this gate.
 const vitest = ['--filter', '@cindy/agent-net', 'exec', 'vitest', 'run', '--pool=forks', '--maxWorkers=1', '--reporter=verbose'];
 const testEnv = { ...env, CINDY_AGENT_NET_NATIVE_LIBRARY: library, CINDY_AGENT_NET_NODE_BINDING: nodeBinding, PYTHON: python };
 await (process.env.npm_execpath

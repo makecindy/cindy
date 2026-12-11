@@ -1,6 +1,3 @@
-// Opt-in experiment: real production WebRTC runtime, synthetic bytes, loopback only.
-// Usage: node scripts/file-peer-reuse-benchmark.mjs /path/to/chrome
-// Installs the same pinned temporary TURN fixture as peer-transfer-acceptance.mjs.
 import { createRequire } from "node:module";
 import { fork, execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
@@ -62,7 +59,6 @@ for (const signal of ["SIGINT", "SIGTERM"])
     void abort().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   });
 
-// One UDP forwarding socket per client address preserves TURN allocation identity.
 async function proxyTurn(ice, delayMs) {
   const upstreamPort = Number(/:(\d+)\?/.exec(ice.urls)[1]);
   const front = createSocket("udp4");
@@ -377,7 +373,6 @@ try {
       result.idle.push(
         await idleSample(page, "disconnected-before", diagnose ? 1 : 60, proxy),
       );
-    // Alternate independent cold/warm pairs; never serve bytes from a file cache.
     for (const bytes of idleOnly ? [] : [256 * 1024, 4 * 1024 * 1024])
       for (let i = 0; i < 5; i++) {
         const setupMs = await page.evaluate(() => bench.connect());

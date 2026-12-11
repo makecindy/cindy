@@ -67,7 +67,6 @@ export type NewSessionPluginEngineChoice = {
   selection: MobilePluginEngineSelection;
   permissionMode: string | null;
   restored?: true;
-  /** A failed creation recovery must wait for the engine catalog before allowing submit. */
   recoveryPending?: true;
 } | null;
 export type NewSessionModelGroupChoice = {
@@ -98,7 +97,6 @@ export interface NewSessionDraftRestoreTarget {
   setDraft: (draft: NewSessionDraft) => void;
 }
 
-/** Restore refs and visible state together, before composer actions can read the draft. */
 export function restoreNewSessionDraft(
   target: NewSessionDraftRestoreTarget,
   saved: NewSessionDraft,
@@ -206,7 +204,6 @@ export function restoreNewSessionDraft(
   target.setDraft(recovered);
 }
 
-/** A share claimed by another screen must not suppress this form's draft recovery. */
 export function markNewSessionIncomingShare(
   batch: { destination?: string } | null | undefined,
   received: RefObject<boolean>,
@@ -214,7 +211,6 @@ export function markNewSessionIncomingShare(
   if (batch?.destination === "new") received.current = true;
 }
 
-/** Both normal and goal creation keep the same account-generation boundary. */
 export function captureNewSessionOwner(
   owner: MobileAuthOwnerGeneration,
   accountId: string,
@@ -236,7 +232,6 @@ export interface NewSessionDraftEditTarget {
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
 }
 
-/** Text input, system shares and plugin insertion all keep durable edits and refs in sync. */
 export function patchNewSessionDraft(
   target: NewSessionDraftEditTarget,
   patch: Partial<NewSessionDraft>,
@@ -262,7 +257,6 @@ export function setNewSessionFirstMessage(
 ): void {
   const value =
     typeof next === "function" ? next(target.firstMessageRef.current) : next;
-  // Keep the ordering of the text-input path: publish the draft before dictionary inspection.
   target.firstMessageRef.current = value;
   if (!target.creatingRef.current)
     target.editRecoveredDraft({ firstMessage: value });

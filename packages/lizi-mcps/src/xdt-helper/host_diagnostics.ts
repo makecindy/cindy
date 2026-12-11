@@ -1,9 +1,3 @@
-/**
- * xdt-helper/host_diagnostics.ts — 只读宿主诊断工具（插件运行态与脱敏主日志）
- *
- * 挂在 `cindy` 类目下（不在插件的 `agent.hostTools` 工具组里），仅对 Agent 任务开放，
- * 支持本机及同账号已授权的在线电脑（传 `device`）。
- */
 import { z } from 'zod';
 
 import type { LiziMcpSessionContext } from '../types.js';

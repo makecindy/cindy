@@ -1,8 +1,3 @@
-/**
- * dirArchive.test.ts — 远程文件夹下载的打包 / 解包往返。
- * 锁:.app 程序包依赖的符号链接与可执行位原样还原;恶意归档里的符号链接不能把
- * 后续条目引到目标目录之外。
- */
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +57,6 @@ describe.runIf(posix)('packDirectory / extractDirectoryArchive', () => {
     const src = path.join(tmp, 'evil');
     await fsp.mkdir(path.join(src, 'esc'), { recursive: true });
     await fsp.writeFile(path.join(src, 'esc', 'pwned'), 'x');
-    // 归档里先出现 `esc -> <outside>`,再出现 `esc/pwned`(同名真实目录先打包后改名)。
     const linkSrc = path.join(tmp, 'linksrc');
     await fsp.mkdir(linkSrc);
     await fsp.symlink(outside, path.join(linkSrc, 'esc'));
@@ -75,7 +69,6 @@ describe.runIf(posix)('packDirectory / extractDirectoryArchive', () => {
     ]) as unknown as NodeJS.ReadableStream;
     const chunks: Buffer[] = [];
     for await (const c of first) chunks.push(c as Buffer);
-    // 去掉第一个归档的结尾零块,把两个归档拼成一个。
     let joined = Buffer.concat(chunks);
     while (joined.length >= 512 && joined.subarray(joined.length - 512).every((b) => b === 0))
       joined = joined.subarray(0, joined.length - 512);

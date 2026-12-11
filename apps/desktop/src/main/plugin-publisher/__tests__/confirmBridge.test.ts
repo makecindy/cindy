@@ -63,12 +63,9 @@ describe('PluginPublisherConfirmBridge', () => {
     controller.abort();
 
     await expect(pending).resolves.toEqual({ confirmed: false });
-    // Excludes leaving an unreachable entry behind after the quota is released.
     expect(bridge.resolve(1, requestId, true)).toBe(false);
   });
 
-  // #1541: a window may only attach an audience when Main let the screen edit it, so a publish
-  // whose current audience must be kept ("沿用当前范围") can never be changed from the renderer.
   it('keeps the chosen audience only for an editable, confirmed screen', async () => {
     const bridge = new PluginPublisherConfirmBridge();
     const chosen = { type: 'matchAny' as const, departmentIds: ['d1'] };

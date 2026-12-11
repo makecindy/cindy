@@ -180,7 +180,6 @@ describe('remote composer catalog boundary', () => {
     const fresh = { ...ghost('fresh'), iconDataUrl: 'data:image/png;base64,BB==' };
     const handler = createGhostComposerListHandler({ list: () => [held, fresh], disabledIds: () => [] });
     mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });
-    // Old controllers send no options and keep receiving icons inline, untagged.
     expect(handler(event, '').map((entry) => [entry.iconDataUrl, entry.iconRef])).toEqual([
       [held.iconDataUrl, undefined],
       [fresh.iconDataUrl, undefined],
@@ -193,7 +192,6 @@ describe('remote composer catalog boundary', () => {
     ]);
     expect(ghostComposerListSchema.safeParse(remote).success).toBe(true);
 
-    // Send-time command expansion opts into omitIcons: true and skips every icon inline.
     const metadataOnly = handler(event, '', { iconRefs: 1, omitIcons: true });
     expect(metadataOnly.map((entry) => [entry.iconDataUrl, entry.iconRef, entry.manifest.tools?.length])).toEqual([
       [undefined, heldRef, 1],

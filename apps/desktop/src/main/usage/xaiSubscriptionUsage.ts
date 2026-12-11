@@ -1,16 +1,3 @@
-/**
- * xaiSubscriptionUsage(main) — 拉取 SuperGrok 账号周用量。
- *
- * 配额权威源只有 settings + billing?format=credits,共用独立超时信号。
- * /v1/user 与 userinfo 是可选 identity:独立短超时,失败或超时不得 abort 配额请求。
- *
- * 请求头与模型发现共用 buildXaiCliProxyHeaders。邮箱/姓名/完整响应当场丢弃。
- * settings/billing 的 401/403/429 才控制配额可用性;5xx / 半成功无字段返回 null 保缓存。
- * 仅当 currentPeriod.type=USAGE_PERIOD_TYPE_WEEKLY、窗口未结束、
- * 且响应里没有 creditUsagePercent 键时,视为 0%(重置后常见)。
- * 字段在但解不出数,仍当残缺 200 保缓存。
- */
-
 import { createHash } from 'node:crypto';
 
 import { createLogger } from '../logger.js';
@@ -145,8 +132,6 @@ export async function fetchXaiSubscriptionUsageSnapshot(opts: {
   const now = opts.now ?? Date.now();
   const baseHeaders = buildXaiCliProxyHeaders(opts.accessToken);
   try {
-    // 配额与 identity 同时发出。identity 即使先返回 userId,也不回头改配额请求:
-    // billing/settings 无 x-userid 已实测可用,不能让 /v1/user 拖住或 abort 配额。
     const accountUserPromise = readIdentityJson(
       fetchFn,
       XAI_ACCOUNT_USER_URL,
@@ -175,8 +160,6 @@ export async function fetchXaiSubscriptionUsageSnapshot(opts: {
       || !parsedCredits
       || typeof parsedCredits.creditUsagePercent !== 'number'
     ) {
-      // 权威端点失败,或 200 但没有仍开放的 weekly currentPeriod 可推出百分比:
-      // 残缺快照不能盖掉缓存。明确的未结束周窗口省略该字段已在 parse 里当成 0%。
       return null;
     }
     const snapshot = buildXaiSubscriptionUsageSnapshot({
@@ -186,7 +169,6 @@ export async function fetchXaiSubscriptionUsageSnapshot(opts: {
       now,
     });
     if (!snapshot) {
-      // 两个权威端点都成功但解析不出字段 → empty(清缓存)。任一非 ok 当瞬时失败保缓存。
       if (settings.ok) {
         log.warn('xAI subscription usage response had no parsable plan or weekly window');
         return XAI_SUBSCRIPTION_USAGE_EMPTY;

@@ -5,7 +5,6 @@ import { SnapshotReadSupersededError } from '@/device-link/sessionSnapshotSingle
 
 export interface DeviceLinkRehydrateSendOptions {
   subscriptionIdentity?: number | null;
-  /** 同一设备的一轮快照 fan-out 共享一个响应性观测 cohort。 */
   responsivenessCohort?: number;
 }
 
@@ -39,27 +38,13 @@ export interface DeviceLinkRehydrateDeps {
 }
 
 export interface DeviceLinkRehydrateResult {
-  /**
-   * 瞬时失败的步骤数(网络 / 超时 / 未连接一类可重试失败)。永久失败(远控关闭 /
-   * 权限撤销 / 通道不支持)不计入——重试它们没有意义。调用方据此安排退避重跑:
-   * 补齐是 push 断档的唯一回填手段,一次性 best-effort 吞错等于把断连窗口内的
-   * 消息静默丢在镜像外。
-   */
   transientFailures: number;
 }
 
 export interface DeviceLinkPeerRehydrateResult extends DeviceLinkRehydrateResult {
-  /** True only when this peer's link-open step actually resolved successfully. */
   linkOpened: boolean;
 }
 
-/**
- * Replays controller intent after mobile foreground/background or relay
- * reconnect. Every step is best-effort because the host remains authoritative:
- * a failed topic must not block the next device/session from healing. The
- * caller is expected to re-run the plan (with backoff) while
- * `transientFailures > 0` — see DeviceLinkContext.
- */
 export async function rehydrateDeviceLinkTopics(
   plans: readonly RehydratePlan[],
   deps: DeviceLinkRehydrateDeps,
@@ -73,10 +58,6 @@ export async function rehydrateDeviceLinkTopics(
   return { transientFailures };
 }
 
-/**
- * Rehydrates one remote machine only. Scheduling peers belongs to the caller,
- * so a timeout from this plan never serializes unrelated desktops behind it.
- */
 export async function rehydrateDeviceLinkPeer(
   plan: RehydratePlan,
   deps: DeviceLinkRehydrateDeps,
@@ -130,21 +111,13 @@ export async function rehydrateDeviceLinkPeer(
       ) {
         transientFailures += 1;
       }
-      // A transport failure should yield to the peer's backoff rather than
-      // enqueue every remaining snapshot. Stale availability verdicts and
-      // unsupported optional topics retain the existing best-effort fallback.
       return unavailable ? 'unavailable'
         : !availabilityVerdict && isTransientRemoteError(err) ? 'retry' : 'failed';
     }
   };
 
   if (deps.isCancelled?.()) return { linkOpened, transientFailures };
-  // Honor plan.openLink. Listing-only owners (Home `sessions`) subscribe without a control
-  // link so Desktop does not show「正在被控」. ACK-reset recovery already promotes the plan
-  // through resolvePeerRecoveryPlan when the peer queue actually needs a reopen.
   if (plan.openLink) {
-    // openLink 可能与页面请求共用一条在途请求;它必须连同底层请求真正创建时
-    // 捕获的 epoch 一起复用,不能在 dedupe 时补拍一个更新的 epoch。
     const openLinkStep = deps.openLink(plan.deviceId);
     const openResult = await track(
       plan.deviceId,
@@ -170,15 +143,10 @@ export async function rehydrateDeviceLinkPeer(
     return { linkOpened, transientFailures };
   }
 
-  // Restore the task the user is viewing before starting Home's list refresh.
-  // Both use the same reliable stream; a background list must not get ahead of
-  // the task's history/input confirmation after a reconnect.
   for (const topic of plan.topics.filter((topic) => topic !== 'sessions')) {
     if (deps.isCancelled?.()) return { linkOpened, transientFailures };
     const sessionId = readSessionTopic(topic);
     if (sessionId) {
-      // 每个 session snapshot 自身包含四路 Promise.allSettled fan-out;只把
-      // 同一批真正并发的请求合并,不要把多个串行 session 的超时压成一次观测。
       const snapshotResult = await track(
         plan.deviceId,
         deps.capturePresenceEpoch(plan.deviceId),
@@ -241,9 +209,6 @@ export function classifySnapshotBatchFailure(
       && !isRemoteDisabledError(result.reason),
   );
   if (availabilityRejections.length === 0) {
-    // A detail caller may invalidate a shared physical response while this peer's
-    // recovery is still current. Reuse the existing retry path rather than mark
-    // recovery complete or allow that old response to overwrite a fresh window.
     if (rejections.some((result) => result.reason instanceof SnapshotReadSupersededError)) {
       return { kind: 'partial-transient' };
     }
@@ -254,13 +219,9 @@ export function classifySnapshotBatchFailure(
 
   const hasTargetResponse = results.some((result) => result.status === 'fulfilled');
   if (hasTargetResponse) {
-    // 同批已有目标端应答时,兄弟请求的 unavailable 不能升级为整机 verdict;
-    // 仍作为普通瞬时失败退避重试,补齐缺失的子快照。
     return { kind: 'partial-transient' };
   }
 
-  // 无任何目标应答时保留 unavailable verdict;两种标记混合时优先被控端
-  // 实时返回的 REMOTE_DISABLED,而不是可能来自 relay 路由窗口的 DEVICE_OFFLINE。
   const remoteDisabled = availabilityRejections.find(
     (result) => isRemoteDisabledError(result.reason),
   );

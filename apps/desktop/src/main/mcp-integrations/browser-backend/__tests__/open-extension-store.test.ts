@@ -11,8 +11,6 @@ import {
   startUserBrowser,
 } from '../open-extension-store.js';
 
-// Settings installs the My browser extension from the store page opened in the user's own
-// browser, instead of sending them to the plugin page first.
 describe('openExtensionStoreInUserBrowser', () => {
   it('opens the store page in the running macOS browser app', async () => {
     const launch = vi.fn(async () => undefined);
@@ -47,10 +45,6 @@ describe('openExtensionStoreInUserBrowser', () => {
   });
 });
 
-// Regression (P0-1): macOS previously passed `-n --args --start-minimized` unconditionally,
-// colliding with an already-running normal Chrome profile (ProcessSingleton crash / Dock flash)
-// and sending a Windows-only flag on macOS.
-// Production entries: classifyChromiumProcesses / isUserBrowserRunning / startUserBrowser (unit tier).
 describe('classifyChromiumProcesses', () => {
   it('distinguishes normal macOS Chrome from Cindy dedicated-profile Chrome and helpers', () => {
     const browser = {
@@ -58,7 +52,6 @@ describe('classifyChromiumProcesses', () => {
       executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
     };
-    // Only Cindy's dedicated external browser + helper processes running: normal profile is NOT running.
     expect(
       classifyChromiumProcesses(
         [
@@ -70,7 +63,6 @@ describe('classifyChromiumProcesses', () => {
       ),
     ).toEqual({ normalRunning: false, customProfileRunning: true });
 
-    // Normal Chrome without --user-data-dir (or explicitly pointing to default dir) is detected.
     expect(
       classifyChromiumProcesses(
         ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag-switches-begin'],
@@ -190,9 +182,6 @@ describe('startUserBrowser', () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  // Regression: macOS keeps Chrome alive in the Dock at 0 windows while Chromium's
-  // DestroyProfileOnBrowserClose unloads the Profile & all extensions. Reopening with
-  // `open -g -a` (without `-n`) wakes the Profile safely without a ProcessSingleton collision.
   it('wakes a macOS 0-window normal browser with open -g -a and never passes -n', async () => {
     const launch = vi.fn(async () => undefined);
     const resolveBrowser = () => ({
@@ -257,7 +246,6 @@ describe('startUserBrowser', () => {
       hasWindow: false,
     });
 
-    // On non-macOS platforms, window probing is skipped and hasWindow stays undefined.
     const winProbe = vi.fn(async () => false);
     const winState = await inspectUserBrowserProcesses({
       platform: 'win32',

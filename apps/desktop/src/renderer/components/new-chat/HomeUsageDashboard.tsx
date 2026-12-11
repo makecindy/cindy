@@ -1,20 +1,4 @@
 import { formatModelShort } from '@/lib/usageFormat';
-/**
- * HomeUsageDashboard — 首页 (新建对话界面) 的 Token 用量与费用仪表盘。
- *
- * 三个区块:
- *   1. 统计条: 今日 (vs 软日限额) / Token / 本月 (vs 月度预算) / 连续活跃天数 / 近 30 天总额。
- *      今日花费 > 2× 前 7 日均值且 ≥$1 时, 今日格加 warning 色调 + tooltip (异常即时发现)。
- *   2. 活跃热力图 (UsageHeatmap): 近 20 周, 强度 = 当日花费, daily_spend 历史上线即有图。
- *   3. 按模型拆分 (UsageModelBreakdown): 近 30 天, daily_model_usage 从上线起积累。
- *
- * 数据全部由 main 聚合 (useUsageHistory → maker:usage:history), 本组件只渲染;
- * 月度预算复用 useClaudeAccountUsage (与右下角 TodaySpendChip 同口径)。
- *
- * 空态: 仍渲染同尺寸结构,未知数值用 "—" 占位。这样冷启动无 localStorage 快照时,
- * 数据回来只替换内容,不改变新建对话页整体高度。
- * 折叠态只留统计条, 状态存 localStorage。
- */
 
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -44,9 +28,7 @@ import {
 } from '../../../shared/regionalMoney';
 
 const COLLAPSED_STORAGE_KEY = 'homeUsageDashboard.collapsed';
-/** 与 useUsageHistory 的拉取窗口一致 (20 周)。 */
 const HEATMAP_WINDOW_DAYS = 140;
-/** 美元金额展示到分, 1 美分内视为同一今日值, 避免账号快照和本地聚合微小舍入差异隐藏异常提示。 */
 const ACCOUNT_LOCAL_TODAY_MATCH_EPSILON = 0.01;
 const UNKNOWN_VALUE = '—';
 const TOKEN_DISTRIBUTION_TOP_MODELS = 5;
@@ -118,7 +100,6 @@ function writeCollapsedFlag(value: boolean): void {
   try {
     localStorage.setItem(COLLAPSED_STORAGE_KEY, value ? '1' : '0');
   } catch {
-    /* 存不上就只活在本次会话 */
   }
 }
 
@@ -138,7 +119,6 @@ function modelTokenTotal(model: UsageHistoryPayload['models'][number]): number {
   return model.inputTokens + model.outputTokens + model.cacheReadTokens + model.cacheCreateTokens;
 }
 
-/** 单个统计格: 值在上 (14px semibold), 标签在下 (11px tertiary)。 */
 function StatCell({
   value,
   label,
@@ -175,12 +155,10 @@ export function HomeUsageDashboard(): React.JSX.Element {
   const [emptyLayoutHistory] = useState<UsageHistoryPayload>(() =>
     createEmptyUsageHistoryPayload(),
   );
-  // 收起态暂停消费推送订阅 (展开瞬间 hook 自动补拉一次) — 收起用户零后台刷新成本
   const [currency, setCurrency] = useState<MoneyCurrency>();
   const { history, refreshing: usageRefreshing } = useUsageHistory({ currency, paused: collapsed, userId: user?.id });
   const layoutHistory = history ?? emptyLayoutHistory;
   const hasHistoryData = history !== null;
-  // 月度预算与右下角 chip 同源 (XD gateway key 的 LiteLLM spend, 与 vendor 无关)
   const claudeQuota = useClaudeAccountUsage(true);
 
   const hasMonthly = !!claudeQuota && claudeQuota.maxBudget > 0;
@@ -222,8 +200,6 @@ export function HomeUsageDashboard(): React.JSX.Element {
       })
     : null;
 
-  // token 数据来自 daily_model_usage (从上线起积累)。还没攒出数据时显示占位,
-  // 不显示误导性的 0,同时保持统计条列数稳定。
   const hasTokens = layoutHistory.totals.last30DaysTokens > 0;
   const tokenValue =
     hasHistoryData && hasTokens
@@ -277,7 +253,6 @@ export function HomeUsageDashboard(): React.JSX.Element {
       })
     : null;
 
-  // 折叠态的一行摘要: 今日 $ (异常标橙) · Token · 连续天数 · 近 30 天 $
   const collapsedSummary = (
     <span className="min-w-0 flex-1 truncate text-right text-11 leading-[1.636] tabular-nums text-[var(--text-tertiary)]">
       <span className={cn(showLocalSpendAnomaly && 'font-medium text-[var(--warning-accent)]')}>
@@ -303,14 +278,12 @@ export function HomeUsageDashboard(): React.JSX.Element {
 
   return (
     <div
-      // 折叠态整条可点击展开 (不只 chevron); 展开态只留 chevron 收起, 避免操作图表误触
       onClick={collapsed ? toggleCollapsed : undefined}
       className={cn(
         'w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-3.5',
         collapsed && 'cursor-pointer transition-colors hover:bg-[var(--surface-elevated)]',
       )}
     >
-      {/* 头部: 标题 + (折叠态) 一行摘要 + 折叠 chevron */}
       <div className={cn('flex items-center justify-between gap-3', !collapsed && 'mb-2.5')}>
         <span className="flex shrink-0 items-center gap-2 text-12 font-medium text-[var(--text-secondary)]">
           <span>{t('usageDashboard.title')}</span>
@@ -334,7 +307,6 @@ export function HomeUsageDashboard(): React.JSX.Element {
         <button
           type="button"
           onClick={(e) => {
-            // 折叠态外层卡片也有 toggle onClick — 拦掉冒泡防止开了又关
             e.stopPropagation();
             toggleCollapsed();
           }}
@@ -348,7 +320,6 @@ export function HomeUsageDashboard(): React.JSX.Element {
         </button>
       </div>
 
-      {/* 统计条 (仅展开态; 折叠态信息已并入头部摘要行) */}
       {!collapsed && (
         <div className="flex gap-2">
           <StatCell
@@ -383,7 +354,6 @@ export function HomeUsageDashboard(): React.JSX.Element {
         </div>
       )}
 
-      {/* 展开区: 热力图 + 右栏 (按模型拆分; 拆分数据未积累出来前退化为每日总额柱状图) */}
       {!collapsed && (
         <div className="mt-3.5 flex items-start gap-5">
           <div className="min-w-0 flex-1">
@@ -394,9 +364,6 @@ export function HomeUsageDashboard(): React.JSX.Element {
             />
           </div>
           <div className="min-w-0 flex-1 self-stretch border-l border-[var(--border-default)] pl-5">
-            {/* 右栏: 每日堆叠柱状图 (高=日总额, 分段=模型构成)。不放图例 — 每日模型
-                明细全在柱子 hover tooltip 里 (省空间, 用户确认的取舍)。
-                拆分数据未积累出来前柱子整根中性色 + 一行积累提示。 */}
             <div className="mb-1.5 text-11 text-[var(--text-tertiary)]">
               {t('usageDashboard.dailyTotalsTitle')}
             </div>

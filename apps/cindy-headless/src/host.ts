@@ -13,14 +13,12 @@ import { assertSafeExecutionProfile, CINDY_HEADLESS_VERSION, CINDY_UPSTREAM_COMM
 import { buildCodexGatewayArgs } from './gateway-config.js';
 import { HeadlessRemoteMcpProvider, inspectPiProjectWorkspaceResources, piProjectResourcesEvidence, piProjectSkillDenials, resolveNativeProviders, resolvePiProjectTrust, resolveTurns, type HeadlessTurnInput, type PiProjectWorkspaceResources } from './headless-integrations.js';
 
-/** Use Session's product-turn boundary, not an intermediate SDK done/idle. */
 export function isHeadlessTerminalEvent(
   event: AgentEvent,
   session: { getObservedCurrentTurnTerminal(): { kind: 'none' | 'done' | 'error' } },
   turnAttemptToken: number | undefined,
 ): boolean {
   if (turnAttemptToken === undefined || event.turnScope === 'background') return false;
-  // Session tags the current foreground attempt; untagged tails may belong to the previous turn.
   if (event.turnAttemptToken !== turnAttemptToken) return false;
   return isTerminalTurnEvent(event) && session.getObservedCurrentTurnTerminal().kind !== 'none';
 }
@@ -254,8 +252,6 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
       resolvePiAgentHome: () => path.join(stateDir, 'pi-agent-home'),
       ...(profile.nativeProviders ? { resolvePiNativeProviders: async () => resolveNativeProviders(profile) } : {}),
       ...(profile.piProjectSkills?.enabled ? { resolvePiProjectTrustInput: async () => piProjectTrust } : {}),
-      // Pi 0.85.x loads in-repo project Skills in place for local root tasks. A
-      // profile that did not approve a Skill must still not see it.
       ...(piSkillDenials.length > 0 ? { getDisabledSkillPaths: () => piSkillDenials } : {}),
       preparePiExtraSpawnConfig: async () => {
         const remote = piRemoteMcpConfig(profile);
@@ -546,8 +542,6 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   const piProjectTrust = profile.agentBackend === 'pi' && profile.piProjectSkills?.enabled
     ? await resolvePiProjectTrust(absoluteWorkingDir, profile.piProjectSkills)
     : null;
-  // Pi 0.85.x loads local root task project resources in place, so Headless
-  // inspects the workspace itself to keep the frozen profile decisive.
   const piProjectResources: PiProjectWorkspaceResources | null = profile.agentBackend === 'pi'
     ? await inspectPiProjectWorkspaceResources(absoluteWorkingDir)
     : null;
@@ -588,20 +582,13 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
     if (deadlineKilled) timeoutReachedAtMs = Date.now() - startedAt;
     if ((deadlineKilled || terminationSignal) && session) {
       await session.abort().catch(() => undefined);
-      // If the deadline fired, the agent binary may be stuck in a streaming
-      // HTTP request that never checks abort signals. Force-kill the maker
-      // process immediately so resources are freed without waiting.
-      try { await runtime?.maker.shutdown(); } catch { /* best-effort force kill */ }
+      try { await runtime?.maker.shutdown(); } catch { }
     }
   } finally {
     if (timer) clearTimeout(timer);
   }
-  // Claude may emit the final `done` event while closing the SDK session. Flush
-  // it before extracting provider usage so Harbor receives real token counts.
-  // Cleanup is outside the scoring budget, but it must remain bounded so
-  // artifact persistence can finish during the outer harness grace period.
   const CLOSE_DEADLINE_MS = 5_000;
-  try { await Promise.race([session?.close(), new Promise((_, reject) => setTimeout(() => reject(new Error('CLOSE_TIMEOUT')), CLOSE_DEADLINE_MS))]); } catch { /* artifact writing must still run */ }
+  try { await Promise.race([session?.close(), new Promise((_, reject) => setTimeout(() => reject(new Error('CLOSE_TIMEOUT')), CLOSE_DEADLINE_MS))]); } catch { }
   const usage = session?.getUsageSnapshot() ?? { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   const providerUsage = extractProviderUsage(events, profile.agentBackend);
   if (providerUsage.normalizedUsage.costUsd === 0 && usage.costUsd > 0) providerUsage.normalizedUsage.costUsd = usage.costUsd;
@@ -642,9 +629,9 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   };
   const identity = { schemaVersion: 2, runId, cellId, attemptId, manifestDigest, benchmark, benchmarkRevision: process.env.CINDY_BENCHMARK_REVISION ?? null, taskId, repetition, profileId: profile.id, profileDigest: resolved.profileDigest, systemPromptDigest: resolved.systemPromptDigest, agentBackend: profile.agentBackend, agentBinaryVersion: profile.agentBinaryVersion, cindyCliVersion: CINDY_HEADLESS_VERSION, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, harborVersion: process.env.HARBOR_VERSION ?? null, litellmVersion: process.env.LITELLM_VERSION ?? null, requestedModelId: profile.model.requestedId, actualModelId, provider: profile.model.provider, actualEndpoint, upstreamProvider, routeId: profile.model.routeId ?? null, observedModels, requestIds, identityEvidence, containerSandbox: profile.containerSandbox ?? false, projectContext: profile.projectContext, projectContextInjected: projectContext.injected, projectContextDigest: projectContext.digest, makerMemory: profile.makerMemory, nativeMemory: profile.nativeMemory, attachments: profile.inputPolicy?.attachments ?? false, customMcpServers: profile.mcpServers?.map((server) => server.id) ?? [], nativeProviders: profile.nativeProviders?.map((provider) => provider.id) ?? [], piProjectSkills: profile.piProjectSkills?.enabled ?? false, piProjectSkillsRevision: piSkillsEvidence.revision, piProjectSkillsCount: piSkillsEvidence.count, piProjectResources: piResourcesEvidence };
   const result = { schemaVersion: 2, status, resultClass: standard, reward, runId, cellId, attemptId, manifestDigest, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, benchmark, benchmarkRevision: process.env.CINDY_BENCHMARK_REVISION ?? null, taskId, repetition, sessionId: session?.id ?? null, turnsCount: turns.length > 0 ? turns.length : 1, durationMs: Date.now() - startedAt, timedOut: deadlineKilled, timeoutOwner, timeoutMs, timeoutReachedAtMs, error: effectiveError ?? null, terminalError: terminalError?.data ?? null, eventsCount: events.length, retries: Number(process.env.CINDY_RETRY_COUNT ?? '0') || 0, replacesAttemptId: process.env.CINDY_REPLACES_ATTEMPT_ID ?? null };
-  try { await runtime?.maker.shutdown(); } catch { /* best effort cleanup */ }
-  try { await runtime?.shutdownBridge(); } catch { /* best effort cleanup */ }
-  try { runtime?.sessionStorage.close(); } catch { /* best effort cleanup */ }
+  try { await runtime?.maker.shutdown(); } catch { }
+  try { await runtime?.shutdownBridge(); } catch { }
+  try { runtime?.sessionStorage.close(); } catch { }
   const normalizedEvents = normalizeTraceEvents(events);
   await Promise.all([
     writeFile(path.join(absoluteOutputDir, 'stderr.log'), '', { encoding: 'utf8', flag: 'a' }),

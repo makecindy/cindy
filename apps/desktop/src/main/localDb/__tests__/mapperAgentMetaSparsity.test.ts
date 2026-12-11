@@ -10,13 +10,6 @@ import {
 } from '../mapper';
 import { patchMessageAgentMetaWithResultRow } from '../messageMutations';
 
-// 测试价值（engineering-conventions.md §3.2）：
-// 1. 依据：sessionEventPreparation 在活跃轮次子事件上附带默认 botPrivateReply:false 与
-//    botTaskCoordination:false；持久层查询与旧版本历史读取对缺省/NULL 与 false 语义一致。
-// 2. 覆盖缺口：验证新写入行收敛为 NULL/精简 JSON、显式终态 false（samplingAttemptPending/turnCompleted）保留、
-//    以及旧版本遗留含 false 的行在回读、SQL 过滤和补丁更新下的向后/降级兼容性。
-// 3. 最小失败输入：{ botPrivateReply: false, botTaskCoordination: false } 落库，及对含该旧格式的行执行 patchMessageAgentMetaWithResultRow。
-// 4. tier：unit（内存合成 SQLite，耗时 < 50ms）。
 describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless agent_meta sparsification', () => {
   it('collapses default-false bot routing flags to null when no other metadata exists', () => {
     const row = messageCreateToRow(
@@ -100,7 +93,6 @@ describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless a
         );
         INSERT INTO sessions VALUES ('s1', 'active', NULL);
       `);
-      // Legacy row written by older version with explicit false flags, new sparse NULL row, and private-reply row.
       sqlite
         .prepare(
           'INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)',
@@ -142,7 +134,6 @@ describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless a
         .prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)')
         .run('priv', 'c-priv', 's1', 'assistant', '"private"', '{"botPrivateReply":true}', 1002);
 
-      // Exact predicate from localDb/ipc/bots.ts: public visibility matches both legacy false and sparse NULL.
       const publicIds = sqlite
         .prepare(
           `SELECT id FROM messages

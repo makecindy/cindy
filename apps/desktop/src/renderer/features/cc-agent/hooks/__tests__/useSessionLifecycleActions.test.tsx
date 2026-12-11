@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 
-import { act, renderHook } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  getStickySessionDeviceId: vi.fn(),
+  getByFilter: vi.fn(),
+  getVisibleMergedRemoteSessions: vi.fn(),
   setStatus: vi.fn(),
   resolveStatusWriteTarget: vi.fn(),
   refreshSessions: vi.fn(),
@@ -64,9 +68,14 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({
+  getStickySessionDeviceId: mocks.getStickySessionDeviceId,
+}));
+
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     beginPendingStatus: mocks.beginPendingStatus,
+    getVisibleMergedRemoteSessions: mocks.getVisibleMergedRemoteSessions,
     applyPatch: mocks.applyRemotePatch,
     completePendingStatus: mocks.completePendingStatus,
     rollbackPendingStatus: mocks.rollbackPendingStatus,
@@ -85,6 +94,7 @@ vi.mock('@/lib/sessionsBus', () => ({
 vi.mock('@/lib/sessionsStore', () => ({
   sessionsStore: {
     beginStatusTransition: mocks.beginStatusTransition,
+    getByFilter: mocks.getByFilter,
     beginStatusTransitionWhenReady: mocks.beginStatusTransitionWhenReady,
     completeStatusTransition: mocks.completeStatusTransition,
     rollbackStatusTransition: mocks.rollbackStatusTransition,
@@ -107,12 +117,21 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
+import { beginOfflineArchiveReplayWrite } from '@/features/device-link/offlineInboxIntentsStore';
+import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
 import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  setDataOwnerGeneration(null);
+  mocks.getStickySessionDeviceId.mockReset();
+  mocks.getByFilter.mockReturnValue([]);
+  mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
   window.history.replaceState(null, '', '#/cc-agent/session-1');
   mocks.getRunningSnapshot.mockReturnValue(new Map());
   clearRemoteSessionActivity();
@@ -159,12 +178,136 @@ beforeEach(() => {
   mocks.cleanupStagedChatAttachments.mockClear();
 });
 
+it('preserves the newest Archive when it follows an in-flight offline Undo of the same task', async () => {
+  const target = { kind: 'device-link', deviceId: 'device-1' } as const;
+  const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+  const finishReplay = beginOfflineArchiveReplayWrite(target.deviceId, 'session-1');
+  let undo!: Promise<boolean>;
+  let archive!: Promise<unknown>;
+  await act(async () => {
+    undo = undoQueuedOfflineArchive(target.deviceId, 'session-1', result.current.unarchiveSession);
+    archive = result.current.runSessionAction('session-1', 'archive', {
+      activeSessionId: null, statusWriteTarget: target,
+    });
+    await result.current.runSessionAction('session-1', 'archive', {
+      activeSessionId: null, statusWriteTarget: { kind: 'device-link', deviceId: 'other-device' },
+    });
+  });
+  expect(mocks.setStatus).toHaveBeenCalledExactlyOnceWith('session-1', 'archived', {
+    kind: 'device-link', deviceId: 'other-device',
+  });
+  await act(async () => {
+    finishReplay();
+    await undo;
+    await archive;
+  });
+  expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
+  expect(mocks.setStatus).toHaveBeenNthCalledWith(3, 'session-1', 'archived', target);
+});
+
+describe('explicit remote archive in the all-tasks view', () => {
+  it('commits the new router view before the exact remote archive can dispatch', async () => {
+    window.history.replaceState(null, '', '#/cc-agent/remote-session');
+    mocks.getStickySessionDeviceId.mockReturnValue('remote-host');
+    let archive: Promise<unknown> | undefined;
+    function Conversation() {
+      const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'all' });
+      return <button type="button" onClick={() => {
+        archive = runSessionAction('remote-session', 'archive', {
+          activeSessionId: 'remote-session',
+          statusWriteTarget: { kind: 'device-link', deviceId: 'remote-host' },
+          prepareArchive: async () => true,
+        });
+      }}>Archive current remote task</button>;
+    }
+    const router = createHashRouter([
+      { path: '/cc-agent/remote-session', element: <Conversation /> },
+      { path: '/cc-agent/new', element: <div>New task</div> },
+    ]);
+    mocks.navigate.mockImplementationOnce((to, options) => router.navigate(to, options));
+    let viewBeforeHostWrite = '';
+    mocks.setStatus.mockImplementationOnce(async (id, status) => {
+      viewBeforeHostWrite = screen.queryByText('New task') ? 'new' : 'original';
+      return { id, status };
+    });
+    const view = render(<RouterProvider router={router} />);
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Archive current remote task' }));
+        await archive;
+      });
+      expect(viewBeforeHostWrite).toBe('new');
+      expect(screen.queryByRole('button', { name: 'Archive current remote task' })).toBeNull();
+    } finally {
+      view.unmount();
+      router.dispose();
+    }
+  });
+
+  it.each([
+    { route: 'remote-session', currentDevice: 'remote-host', confirm: true, leaves: true, writes: true },
+    { route: 'remote-session', currentDevice: 'remote-host', confirm: false, leaves: false, writes: false },
+    { route: 'remote-session', currentDevice: 'other-host', confirm: true, leaves: false, writes: true },
+    { route: 'remote-session', currentDevice: undefined, confirm: true, leaves: false, writes: true },
+    { route: 'other-session', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+    { route: 'files/remote-session?device=other-host', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+    { route: 'files/remote-session?device=remote-host', currentDevice: 'other-host', confirm: true, leaves: true, writes: true },
+    { route: 'files/remote-session', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+    { route: 'remote-session?device=local', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+  ])('exits only an accepted archive of the exact remote conversation ($route, $currentDevice, $confirm)', async ({
+    route, currentDevice, confirm, leaves, writes,
+  }) => {
+    window.history.replaceState(null, '', '#/cc-agent/' + route);
+    mocks.getStickySessionDeviceId.mockReturnValue(currentDevice);
+    mocks.getByFilter.mockReturnValue([{ id: 'remote-session' }]);
+    mocks.getVisibleMergedRemoteSessions.mockReturnValue([
+      { id: 'remote-session', deviceLinkDeviceId: 'remote-host' },
+      { id: 'remote-session', deviceLinkDeviceId: 'other-host' },
+    ]);
+    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+    const target = { kind: 'device-link', deviceId: 'remote-host' } as const;
+    const prepareArchive = vi.fn(async () => confirm);
+    await act(async () => {
+      await result.current.runSessionAction('remote-session', 'archive', {
+        activeSessionId: 'remote-session', statusWriteTarget: target, prepareArchive,
+      });
+    });
+    expect(mocks.navigate).toHaveBeenCalledTimes(leaves ? 1 : 0);
+    if (writes) expect(mocks.setStatus).toHaveBeenCalledExactlyOnceWith('remote-session', 'archived', target);
+    else expect(mocks.setStatus).not.toHaveBeenCalled();
+    if (leaves) {
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+      expect(prepareArchive.mock.invocationCallOrder[0]).toBeLessThan(mocks.navigate.mock.invocationCallOrder[0]);
+      expect(mocks.navigate.mock.invocationCallOrder[0]).toBeLessThan(mocks.setStatus.mock.invocationCallOrder[0]);
+    }
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('explicit local archive in the all-tasks view', () => {
+  it.each([
+    { route: 'session-1', remoteDevice: undefined, leaves: true },
+    { route: 'another-session', remoteDevice: undefined, leaves: false },
+    { route: 'session-1', remoteDevice: 'same-id-remote', leaves: false },
+  ])('keeps navigation scoped to the exact archived task ($route, $remoteDevice)', async ({ route, remoteDevice, leaves }) => {
+    window.history.replaceState(null, '', `#/cc-agent/${route}`);
+    mocks.getStickySessionDeviceId.mockReturnValue(remoteDevice);
+    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', {
+        activeSessionId: 'session-1', statusWriteTarget: { kind: 'local' },
+      });
+    });
+    expect(mocks.navigate).toHaveBeenCalledTimes(leaves ? 1 : 0);
+    expect(mocks.purgeSession).toHaveBeenCalledTimes(remoteDevice ? 0 : 1);
+    if (leaves) {
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+      expect(mocks.navigate.mock.invocationCallOrder[0]).toBeLessThan(mocks.purgeSession.mock.invocationCallOrder[0]);
+    }
+  });
+});
+
 describe('unsent composer draft across archive / restore / delete', () => {
-  // Regression: archive used to call discardDraft like delete, so archive →
-  // restore silently lost the unsent text and deleted the staged attachment
-  // copy, although archive is reversible and asks nothing about the draft.
-  // Real composerDraftStore; unit tier. Failing input before the fix: one
-  // saved draft with a staged `.bin` attachment, then archive.
   const stagedPath = 'C:/cache/chat-attachments/report.bin';
   const saveUnsentDraft = () =>
     saveDraft('session-1', {
@@ -201,9 +344,6 @@ describe('unsent composer draft across archive / restore / delete', () => {
 });
 
 describe('archive uses current state after asynchronous checks', () => {
-  // Regression: remote preflight used to block the optimistic row update.
-  // Unit: a deferred preflight must hide the row before any write/navigation,
-  // then cancellation/failure restores it; a newer intent prevents a late write.
   it.each(['confirm', 'discard', 'cancel', 'fail', 'superseded', 'running'] as const)(
     'updates the remote list during preflight and handles %s', async (outcome) => {
       mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
@@ -235,6 +375,7 @@ describe('archive uses current state after asynchronous checks', () => {
         );
         expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
           state: { workspacePrompt: 'generic' },
+          flushSync: true,
         });
         expect(mocks.completePendingStatus).toHaveBeenCalledOnce();
       } else {
@@ -323,8 +464,6 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // #11574, unit: the ID-only lookup resolves to another computer. Archive and
-  // restore from an explicit inbox row must transition only that row's host.
   it('archives and restores on the explicit row device when the ID lookup points elsewhere', async () => {
     mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'other' });
     const { result } = renderHook(() => useSessionLifecycleActions());
@@ -435,8 +574,6 @@ describe('archive uses current state after asynchronous checks', () => {
 
 describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it('drops the row before navigating away when the row leaves the list', async () => {
-    // active 桶:store 已把行就地移出,高亮随行消失 → 先让行消失,别把
-    // navigate 的整屏视图切换同步渲染堵在前面。
     const { result } = renderHook(() =>
       useSessionLifecycleActions({ includeArchived: 'active' }),
     );
@@ -457,6 +594,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
       state: { workspacePrompt: 'generic' },
+      flushSync: true,
     });
     expect(mocks.completeStatusTransition).toHaveBeenCalledWith(
       { sessionId: 'session-1', token: 1 },
@@ -481,8 +619,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   });
 
   it('navigates first when the archived row stays visible in the all bucket', async () => {
-    // 'all' 桶:行只是重排到归档段,还在列表里 → 必须先 paint 掉 isActive 高亮,
-    // 否则会看到"归档后的行在新位置还高亮"。
     const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
 
     await act(async () => {
@@ -495,6 +631,31 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       mocks.beginStatusTransition.mock.invocationCallOrder[0],
     );
   });
+
+  it.each(['active', 'all'] as const)(
+    'restores the last created task workspace when archiving the active local task in the %s bucket',
+    async (includeArchived) => {
+      setDataOwnerGeneration('owner-local');
+      rememberCreatedTaskWorkspace('owner-local', {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: null,
+        workingDir: '/workspace/proj-beta',
+      });
+      const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived }));
+
+      await act(async () => {
+        await result.current.runSessionAction('session-1', 'archive', {
+          activeSessionId: 'session-1',
+        });
+      });
+
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+        flushSync: true,
+      });
+    },
+  );
 
   it('does not navigate when archiving a session that is not the active one', async () => {
     const { result } = renderHook(() =>
@@ -642,6 +803,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
       state: { workspacePrompt: 'generic' },
+      flushSync: true,
     });
     expect(mocks.setStatus).toHaveBeenCalledWith('remote-session', 'archived', {
       kind: 'device-link',
@@ -685,7 +847,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // 两次叠加层都已当帧切换,但恢复的写库要等归档那笔结算,被控端按操作顺序落库。
     expect(mocks.beginPendingStatus).toHaveBeenCalledWith('device-1', 'remote-session', 'active');
     expect(mocks.setStatus.mock.calls.map((call) => call[1])).toEqual(['archived']);
 
@@ -759,8 +920,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
 });
 
 describe('useSessionLifecycleActions delete cache invalidation', () => {
-  // Unit: deleting the last visible task enters the real generic new-task route.
-  // Existing delete tests have no active route and cannot catch a missing default-directory marker.
   it('marks the new-task redirect as generic after deleting the last visible task', async () => {
     window.history.replaceState(null, '', '#/cc-agent/session-1');
     const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'active' }));
@@ -942,8 +1101,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
-  // 2026-11-27: deleting linked automations chosen in the archive dialog must run only
-  // after the archive write succeeds, pass discardWorktreeChanges through, and toast on failure.
   it('deletes confirmed linked automations only after archive write succeeds, and keeps them on archive failure', async () => {
     const schedules = [
       { id: 'sched-local', name: 'PR #1', deviceId: null, deletable: true },
@@ -951,7 +1108,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     ];
     const { result } = renderHook(() => useSessionLifecycleActions());
 
-    // 1. Archive succeeds with discard + deleteSchedules.
     await act(async () => {
       await result.current.runSessionAction('session-1', 'archive', {
         activeSessionId: 'session-1',
@@ -970,7 +1126,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     );
     expect(mocks.toastError).not.toHaveBeenCalled();
 
-    // 2. Archive write fails -> must NOT delete any linked automation.
     mocks.scheduleDelete.mockClear();
     mocks.deviceLinkInvoke.mockClear();
     mocks.toastError.mockClear();
@@ -990,7 +1145,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.deviceLinkInvoke).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
 
-    // 3. Archive succeeds, but schedule delete fails -> surfaces partial failure toast.
     mocks.toastError.mockClear();
     mocks.scheduleDelete.mockRejectedValueOnce(new Error('scheduler busy'));
 
@@ -1008,8 +1162,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
   });
 });
 
-// Unit, lifecycle UI: if the old controlled end cannot confirm deletion, the
-// sidebar keeps the task and displays an unconfirmed state without a retry.
 it('displays an unconfirmed remote deletion as a warning', async () => {
   mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
   mocks.setStatus.mockRejectedValueOnce(new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed'));
@@ -1021,8 +1173,6 @@ it('displays an unconfirmed remote deletion as a warning', async () => {
   expect(mocks.toastError).not.toHaveBeenCalled();
 });
 
-// Unit, lifecycle UI: a minimal read-back receipt must remove the remote row
-// immediately even when the original response and status push were both lost.
 it('applies a confirmed deletion to the original remote shard without a list read', async () => {
   mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
   mocks.setStatus.mockResolvedValueOnce({ id: 'session-1', status: 'deleted' });
@@ -1034,9 +1184,6 @@ it('applies a confirmed deletion to the original remote shard without a list rea
   expect(mocks.toastError).not.toHaveBeenCalled();
 });
 
-// Unit regression: marking a task handled (archive) must reset its saved
-// reading bookmark to latest so when it later returns to Inbox it opens at
-// the newest messages instead of an earlier mid-history anchor; deleting clears it.
 it('resets saved scroll bookmark on archive and clears it on delete', async () => {
   const sessionId = 'session-archive-scroll-reset';
   clearSessionScroll(sessionId);
@@ -1064,7 +1211,6 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
     window.location.hash = prevHash;
   }
 
-  // Deleting a local session removes its scroll memory completely.
   saveSessionScroll(sessionId, {
     windowAnchorKey: 'msg-early',
     viewportTopKey: 'msg-early',

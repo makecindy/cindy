@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Lists the user docs pages that may be out of date after repository changes.
-//
-//   pnpm affected --since <commit> [--until <commit>] [--json]
-//   pnpm affected --files <path> [<path> ...] [--json]
-//
-// Pages are matched through their `sources` frontmatter. Changed files that
-// look user-facing but are not covered by any page are listed separately, so
-// the docs sync job can decide whether a new page is needed.
 import { execFileSync } from 'node:child_process';
 import { REPO_ROOT, findAffectedPages, loadPages } from './lib/pages.mjs';
 

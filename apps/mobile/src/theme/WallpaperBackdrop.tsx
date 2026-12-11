@@ -15,8 +15,6 @@ function StatusBarBacking({ fill, scene }: { fill: string; scene: RefObject<Comp
       setBounds({ localTop: insets.top });
       return;
     }
-    // UIKit can include a navigation bar in the local safe area. Measure the media in window
-    // coordinates so a pane or preview under that bar only backs actual system-bar pixels.
     scene.current?.measureInWindow((_x, y) => {
       if (current === revision.current) setBounds({ localTop: insets.top, windowY: y });
     });
@@ -32,8 +30,6 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   image: ImageSourcePropType; video?: number | string; aspect: number; focus: number; appearance?: WallpaperAppearance;
 }) {
   const { mode, colors } = useTheme();
-  // Native blur is needed only for a selected scene. Plain task screens should
-  // not initialize Expo's blur runtime just by importing their backdrop.
   const { BlurTargetView, BlurView } = require('expo-blur') as typeof import('expo-blur');
   const scene = useRef<ComponentRef<typeof View>>(null);
   const blurTarget = useRef<ComponentRef<typeof View>>(null);
@@ -64,9 +60,7 @@ export function WallpaperBackdrop({
   scope = 'effective',
   choice,
 }: {
-  /** `'effective'` follows the active buddy override; `'app'` always renders the global app wallpaper. */
   scope?: WallpaperScope;
-  /** Explicit preview choice (e.g. inside the buddy wallpaper picker). */
   choice?: WallpaperChoice;
 } = {}) {
   const wallpaper = useWallpaper(scope);

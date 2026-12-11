@@ -10,47 +10,29 @@ import { createLogger } from '../logger.js';
 const log = createLogger('agent-island:live-activity');
 const requireNative = createRequire(__filename);
 
-/** Matches `AGENT_ACTIVITY_ADDON_RELATIVE_PATH` in native/agent-island/live-activity/build.mjs. */
 const ADDON_RELATIVE_PATH = 'tools/agent-island/cindy-agent-activity.node';
-/** ActivityKit for Mac apps shipped in macOS 27.3; Darwin and macOS versions match since 26. */
 const MIN_DARWIN_VERSION: readonly [number, number] = [27, 3];
 const MIN_NATIVE_INTERVAL_MS = 1000;
 const START_RETRY_MS = 15_000;
-/** How long the system's "Live Activities allowed" answer is reused before asking again. */
 const SYSTEM_STATUS_TTL_MS = 30_000;
-/** ActivityKit caps a content update at 4 KB; the island's companion thumbnails stay under 2 KB. */
 const MAX_COMPANION_JPEG_LENGTH = 2048;
 
-/**
- * Content of Cindy's single Live Activity, shown in the macOS Dynamic Island (menu bar
- * Live Activity area on Macs without one). Mirrors `CindyAgentActivityAttributes.ContentState`.
- */
 export interface AgentIslandLiveActivityState {
   status: 'running' | 'attention' | 'completed';
   runningCount: number;
-  /** Tasks blocked on the user; kept separate for new-question alerts. */
   attentionCount: number;
-  /** Agent Notch's full badge count, including unread results and companion chats. */
   attentionTotal: number;
   title: string;
-  /** Destination of the displayed task; absent for older payloads. */
   taskUrl?: string;
   detail: string;
-  /** The rest of the work, e.g. "2 more tasks running"; empty when the title says it all. */
   summary: string;
-  /**
-   * Unread finished tasks and their label. Not shown by the widget (extra keys are ignored
-   * natively); they let an alert fire for each newly finished task even while others still run.
-   */
   completedCount: number;
   completedLabel: string;
-  /** The companion the surfaced task speaks for, while it needs the user or has replied. */
   companion?: AgentIslandLiveActivityCompanion;
   mascot: string;
   countLabels?: AgentIslandLiveActivityCountLabels;
 }
 
-/** Mirrors `CindyAgentActivityAttributes.Companion`. */
 export interface AgentIslandLiveActivityCompanion {
   hue: string;
   glyph: string;
@@ -76,12 +58,6 @@ export interface AgentIslandLiveActivityStrings {
   waitingCount: (count: number) => string;
 }
 
-/**
- * Projects the island's pill snapshot onto the Live Activity, preserving its badge
- * counts and surfaced task's phase; nothing left means no activity.
- * `companion` is the identity of the task the pill surfaces (its title already names
- * the companion); it replaces the mascot once that task needs the user or has replied.
- */
 export function agentIslandLiveActivityStateFromPill(
   pill: AgentIslandPillSnapshot,
   mascot: string,
@@ -135,24 +111,17 @@ function liveActivityStatusFromPill(
     return { ...base, status: 'running', detail: strings.running, summary: running > 1 ? strings.runningCount(running) : '' };
   }
   if (pill.priorityStatus === 'completed' || pill.priorityStatus === 'error') {
-    // Unread results include failures; say so rather than "completed".
     const detail = pill.priorityStatus === 'error' ? strings.error : strings.completed;
     return { ...base, status: 'completed', detail, summary: running > 0 ? strings.alsoRunningCount(running) : '' };
   }
   return null;
 }
 
-/**
- * Briefly expands the activity when something new needs the user: another task asks
- * for input, or work finished. Count drops and progress updates stay quiet.
- */
 function alertFor(
   previous: AgentIslandLiveActivityState | null,
   next: AgentIslandLiveActivityState,
 ): { title: string; body: string } | undefined {
   const asksMore = next.attentionCount > (previous?.attentionCount ?? 0);
-  // The surfaced task can change without any new work finishing (e.g. reading a
-  // result). Only count increases represent a new completion, not status changes.
   const finishedMore = previous !== null && next.completedCount > previous.completedCount;
   if (!asksMore && !finishedMore) return undefined;
   if (finishedMore && next.status !== 'completed' && next.status !== 'attention') {
@@ -169,7 +138,6 @@ interface NativeReply {
   ok?: boolean;
   result?: string;
   error?: string;
-  /** `status` only: the user allows Cindy's Live Activities in System Settings. */
   enabled?: boolean;
 }
 
@@ -179,7 +147,6 @@ export interface AgentIslandLiveActivityDeps {
   load: () => NativeAgentActivity | null;
   now: () => number;
   appName: string;
-  /** A Cindy window is on screen, so ActivityKit would accept a start right now. */
   hasVisibleWindow: () => boolean;
 }
 
@@ -218,26 +185,17 @@ function sameState(a: AgentIslandLiveActivityState | null, b: AgentIslandLiveAct
     && a.mascot === b.mascot;
 }
 
-/**
- * Keeps at most one Cindy Live Activity in step with the island state. ActivityKit only
- * accepts a start from the app process while it has a visible window (`visibility`), and
- * later updates from the background, so a refused start waits for the next window focus
- * or a short retry instead of failing the feature. Native calls are coalesced to one per
- * second, keeping only the latest state.
- */
 export class AgentIslandLiveActivity {
   private readonly deps: AgentIslandLiveActivityDeps;
   private native: NativeAgentActivity | null | undefined;
   private enabled = true;
   private suppressed = false;
   private desired: AgentIslandLiveActivityState | null = null;
-  /** What ActivityKit shows now; `undefined` until the first native call. */
   private applied: AgentIslandLiveActivityState | null | undefined;
   private active = false;
   private lastNativeAt = Number.NEGATIVE_INFINITY;
   private retryAfter = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  /** The last start was refused for a reason a window cannot fix (not `visibility`). */
   private startBlocked = false;
   private systemAllowed = false;
   private systemCheckedAt = Number.NEGATIVE_INFINITY;
@@ -254,7 +212,6 @@ export class AgentIslandLiveActivity {
     };
   }
 
-  /** The OS supports Live Activities and this build ships the addon. */
   isSupported(): boolean {
     return this.loadNative() !== null;
   }
@@ -265,11 +222,6 @@ export class AgentIslandLiveActivity {
     this.schedule();
   }
 
-  /**
-   * Suppresses the Live Activity while a local privacy screen covers this Mac
-   * so Cindy's own task status and alert pop-ups never show above the cover.
-   * Ends any running Live Activity immediately and resumes syncing once lifted.
-   */
   setSuppressed(suppressed: boolean): void {
     if (this.suppressed === suppressed) return;
     this.suppressed = suppressed;
@@ -293,12 +245,6 @@ export class AgentIslandLiveActivity {
     this.schedule();
   }
 
-  /**
-   * Whether task alerts reach the user through the Live Activity, so the OS notification
-   * for the same event can be skipped (like Agent Notch does). Only while the user allows
-   * it in System Settings and it is showing, or a visible window would let it start;
-   * otherwise the notification is the only alert and must still be sent.
-   */
   ownsAlerts(): boolean {
     const native = this.loadNative();
     if (!native || !this.enabled || this.suppressed || this.startBlocked) return false;
@@ -316,11 +262,9 @@ export class AgentIslandLiveActivity {
     return this.systemAllowed && (this.active || this.deps.hasVisibleWindow());
   }
 
-  /** A Cindy window became visible: a start refused for `visibility` can succeed now. */
   notifyWindowVisible(): void {
     if (this.active || this.suppressed || this.retryAfter === 0) return;
     this.retryAfter = 0;
-    // Replace the pending back-off timer so the retry happens now.
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.schedule();
@@ -329,7 +273,6 @@ export class AgentIslandLiveActivity {
   dispose(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    // Quitting: let ActivityKit confirm the end so the system island does not keep a stale task.
     if (this.native && (this.active || this.applied === undefined)) this.call({ action: 'end', wait: true });
     this.active = false;
   }
@@ -369,7 +312,6 @@ export class AgentIslandLiveActivity {
     const target = this.target();
     if (this.applied !== undefined && sameState(this.applied, target) && (target === null || this.active)) return;
     if (this.applied === undefined) {
-      // Clears activities a previous run left behind after a crash or forced quit.
       this.call({ action: 'end' });
       this.applied = null;
     }
@@ -381,7 +323,6 @@ export class AgentIslandLiveActivity {
       this.applied = null;
       return;
     }
-    // Only an update can alert; a fresh start already shows up on its own.
     const alert = this.active ? alertFor(this.applied ?? null, target) : undefined;
     const reply = this.call({ action: 'sync', appName: this.deps.appName, state: target, alert });
     if (reply?.ok) {

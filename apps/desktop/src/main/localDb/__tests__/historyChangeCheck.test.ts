@@ -4,8 +4,6 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { hasConversationChanges, readTaskArchiveHumanRevision } from '../historyChangeCheck';
 
-// DB tier: exercise the production existence query against real SQLite. A scheduled
-// turn is the minimal self-wake regression; a human reply in that session must still wake.
 let db: Database.Database;
 afterEach(() => {
   clearCurrentDbClient();
@@ -51,8 +49,6 @@ it('ignores scheduled turns while retaining human replies, malformed origins and
   expect(await hasConversationChanges(20, 22)).toBe(false);
 });
 
-// #14888, DB tier: a phone may evict all messages before a PR merges. Only a new
-// human row in the same task may invalidate its saved host revision.
 it('changes the archive revision for human messages including official IM hooks', async () => {
   openHistory();
   const add = (id: string, session: string, at: number, meta: object | null) =>
@@ -71,7 +67,6 @@ it('changes the archive revision for human messages including official IM hooks'
   expect(await readTaskArchiveHumanRevision('s')).not.toBe(human);
 });
 
-// #14888, DB tier: manually archived tasks retain their messages and must stop polling.
 it('stops issuing an archive revision once the task is archived', async () => {
   openHistory();
   expect(await readTaskArchiveHumanRevision('s')).toBe('empty');

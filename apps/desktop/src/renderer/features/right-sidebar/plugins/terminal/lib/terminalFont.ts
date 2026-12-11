@@ -3,7 +3,6 @@ import type { Terminal } from '@xterm/xterm';
 import { DEFAULT_TERMINAL_FONT_FAMILY } from '@/../shared/appearanceSettings';
 import type { TerminalFontSettings } from './useTerminalFontSettings';
 
-/** Applies font options only when loaded and measurable, without owning the PTY or focus. */
 export function createTerminalFontController(
   terminal: Terminal,
   canMeasure: () => boolean,
@@ -26,8 +25,6 @@ export function createTerminalFontController(
     if (terminal.options.fontFamily === next.family && terminal.options.fontSize === next.size) {
       return false;
     }
-    // xterm measures character cells when these options change. Assigning a
-    // webfont before loading it, then only fitting, would retain fallback metrics.
     terminal.options.fontFamily = next.family;
     terminal.options.fontSize = next.size;
     onApplied();
@@ -54,7 +51,6 @@ export function createTerminalFontController(
           flush();
         });
       };
-      // System fonts can resolve to an empty FontFace list; that is still success.
       try {
         if (!document.fonts?.load) {
           ready(family);

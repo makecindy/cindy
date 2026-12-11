@@ -1,34 +1,3 @@
-/**
- * agents converter: .claude/agents/<name>.md ↔ .codex/agents/<name>.toml
- *
- * Claude 端 (.md):
- *   ---
- *   name: foo
- *   description: bar
- *   tools: [Read, Write]
- *   model: sonnet
- *   ---
- *   <markdown body>
- *
- * Codex 端 (.toml) — 字段名严格按官方文档
- * (https://developers.openai.com/codex/subagents):
- *   name = "foo"
- *   description = "bar"
- *   developer_instructions = """<markdown body>"""
- *   model = "gpt-5.4"
- *   model_reasoning_effort = "high"
- *   sandbox_mode = "..."
- *
- * 字段映射(双向):
- *   Claude prompt body  ↔  Codex developer_instructions
- *   Claude reasoning_effort  ↔  Codex model_reasoning_effort
- *   Claude permission_mode  ↔  Codex sandbox_mode
- *
- * Model 字段不做术语替换,而是按 mapModel() 显式映射(claude haiku → gpt-5.4-mini 等)。
- *
- * 子项粒度处理:subItems 列出每个缺失的 agent,逐个独立转换。任意失败不阻塞其他。
- */
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
@@ -49,7 +18,6 @@ interface AgentFields {
   description?: string;
   tools?: string[] | string;
   model?: string;
-  // 其他字段透传
   [key: string]: unknown;
 }
 
@@ -57,8 +25,6 @@ interface ParsedAgent {
   fields: AgentFields;
   body: string;
 }
-
-// ── Field name & model mapping ──────────────────────────────────────────────
 
 const FIELD_RENAME_TO_CODEX: Record<string, string> = {
   reasoning_effort: 'model_reasoning_effort',
@@ -68,34 +34,19 @@ const FIELD_RENAME_TO_CLAUDE: Record<string, string> = Object.fromEntries(
   Object.entries(FIELD_RENAME_TO_CODEX).map(([k, v]) => [v, k]),
 );
 
-/** Model 不允许参与术语替换:rewriteFields 跳过它,由 mapModel 显式翻译。 */
 const MODEL_FIELD = 'model';
 
-/**
- * Claude → Codex model mapping.
- * 取自 packages/maker-core/src/agents/claude-code/index.ts (CLAUDE_MODELS)
- *  与 packages/maker-core/src/agents/codex/index.ts (CODEX_MODELS)。
- *
- * 哲学:同档位互转(top-tier → top-tier,lightweight → lightweight)。
- * 未知值 → 退化到目标端最强模型。
- */
 function mapModelToCodex(claudeModel: string): string {
   const m = claudeModel.toLowerCase();
-  // Haiku / mini → mini
   if (m.includes('haiku') || m.includes('mini')) return 'gpt-5.4-mini';
-  // Opus / Sonnet / 其他 → top-tier
   return 'gpt-5.4';
 }
 
 function mapModelToClaude(codexModel: string): string {
   const m = codexModel.toLowerCase();
-  // mini / spark → haiku (lightweight)
   if (m.includes('mini') || m.includes('spark')) return 'claude-haiku-4-5';
-  // gpt-5.5 / gpt-5.4 / 其他 → top-tier
   return 'claude-opus-4-7';
 }
-
-// ── Parse / render ──────────────────────────────────────────────────────────
 
 function parseClaudeMd(raw: string): ParsedAgent {
   const m = raw.match(FRONTMATTER_RE);
@@ -111,16 +62,10 @@ function parseClaudeMd(raw: string): ParsedAgent {
       fields = parsed as AgentFields;
     }
   } catch {
-    // YAML parse fail → 退化为没有 frontmatter
   }
   return { fields, body };
 }
 
-/**
- * 递归对 string 值做术语替换。
- *  - `model` 字段跳过(由调用方用 mapModel 显式翻译)
- *  - 其他类型透传
- */
 function rewriteFields(
   obj: Record<string, unknown>,
   direction: MigrationItem['direction'],
@@ -128,7 +73,7 @@ function rewriteFields(
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (k === MODEL_FIELD) {
-      out[k] = v; // 不替换字符串内容,后面专门处理
+      out[k] = v;
       continue;
     }
     if (typeof v === 'string') {
@@ -144,7 +89,6 @@ function rewriteFields(
   return out;
 }
 
-/** 应用字段名重命名(reasoning_effort → model_reasoning_effort 等)。 */
 function renameFields(
   obj: Record<string, unknown>,
   table: Record<string, string>,
@@ -163,7 +107,6 @@ function renderCodexToml(parsed: ParsedAgent, direction: 'to-codex'): string {
     out.model = mapModelToCodex(parsed.fields.model);
   }
   if (parsed.body.trim()) {
-    // Claude 端的 markdown body → Codex 端的 developer_instructions
     out.developer_instructions = rewriteTerms(parsed.body, direction);
   }
   return stringifyToml(out);
@@ -179,7 +122,6 @@ function parseCodexToml(raw: string): ParsedAgent {
   } catch {
     return { fields: {}, body: '' };
   }
-  // 抽出 developer_instructions 当 body
   const body = typeof fields.developer_instructions === 'string' ? fields.developer_instructions : '';
   delete fields.developer_instructions;
   return { fields, body };
@@ -201,12 +143,10 @@ async function convertOne(
   targetPath: string,
   direction: MigrationItem['direction'],
 ): Promise<MigrationStepStatus> {
-  // 二次校验
   try {
     await fs.access(targetPath);
     return 'skipped';
   } catch {
-    /* not exists, proceed */
   }
 
   const raw = await fs.readFile(sourcePath, 'utf8');
@@ -215,7 +155,6 @@ async function convertOne(
   if (direction === 'to-codex') {
     const parsed = parseClaudeMd(raw);
     if (!parsed.fields.name) {
-      // 无合法 name 视为 skipped(避免生成无效 TOML 文件)
       return 'skipped';
     }
     outContent = renderCodexToml(parsed, 'to-codex');

@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * PR 徽标在本机 gh 缺失 / 未登录时的引导判定(prGuidanceFor / prFailureCopyKey)
- * 与输入框预填事件总线(insertPromptIntoComposer / subscribePromptInsert)。
- *
- * 不变量:只有本机、可写输入框的任务上,gh-missing / gh-not-logged-in 才把点击变成引导;
- * SSH / device-link / review 只读与其余失败点击仍打开 PR。
- * 预填提示词在已有草稿时必须先 splitBlock,不得拼到最后一个字符后面。
- */
 
 import { describe, expect, it, vi } from 'vitest';
 

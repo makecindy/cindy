@@ -1,4 +1,3 @@
-/** Host-owned favorite configuration copies. No credentials or executable routing data. */
 export const MODEL_FAVORITES_GET = "maker:model-favorites:get";
 export const MODEL_FAVORITES_APPLY = "maker:model-favorites:apply";
 export const MODEL_FAVORITES_CHANGED = "maker:model-favorites:changed";
@@ -10,17 +9,7 @@ export interface RemoteModelFavorite {
   effort?: string;
   fast?: true | "ultrafast";
 }
-/**
- * 插件引擎收藏在收藏通道上的 agent 占位值：旧客户端的 parseModelFavorites 只接受
- * cc / codex / pi，整表校验不通过会整份丢弃。插件引擎靠 acp-plugin: 来源键识别，
- * 新客户端解析时忽略 agent，旧客户端把它当成不认识的供应商静默隐藏、不会错派到内置引擎。
- */
 export const PLUGIN_ENGINE_FAVORITE_WIRE_AGENT = "cc" as const;
-/**
- * 自定义智能路由收藏在收藏通道上的来源键与 agent 占位值：
- * 复用既有 `maker:model-favorites` 跨端同步通道，零新 IPC；旧客户端把
- * `model-group-favorite:` 当成不认识的供应商静默隐藏，不会误派到内置引擎。
- */
 export const MODEL_GROUP_FAVORITE_PROVIDER_ID = "model-group-favorite:" as const;
 export const MODEL_GROUP_FAVORITE_WIRE_AGENT = "cc" as const;
 export function isModelGroupFavoriteProviderId(providerId: unknown): boolean {
@@ -35,20 +24,10 @@ export type ModelFavoriteMutation =
     }
   | { kind: "remove"; expected: RemoteModelFavorite };
 export const MODEL_FAVORITE_TEXT_MAX_LENGTH = 512;
-/**
- * Desktop 本机收藏能放下带分享与成员身份的来源键。收藏通道仍用上面的 512：
- * 更长的键若出现在回复里，旧客户端会整表解析失败。
- */
 export const PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH = 2048;
 const text = (v: unknown, max = MODEL_FAVORITE_TEXT_MAX_LENGTH): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= max;
 
-/**
- * 收藏里「在同账号另一台电脑上运行」的来源：位置编进 providerId，收藏仍存在被控电脑上。
- * 不另加字段 —— 旧版解析会丢掉不认识的字段，把那台电脑的供应商当成被控电脑的同名供应商，
- * 任务就派错了地方；编进 providerId 后旧版只会看到一个不认识的供应商并把这条藏起来。
- * 只用于收藏的存储与匹配，绝不作为模型请求的 providerId。
- */
 const AGENT_DEVICE_FAVORITE_PREFIX = "agent-device-favorite:";
 export interface AgentDeviceFavoriteSource {
   deviceId: string;
@@ -72,11 +51,6 @@ export function parseAgentDeviceFavoriteSource(value: string): AgentDeviceFavori
   }
 }
 
-/**
- * 分享来的模型收藏：键里带分享、成员、供应商与归属区域，存在受邀者账号的收藏里。
- * 投影回目录时才换成真实 providerId，绝不把这个键用于模型请求。
- * 老客户端不认识此前缀，只会把它当成不认识的供应商藏起来，不会派到本机同名供应商。
- */
 const PROVIDER_SHARE_FAVORITE_PREFIX = "provider-share-favorite:";
 export interface ProviderShareFavoriteSource {
   shareId: string;
@@ -108,14 +82,9 @@ export function parseProviderShareFavoriteSource(value: string): {
     return null;
   }
 }
-/**
- * 收藏来源键是否指向本机之外（同账号另一台电脑或分享来的供应商）。按前缀判定：
- * 即使键内容损坏解析不出来，也不能被当成本机供应商。
- */
 export function isNonLocalModelFavoriteSource(providerId: string): boolean {
   return providerId.startsWith(AGENT_DEVICE_FAVORITE_PREFIX) || providerId.startsWith(PROVIDER_SHARE_FAVORITE_PREFIX);
 }
-/** 收藏通道能往返的分享来源键。更长的键 Desktop 本机仍可存，但手机会整表读失败，所以不提供星标。 */
 export function providerShareFavoriteWireKey(source: ProviderShareFavoriteSource): string | null {
   try {
     const key = providerShareFavoriteSource(source);
@@ -156,7 +125,6 @@ export function parseRemoteModelFavorite(
 }
 export function parseModelFavoriteMutation(
   value: unknown,
-  // Local composite source keys may be longer; wire callers retain the default.
   providerIdMaxLength = MODEL_FAVORITE_TEXT_MAX_LENGTH,
 ): ModelFavoriteMutation {
   if (!value || typeof value !== "object")

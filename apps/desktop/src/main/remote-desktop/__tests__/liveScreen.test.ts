@@ -265,13 +265,11 @@ describe('live screen session', () => {
     );
     await session.connect();
     await vi.waitFor(() => expect(response).not.toBeNull());
-    // Still running (the plugin restarted): opened again, and the next offer uses it.
     response!.end();
     await vi.waitFor(() => expect(plugin.open).toHaveBeenCalledOnce());
     await session.connect();
     expect(plugin.open).toHaveBeenCalledOnce();
     expect(ended).not.toHaveBeenCalled();
-    // Shut down: the session ends without waiting for the viewer's next offer.
     vi.mocked(plugin.open).mockRejectedValueOnce(new Error('DESKTOP_SCREEN_NOT_RUNNING'));
     response!.end();
     await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
@@ -375,7 +373,6 @@ describe('live screen session', () => {
     const touch = (phase: string, x: number) =>
       ({ kind: 'touch', touches: [{ id: 0, x, y: 0.5, phase }] }) as never;
     session.input([touch('began', 0.1)]);
-    // A 120 Hz phone keeps sampling while the device takes the first batch.
     for (let i = 1; i <= 50; i++) session.input([touch('moved', 0.1 + i / 100)]);
     session.input([touch('ended', 0.6)]);
     unblock();
@@ -407,7 +404,6 @@ describe('live screen session', () => {
     );
     const key = (code: string) => ({ kind: 'key' as const, code, down: true });
     session.input([key('KeyQ')]);
-    // A held key repeating far faster than the device types.
     for (let i = 0; i < 100; i++) session.input([key('KeyA')]);
     session.input([{ kind: 'press', button: 'home' }]);
     const flood = Array.from({ length: 513 }, () => ({ kind: 'press' as const, button: 'home' }));

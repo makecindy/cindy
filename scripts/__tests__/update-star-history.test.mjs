@@ -2,9 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { observe, renderChart, curve } from '../update-star-history.mjs';
 
-// New README automation: no existing star-history coverage. Unit tier, no I/O.
-// Minimal risks: an unstar, a same-day rerun, a corrupt API count, and a turn in
-// the curve. These exercise the generator's public inputs and rendered outputs.
 const seed = { repository: 'makecindy/cindy', reconstructedThrough: '2026-10-24', points: [['2026-10-24', 100], ['2026-10-25', 120]] };
 
 test('daily observations preserve prior days and actual decreases; same-day reruns replace only today', () => {

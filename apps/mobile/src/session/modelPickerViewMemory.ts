@@ -1,23 +1,11 @@
-/**
- * 模型选择器「上次停在哪」(2026-11-30 用户裁决，2026-12-01 要求手机同样支持；规则见
- * docs/product-rules/model-selector-unified.md §1.6)：打开时停在上次停的那个来源，以及每个来源里上次筛的那一家厂商。
- * 只存在手机上，不同步；按账号 + 被控电脑各记一份(不同电脑的目录不一样)，新建页与各个任务共用。
- * 只记被控电脑自己目录里的来源：别的电脑上的来源不记(恢复它等于一打开选择器就向那台电脑发请求)。
- *
- * 读是同步内存缓存(hydrate 之后可用)，写是同步改缓存再落盘；落盘失败只影响下次冷启动。
- * **除 AsyncStorage 外零 react-native**，node 可测。
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const STORAGE_KEY = 'xdtm:modelPickerView:v1';
-/** 一台电脑最多记这么多个来源的厂商选择；账号 + 电脑的组合最多记这么多份(旧的先丢)。 */
 const MAX_SUBS = 32;
 const MAX_SCOPES = 16;
 
 export interface ModelPickerView {
-  /** 上次停的来源(选择器的来源筛选 id)；没记过为 undefined。 */
   filter?: string;
-  /** 来源 id → 上次在它里面筛的厂商。 */
   subs: Readonly<Record<string, string>>;
 }
 type Stored = Record<string, { filter?: string; subs?: Record<string, string> }>;
@@ -48,11 +36,9 @@ function parse(raw: string | null): Stored {
   return out;
 }
 
-/** 幂等：首次调用从磁盘灌入内存，灌完通知订阅者(打开着的选择器据此停到上次的来源)。 */
 export function hydrateModelPickerView(): Promise<void> {
   hydrating ??= AsyncStorage.getItem(STORAGE_KEY)
     .then((raw) => {
-      // 灌入前这次打开里已经记下的更新，盖在磁盘上的旧值之上。
       cache = { ...parse(raw), ...cache };
     })
     .catch(() => undefined)
@@ -67,17 +53,14 @@ export function subscribeModelPickerView(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
-/** 灌入完成了没有(订阅用的快照)。 */
 export const modelPickerViewHydrated = (): boolean => hydrated;
 
-/** `scope`：账号 + 被控电脑(modelPickerViewScope)。还没灌入或没记过时来源为 undefined。 */
 export function readModelPickerView(scope: string): ModelPickerView {
   const entry = cache[scope];
   return { ...(entry?.filter ? { filter: entry.filter } : {}), subs: entry?.subs ?? {} };
 }
 
 function write(scope: string, next: { filter?: string; subs?: Record<string, string> }): void {
-  // 重新插入让它排到最后：超出上限时先丢最久没动的那一份。
   const { [scope]: _previous, ...rest } = cache;
   cache = Object.fromEntries([...Object.entries(rest), [scope, next]].slice(-MAX_SCOPES));
   void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cache)).catch(() => undefined);
@@ -88,7 +71,6 @@ export function rememberModelPickerFilter(scope: string, filter: string): void {
   write(scope, { ...cache[scope], filter });
 }
 
-/** `brand` 为 null = 回到「全部」，不再记这一个来源的厂商。 */
 export function rememberModelPickerSub(scope: string, filter: string, brand: string | null): void {
   if (!scope) return;
   const subs = Object.entries(cache[scope]?.subs ?? {}).filter(([key]) => key !== filter);
@@ -96,7 +78,6 @@ export function rememberModelPickerSub(scope: string, filter: string, brand: str
   write(scope, { ...cache[scope], subs: Object.fromEntries(subs.slice(-MAX_SUBS)) });
 }
 
-/** 选择器的范围(`[账号, 被控电脑, …]`)里取出记忆用的键；写法不对或没有账号时为空串(不记)。 */
 export function modelPickerViewScope(pickerScope: string): string {
   try {
     const [owner, device] = JSON.parse(pickerScope) as unknown[];

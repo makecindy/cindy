@@ -1,12 +1,3 @@
-/**
- * Host IPC bindings for the `maker-model-favorites` registry family:
- * - `maker:model-favorites:apply`
- * - `maker:model-favorites:get`
- *
- * Delegates directly to Host's `model-favorites.ts` owner-scoped store and emits
- * `MODEL_FAVORITES_CHANGED` on successful writes.
- */
-
 import type { RemoteModelFavorite } from '@cindy/device-link';
 import { applyHostModelFavorite, getHostModelFavorites } from '../agent/model-favorites.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';

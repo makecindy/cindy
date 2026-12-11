@@ -1,11 +1,3 @@
-/**
- * useProjectGroups — Sidebar 分组数据 hook
- * ---------------------------------------------------------------------------
- * 包 `groupSessions` 纯函数并用 useMemo 锁结果，避免 render 时重复计算。
- *
- * Row-only patches reuse membership and ordering, keeping unrelated nodes stable.
- */
-
 import { useMemo, useSyncExternalStore } from 'react';
 import { useStableTranslation } from '@/hooks/useStableTranslation';
 import { createProjectGroupsSelector } from '../lib/projectGroupsSelector';
@@ -16,6 +8,7 @@ import { useRemoteSshHosts } from '@/hooks/useRemoteSshHosts';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import {
   type PersistentLocalProject,
+  type PersistentRemoteProject,
   type ProjectGroupsResult,
   type ProjectNode,
 } from '../lib/projectGrouping';
@@ -30,9 +23,10 @@ export function useProjectGroups(
   includePinnedInProjects: boolean = false,
   persistentLocalProjects?: readonly PersistentLocalProject[],
   localPlatform: string = '',
-  /** Reuse an earlier call when the activity filter did not change its inputs. */
   equivalentResult?: ProjectGroupsResult,
   projectAliasMembers?: readonly Session[],
+  persistentRemoteProjects?: readonly PersistentRemoteProject[],
+  includeEmptyRemoteProjects = true,
 ): ProjectGroupsResult {
   const { i18n } = useStableTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -49,6 +43,8 @@ export function useProjectGroups(
       projectAliasMembers,
       includePinnedInProjects,
       persistentLocalProjects,
+      persistentRemoteProjects,
+      includeEmptyRemoteProjects,
       localPlatform,
       provisionalDraftTaskId,
     });
@@ -61,6 +57,8 @@ export function useProjectGroups(
     projectAliasMembers,
     includePinnedInProjects,
     persistentLocalProjects,
+    persistentRemoteProjects,
+    includeEmptyRemoteProjects,
     localPlatform,
     provisionalDraftTaskId,
   ]);
@@ -69,8 +67,6 @@ export function useProjectGroups(
     [groups.projects],
   );
   const ambiguityKey = JSON.stringify(projectDevices);
-  // Weak keys keep only live grouping nodes. Registry/collision/language changes must
-  // re-enrich even unchanged nodes so remote labels never retain stale names.
   const enrichedProjects = useMemo(
     () => new WeakMap<ProjectNode, ProjectNode>(),
     [sshHosts, ambiguityKey, language],

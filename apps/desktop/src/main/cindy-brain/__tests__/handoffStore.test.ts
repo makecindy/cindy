@@ -1,13 +1,8 @@
-/**
- * Chat files handed to a plugin are host-owned 7-day copies (`handoff:<uuid>`).
- * Rule: docs/dev-rules/plugin-security-and-authoring.md §4 (attachment handoff).
- * Gap: new store; nothing else covers expiry, crash leftovers, isolation or quota.
- * Tier: unit, real filesystem under a mkdtemp root, injected clock.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { createHandoffFolderReceipts, verifiedHandoffDirectory } from '../handoffFolder';
 import { GhostHandoffQuotaError, GhostHandoffStore } from '../handoffStore';
 import { GHOST_HANDOFF_TTL_MS } from '../../../shared/ghost';
 
@@ -20,8 +15,159 @@ function store(now: { value: number }, quota?: { files: number; bytes: number })
 }
 const bytes = (text: string) => new TextEncoder().encode(text);
 
+describe('handoff folder receipts', () => {
+  function fixture(key: (id: string) => string | null = id => id === 'art' ? id : null) {
+    const dir = fs.mkdtempSync(path.join(temp, 'profiles-'));
+    const profile = (name: string) => path.join(dir, name, 'owners', 'synthetic', 'ghost-handoff');
+    let root = profile('desktop');
+    let owner: string | null = 'synthetic:1', hostReady = true;
+    let now = Date.now();
+    const document = {}, opened: string[] = [];
+    const store = new GhostHandoffStore({ root: () => root, now: () => now });
+    const receipts = createHandoffFolderReceipts({ store: () => store, localOwner: () => owner,
+      owner: () => hostReady ? owner : null, key, open: async p => { opened.push(p); return ''; } });
+    const list = () => receipts.list(document, 'art', () => 'art');
+    const add = (name: string, at = root) => store.import('art', [{ name, bytes: bytes(name) }], () => {}, at);
+    return { dir, profile, document, opened, receipts, list, add, expire: () => { now += GHOST_HANDOFF_TTL_MS; },
+      loseHost: () => { hostReady = false; }, loseOwner: () => { owner = null; },
+      switchRoot: () => { root = profile('host'); }, switchOwner: () => { owner = 'synthetic:2'; } };
+  }
+
+  it('matches two physical profiles and delivers the path spelling used by the list', async () => {
+    const f = fixture(), a = f.profile('desktop'), b = f.profile('host');
+    await f.add('a.csv');
+    const { files, source } = await f.list();
+    expect(files.map(file => file.name)).toEqual(['a.csv']);
+    const locate = (root: string, open = false) => f.receipts.folder(f.document, 'art', source, open,
+      async (key, identity) => verifiedHandoffDirectory(root, key, identity));
+    expect(await locate(b, true)).toBeNull();
+    await f.add('b.csv', b);
+    expect(await locate(b, true)).toBeNull();
+    expect(f.opened).toEqual([]);
+    const alias = f.dir + '-alias';
+    fs.symlinkSync(f.dir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const same = path.join(alias, 'desktop', 'owners', 'synthetic', 'ghost-handoff');
+    expect(await locate(same, true)).toBe(path.join(a, 'art'));
+    expect(f.opened).toEqual([path.join(a, 'art')]);
+    expect(await f.receipts.folder({}, 'art', source, true)).toBeNull();
+    expect(await f.receipts.folder(f.document, 'art', source + '-changed', true)).toBeNull();
+    await f.list();
+    expect(await locate(a, true)).toBeNull();
+    expect(f.opened).toHaveLength(1);
+  });
+
+  it.each(['owner', 'profile', 'directory', 'document'] as const)('rechecks %s after Host confirmation at native dispatch', async change => {
+    const f = fixture(), root = f.profile('desktop');
+    fs.mkdirSync(path.join(root, 'art'), { recursive: true });
+    const { source, files } = await f.list();
+    expect(files).toEqual([]);
+    expect(await f.receipts.folder(f.document, 'art', source, false)).toBe(path.join(root, 'art'));
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const opening = f.receipts.folder(f.document, 'art', source, true, async (key, identity) => {
+      const reply = verifiedHandoffDirectory(root, key, identity);
+      await barrier;
+      return reply;
+    });
+    if (change === 'owner') f.switchOwner();
+    if (change === 'profile') {
+      await f.add('different.csv', f.profile('host'));
+      f.switchRoot();
+    }
+    if (change === 'directory') {
+      fs.renameSync(path.join(root, 'art'), path.join(root, 'old'));
+      fs.mkdirSync(path.join(root, 'art'));
+    }
+    if (change === 'document') f.receipts.revoke(f.document);
+    release();
+    expect(await opening).toBeNull();
+    expect(f.opened).toEqual([]);
+  });
+
+  it('revokes in-flight opens even when the next refresh fails during preparation', async () => {
+    let ready = true;
+    const f = fixture(id => ready ? id : null);
+    await f.add('a.csv');
+    for (const fails of [false, true]) {
+      const { source } = await f.list();
+      let resume!: (ok: boolean) => void;
+      const opening = f.receipts.folder(f.document, 'art', source, true, () => new Promise(r => { resume = r; }));
+      ready = !fails;
+      if (fails) await expect(f.receipts.list(f.document, 'art', () => { throw Error('unavailable'); })).rejects.toThrow('unavailable');
+      else await f.list();
+      ready = true;
+      resume(true);
+      await opening;
+      expect(f.opened).toEqual([]);
+    }
+  });
+
+  it('delivers files without a folder receipt when only the Host is unavailable', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    expect(await f.list()).toMatchObject({ files: [{ name: 'a.csv' }], source: null });
+  });
+
+  it('rejects an in-flight list when its document is revoked', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    const pending = f.list();
+    f.receipts.revoke(f.document);
+    await expect(pending).rejects.toThrow('Handoff list context changed');
+  });
+
+  it('rejects an in-flight list when the local owner becomes unavailable', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    const pending = f.list();
+    f.loseOwner();
+    await expect(pending).rejects.toThrow('Handoff list context changed');
+  });
+
+  it('rejects a list started without a verifiable local owner', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    f.loseOwner();
+    await expect(f.list()).rejects.toThrow('Handoff list owner unavailable');
+  });
+
+  it('leaves disk evidence intact for missing, linked and foreign-owner directories', async () => {
+    const f = fixture(), root = f.profile('desktop');
+    await f.add('a.csv');
+    const { source } = await f.list();
+    const foreign = path.join(path.dirname(path.dirname(root)), 'other', 'ghost-handoff');
+    await f.add('b.csv', foreign);
+    const broken = path.join(root, 'art', '00000000-0000-4000-8000-000000000001');
+    fs.mkdirSync(broken);
+    fs.writeFileSync(path.join(broken, '.cindy-handoff.json'), '{');
+    f.expire();
+    const snapshot = () => fs.readdirSync(f.dir, { recursive: true, encoding: 'utf8' }).sort().map(rel => {
+      const file = path.join(f.dir, rel), stat = fs.lstatSync(file, { bigint: true });
+      return [rel, stat.mtimeNs, stat.isFile() ? fs.readFileSync(file).toString('hex') : null];
+    });
+    const before = snapshot();
+    for (const at of [root, foreign, f.profile('missing')]) {
+      const folder = await f.receipts.folder(f.document, 'art', source, false,
+        async (key, identity) => verifiedHandoffDirectory(at, key, identity));
+      expect(folder).toBe(at === root ? path.join(root, 'art') : null);
+    }
+    expect(snapshot()).toEqual(before);
+    for (const target of [path.join(root, 'art'), root]) {
+      fs.renameSync(target, target + '-saved');
+      fs.symlinkSync(target + '-saved', target, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(await f.receipts.folder(f.document, 'art', source, true)).toBeNull();
+      fs.unlinkSync(target);
+      fs.renameSync(target + '-saved', target);
+    }
+    expect(f.opened).toHaveLength(0);
+  });
+});
+
 describe('GhostHandoffStore', () => {
-  // Boundary: a copy is live strictly before createdAt + 7 days and gone from then on.
   it('expires exactly at seven days and removes the copy on access', async () => {
     const now = { value: 1_000 };
     const { root, store: s } = store(now);
@@ -39,7 +185,6 @@ describe('GhostHandoffStore', () => {
     expect(fs.readdirSync(path.join(root, 'art')).filter((name) => name !== '.tmp')).toEqual([]);
   });
 
-  // Crash safety: half-written staging and entries without metadata never surface.
   it('sweeps stale staging and unreadable entries but keeps complete copies', async () => {
     const now = { value: Date.now() };
     const { root, store: s } = store(now);
@@ -60,7 +205,6 @@ describe('GhostHandoffStore', () => {
     expect((await s.list('art')).map((file) => file.ref)).toEqual([kept!.ref]);
   });
 
-  // An ordinary failure mid-batch leaves neither copies nor staging behind.
   it('removes the staging directory of a batch that fails before publishing', async () => {
     const { root, store: s } = store({ value: Date.now() });
     let checks = 0;
@@ -71,12 +215,9 @@ describe('GhostHandoffStore', () => {
     expect(await s.list('art')).toEqual([]);
   });
 
-  // Finder / Explorer show the user's file name; the name on disk must still be
-  // creatable on macOS and Windows. The original name stays in the list.
   it('stores each copy under a readable portable name next to hidden metadata', async () => {
     const { root, store: s } = store({ value: Date.now() });
     const long = '季度销售数据汇总'.repeat(10) + '.xlsx';
-    // Greptile 4431495701: a device name at the length limit must keep its `_` within it.
     const reservedLong = 'CON.' + 'a'.repeat(56) + '.csv';
     const names = [long, 'CON.csv', 'report..', '???.csv', 'a:b.tsv', reservedLong, 'COM¹.csv'];
     const files = await s.import('art', names.map((name) => ({ name, bytes: bytes(name) })), () => {});
@@ -90,7 +231,6 @@ describe('GhostHandoffStore', () => {
       ['_CON.csv'], ['report'], ['file.csv'], ['ab.tsv'], ['_CON.' + 'a'.repeat(55) + '.csv'], ['_COM¹.csv'],
     ]);
     expect(files.map((file) => file.name)).toEqual(names);
-    // The stored name must validate again on the next read, or the copy is swept as damaged.
     expect((await s.list('art')).map((file) => file.name).sort()).toEqual([...names].sort());
     const opened = await s.open('art', files[0]!.ref);
     expect(await opened!.file.readFile({ encoding: 'utf8' })).toBe(long);
@@ -99,8 +239,6 @@ describe('GhostHandoffStore', () => {
     expect(await s.folder('other')).toBeNull();
   });
 
-  // Codex 4431682665: the folder is user-visible. A payload renamed or deleted there
-  // drops the entry from the list and frees its quota instead of lingering 7 days.
   it('drops an entry whose file was renamed or deleted in the folder', async () => {
     const { root, store: s } = store({ value: Date.now() }, { files: 2, bytes: 1024 });
     const [renamed, deleted] = await s.import('art', [{ name: 'a.csv', bytes: bytes('1') }, { name: 'b.csv', bytes: bytes('2') }], () => {});
@@ -113,8 +251,6 @@ describe('GhostHandoffStore', () => {
     await expect(s.import('art', [{ name: 'c.csv', bytes: bytes('3') }], () => {})).resolves.toHaveLength(1);
   });
 
-  // Sliding expiry writes metadata at most once an hour per copy, and only on use:
-  // listing for the settings page never renews.
   it('renews on use at most once an hour and never on listing', async () => {
     const now = { value: 0 };
     const { store: s } = store(now);
@@ -131,7 +267,6 @@ describe('GhostHandoffStore', () => {
     expect(await expiry()).toBe(60 * 60_000 + GHOST_HANDOFF_TTL_MS);
   });
 
-  // Renewal racing a delete or a source change must neither throw nor revive the copy.
   it('skips renewal during a delete or a source change', async () => {
     const now = { value: 0 };
     const { root, store: s } = store(now);
@@ -146,7 +281,6 @@ describe('GhostHandoffStore', () => {
     expect(s.isBusy('art')).toBe(false);
   });
 
-  // Isolation: a reference is meaningful only inside the instance it was handed to.
   it('does not open another instance reference', async () => {
     const { store: s } = store({ value: Date.now() });
     const [file] = await s.import('art', [{ name: 'a.csv', bytes: bytes('x') }], () => {});
@@ -155,12 +289,35 @@ describe('GhostHandoffStore', () => {
     expect(await s.list('art')).toHaveLength(1);
   });
 
-  // Quota: a full instance rejects new copies instead of evicting unprocessed ones.
   it('rejects the copy that would exceed the per-instance file quota', async () => {
     const { store: s } = store({ value: Date.now() }, { files: 2, bytes: 1024 });
     await s.import('art', [{ name: '1.csv', bytes: bytes('x') }, { name: '2.csv', bytes: bytes('y') }], () => {});
     await expect(s.assertQuota('art', [1])).rejects.toBeInstanceOf(GhostHandoffQuotaError);
     await expect(s.import('art', [{ name: 'late.csv', bytes: bytes('z') }], () => {})).rejects.toBeInstanceOf(GhostHandoffQuotaError);
     expect((await s.list('art')).map((file) => file.name).sort()).toEqual(['1.csv', '2.csv']);
+  });
+
+  it('reads bounded byte ranges and rejects out-of-range, oversized, or mutated files', async () => {
+    const { root, store: s } = store({ value: Date.now() });
+    const [file] = await s.import('art', [{ name: 'clip.bin', bytes: bytes('0123456789') }], () => {});
+    const mid = await s.readRange('art', file!.ref, 2, 4, 16);
+    expect(mid).toMatchObject({ totalSize: 10, name: 'clip.bin' });
+    expect((mid as { bytes: Buffer }).bytes.toString('utf8')).toBe('2345');
+    const tail = await s.readRange('art', file!.ref, 6, undefined, 16);
+    expect((tail as { bytes: Buffer }).bytes.toString('utf8')).toBe('6789');
+    expect(await s.readRange('art', file!.ref, 10, undefined, 16)).toBe('range_invalid');
+    expect(await s.readRange('art', file!.ref, 8, 5, 16)).toBe('range_invalid');
+    expect(await s.readRange('art', file!.ref, -1, 2, 16)).toBe('range_invalid');
+    expect(await s.readRange('art', file!.ref, 0, undefined, 5)).toBe('too_large');
+    expect(await s.readRange('other', file!.ref, 0, 2, 16)).toBeNull();
+    const blob = path.join(root, 'art', file!.ref.slice('handoff:'.length), 'clip.bin');
+    const mutating = new (class extends GhostHandoffStore {
+      override async open(instance: string, ref: string) {
+        const opened = await super.open(instance, ref);
+        fs.truncateSync(blob, 3);
+        return opened;
+      }
+    })({ root: () => root });
+    expect(await mutating.readRange('art', file!.ref, 0, 5, 16)).toBe('changed');
   });
 });

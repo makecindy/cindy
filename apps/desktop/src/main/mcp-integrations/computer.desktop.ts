@@ -62,11 +62,8 @@ export const {
   getComputerMcpDeps
 } = createComputerRuntime({
   downloadEdition: CURRENT_CINDY_REGION,
-  // Preserve Desktop's lazy load of the native input handoff helpers.
   isSecureTarget: async target => (await import('../input-handoff/macDriver.js')).isSecureInputTarget(target),
   getPath: name => app.getPath(name),
-  // Read Electron's monitor at the original call sites, not during module
-  // assembly (it may not be available before app readiness).
   powerMonitor: {
     on: (event, listener) => sharedPowerMonitor.on(event, listener),
     removeListener: (event, listener) => sharedPowerMonitor.removeListener(event, listener),

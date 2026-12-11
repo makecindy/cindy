@@ -27,8 +27,6 @@ describe('persisted Orca session start options', () => {
     knownNonOrcaSessionIds.clear();
   });
 
-  // ACP harness §5, unit: the handoff used by the old and rebuilt runtimes
-  // shares delivery, but neither a new owner nor an old team can reuse it.
   it.each(['undelivered', 'already sent', 'revoked', 'team replaced', 'owner changed'] as const)(
     'only gives the replacement runtime the current undelivered promotion (%s)', async state => {
       let owner = 'owner-1';
@@ -54,8 +52,6 @@ describe('persisted Orca session start options', () => {
     },
   );
 
-  // Unit: the account boundary must prevent ACP promotion from staging an old
-  // owner's briefing without changing the existing built-in handle update.
   it.each(['claude-code', 'codex', 'pi', 'acp live', 'acp cold'] as const)(
     'preserves built-in updates but blocks ACP promotion during an account switch (%s)', async (engine) => {
       const acp = engine.startsWith('acp');
@@ -88,8 +84,6 @@ describe('persisted Orca session start options', () => {
     },
   );
 
-  // The execution device has no local team/role row. Its persisted origin must enable
-  // the bridge across fresh/resumed starts without turning it into a nested local Worker.
   it.each(['codex', 'claude-code', 'pi'] as const)('enables the remote bridge for %s without a local role', async agentKind => {
     const lead = { leadDeviceId: 'pc', leadDeviceName: 'PC', leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'tester' };
     const opts = { ...baseOpts('remote-session'), agentKind };
@@ -103,8 +97,6 @@ describe('persisted Orca session start options', () => {
     expect(knownNonOrcaSessionIds.has('remote-session')).toBe(false);
   });
 
-  // Unit through the persisted startup entry used after initial open and
-  // runtime release. A local ACP Worker needs the tool caller attestation.
   it.each(['fresh', 'resumed', 'released', 'review', 'remote-agent', 'unbound'] as const)(
     'only attests the active local ACP Worker (%s)', async state => {
       const opts: MakerSessionCreateOpts = { ...baseOpts('remote-session'), agentKind: 'acp',
@@ -146,8 +138,6 @@ describe('persisted Orca session start options', () => {
     expect(getWorkerLink).not.toHaveBeenCalled();
   });
 
-  // A cold Lead used to discover even its sole visible Worker through model calls. Give it a route
-  // only when the active team justifies it, including when a saved initial Worker has gone away.
   it('falls back to discovery for ambiguous or stale routes and keeps custom role text out of instructions', async () => {
     const reviewer = { id: 'worker-1', sessionId: 'review-session', role: 'reviewer', teamId: 'team-1' };
     const other = { ...reviewer, id: 'worker-2', sessionId: 'other-session' };
@@ -241,8 +231,6 @@ describe('persisted Orca session start options', () => {
 });
 
 describe('ordinary Orca discovery at session startup', () => {
-  // Unit: exercise the production startup injection. The existing role tests
-  // cannot catch advertising unavailable tools to ordinary sessions.
   const row: SessionRowSnapshot = {
     status: 'idle', title: null, userSendAt: null, providerId: null,
     workingDir: '/repo', workspaceKind: 'project', source: 'desktop',
@@ -324,9 +312,6 @@ describe('ordinary Orca discovery at session startup', () => {
     expect(opts.userPrompt).toBe('My preferences');
   });
 
-  // Unit (2026-11-27 discovery decision and review): production Desktop startup
-  // policy -> AcpAgent.startSession -> wire prompts. Inspect the native ID and
-  // actual writes across handle replacement, not just opts or send acceptance.
   it.each([
     'queued first composer message', 'native CLI slash', 'global disabled', 'project disabled', 'no HTTP', 'no bridge',
     'lead', 'worker', 'promoted before first prompt', 'isolated companion', 'native resume', 'remote hosted', 'review',
@@ -344,8 +329,6 @@ describe('ordinary Orca discovery at session startup', () => {
     }
     if (scenario === 'native resume') opts.resumeSessionId = 'old-acp';
     if (scenario === 'review') {
-      // Main now permits read-only ACP review when the transport supports the
-      // per-turn permission gate. Verify that a real review prompt stays bare.
       const root = mkdtempSync(join(tmpdir(), 'orca-discovery-review-'));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
       opts.workingDir = root;
@@ -424,8 +407,6 @@ describe('ordinary Orca discovery at session startup', () => {
       },
     });
     if (scenario === 'queued first composer message') {
-      // Unit, sixth review: real enqueue touches the same task row the startup
-      // policy reads. A static userSendAt:null fixture missed this dispatch order.
       const db = new DatabaseSync(':memory:');
       let handle: Awaited<ReturnType<AcpAgent['startSession']>> | undefined;
       const sessionId = opts.id!;
@@ -478,8 +459,6 @@ describe('ordinary Orca discovery at session startup', () => {
           model: '', effort: 'medium', permissionMode: 'default',
           chatMessage: { clientId: 'first-input', role: 'user', content: text, isStreaming: false,
             createdAt: '2026-11-27T00:00:00.000Z' },
-          // The persisted queue's old TS type still lists only the built-in
-          // kinds; preserve the real ACP discriminator at the runtime boundary.
           createOpts: { agentKind: 'acp', workingDir: '/repo', model: '' } as unknown as AgentInputCreateOpts,
         }, { wasFirst: true, sendAtMs: 1234 });
         await completion;
@@ -533,7 +512,6 @@ describe('ordinary Orca discovery at session startup', () => {
         expect(startedNativeIds).toEqual([undefined, nativeId]);
         expect(mcpNames.includes('cindy_orca')).toBe(canUseHttp);
         if (scenario === 'rebuild with failed row lookup') {
-          // An undefined row is what the real startup hook passes after a read error.
           await session.send({ type: 'user', content: 'first write while row unavailable' });
           expect(prompts[0]).toEqual([{ type: 'text', text: 'first write while row unavailable' }]);
           await session.close();

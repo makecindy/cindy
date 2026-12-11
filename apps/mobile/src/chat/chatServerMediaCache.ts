@@ -5,16 +5,12 @@ import {
 } from '@/auth/authOwnerGeneration';
 import { clearAttachmentIntrinsicSizes } from '@/session/attachmentIntrinsicSizeCache';
 
-/** Bounded in-memory LRU cap for authorized Chat Server attachment metadata/URLs. */
 export const CHAT_SERVER_MEDIA_CACHE_MAX = 256;
 
-/** Fallback TTL when a signed URL does not carry a standard expiry query parameter. */
 export const DEFAULT_SIGNED_URL_TTL_MS = 5 * 60_000;
 
-/** Upper bound so short-lived authorizations are never retained indefinitely. */
 export const MAX_SIGNED_URL_TTL_MS = 30 * 60_000;
 
-/** Renew proactively before a signed URL actually expires (aligned with remoteMedia.ts). */
 export const SIGNED_URL_EXPIRY_SAFETY_BUFFER_MS = 60_000;
 
 export const CHAT_SERVER_MEDIA_CACHE_KEY_PREFIX = 'chat-media:v1:';
@@ -53,7 +49,6 @@ function clearNativeImageCachesBestEffort(): void {
   try {
     nativeImageCacheClearer?.();
   } catch {
-    /* Best-effort native image cache clear must never break auth/revocation cleanup. */
   }
 }
 
@@ -62,19 +57,10 @@ function notifyInvalidation(roomId: string | null): void {
     try {
       listener(roomId);
     } catch {
-      /* Isolate listener failures from cleanup. */
     }
   }
 }
 
-/**
- * Rooms whose images were already wiped from the native image cache after access was lost.
- * The image cache can only be cleared as a whole, and rooms that stay inaccessible are reported
- * lost again on every refresh; wiping each time discarded every other group's images too, so
- * reopening the app re-downloaded all of them. A room leaves this set as soon as any of its media
- * is authorized again (new bytes may be cached), so a later loss still wipes.
- * `null` until the persisted set is loaded; meanwhile every loss wipes, as before.
- */
 let purgedRooms: Set<string> | null = null;
 const purgedBeforeLoad = new Set<string>();
 const PURGED_ROOMS_MAX = 500;
@@ -86,21 +72,17 @@ function savePurgedRooms(): void {
   try {
     purgedRoomsSave?.(ids);
   } catch {
-    /* Persistence is an optimization; a lost write only costs one extra wipe. */
   }
 }
 
 const authorizedBeforeLoad = new Set<string>();
-/** Set when the whole image cache was wiped before the persisted marks loaded: they are stale. */
 let wipedBeforeLoad = false;
-/** Registers the device store for {@link purgedRooms} (see MessageLoadingImage). */
 export function registerChatServerPurgedRoomStore(
   store: { load(): Promise<readonly string[]>; save(roomIds: string[]): void } | null,
 ): void {
   purgedRoomsSave = store?.save ?? null;
   if (!store) return;
   const settle = (ids: readonly string[]) => {
-    // Rooms read again while loading may already have new bytes cached: drop their mark.
     const kept = wipedBeforeLoad ? [] : ids.filter((id) => !authorizedBeforeLoad.has(id));
     purgedRooms = new Set([...kept, ...purgedBeforeLoad]);
     purgedBeforeLoad.clear();
@@ -111,7 +93,6 @@ export function registerChatServerPurgedRoomStore(
   void store.load().then(settle, () => settle([]));
 }
 
-/** Any successful read or media authorization in a room may put its bytes in the image cache again. */
 export function noteChatServerMediaAuthorized(roomId: string): void {
   if (!roomId) return;
   if (!purgedRooms) {
@@ -122,10 +103,6 @@ export function noteChatServerMediaAuthorized(roomId: string): void {
   if (purgedRooms.delete(roomId)) savePurgedRooms();
 }
 
-/**
- * Registers the native `expo-image` cache clearer from a UI module so this
- * cache module stays free of React Native / Expo runtime imports.
- */
 export function registerChatServerNativeImageCacheClearer(
   clearer: (() => void) | null,
 ): void {
@@ -141,11 +118,6 @@ export function subscribeChatServerMediaInvalidation(
   };
 }
 
-/**
- * Canonical owner key fenced to the current signed-in account, realm and generation.
- * Returns `null` when logged out, mid-account-switch, or when React state disagrees
- * with the synchronous auth owner fence.
- */
 export function resolveChatServerMediaOwner(
   userId: string | null | undefined,
   accountGeneration: number,
@@ -171,11 +143,6 @@ export function chatServerMediaRoomEpoch(roomId: string): number {
   return globalEpoch * 1_000_000 + (roomEpochs.get(roomId) ?? 0);
 }
 
-/**
- * Stable cache key for `expo-image` and `attachmentIntrinsicSizeCache`.
- * Stable across signed URL rotations within the same session and room epoch;
- * isolated across accounts, realms, rooms and post-revocation rejoins.
- */
 export function chatServerMediaCacheKey(
   owner: string,
   roomId: string,
@@ -185,10 +152,6 @@ export function chatServerMediaCacheKey(
   return `${CHAT_SERVER_MEDIA_CACHE_KEY_PREFIX}${encodeURIComponent(owner)}:${encodeURIComponent(roomId)}:${epoch}:${encodeURIComponent(mediaId)}`;
 }
 
-/**
- * Disk bytes follow the durable room history's access boundary and the realm-qualified
- * account. In-flight requests still use the separate, process-local room epoch.
- */
 export function chatServerMediaDiskCacheKey(
   owner: string,
   roomId: string,
@@ -235,10 +198,6 @@ function queryParamCaseInsensitive(
   return null;
 }
 
-/**
- * Computes the effective cache expiry deadline (ms epoch) for a presigned HTTPS URL.
- * Returns `null` if the URL is invalid or already expired / within the safety window.
- */
 export function parsePresignedUrlExpiresAtMs(
   rawUrl: string,
   now = Date.now(),
@@ -254,7 +213,6 @@ export function parsePresignedUrlExpiresAtMs(
   const capDeadline = now + MAX_SIGNED_URL_TTL_MS;
   const params = url.searchParams;
 
-  // S3 / R2 / MinIO SigV4 (`X-Amz-Date` + `X-Amz-Expires`) and Aliyun OSS v4 (`x-oss-date` + `x-oss-expires`).
   for (const [dateParam, expiresParam] of [
     ['x-amz-date', 'x-amz-expires'],
     ['x-oss-date', 'x-oss-expires'],
@@ -280,7 +238,6 @@ export function parsePresignedUrlExpiresAtMs(
     }
   }
 
-  // S3 v2 / Aliyun OSS v1 / CloudFront (`Expires` Unix timestamp in seconds).
   const rawEpochExpires = queryParamCaseInsensitive(params, 'expires');
   if (rawEpochExpires !== null && /^\d{9,12}$/.test(rawEpochExpires)) {
     const expiresAtMs = Number(rawEpochExpires) * 1000;
@@ -332,7 +289,6 @@ export function peekCachedServerMedia(
       return null;
     }
   }
-  // Refresh LRU recency.
   mediaCache.delete(key);
   mediaCache.set(key, entry);
   return {
@@ -393,10 +349,6 @@ export function invalidateCachedServerMedia(
   mediaCache.delete(entryKey(owner, roomId, mediaId));
 }
 
-/**
- * Purges all cached media authorizations, intrinsic sizes and native image cache
- * for a room (on leave, 403/404 access loss, or room hide).
- */
 export function forgetChatServerMediaRoom(roomId: string): void {
   if (!roomId) return;
   for (const [key, entry] of mediaCache) {
@@ -420,9 +372,6 @@ export function forgetChatServerMediaRoom(roomId: string): void {
   }
 }
 
-/**
- * Purges all cached Chat Server media across every room (on logout or account switch).
- */
 export function clearChatServerMediaCache(
   options: { clearNativeImageCache?: boolean } = {},
 ): void {
@@ -436,7 +385,6 @@ export function clearChatServerMediaCache(
   notifyInvalidation(null);
   if (options.clearNativeImageCache) {
     clearNativeImageCachesBestEffort();
-    // The whole image cache is gone, so no room needs a mark; drop the previous account's ids.
     purgedBeforeLoad.clear();
     if (purgedRooms) {
       purgedRooms.clear();

@@ -1,8 +1,3 @@
-/**
- * 一次性 Forge icon utility-process。Sharp/libvips 完全隔离在本进程中，
- * Electron main 的 5 秒 wall-clock 超时可直接 kill 本进程，不留下后台任务。
- */
-
 import sharp from 'sharp';
 
 import { GHOST_ICON_PORTABLE_MAX_BYTES } from '../../shared/ghost.js';
@@ -45,7 +40,6 @@ export async function convertForgeIconFile(
         fit: 'cover',
         position: 'centre',
       })
-      // Leave time for the resize attempts within the utility process deadline.
       .png({ compressionLevel: 6, palette: true, colours: attempt.colours, effort: 3 })
       .timeout({ seconds: remainingSeconds })
       .toBuffer();

@@ -6,7 +6,6 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 const shareId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{32}$/.test(value);
 const inviteToken = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 
-/** Only the installed edition's configured origin is a request target. */
 export function chatInviteShareBase(): string {
   try {
     const url = new URL(getBuildClientEndpoint('shareBaseUrl'));
@@ -16,7 +15,6 @@ export function chatInviteShareBase(): string {
   } catch { throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); }
 }
 
-/** Capture the account once, including across refresh/retry; no input or response logging. */
 function requestFor(authenticated: boolean) {
   const base = chatInviteShareBase();
   const session = authManager.getAuthState();
@@ -76,7 +74,6 @@ export async function resolveChatInviteShare(id: string): Promise<string> {
   return value.token;
 }
 
-/** Chat revocation has already succeeded. Retry the projection once without undoing it. */
 export async function notifyChatInviteRevoked(id: string): Promise<void> {
   if (!shareId(id)) return;
   try {
@@ -85,7 +82,7 @@ export async function notifyChatInviteRevoked(id: string): Promise<void> {
       try {
         const value = await request(`/api/chat-invites/${id}/revoked`, {});
         if (value.revoked === true) return;
-      } catch { /* A failed notification does not undo the authoritative revocation. */ }
+      } catch { }
     }
-  } catch { /* An unavailable share endpoint does not undo revocation either. */ }
+  } catch { }
 }

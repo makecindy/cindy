@@ -5,15 +5,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 
-/**
- * Lightweight translucent router for Android App Shortcuts (static, dynamic, pinned),
- * Quick Settings Tiles, and third-party automation triggers (Tasker, MacroDroid, Samsung
- * Modes & Routines, Pixel Quick Tap, OEM side-button remappers).
- *
- * Translates every supported action into a validated internal `<scheme>://shortcut/...`
- * deep link scoped strictly to this package (`setPackage(packageName)`), hands it off to
- * `MainActivity`, and finishes immediately so no ghost activity stays in Recents.
- */
 class ShortcutLaunchActivity : Activity() {
   companion object {
     private const val TAG = "CindyShortcuts"

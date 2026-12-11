@@ -10,16 +10,6 @@ import { createScenarioFetch } from '@cindy/auth-client/fixtures';
 
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
-/**
- * PR2a 错误码文案表(state-manifest desktop.error-copy.* 20 行):
- * 18 具名码 → `login.errors.<CODE>` 现网 i18n verbatim;UNKNOWN_CODE(未注册
- * wire code)与 LOGIN_BUSY(无专属 key 代表项)→ fallback「登录失败,请稍后重试」。
- *
- * 全真链:错误码经 scenario `error:verify-code:<CODE>` 由真实 CindyAuthClient
- * 抛出(AuthError.code 提取),文案经真 i18next 实例(真 zh-CN common.json)
- * 渲染,LoginErrorText 断言与 JSON 逐字相等——不 mock 翻译层。
- */
-
 const loginHook = vi.hoisted(() => ({
   value: {
     isLoading: false,
@@ -65,7 +55,6 @@ const FALLBACK_CODES = ['UNKNOWN_CODE', 'LOGIN_BUSY'] as const;
 
 const zhErrors = zhCN.login.errors as Record<string, string>;
 
-/** 真实 client 走 scenario error fetch,把 wire 错误码原样抛出后提取。 */
 async function wireErrorCode(code: string): Promise<string> {
   const client = new CindyAuthClient({
     baseUrl: 'https://auth.scenario.invalid',
@@ -345,7 +334,7 @@ describe('error-copy 桌面 19 码表 + 兜底(现网 i18n verbatim,#D91F37 族)
     it(`error-copy ${code} 文案 verbatim`, async () => {
       expect(zhErrors[code], `zh-CN 缺 login.errors.${code}`).toBeTruthy();
       const wire = await wireErrorCode(code);
-      expect(wire).toBe(code); // 真实 client 原样透传 wire code
+      expect(wire).toBe(code);
       mountWithError(wire);
       const errorText = screen.getByTestId('login-error-text');
       expect(errorText.textContent).toBe(zhErrors[code]);
@@ -355,7 +344,7 @@ describe('error-copy 桌面 19 码表 + 兜底(现网 i18n verbatim,#D91F37 族)
 
   for (const code of FALLBACK_CODES) {
     it(`error-copy ${code} 落兜底文案(登录失败,请稍后重试)`, async () => {
-      expect(zhErrors[code]).toBeUndefined(); // 无专属 key 才走兜底
+      expect(zhErrors[code]).toBeUndefined();
       const wire = await wireErrorCode(code);
       expect(wire).toBe(code);
       mountWithError(wire);
@@ -370,7 +359,6 @@ describe('error-copy 桌面 19 码表 + 兜底(现网 i18n verbatim,#D91F37 族)
   });
 });
 
-// #10617, unit: real LoginPage and translations; old generic failure hid HTTP status.
 it('shows network/proxy guidance and HTTP status for a non-JSON providers failure', () => {
   loginHook.value.errorCode = 'INVALID_RESPONSE';
   loginHook.value.loginState = loginPreparingErrorState('INVALID_RESPONSE', undefined, 418);

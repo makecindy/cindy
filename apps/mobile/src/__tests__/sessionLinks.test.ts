@@ -17,7 +17,6 @@ describe('session links', () => {
   });
 
   it('parses session deep links with optional message anchor', () => {
-    // 双 scheme:cindy 主 + xdt-maker 兼容存量消息,两种都必须解析。
     expect(parseSessionDeepLinkUrl('cindy://session/abc-123')).toEqual({
       sessionId: 'abc-123',
       messageClientId: null,
@@ -49,8 +48,6 @@ describe('session links', () => {
   });
 
   it('parses the frozen device parameter emitted by desktop deep links', () => {
-    // 桌面端远程会话深链把归属设备冻进 `?device=`;手机端解析同口径,
-    // 空值 / 编码非法回退 null,不拖累整条链接。
     expect(parseSessionDeepLinkUrl('cindy://session/abc?device=dev-studio')).toEqual({
       sessionId: 'abc',
       messageClientId: null,
@@ -95,7 +92,6 @@ describe('session links', () => {
       messageClientId: 'client/9',
       deviceId: 'device/1',
     });
-    // 缺设备时保持旧格式。
     expect(buildMobileSessionMessageDeepLink('abc', 'c1', { deviceId: null })).toBe('cindy://session/abc?message=c1');
   });
 
@@ -120,7 +116,6 @@ describe('session links', () => {
       listedDeviceId: 'other-device',
       linkedDeviceId: target.deviceId,
     })).toBe(deviceId);
-    // 同一共享任务中的旧格式链接可沿用当前已授权句柄,不转向房主的物理设备。
     expect(resolveSessionLinkDeviceId({
       linkedDeviceId: null,
       currentDeviceId: deviceId,
@@ -128,13 +123,11 @@ describe('session links', () => {
   });
 
   it('resolves the device for a session link, falling back when the target is not listed', () => {
-    // 已同步列表里的可达设备优先于深链冻结值(re-link 后冻结值可能已过期)。
     expect(resolveSessionLinkDeviceId({
       listedDeviceId: 'listed',
       linkedDeviceId: 'linked',
       currentDeviceId: 'current',
     })).toBe('listed');
-    // 已归档 / 未同步的任务不在列表里:先用深链冻结设备,再退回当前任务所在设备。
     expect(resolveSessionLinkDeviceId({
       listedDeviceId: undefined,
       linkedDeviceId: 'linked',
@@ -148,8 +141,6 @@ describe('session links', () => {
     expect(resolveSessionLinkDeviceId({ linkedDeviceId: null, currentDeviceId: undefined })).toBeNull();
   });
 
-  // MCP Apps unit regression: the destination task screen resolves its route
-  // again even when an old pairing still supplies a cache hit.
   it('keeps an MCP App route bound to its execution computer over stale cache', () => {
     expect(resolveSessionLinkDeviceId({
       listedDeviceId: 'old-cache',

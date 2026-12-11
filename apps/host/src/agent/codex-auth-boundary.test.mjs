@@ -1,14 +1,3 @@
-/*
- * 测试价值（放行表第 26 行与 Codex 登录边界）
- * - 可观察结果：Host 的 Codex 登出、登录成功、服务端作废三处收口，逐步对应桌面 maker-host/index.ts 的
- *   setOnLogoutSuccess（2087 行）、setOnLoginSuccess（2104 行）、setOnInvalidatedBroadcast（2131 行）：
- *   退役所有持本机登录的 Codex 进程、清代理注入、发路由变化、清订阅桥的凭据缓存、让 Pi 的 MCP 桥失效、
- *   作废时通知 AUTH_STATE_CHANGED；退役失败时通知照发。Host 的登出与登录成功确实走到这些步骤，
- *   owner 变了就不走。
- * - 规则依据：桌面的三个钩子；桌面的模型自动刷新冷却与补拉状态在 Host 上没有对应物（放行表第二节）。
- * - 最小失败输入：登出只停共用的那一个进程、不清代理注入、不发路由、不让 Pi 桥失效；退役失败吞掉通知。
- * - tier：unit（只记步骤，不起进程；假账号服务，假 token）。
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,8 +9,6 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 function recorder({ retireFails = false } = {}) {
@@ -47,7 +34,6 @@ test('logout follows the desktop onLogoutSuccess step for step', { timeout: TEST
   const { steps, boundary, preservedSubscriptions } = recorder();
   await boundary.afterLogout();
   assert.deepEqual(preservedSubscriptions, [false]);
-  // desktop: forceDisposeLocalHostForAuthChange → clearCodexProxyAuthInjection → broadcastCodexRuntimeRoute → invalidatePiEnvironment
   assert.deepEqual(steps, ['retire local hosts: Codex auth logout', 'clear proxy auth injection', 'publish runtime route', 'invalidate Pi environment']);
 });
 
@@ -55,7 +41,6 @@ test('a successful login follows the desktop onLoginSuccess step for step', { ti
   const { steps, boundary, preservedSubscriptions } = recorder();
   await boundary.afterLogin();
   assert.deepEqual(preservedSubscriptions, [false]);
-  // desktop: clearChatgptBridgeCredentialCache → forceDisposeLocalHostForAuthChange → broadcastCodexRuntimeRoute → invalidatePiEnvironment
   assert.deepEqual(steps, ['clear bridge credential cache', 'retire local hosts: Codex auth login', 'publish runtime route', 'invalidate Pi environment']);
 });
 
@@ -63,9 +48,7 @@ test('an invalidation follows the desktop onInvalidatedBroadcast, and still anno
   const payload = { agentKind: 'codex', authenticated: false, errorReason: 'token_revoked', credentialScope: 'instance-isolated' };
   const ok = recorder();
   await ok.boundary.afterInvalidation('token_revoked', 'instance-isolated');
-  // Default control rejection is not evidence against another account's native host.
   assert.deepEqual(ok.preservedSubscriptions, [true]);
-  // desktop: forceDispose → clearChatgptBridgeCredentialCache → (catalog refresh) → AUTH_STATE_CHANGED → invalidatePiEnvironment
   assert.deepEqual(ok.steps, ['retire local hosts: Codex credential invalidated: token_revoked', 'clear bridge credential cache',
     [MAKER_PUSH.AUTH_STATE_CHANGED, payload], 'invalidate Pi environment']);
   const failing = recorder({ retireFails: true });
@@ -101,15 +84,11 @@ test('the Host Codex adapter runs the hooks after its own login and logout, and 
   loginOk = false;
   await auth.triggerLogin();
   assert.deepEqual(steps.splice(0), ['account login', 'clear bridge cache'], 'a failed login is not a login success');
-  // The owner changed: this adapter's hooks no longer run.
   configureHostOwner({ userDataDir: profile, ownerId: 'boundary-owner-b' });
   await auth.logout().catch(() => {});
   assert.deepEqual(steps, []);
 });
 
-// As the desktop's logout (runLogout, disconnectCodexOAuth): a login started before the logout and
-// finishing during it does not bind; a login started during it waits for it; and an invalidation
-// that rewrote the marker in between is overruled by the logout's last commit.
 test('the Host Codex logout wins over a login and an invalidation running alongside it', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const { createHostCodexAccounts } = await import('./provider-config.ts');
@@ -125,7 +104,6 @@ test('the Host Codex logout wins over a login and an invalidation running alongs
   const authPath = path.join(codexHome, 'auth.json');
   const write = token => fs.writeFileSync(authPath, JSON.stringify({ tokens: { access_token: token, account_id: 'fixture-workspace' } }), { mode: 0o600 });
 
-  // 1. A login in progress when the logout starts: it completes, but the logout wins.
   write('fixture-token-1');
   bindNativeProviderAuth('openai', { instanceIsolated: true });
   let finishLogin;
@@ -143,7 +121,6 @@ test('the Host Codex logout wins over a login and an invalidation running alongs
   assert.equal(isNativeProviderAuthBound('openai'), false);
   assert.equal(readInvalidatedSystemCodexAuthMarker(codexHome)?.reason, 'user_disconnected');
 
-  // 2. A login started during a logout waits for it, then runs.
   const order = [];
   const waiting = { ...accounts, loginCodexAccount: async () => { order.push('login'); return { ok: false, reason: 'login_failed' }; },
     retireCodexAccount: async () => { await new Promise(resolve => setTimeout(resolve, 20)); order.push('logout retired'); } };
@@ -153,8 +130,6 @@ test('the Host Codex logout wins over a login and an invalidation running alongs
   await Promise.all([logout2, login2]);
   assert.deepEqual(order, ['logout retired', 'login']);
 
-  // 3. Codex rewrote auth.json in place during the logout and its rejection came in: the
-  //    invalidation rewrote the marker, the logout's last commit restores the disconnect.
   write('fixture-token-3');
   bindNativeProviderAuth('openai', { instanceIsolated: true });
   const native = { afterLogout: async () => {
@@ -170,7 +145,6 @@ test('the Host Codex logout wins over a login and an invalidation running alongs
   assert.equal(readInvalidatedSystemCodexAuthMarker(codexHome)?.reason, 'user_disconnected');
   assert.equal(readHostCodexInvalidation(codexHome), null, 'no sign-in prompt is left after the explicit disconnect');
 
-  // 4. Pooled openai-account:<id> resolves in both getState and getAuthEnv on the real Host adapter.
   const { accountOwnerPrefix, updatePool } = await import('../../../desktop/src/main/subscription-accounts/store.ts');
   const pooledId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000007`;
   const pooledDir = path.join(profile, 'pooled-codex');
