@@ -31,6 +31,7 @@ type MediaAttempt = {
   id: string;
   lease: string;
   offerStarted: boolean;
+  capturePending?: boolean;
   answered: boolean;
   streaming: boolean;
   region?: string;
@@ -98,6 +99,15 @@ export class RemoteDesktopViewerMedia {
     if (!attempt || attempt.id !== attemptId) return false;
     attempt.streaming = true;
     return true;
+  }
+  fallbackReason(message: Record<string, unknown>): unknown {
+    const attempt = this.attempt;
+    return message.reason === "host" &&
+      attempt?.capturePending === true &&
+      attempt.id === message.attemptId &&
+      attempt.lease === message.epoch
+      ? "capture-pending"
+      : message.reason;
   }
   fallback(message: Record<string, unknown>): boolean {
     const attempt = this.attempt;
@@ -423,6 +433,7 @@ export class RemoteDesktopViewerMedia {
             String(error),
           );
         const capturePending = /DESKTOP_CAPTURE_PENDING/.test(String(error));
+        attempt.capturePending = capturePending;
         send({ type: "fallback", retry: !permanent, capturePending });
         if (valid() && !capturePending) this.deps.onOfferFailure?.();
       } finally {

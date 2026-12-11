@@ -2303,6 +2303,43 @@ describe("remote desktop controls", () => {
     expect(await offerRoute("4")).toBe("direct");
   });
 
+  it.each([
+    { refusal: "DESKTOP_CAPTURE_PENDING", reason: "host", nextRoute: "direct" },
+    { refusal: "DESKTOP_CAPTURE_PENDING", reason: "capture-pending", nextRoute: "direct" },
+    { refusal: "DESKTOP_CAPTURE_PENDING", reason: "connect-timeout", nextRoute: undefined },
+    { refusal: "DESKTOP_VIDEO_TIMEOUT", reason: "host", nextRoute: undefined },
+  ])("keeps the correct native video route after $refusal and $reason", async ({ refusal, reason, nextRoute }) => {
+    fixture.nativeMedia = fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "offer" && request.attemptId === "native-1") throw new Error(refusal);
+      return original(...args);
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const emitNative = (message: object) => act(async () => {
+      fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...message }) } });
+    });
+    const nativeOfferRoute = async (attemptId: string) => {
+      await emitNative({ type: "iceConfig", attemptId });
+      await emitNative({ type: "offer", attemptId, sdp: "offer" });
+      const offer = requests().findLast((request) => request.op === "offer" && request.attemptId === attemptId);
+      expect(offer).toBeDefined();
+      return offer?.iceRoute;
+    };
+    expect(await nativeOfferRoute("native-1")).toBe("direct");
+    expect(fixture.nativeReceive).toHaveBeenCalledWith(expect.objectContaining({
+      type: "fallback", epoch: "lease", attemptId: "native-1", retry: true,
+      capturePending: refusal === "DESKTOP_CAPTURE_PENDING",
+    }));
+    await emitNative({ type: "fallback", attemptId: "native-1", reason, retry: true });
+    expect(await nativeOfferRoute("native-2")).toBe(nextRoute);
+    await emitNative({ type: "fallback", attemptId: "native-2", reason: "host", retry: true });
+    expect(await nativeOfferRoute("native-3")).toBeUndefined();
+  });
+
   it("sends a direct offer refused within two seconds once more after 0.6s", async () => {
     fixture.trickleIce = fixture.iceTransportPolicy = true;
     fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };

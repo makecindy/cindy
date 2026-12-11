@@ -2432,13 +2432,14 @@ export function RemoteDesktopSession({
         timing.current?.("screenshot-presented");
         setFrameReady(true);
         break;
-      case "fallback":
+      case "fallback": {
+        const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
         if ((videoRoute.current ?? connectionRouteRef.current) === "direct")
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
-            reason: remoteDesktopAttemptEndReason(message.reason),
+            reason: remoteDesktopAttemptEndReason(reason),
           });
-        videoRoute.attemptEnded(message.reason);
+        videoRoute.attemptEnded(reason);
         recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
@@ -2479,6 +2480,7 @@ export function RemoteDesktopSession({
         setStatus("compatibility");
         if (linkRef.current.status !== "online" && !presentation.current) pause();
         break;
+      }
       case "network": {
         const transport = message.transport;
         if (
