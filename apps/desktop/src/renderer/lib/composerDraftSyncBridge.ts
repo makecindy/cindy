@@ -47,8 +47,12 @@ import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
 
 const log = createLogger('composerDraftSyncBridge');
 
+function usesDesktopDraftMutationStamp(): boolean {
+  return typeof window.electronAPI?.hostClientMode === 'boolean';
+}
+
 function captureLocalDraftMutationOwner(ownerId: string): DataOwnerGeneration | undefined {
-  if (!window.electronAPI?.hostClientMode) return undefined;
+  if (!usesDesktopDraftMutationStamp()) return undefined;
   const owner = getDataOwnerGeneration();
   return owner.dataOwnerId === ownerId ? owner : undefined;
 }
@@ -58,7 +62,7 @@ function invokeLocalDraftMutation(
   mutation: ComposerDraftMutation,
   owner: DataOwnerGeneration | undefined,
 ) {
-  if (!window.electronAPI?.hostClientMode) return api.mutate(mutation);
+  if (!usesDesktopDraftMutationStamp()) return api.mutate(mutation);
   if (!owner || !isDataOwnerGenerationCurrent(owner)) return null;
   return api.mutate(mutation, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
 }
@@ -1420,7 +1424,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         } else if (queuedLocalTextByKey.has(key)) {
           const nextLocal = queuedLocalTextByKey.get(key)!;
           queuedLocalTextByKey.delete(key);
-          const queuedOwnerCurrent = nextLocal.localOwner ? isDataOwnerGenerationCurrent(nextLocal.localOwner) : !window.electronAPI?.hostClientMode;
+          const queuedOwnerCurrent = nextLocal.localOwner ? isDataOwnerGenerationCurrent(nextLocal.localOwner) : !usesDesktopDraftMutationStamp();
           const nextPlain = composerDocumentToPlainText(nextLocal.textDoc);
           const nextRichKey = JSON.stringify(nextLocal.textDoc ?? null);
           if (queuedOwnerCurrent && (nextPlain !== plain || nextRichKey !== richKey)) {

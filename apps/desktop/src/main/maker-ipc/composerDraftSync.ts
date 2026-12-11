@@ -12,8 +12,10 @@ import {
   type ComposerDraftChangedEvent,
   type ComposerDraftMutateResult,
 } from '@cindy/device-link';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import {
   activeOwnerScopeKey,
+  getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
 import { ingestChatImageBuffer } from '../cindy-media/chatAttachments.js';
@@ -220,9 +222,17 @@ export function registerComposerDraftIpc(deps: {
     return getComposerDraftStore().list();
   });
 
-  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown) => {
+  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown, owner: unknown) => {
     const context = assertDraftCallerAuthorized(event);
-    return getComposerDraftStore().mutate(mutation, context);
+    if (context.caller === 'remote') return getComposerDraftStore().mutate(mutation, context);
+    const assertCurrent = () => {
+      const current = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || !current.dataOwnerId || !matchesHostIpcOwnerStamp(owner, current)) {
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
+      }
+    };
+    assertCurrent();
+    return getComposerDraftStore().mutate(mutation, context, assertCurrent);
   });
 
   ipcMain.handle(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL, (event) => {

@@ -203,9 +203,9 @@ describe('composerDraftSyncBridge', () => {
     }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
   });
 
-  it('waits for the draft owner to match the Host account before writing', async () => {
+  it.each([false, true])('waits for the draft owner to match before writing (Host client: %s)', async hostClientMode => {
     setDataOwnerGeneration(ownerId, 1);
-    Object.assign(window.electronAPI!, { hostClientMode: true });
+    Object.assign(window.electronAPI!, { hostClientMode });
     const bridge = createBridge();
     setDataOwnerGeneration('user-2', 2);
     await bridge.pushText('shared-key', plainTextToComposerDocument('previous draft'));
@@ -220,9 +220,9 @@ describe('composerDraftSyncBridge', () => {
     );
   });
 
-  it('drops text queued behind an in-flight write once the same account moves to a new generation', async () => {
+  it.each([false, true])('drops queued text once the same account moves to a new generation (Host client: %s)', async hostClientMode => {
     setDataOwnerGeneration(ownerId, 1);
-    Object.assign(window.electronAPI!, { hostClientMode: true });
+    Object.assign(window.electronAPI!, { hostClientMode });
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, ownerPrefix);
     let finishWrite!: (result: unknown) => void;
