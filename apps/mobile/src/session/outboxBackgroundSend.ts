@@ -3,18 +3,21 @@ import type { DurableOutboxRecord } from './durableOutbox';
 
 const SEND_BUDGET_MS = 8_000;
 const pending = new Map<string, { until: number; end(): void }>();
-const keyFor = (r: DurableOutboxRecord) =>
+type OutboxSendIdentity = Pick<DurableOutboxRecord, 'accountId' | 'deviceId'> & {
+  item: Pick<DurableOutboxRecord['item'], 'sessionId' | 'clientId'>;
+};
+const keyFor = (r: OutboxSendIdentity) =>
   JSON.stringify([r.accountId, r.deviceId, r.item.sessionId, r.item.clientId]);
 
 export function isPendingPlainText(record: DurableOutboxRecord): boolean {
-  return !record.creation && !record.chat && !record.resourceRef && !record.suspended
+  return !record.creation && !record.chat && (!record.resourceRef || record.resourceRef.kind === 'bot') && !record.suspended
     && !record.cancelRequested && !record.cleanupOutcome && !record.historyConfirmed
     && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming')
     && !record.uploads.length && !record.item.attachmentSlots.length
     && !record.item.sessionRefs?.length && !record.item.slashCommandRanges?.length;
 }
 
-export function beginOutboxBackgroundSend(record: DurableOutboxRecord, hold: () => () => void,
+export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () => () => void,
   requestWork: typeof beginBackgroundWork) {
   const key = keyFor(record);
   pending.get(key)?.end();

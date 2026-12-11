@@ -1,5 +1,6 @@
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { createHookQuestionPublisher } from './questionPublisher';
@@ -302,6 +303,7 @@ const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
   ['orca_worker_archived_mid_turn', 'orca_worker_archived_mid_turn'],
   ['upstream-overload', 'upstream-overload'],
   ['UPSTREAM_OVERLOADED', 'upstream-overload'],
+  [UPSTREAM_SERVER_ERROR_REASON, UPSTREAM_SERVER_ERROR_REASON],
   ['codex_reconnect_stalled', 'codex_reconnect_stalled'],
   ['upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
   ['bridge_upstream_response_idle_timeout', 'upstream_response_idle_timeout'],

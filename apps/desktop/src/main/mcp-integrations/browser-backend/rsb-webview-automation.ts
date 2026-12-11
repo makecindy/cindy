@@ -1408,6 +1408,12 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
       throw new Error(`unsupported key event type: ${type}`);
     }
     if (type !== 'char' && !target.dispatchEvent(makeKeyboardEvent('keydown'))) return;
+    if (params.editCommand === 'selectAll') {
+      if (deepestActiveElement(document) !== target) return;
+      requireTicket(target);
+      target.ownerDocument.execCommand('selectAll');
+      return;
+    }
     const text = typeof params.text === 'string' ? params.text : '';
     if (text) {
       if (target.dispatchEvent(makeKeyboardEvent('keypress'))) {
@@ -1561,9 +1567,10 @@ async function dispatchKey(
   delayMs?: number,
 ): Promise<void> {
   const { key, modifiers } = parseKey(rawKey);
+  const selectAll = process.platform === 'darwin' && modifiers === 4 && key.toLowerCase() === 'a';
   const keyCode =
     nativeKeyCode(key) ?? (modifiers !== 0 && key.length === 1 ? key.toUpperCase() : undefined);
-  if (nativeDispatch && keyCode) {
+  if (nativeDispatch && keyCode && !selectAll) {
     const modifierNames = nativeModifiers(modifiers);
     await dispatchInput('Input.dispatchKeyEvent', { type: 'validate', key }, targetTicket);
     await nativeDispatch('keyDown', keyCode, modifierNames);
@@ -1579,11 +1586,13 @@ async function dispatchKey(
     return;
   }
   const text = key.length === 1 && modifiers === 0 ? key : undefined;
+  const eventKey = selectAll ? { key: 'a', code: 'KeyA' } : { key };
   await dispatchInput(
     'Input.dispatchKeyEvent',
     {
       type: 'keyDown',
-      key,
+      ...eventKey,
+      ...(selectAll ? { editCommand: 'selectAll' } : {}),
       ...(text ? { text } : {}),
       modifiers,
     },
@@ -1594,7 +1603,7 @@ async function dispatchKey(
     'Input.dispatchKeyEvent',
     {
       type: 'keyUp',
-      key,
+      ...eventKey,
       modifiers,
     },
     targetTicket,

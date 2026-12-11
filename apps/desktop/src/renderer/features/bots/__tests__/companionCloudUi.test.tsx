@@ -1126,8 +1126,24 @@ describe('CompanionShadowBanner', () => {
     expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
     expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
     act(() => resetCompanionCloudStoreForTests(cloud));
-    expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingTitle')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingHint')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /bots.cloud.openOnHome/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+  });
+
+  it('shows local restore pending copy instead of running on self when homeDeviceId is this computer', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    expect(screen.getByText('bots.cloud.localRestorePendingTitle')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingHint')).toBeTruthy();
+    expect(screen.queryByText(/bots.cloud.shadowTitle/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /bots.cloud.openOnHome/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.cloud.continueHere' })).toBeTruthy();
   });
 
   it('surfaces model setup guidance on explicit MODEL_UNAVAILABLE and clears it when needsModelSetup clears or home moves', async () => {
@@ -1144,7 +1160,7 @@ describe('CompanionShadowBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
     expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
     act(() => resetCompanionCloudStoreForTests(cloud));
-    expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingHint')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
     maker.getCompanionCloudState.mockResolvedValue(cloud);
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
