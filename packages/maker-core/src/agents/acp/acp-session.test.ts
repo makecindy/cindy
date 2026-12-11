@@ -1574,6 +1574,40 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
   const boundaries = (events: AgentEvent[]) => events
     .filter((event) => event.type === 'compact_boundary')
     .map(({ turnScope, data }) => ({ turnScope, data }));
+
+  it('commits only the latest valid reading from a normally completed prompt, including zero', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      for (const [index, stopReason] of ['end_turn', 'end_turn', 'cancelled', 'end_turn'].entries()) {
+        agent.update(reading(300));
+        await session.send({ type: 'user', content: 'continue' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(index + 1));
+        if (index !== 1) {
+          agent.update(reading(100));
+          agent.update(reading(0));
+          agent.update({ sessionUpdate: 'usage_update', used: 42, size: 0 });
+          agent.update(reading(1.5));
+        }
+        if (index === 3) agent.prompts[index]!.settle.reject(new Error('prompt failed'));
+        else agent.prompts[index]!.settle.resolve({ stopReason });
+        const terminal = () => events.filter(event => event.type === 'done' || event.type === 'error');
+        await vi.waitFor(() => expect(terminal()).toHaveLength(index + 1));
+        if (index === 0) {
+          await expect(session.getContextUsage()).resolves.toMatchObject({ totalTokens: 0, maxTokens: AGY_WINDOW });
+          expect(terminal().at(-1)?.data).toMatchObject({ contextSnapshot: { contextTokens: 0, contextWindow: AGY_WINDOW } });
+          expect(events.filter(event => event.type === 'status').at(-1)?.data).toMatchObject({
+            isRunning: true, contextSnapshotAuthoritative: true, contextTokens: 0, contextWindow: AGY_WINDOW,
+          });
+        } else {
+          expect(terminal().at(-1)?.data).not.toHaveProperty('contextSnapshot');
+        }
+      }
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
   const SELECTION = [
     {
       id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro',
