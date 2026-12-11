@@ -100,6 +100,7 @@ export class PiRpcProcess {
   }>();
   private closed = false;
   private startupStderr = '';
+  private sawStartupBridgeToolConflict = false;
   private receivedRpcResponse = false;
   private exitError: Error | null = null;
   private closePromise: Promise<void> | null = null;
@@ -120,6 +121,10 @@ export class PiRpcProcess {
       if (!this.receivedRpcResponse && !this.closed) {
         const diagnostic = sanitizeStartupDiagnostic(redacted);
         if (diagnostic) {
+          if (!this.sawStartupBridgeToolConflict) {
+            const conflict = PI_EXTENSION_TOOL_CONFLICT.exec(diagnostic);
+            this.sawStartupBridgeToolConflict = conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
+          }
           this.startupStderr = `${this.startupStderr}${this.startupStderr ? '\n' : ''}${diagnostic}`
             .slice(-MAX_STARTUP_STDERR_CHARS);
         }
@@ -137,7 +142,7 @@ export class PiRpcProcess {
         `pi process exited (code=${info.code}, signal=${info.signal})`,
         info.code === 1 && info.signal === null,
       );
-      this.startupStderr = '';
+      this.clearStartupDiagnostics();
       this.failAllPending(this.exitError);
       const turnDiagnostic = this.describeUnsettledExit();
       this.flushUnsettledFrameDiagnostics();
@@ -146,7 +151,7 @@ export class PiRpcProcess {
     this.transport.onDisconnect?.((reason) => {
       this.closed = true;
       this.exitError = this.createExitError(`pi RPC disconnected (${reason}); executor exit unconfirmed`);
-      this.startupStderr = '';
+      this.clearStartupDiagnostics();
       this.failAllPending(this.exitError);
       this.flushUnsettledFrameDiagnostics();
       opts.onDisconnect?.(reason);
@@ -160,12 +165,13 @@ export class PiRpcProcess {
 
   private createExitError(message: string, startupFailureExit = false): Error {
     if (!this.startupStderr) return new Error(message);
-    const hasBridgeToolConflict = startupFailureExit && this.startupStderr.split('\n').some((line) => {
-      const conflict = PI_EXTENSION_TOOL_CONFLICT.exec(line);
-      return conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
-    });
-    const hint = hasBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
+    const hint = startupFailureExit && this.sawStartupBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
     return new Error(`${message}${hint}\nPi startup stderr:\n${this.startupStderr}`);
+  }
+
+  private clearStartupDiagnostics(): void {
+    this.startupStderr = '';
+    this.sawStartupBridgeToolConflict = false;
   }
 
   get isClosed(): boolean {
@@ -298,7 +304,7 @@ export class PiRpcProcess {
         clearTimeout(entry.timer);
         this.pending.delete(id);
         this.receivedRpcResponse = true;
-        this.startupStderr = '';
+        this.clearStartupDiagnostics();
         entry.resolve(resp);
       } else {
         this.logger.warn('pi rpc: unmatched response', {

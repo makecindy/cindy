@@ -314,6 +314,20 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     expect(message).not.toContain(toolConflictHint);
   });
 
+  it('keeps the recovery hint after the conflict line falls out of the startup stderr tail', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const diagnosticTail = 'x'.repeat(2000);
+    child.stderr.emit('data', Buffer.from(`${bridgeConflict}\n`));
+    child.stderr.emit('data', Buffer.from(`${diagnosticTail}\n`));
+    child.emit('close', 1, null);
+
+    await expect(proc.request({ type: 'get_state' })).rejects.toThrow(
+      `pi process exited (code=1, signal=null)\nCindy startup hint: A Pi extension registered a tool already provided by Cindy. ${toolConflictHint}\nPi startup stderr:\n${diagnosticTail}`,
+    );
+  });
+
   it('preserves extension failure and native recovery hint when startup exits', async () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);
