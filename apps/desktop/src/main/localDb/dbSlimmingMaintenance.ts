@@ -399,8 +399,9 @@ function resolveBackupPaths(dbFilePath: string, request: DbSlimmingRequestRecord
     return { paths: maintenancePaths(dbFilePath, request, pinned.path), pinned };
   } catch (cause) {
     pinned?.close();
+    const { defaultDirectoryBackup } = maintenancePaths(dbFilePath, request);
     return {
-      paths: maintenancePaths(dbFilePath, { ...request, backupEnabled: false }),
+      paths: maintenancePaths(dbFilePath, { ...request, backupEnabled: defaultDirectoryBackup, backupDirectory: undefined }),
       backupFailure: new DbSlimmingMaintenanceError('backup-failed', 'Selected backup directory is unavailable', true, { cause }),
     };
   }

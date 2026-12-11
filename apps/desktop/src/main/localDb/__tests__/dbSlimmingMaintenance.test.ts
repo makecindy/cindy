@@ -1123,6 +1123,25 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });
 
+  it.each(['swap-prepared', 'replacement-installed'] as const)(
+    'recovers a legacy database-directory backup from %s without authorizing custom writes',
+    async (phase) => {
+      const pending = request({ phase, backupEnabled: true, backupDirectory: tmpDir });
+      const backup = dbFilePath + '.slimming-backup';
+      const previous = backup + '.' + pending.id + '.previous';
+      const work = dbFilePath + '.slimming-' + pending.id + '.work';
+      createMarkerDatabase(backup, 'original');
+      createMarkerDatabase(previous, 'previous-backup');
+      createMarkerDatabase(phase === 'swap-prepared' ? work : dbFilePath, 'replacement');
+      writeDbSlimmingRequest(tmpDir, pending);
+      const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+      expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+      expect(readMarker(dbFilePath)).toBe('original');
+      expect(readMarker(backup)).toBe('previous-backup');
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    },
+  );
+
   it('rebuilds a missing result after the commit marker is durable', async () => {
     createMarkerDatabase(dbFilePath, 'committed-replacement');
 

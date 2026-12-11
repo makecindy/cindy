@@ -117,7 +117,8 @@ export async function applySetupPlan(
   };
 
   const SKILL_INSTALL_CONCURRENCY = 3;
-  const preparedTransfer = deps.transfer
+  const transferDeps = deps.transfer && { ...deps.transfer, assertCurrent: () => deps.assertCurrent() };
+  const preparedTransfer = transferDeps
     ? await prepareSetupTransferStep(
         {
           plan,
@@ -128,7 +129,7 @@ export async function applySetupPlan(
           onCodeCleared: (key) =>
             input.emit({ planId: plan.planId, key, phase: 'running', completed, total }),
         },
-        deps.transfer,
+        transferDeps,
         (key, task) => run(key, task),
       )
     : null;
@@ -240,11 +241,11 @@ export async function applySetupPlan(
     });
   }
 
-  const transfer = deps.transfer
+  const transfer = transferDeps
     ? await finalizeSetupTransferStep(
         preparedTransfer,
         { snapshot },
-        deps.transfer,
+        transferDeps,
         (key, task) => run(key, task),
       )
     : {

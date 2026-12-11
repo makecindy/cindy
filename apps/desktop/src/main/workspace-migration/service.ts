@@ -117,7 +117,9 @@ const journalContext = new AsyncLocalStorage<{ ownerRoot: string; directory: Mai
 async function withJournal<T>(ownerRoot: string, create: boolean, run: (directory: MaintenanceDirectory) => Promise<T>) {
   const active = journalContext.getStore();
   if (active?.ownerRoot === ownerRoot) return run(active.directory);
-  const directory = openMaintenanceDirectory(path.join(ownerRoot, 'workspace-migrations'), { createTail: create ? 1 : undefined });
+  const directory = openMaintenanceDirectory(path.join(ownerRoot, 'workspace-migrations'), {
+    createTail: create ? Number.POSITIVE_INFINITY : undefined,
+  });
   try {
     return await withMaintenanceAnchor(directory.path, path.join(ownerRoot, 'workspace-migrations'),
       () => journalContext.run({ ownerRoot, directory }, () => run(directory)));

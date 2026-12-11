@@ -207,6 +207,84 @@ test('changing account during skill discovery never installs into the new accoun
   assert.deepEqual(effects.applied, []);
 });
 
+test('local skill transfer rechecks ownership and lease after downloading and before changing enablement', async t => {
+  for (const changeAt of ['download', 'import']) {
+    for (const invalidateBy of ['owner', 'lease']) {
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const writes = [];
+      let account = 'first';
+      const { commands, revoke } = await fixture(t, ports => {
+        ports.setup.ownerKey = () => account;
+        ports.setup.invokeRemote = async (_, req) => req.action === 'caps' ? { setupSnapshot: 1 } : snapshot({
+          transfer: 2, skills: [{ name: 'local-skill', origin: null, version: null, enabled: false, catalogScope: null }],
+        });
+        ports.setup.transfer = () => ({
+          transfer: async () => ({
+            skills: [{ name: 'local-skill', outcome: 'done' }],
+            fetchSkillArchive: async () => {
+              if (changeAt === 'download') { entered.resolve(); await release.promise; }
+              return Buffer.from('fixture');
+            },
+            finishSkills: async () => writes.push('finish'),
+          }),
+          importLocalSkill: async () => {
+            writes.push('import');
+            if (changeAt === 'import') { entered.resolve(); await release.promise; }
+            return { absolutePath: '/fixture' };
+          },
+          setSkillEnabled: async () => writes.push('enablement'),
+        });
+      });
+      const plan = await commands.setup.preview('src', 17);
+      assert.equal(plan.skills[0].localTransfer, true);
+      const applying = commands.setup.apply({ planId: plan.planId, keys: [plan.skills[0].key], approvedPluginKeys: [] },
+        17, async () => assert.fail(), () => {});
+      const outcome = invalidateBy === 'lease' ? assert.rejects(applying, /revoked lease/) : applying;
+      await entered.promise;
+      if (invalidateBy === 'lease') revoke();
+      else account = 'second';
+      release.resolve();
+      const result = await outcome;
+      if (invalidateBy === 'owner') assert.equal(result.results[0].outcome, 'failed');
+      assert.deepEqual(writes, changeAt === 'download' ? ['finish'] : ['import', 'finish']);
+    }
+  }
+});
+
+test('drain waits for both SSH imports after progress delivery retires', async t => {
+  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const release = [Promise.withResolvers(), Promise.withResolvers()];
+  const hosts = ['first', 'second'];
+  const { commands } = await fixture(t, ports => {
+    ports.setup.invokeRemote = async (_, req) => req.action === 'caps' ? { setupSnapshot: 1 } : snapshot({
+      transfer: 1, sshHosts: hosts.map(id => ({ id, displayName: id, hostname: id + '.example.test', port: 22, user: 'user', hostKey: null })),
+    });
+    ports.setup.transfer = () => ({
+      generateSshKey: async () => ({ publicKey: 'fixture', privateKeyPath: '/fixture' }),
+      transfer: async () => ({ ssh: hosts.map(host => ({ host, outcome: 'done' })) }),
+      addSshHost: async host => {
+        const index = hosts.indexOf(host.id);
+        entered[index].resolve();
+        await release[index].promise;
+        return { outcome: 'done' };
+      },
+    });
+  });
+  const plan = await commands.setup.preview('src', 17);
+  assert.equal(plan.sshHosts.length, 2);
+  const applying = commands.setup.apply({ planId: plan.planId, keys: plan.sshHosts.map(host => host.key), approvedPluginKeys: [] },
+    17, async () => assert.fail(), () => {});
+  const rejected = assert.rejects(applying, /retired/);
+  await Promise.all(entered.map(gate => gate.promise));
+  let drained = false;
+  const drain = commands.drain().then(() => { drained = true; });
+  release[0].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  try { assert.equal(drained, false); } finally { release[1].resolve(); }
+  await Promise.all([rejected, drain]);
+});
+
 test('another account cannot cancel a slimming job or observe workspace progress', async t => {
   const { commands, root } = await fixture(t);
   const job = beginDbSlimmingStartupProgress({ id: 'foreign', ownerId: 'other', phase: 'scheduled', beforeBytes: 1 });

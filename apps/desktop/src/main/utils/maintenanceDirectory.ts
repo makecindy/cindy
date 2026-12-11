@@ -20,7 +20,8 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   if (!path.isAbsolute(directory)) throw Error('Absolute directory required');
   if (process.platform === 'win32') {
     return openWindowsMaintenanceDirectory(
-      directory, createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity, parent,
+      parent ? directory : path.resolve(directory),
+      createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity, parent,
     );
   }
   let absolute = path.resolve(directory);
@@ -34,11 +35,15 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   try {
     for (const [i, segment] of segments.entries()) {
       const name = path.join(anchor, segment);
-      if (createTail !== undefined && i >= segments.length - createTail) {
+      let entry: fs.BigIntStats;
+      try {
+        entry = fs.lstatSync(name, { bigint: true });
+      } catch (error) {
+        if (createTail === undefined || i < segments.length - createTail || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         try { fs.mkdirSync(name, { mode: 0o700 }); }
-        catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+        catch (mkdirError) { if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError; }
+        entry = fs.lstatSync(name, { bigint: true });
       }
-      const entry = fs.lstatSync(name, { bigint: true });
       if (!entry.isDirectory() || !entry.ino) throw Error('Directory is redirected');
       const flags = fs.constants.O_NOFOLLOW | fs.constants.O_DIRECTORY;
       const fd = fs.openSync(name, fs.constants.O_RDONLY | flags);
