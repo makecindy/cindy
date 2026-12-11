@@ -600,12 +600,18 @@ function stableAssistantBoundaryCanSplit(
   return true;
 }
 
+function hasSubagentParentUuid(message: RemoteMessage): boolean {
+  const parentUuid = message.agentMeta?.parentUuid;
+  return typeof parentUuid === 'string' && parentUuid.length > 0;
+}
+
 function hasEarlierSealedAssistantInTurn(
   messages: readonly RemoteMessage[],
   boundaryIndex: number,
 ): boolean {
   for (let index = boundaryIndex - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (hasSubagentParentUuid(message)) continue;
     if (
       message.role === 'user'
       && message.agentMeta?.delivery !== 'steer'
@@ -614,8 +620,6 @@ function hasEarlierSealedAssistantInTurn(
     ) {
       return false;
     }
-    const parentUuid = message.agentMeta?.parentUuid;
-    if (typeof parentUuid === 'string' && parentUuid.length > 0) continue;
     if (remoteMessageCompletesTurn(message)) return true;
   }
   return false;
@@ -787,6 +791,7 @@ function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includ
     const message = messages[index];
     if (
       message.role === 'user'
+      && !hasSubagentParentUuid(message)
       && (includeSteering || message.agentMeta?.delivery !== 'steer')
       && isPlanUserBoundary(message)
       && !remoteUserMessageIsSynthetic(message.content)

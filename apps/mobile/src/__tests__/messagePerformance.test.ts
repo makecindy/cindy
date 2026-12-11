@@ -1592,3 +1592,24 @@ it.each([
   const next = [...continuation, message({ id: 'next', role: 'user', content: 'next request', createdAt: timestamp(10) })];
   expect(finalKeys(build(next).items)).toEqual(['a0', 'a1']);
 });
+
+
+it('retains the earlier sealed reply when a child user precedes an unsealed delivery boundary', () => {
+  const rows = [
+    message({ id: 'root', role: 'user', content: 'Investigate', createdAt: timestamp(1) }),
+    message({ id: 'sealed', role: 'assistant', content: '## Summary\n\n- First item\n- Second item', agentMeta: { turnCompleted: true }, createdAt: timestamp(2) }),
+    message({ id: 'agent-1', role: 'tool_use', toolUseId: 'agent-1', content: { toolName: 'Agent', input: { description: 'Inspect' } }, createdAt: timestamp(3) }),
+    message({ id: 'child-user', role: 'user', content: 'Child request', agentMeta: { parentUuid: 'agent-1' }, createdAt: timestamp(4) }),
+    message({ id: 'child-reply', role: 'assistant', content: 'Child done', agentMeta: { parentUuid: 'agent-1', turnCompleted: true }, createdAt: timestamp(5) }),
+    message({ id: 'agent-result', role: 'tool_result', toolUseId: 'agent-1', content: 'ok', createdAt: timestamp(6) }),
+    message({ id: 'progress', role: 'assistant', content: '## Continuing\n\n- First step\n- Second step', createdAt: timestamp(7) }),
+    message({ id: 'live-tool', role: 'tool_use', toolUseId: 'live-tool', content: { toolName: 'Read', input: {} }, createdAt: timestamp(8) }),
+  ];
+  const prefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
+  const options = { isSessionStreaming: true, sessionId: 's1' };
+  const build = (messages: RemoteMessage[]) => buildMobileStreamingRenderWindow({ cacheKey: 'en', messages, options, prefixCache });
+  expect(build(rows).prefix).toBeNull();
+  const updated = [...rows, message({ id: 'tool-result', role: 'tool_result', toolUseId: 'live-tool', content: 'ok', createdAt: timestamp(9) }),
+    message({ id: 'next-progress', role: 'assistant', content: 'Still working', createdAt: timestamp(10) })];
+  expect(build(updated).items).toEqual(buildMobileMessageRenderItems(updated, options));
+});
