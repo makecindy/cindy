@@ -7,7 +7,8 @@ import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
 import { createDirectRuntimeBridge } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
-import { installPeerStreamTransport } from "@/device-link/peerFileRegistry";
+import { installPeerStreamTransport, resetMobilePeer } from "@/device-link/peerFileRegistry";
+import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
 import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
 import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
 
@@ -183,7 +184,9 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 }));
 vi.mock("@/config/env", () => ({
   DEVICE_LINK_API_BASE_URL: "https://example.test",
+  getOfficialDeviceLinkApiBaseUrl: () => "https://example.test",
   getActiveMobileSessionRealm: () => "global",
+  setDeviceLinkApiBaseOverride: () => {},
 }));
 vi.mock("@cindy/device-link", async (original) => ({
   ...(await original<typeof import("@cindy/device-link")>()),
@@ -214,8 +217,10 @@ vi.mock("@/device-link/peerFileRegistry", async (original) => {
     installPeerUploadProbe: () => () => {},
     installPeerReset: (callback: any) => {
       state.reset = callback;
+      const unregister = actual.installPeerReset(callback);
       return () => {
         state.reset = undefined;
+        unregister();
       };
     },
   };
@@ -1365,3 +1370,104 @@ it("rechecks direct path after waiting for an RPC slot so queued chunks never go
     offStream();
   }
 });
+
+it.each(["session-reset", "user-abort", "owner-changed", "relay-changed"] as const)(
+  "falls back to encrypted OSS on mid-upload resetMobilePeer while preserving abort for %s",
+  async (scenario) => {
+    setMobileAuthOwner("alice");
+    setActiveSelfHostedRelay(null);
+    const offStream = installPeerStreamTransport(
+      (device) => device === "device",
+      () => "direct",
+    );
+    const seenOps: string[] = [];
+    const legacy = vi.fn();
+    const cloudUpload = vi.fn(async (options) => {
+      expect(await options.read(0, 4)).toEqual(new Uint8Array([0x78, 0x78, 0x78, 0x78]));
+      return { key: "agent-net-v3/reset-fallback", sha256: "a".repeat(64) };
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: (device) => device === "device",
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const abort = new AbortController();
+    state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          streamAttachments: true,
+          streamTransport: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "stream-open") {
+        return { connection: "22222222-3333-4444-5555-666666666666" };
+      }
+      if (request.action === "stream-rpc") {
+        const parsed = JSON.parse(request.payload);
+        const req = parsed.args?.[0]?.request;
+        if (req?.op) seenOps.push(req.op);
+        if (req?.op === "begin") {
+          resetMobilePeer("device");
+          if (scenario === "user-abort") abort.abort();
+          if (scenario === "owner-changed") setMobileAuthOwner("bob");
+          if (scenario === "relay-changed") {
+            setActiveSelfHostedRelay({
+              relayId: "relay-switched",
+              name: "Relay Switched",
+              baseUrl: "https://relay-switched.example",
+              credential: null,
+              signing: null,
+            });
+          }
+          return JSON.stringify({
+            ok: true,
+            result: { ticket: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
+          });
+        }
+        return JSON.stringify({ ok: true, result: { ok: true } });
+      }
+      return { ok: true };
+    });
+
+    try {
+      const work = uploadMobileAttachmentFromFile(
+        { name: "reset.bin", size: 4, mimeType: "application/octet-stream" },
+        "file:///cache/reset.bin",
+        {
+          deviceId: "device",
+          token: "unit-unused-token",
+          signal: abort.signal,
+          deps: {
+            apiFetch: legacy,
+            readFileChunk: async (_uri, _position, length) =>
+              Buffer.alloc(length, 0x78).toString("base64"),
+          },
+        },
+      );
+      if (scenario === "session-reset") {
+        const attachment = await work;
+        expect(seenOps).toEqual(["begin"]);
+        expect(cloudUpload).toHaveBeenCalledOnce();
+        expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe("agent-net-v3/reset-fallback");
+      } else {
+        await expect(work).rejects.toThrow(
+          scenario === "user-abort" ? "FILE_PEER_CANCELLED" : "AGENT_NET_OWNER_CHANGED",
+        );
+        expect(seenOps).toEqual(["begin"]);
+        expect(cloudUpload).not.toHaveBeenCalled();
+      }
+      expect(offers()).toHaveLength(0);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      setActiveSelfHostedRelay(null);
+      offMedia();
+      offStream();
+    }
+  },
+);
