@@ -135,7 +135,8 @@ export interface CompanionCloudRuntime {
 export const COMPANION_INSTALL_KEY = 'companion.install.v1';
 const INSTALL_RECHECK_MS = 2 * 60_000;
 
-const companionDeletionKey = (actorId: string) => `companion.deleted.v1:${actorId}`;
+const companionDeletionKey = (actorId: string) => `companion.deleted.v2:${actorId}`;
+const legacyCompanionDeletionKey = (actorId: string) => `companion.deleted.v1:${actorId}`;
 const companionDeletionDispositionKey = (actorId: string) => `companion.deletion-disposition.v1:${actorId}`;
 
 function parseDeletionDisposition(value: unknown): CompanionDeletionDisposition | null {
@@ -147,6 +148,15 @@ function parseDeletionDisposition(value: unknown): CompanionDeletionDisposition 
   return null;
 }
 
+function parseDeletionMarker(value: unknown, actorId: string): { actorId: string; disposition: CompanionDeletionDisposition } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as { actorId?: unknown; disposition?: unknown };
+  const disposition = record.disposition;
+  return record.actorId === actorId && (disposition === 'purge' || disposition === 'keep_project')
+    ? { actorId, disposition }
+    : null;
+}
+
 export async function readCompanionDeletionMarker(
   api: CompanionApi,
   actorId: string,
@@ -155,45 +165,34 @@ export async function readCompanionDeletionMarker(
   if (hintDisposition === 'purge' || hintDisposition === 'keep_project') {
     return { actorId, disposition: hintDisposition };
   }
-  const row = await readPreference(api, undefined, companionDeletionKey(actorId));
-  const value = row?.value;
-  if (value === actorId) {
-    const dispositionRow = await readPreference(api, undefined, companionDeletionDispositionKey(actorId));
-    return { actorId, disposition: parseDeletionDisposition(dispositionRow?.value) ?? 'purge' };
+  const current = (await readPreference(api, undefined, companionDeletionKey(actorId)))?.value;
+  if (current !== undefined) return parseDeletionMarker(current, actorId);
+  const legacy = (await readPreference(api, undefined, legacyCompanionDeletionKey(actorId)))?.value;
+  if (legacy === actorId) {
+    const row = await readPreference(api, undefined, companionDeletionDispositionKey(actorId));
+    const disposition = parseDeletionDisposition(row?.value);
+    return disposition ? { actorId, disposition } : null;
   }
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const record = value as { actorId?: unknown; disposition?: unknown; keepLocalProject?: unknown };
-    const matchedActor = record.actorId === actorId || (record.actorId === undefined && parseDeletionDisposition(record) !== null);
-    if (matchedActor) {
-      return { actorId, disposition: parseDeletionDisposition(record) ?? 'purge' };
-    }
+  if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+    const record = legacy as { actorId?: unknown };
+    const disposition = parseDeletionDisposition(record);
+    if (disposition && (record.actorId === actorId || record.actorId === undefined)) return { actorId, disposition };
   }
   return null;
-}
-
-export async function hasCompanionDeletionMarker(api: CompanionApi, actorId: string): Promise<boolean> {
-  return (await readCompanionDeletionMarker(api, actorId)) !== null;
 }
 
 export async function writeCompanionDeletionMarker(
   api: CompanionApi,
   actorId: string,
-  disposition: CompanionDeletionDisposition = 'purge',
+  disposition: CompanionDeletionDisposition,
 ): Promise<void> {
-  if (disposition === 'keep_project') {
-    const dispositionKey = companionDeletionDispositionKey(actorId);
-    await api('/preferences', 'POST', {
-      operationId: dispositionKey,
-      key: dispositionKey,
-      expectedRevision: 0,
-      value: { actorId, disposition },
-    }).catch(async error => {
-      if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
-    });
-  }
   const key = companionDeletionKey(actorId);
-  await api('/preferences', 'POST', { operationId: key, key, expectedRevision: 0, value: actorId }).catch(async error => {
-    if (!chatRejection(error, 409, 'REVISION_CONFLICT') || !await hasCompanionDeletionMarker(api, actorId)) throw error;
+  await api('/preferences', 'POST', {
+    operationId: key, key, expectedRevision: 0, value: { actorId, disposition },
+  }).catch(async error => {
+    if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
+    const current = (await readPreference(api, undefined, key))?.value;
+    if (parseDeletionMarker(current, actorId)?.disposition !== disposition) throw error;
   });
 }
 
@@ -838,7 +837,7 @@ export function startCompanionCloud(input: {
   async function retireOwned(
     actor: CompanionRuntimeActor,
     mode: 'foreground' | 'background',
-    disposition: CompanionDeletionDisposition = 'purge',
+    disposition: CompanionDeletionDisposition | null,
   ) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
     let owner = installOwner(actor.externalId);
@@ -853,7 +852,7 @@ export function startCompanionCloud(input: {
   async function patchDisableActor(
     api: CompanionApi,
     actorId: string,
-    disposition: CompanionDeletionDisposition,
+    disposition: CompanionDeletionDisposition | null,
     expectedHomeDeviceId?: string | null,
   ) {
     const base = {
@@ -861,7 +860,7 @@ export function startCompanionCloud(input: {
       homeDeviceId: null,
       ...(expectedHomeDeviceId !== undefined ? { expectedHomeDeviceId } : {}),
     };
-    if (input.deleteDisposition?.() !== true) {
+    if (disposition === null || input.deleteDisposition?.() !== true) {
       await api(`/actors/${actorId}`, 'PATCH', base);
       return;
     }
@@ -876,11 +875,11 @@ export function startCompanionCloud(input: {
   async function retireActor(
     actor: CompanionRuntimeActor,
     mode: 'foreground' | 'background',
-    demoteLocal = false,
-    disposition: CompanionDeletionDisposition = 'purge',
+    demoteLocal: boolean,
+    disposition: CompanionDeletionDisposition | null,
   ) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
-    await writeCompanionDeletionMarker(api, actor.id, disposition);
+    if (disposition !== null) await writeCompanionDeletionMarker(api, actor.id, disposition);
     fence.assertCurrent();
     try {
       await patchDisableActor(api, actor.id, disposition, input.selfDeviceId);
@@ -1229,7 +1228,7 @@ export function startCompanionCloud(input: {
         } else if (entry?.retirePending) {
           if (Date.now() >= (autoRetryAt.get(`retire:${botId}`) ?? 0)) {
             autoRetryAt.set(`retire:${botId}`, Date.now() + AUTO_RETRY_MS);
-            void retireOwned(actor, 'background', entry.retireDisposition ?? 'purge').catch(error => input.log?.warn('Companion retire will retry', { actorId: actor.id, code: errorCode(error) }));
+            void retireOwned(actor, 'background', entry.retireDisposition ?? null).catch(error => input.log?.warn('Companion retire will retry', { actorId: actor.id, code: errorCode(error) }));
           }
           continue;
         }

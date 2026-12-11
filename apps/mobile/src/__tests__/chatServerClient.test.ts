@@ -2097,7 +2097,7 @@ describe('topic mode projection, optional title send, and delete capability', ()
     const legacyClient = createChatServerClient(request as never);
     await legacyClient.deleteCompanion(actorId, 'purge');
     expect(calls).toEqual([
-      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v1:${actorId}`, value: actorId }) },
+      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v2:${actorId}`, value: { actorId, disposition: 'purge' } }) },
       { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
     ]);
 
@@ -2108,11 +2108,10 @@ describe('topic mode projection, optional title send, and delete capability', ()
         route: '/preferences',
         method: 'POST',
         body: expect.objectContaining({
-          key: `companion.deletion-disposition.v1:${actorId}`,
+          key: `companion.deleted.v2:${actorId}`,
           value: { actorId, disposition: 'keep_project' },
         }),
       },
-      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v1:${actorId}`, value: actorId }) },
       { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
     ]);
 
@@ -2145,5 +2144,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
       { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null, deleteDisposition: 'purge' } },
       { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
     ]);
+  });
+
+  it('retries retirement only when the stored deletion disposition matches the request', async () => {
+    const actorId = id(50);
+    const key = `companion.deleted.v2:${actorId}`;
+    const conflict = Object.assign(new Error('REVISION_CONFLICT'), { status: 409, code: 'REVISION_CONFLICT' });
+    const request = vi.fn(async (route: string, method = 'GET', _body?: unknown) => {
+      if (route === '/me') return { actor: { id: id(51), kind: 'human' } };
+      if (route === '/preferences' && method === 'POST') throw conflict;
+      if (route === `/preferences?key=${encodeURIComponent(key)}`) return [{ key, value: { actorId, disposition: 'keep_project' } }];
+      return { ok: true };
+    });
+    const client = createChatServerClient(request as never);
+
+    await expect(client.deleteCompanion(actorId, 'purge')).rejects.toBe(conflict);
+    expect(request.mock.calls.some(([, method]) => method === 'PATCH')).toBe(false);
+
+    await client.deleteCompanion(actorId, 'keep_project');
+    expect(request).toHaveBeenCalledWith(`/actors/${actorId}`, 'PATCH', { disabled: true, homeDeviceId: null });
   });
 });

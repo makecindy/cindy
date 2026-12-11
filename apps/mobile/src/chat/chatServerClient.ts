@@ -1357,25 +1357,19 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async deleteCompanion(actorId: string, disposition: 'purge' | 'keep_project' = 'purge'): Promise<void> {
       const id = chatId(actorId);
       if (!capabilitiesKnown) await identity({ allowStale: true }).catch(() => undefined);
-      if (disposition === 'keep_project') {
-        const dispositionKey = `companion.deletion-disposition.v1:${id}`;
-        await request('/preferences', 'POST', {
-          operationId: dispositionKey,
-          key: dispositionKey,
-          expectedRevision: 0,
-          value: { actorId: id, disposition },
-        }).catch(error => {
-          if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
-        });
-      }
-      const key = `companion.deleted.v1:${id}`;
+      const key = `companion.deleted.v2:${id}`;
       await request('/preferences', 'POST', {
         operationId: key,
         key,
         expectedRevision: 0,
-        value: id,
-      }).catch(error => {
+        value: { actorId: id, disposition },
+      }).catch(async error => {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
+        const rows = await request<Array<{ key: string; value?: { actorId?: unknown; disposition?: unknown } }>>(
+          `/preferences?key=${encodeURIComponent(key)}`,
+        );
+        const current = Array.isArray(rows) ? rows.find(row => row.key === key)?.value : undefined;
+        if (current?.actorId !== id || current?.disposition !== disposition) throw error;
       });
       const patchBase = { disabled: true, homeDeviceId: null };
       if (!supportsCompanionDeleteDisposition) {

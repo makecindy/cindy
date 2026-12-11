@@ -1803,7 +1803,7 @@ describe('retire', () => {
     await t.runtime.retire('bot_mia');
     expect(t.calls.filter(call => call.method !== 'GET')).toEqual([
       expect.objectContaining({ route: '/preferences', method: 'POST', actorId: undefined,
-        data: { operationId: 'companion.deleted.v1:actor-1', key: 'companion.deleted.v1:actor-1', expectedRevision: 0, value: 'actor-1' } }),
+        data: { operationId: 'companion.deleted.v2:actor-1', key: 'companion.deleted.v2:actor-1', expectedRevision: 0, value: { actorId: 'actor-1', disposition: 'purge' } } }),
       expect.objectContaining({ route: '/actors/actor-1', method: 'PATCH',
         data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'desk' } }),
     ]);
@@ -2196,7 +2196,7 @@ describe('offline companion deletion and disposition convergence', () => {
       {
         route: '/preferences',
         method: 'POST',
-        body: expect.objectContaining({ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }),
+        body: expect.objectContaining({ key: 'companion.deleted.v2:actor-1', value: { actorId: 'actor-1', disposition: 'purge' } }),
         actorId: undefined,
       },
       { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null }, actorId: undefined },
@@ -2219,15 +2219,9 @@ describe('offline companion deletion and disposition convergence', () => {
         route: '/preferences',
         method: 'POST',
         body: expect.objectContaining({
-          key: 'companion.deletion-disposition.v1:actor-1',
+          key: 'companion.deleted.v2:actor-1',
           value: { actorId: 'actor-1', disposition: 'keep_project' },
         }),
-        actorId: undefined,
-      },
-      {
-        route: '/preferences',
-        method: 'POST',
-        body: expect.objectContaining({ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }),
         actorId: undefined,
       },
       { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null }, actorId: undefined },
@@ -2240,6 +2234,16 @@ describe('offline companion deletion and disposition convergence', () => {
 
     expect(await readCompanionDeletionMarker(
       apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }]),
+      'actor-1',
+    )).toBeNull();
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: { actorId: 'actor-1' } }]),
+      'actor-1',
+    )).toBeNull();
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v2:actor-1', value: { actorId: 'actor-1', disposition: 'purge' } }]),
       'actor-1',
     )).toEqual({ actorId: 'actor-1', disposition: 'purge' });
 
@@ -2270,7 +2274,7 @@ describe('offline companion deletion and disposition convergence', () => {
     let reads = 0;
     const { api } = fakeApi((route, method) => {
       if (route !== '/preferences' || method !== 'GET') return {};
-      if (++reads === 2) throw unavailable;
+      if (++reads === 3) throw unavailable;
       return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }];
     });
     await expect(readCompanionDeletionMarker(api, 'actor-1')).rejects.toBe(unavailable);

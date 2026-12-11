@@ -223,7 +223,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     }
     const preferenceStore = actorId === undefined ? accountPreferences : preferences;
     if (route.startsWith('/preferences') && method === 'GET') {
-      if (actorId === undefined && route.includes('companion.deleted.v1')) await pushDuringRetirement('marker');
+      if (actorId === undefined && route.includes('companion.deleted.v2')) await pushDuringRetirement('marker');
       if (actorId === undefined) accountPreferenceReads.push(route);
       else assert.equal(actorId, actor.id);
       return [...preferenceStore.values()];
@@ -1257,16 +1257,17 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     assert.equal(accountPreferenceReads.length, markerReads, 'merging does not even need a deletion-marker lookup');
   });
 
-  await t.test('a mismatched deletion marker leaves the disabled Host copy archived', async () => {
-    const id = 'mismatched-deletion';
+  await t.test('a legacy deletion marker without disposition leaves the disabled Host copy archived', async () => {
+    const id = 'legacy-deletion';
     const fixture = await installDeletionFixture(id);
     const key = `companion.deleted.v1:${actor.id}`;
-    accountPreferences.set(key, { key, value: 'other-actor', revision: 1 });
+    const dispositionKey = `companion.deletion-disposition.v1:${actor.id}`;
+    accountPreferences.set(key, { key, value: actor.id, revision: 1 });
     await request(`/actors/${actor.id}`, undefined, 'PATCH', {
       disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'node-fixture',
     });
     changed(actorChanged);
-    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(key)}`), 'Host did not verify the marker');
+    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(dispositionKey)}`), 'Host did not check the legacy disposition');
     assert.equal(profileRow(id)?.status, 'archived');
     assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'active', source: 'bot' });
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
@@ -1284,6 +1285,18 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     await until(() => !profileRow(id), 'Host did not converge offline-deleted companion using actor.deleteDisposition');
     assert.equal(accountPreferenceReads.length, markerReadsBefore, 'actor.deleteDisposition avoids querying preference markers');
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId), 'keep_project preserves project automation schedule');
+  });
+
+  await t.test('converges keep_project on an older server using only the v2 deletion marker', async () => {
+    const id = 'offline-keep-project-old-server';
+    const fixture = await installDeletionFixture(id);
+    const key = `companion.deleted.v2:${actor.id}`;
+    accountPreferences.set(key, { key, value: { actorId: actor.id, disposition: 'keep_project' }, revision: 1 });
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', { disabled: true, homeDeviceId: null });
+    changed(actorChanged);
+    await until(() => !profileRow(id), 'Host did not converge keep_project using the v2 deletion marker');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
+    assert.equal(accountPreferences.has(`companion.deleted.v1:${actor.id}`), false);
   });
 }
 
