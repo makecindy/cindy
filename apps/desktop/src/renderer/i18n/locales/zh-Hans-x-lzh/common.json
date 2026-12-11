@@ -4168,6 +4168,8 @@
     "providers": {
       "imagesOnly": "唯生图",
       "tasksInUse": {
+        "modelFilter": "依模型筛之",
+        "modelFilterAll": "悉数",
         "nextTurnTarget": "次轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",

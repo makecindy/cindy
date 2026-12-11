@@ -100,9 +100,10 @@ function useProviderTaskUsages(
     for (const row of rows) {
       const attribution = attributions.get(row.session.id);
       if (!attribution) continue;
-      const entry = {
+      const nextTurn = resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined);
+      const entry: ProviderTaskRow = {
         ...row, modelName: attribution.modelName, pluginEngine: attribution.pluginEngine,
-        nextTurn: resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined),
+        nextTurn, filterModelName: nextTurn?.modelName ?? attribution.modelName,
       };
       const providerRows = rowsByProvider.get(attribution.key);
       if (providerRows) providerRows.push(entry);

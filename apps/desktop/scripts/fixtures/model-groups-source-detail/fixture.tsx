@@ -96,6 +96,19 @@ const fixtureSessions = [
   } } : {}),
 }) as Session);
 
+const modelFilterSessions: Session[] = [
+  ...fixtureSessions,
+  { ...fixtureSessions[0]!, id: 'same-model-session', title: '核对发布清单' },
+  {
+    ...fixtureSessions[0]!, id: 'next-model-session', title: '检查新模型表现',
+    runtimePending: {
+      generation: 1, source: 'agent',
+      profile: { model: 'gpt-6.2-astra', providerId: 'byok-1', agentKind: 'codex', effort: null, fastMode: false },
+    },
+  },
+  { ...fixtureSessions[1]!, id: 'shared-same-model-session', title: '复核发布记录' },
+];
+
 const creditsWindow = () => ({ usedPercent: 100, resetAtMs: Date.now() + 86_400_000, windowMs: 604_800_000 });
 
 let creditsRoute: ModelGroupsConfig['routes'][number] | undefined;
@@ -308,7 +321,9 @@ void mountPage({
       ],
     });
     return {
-      ...(ctx.data.mode === 'source-tasks' ? { localDb: { sessions: { list: async () => fixtureSessions } } } : {}),
+      ...(ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'
+        ? { localDb: { sessions: { list: async () => ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : fixtureSessions } } }
+        : {}),
       subscriptionAccounts: {
         command: async () => pool,
         onChanged: () => () => undefined,
@@ -329,5 +344,5 @@ void mountPage({
     };
   },
   render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
-    showTasks={ctx.data.mode === 'source-tasks'} creditsDemo={ctx.data.mode === 'credits'} />,
+    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'} creditsDemo={ctx.data.mode === 'credits'} />,
 });

@@ -4217,6 +4217,8 @@
     "providers": {
       "imagesOnly": "Nur Bilder",
       "tasksInUse": {
+        "modelFilter": "Nach Modell filtern",
+        "modelFilterAll": "Alle",
         "nextTurnTarget": "Nächster Zug → {{target}}",
         "count": {
           "running_one": "{{count}} aktiv",

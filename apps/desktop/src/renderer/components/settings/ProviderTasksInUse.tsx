@@ -4,6 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNod
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -111,6 +112,8 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
 }
 
 const BATCH_SIZE = 20;
+const ALL_MODELS = 'all';
+const modelOptionValue = (name: string) => `model:${name}`;
 
 function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: string; readIntent: boolean; children: ReactNode }) {
   useEffect(() => {
@@ -137,11 +140,12 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
   providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
   routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const shown = useWindowShown();
   const [searchParams, setSearchParams] = useSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
+  const [modelFilter, setModelFilter] = useState(ALL_MODELS);
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
   const scrollFocusRef = useRef<HTMLDivElement | null>(null);
   const attachScrollNode = useCallback((node: HTMLDivElement | null) => {
@@ -149,20 +153,29 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     setScrollNode(node);
   }, []);
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null);
+  const modelCounts = new Map<string, number>();
+  for (const row of rows) modelCounts.set(row.filterModelName, (modelCounts.get(row.filterModelName) ?? 0) + 1);
+  const modelOptions = [...modelCounts].map(([name, count]) => {
+    const model = localizedModelName(name, t);
+    return { value: modelOptionValue(name), model, count };
+  });
+  const selectedModel = modelOptions.length > 1 && modelOptions.find(option => option.value === modelFilter);
+  const matchingRows = selectedModel ? rows.filter(row => modelOptionValue(row.filterModelName) === selectedModel.value) : rows;
+  const matchingSummary = selectedModel ? providerTaskSummary(matchingRows, summary.truncated) : summary;
   useEffect(() => {
-    if (limit >= rows.length || !sentinelNode || !scrollNode || typeof IntersectionObserver === 'undefined') return;
+    if (limit >= matchingRows.length || !sentinelNode || !scrollNode || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) setLimit(current => current + BATCH_SIZE);
     }, { root: scrollNode });
     observer.observe(sentinelNode);
     return () => observer.disconnect();
-  }, [limit, rows.length, scrollNode, sentinelNode]);
-  const activeCount = summary.total - summary.counts.idle;
-  const visible = rows.slice(0, limit);
+  }, [limit, matchingRows.length, scrollNode, sentinelNode]);
+  const activeCount = matchingSummary.total - matchingSummary.counts.idle;
+  const visible = matchingRows.slice(0, limit);
   const applyIntentPush = useEffectEvent((sessionId: string, patch: object) => {
     const cancelled = 'agentSwitchIntentCanceled' in patch && patch.agentSwitchIntentCanceled === true;
     if (!cancelled && !('agentSwitchIntent' in patch)) return;
-    if (!visible.some(row => row.session.id === sessionId && !row.session.remoteHostId)) return;
+    if (!rows.some(row => row.session.id === sessionId && !row.session.remoteHostId)) return;
     const intent = !cancelled && 'agentSwitchIntent' in patch ? patch.agentSwitchIntent : null;
     makerChatStore.mirrorAgentSwitchIntent(sessionId, intent, { invalidatePendingRead: true });
   });
@@ -265,10 +278,28 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
           </div>
           <Dialog.Close asChild><Button data-settings-search-action="Closes the provider task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
         </div>
+        {modelOptions.length > 1 && (
+          <div className="flex shrink-0 items-center gap-2 px-5 pb-3 text-12 text-[var(--text-secondary)]">
+            <span className="shrink-0">{t(`${key}.modelFilter`)}</span>
+            <Select label={t(`${key}.modelFilter`)} size="inline" truncateOptions className="tabular-nums"
+              value={selectedModel ? selectedModel.value : ALL_MODELS}
+              options={[
+                { value: ALL_MODELS, label: t(`${key}.modelFilterAll`) },
+                ...modelOptions.map(({ value, model, count }) => ({
+                  value, label: `${model} (${count.toLocaleString(i18n?.resolvedLanguage ?? i18n?.language)}${summary.truncated ? '+' : ''})`,
+                })),
+              ]}
+              onValueChange={value => {
+                setModelFilter(value);
+                setLimit(BATCH_SIZE);
+                if (scrollNode) scrollNode.scrollTop = 0;
+              }} />
+          </div>
+        )}
         <div ref={attachScrollNode} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
           {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
-          {group(`${key}.idleGroup`, summary.counts.idle, visible.filter(row => row.status === 'idle'))}
-          {limit < rows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || rows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: rows.length })}</p> : null}
+          {group(`${key}.idleGroup`, matchingSummary.counts.idle, visible.filter(row => row.status === 'idle'))}
+          {limit < matchingRows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || matchingRows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: matchingRows.length })}</p> : null}
         </div>
         <p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>
       </Dialog.Content>

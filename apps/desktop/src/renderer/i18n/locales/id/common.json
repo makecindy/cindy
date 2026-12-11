@@ -4214,6 +4214,8 @@
     "providers": {
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
+        "modelFilter": "Filter menurut model",
+        "modelFilterAll": "Semua",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
         "count": {
           "running_other": "{{count}} berjalan",

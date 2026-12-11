@@ -19,6 +19,7 @@ export default {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
+    'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
     'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
@@ -91,6 +92,46 @@ export default {
       assert.equal(routing.ready.cause, 'preflight-unavailable');
       assert.equal(routing.ready.target.accountId, 'second');
       await ui.capture('credits-not-authorized');
+      return;
+    }
+    if (ui.case === 'source-task-model-filter') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const dialog = page.getByRole('dialog');
+      const select = dialog.getByRole('combobox', { name: await ui.t('settings.providers.tasksInUse.modelFilter') });
+      const rows = dialog.locator('.provider-task-row');
+      const all = await ui.t('settings.providers.tasksInUse.modelFilterAll');
+      await pill(2).click();
+      await select.waitFor();
+      assert.equal(await rows.count(), 3);
+      assert.equal(await select.textContent(), all);
+      await ui.capture('multiple-models');
+      await select.click();
+      const target = page.getByRole('option', { name: 'GPT-6.2-Astra (1)' });
+      await target.waitFor();
+      assert.equal(await page.getByRole('option', { name: 'GPT-6.2-Sol (2)' }).count(), 1);
+      assert.equal(await page.getByRole('option').count(), 3);
+      await ui.capture('model-options');
+      await target.click();
+      const pending = rows.filter({ hasText: '检查新模型表现' });
+      await pending.waitFor();
+      assert.equal(await rows.count(), 1);
+      assert.match(await pending.innerText(), /GPT-6\.2-Sol/);
+      assert.match(await pending.locator('[data-provider-task-next-turn]').innerText(), /GPT-6\.2-Astra/);
+      await ui.capture('model-selected');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await pill(2).evaluate(node => node === document.activeElement), true);
+      await pill(2).click();
+      await select.waitFor();
+      assert.equal(await select.textContent(), all);
+      assert.equal(await rows.count(), 3);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await pill(3).click();
+      await dialog.getByText('整理发布记录').waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.equal(await select.count(), 0);
+      await ui.capture('single-model');
       return;
     }
     if (ui.case === 'source-tasks') {

@@ -4217,6 +4217,8 @@
     "providers": {
       "imagesOnly": "Images only",
       "tasksInUse": {
+        "modelFilter": "Filter by model",
+        "modelFilterAll": "All",
         "nextTurnTarget": "Next turn → {{target}}",
         "count": {
           "running_one": "{{count}} running",

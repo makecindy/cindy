@@ -4168,6 +4168,8 @@
     "providers": {
       "imagesOnly": "仅生图",
       "tasksInUse": {
+        "modelFilter": "按模型筛选",
+        "modelFilterAll": "全部",
         "nextTurnTarget": "下一轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 个运行中",

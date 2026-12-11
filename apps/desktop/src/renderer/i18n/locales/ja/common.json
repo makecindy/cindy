@@ -4168,6 +4168,8 @@
     "providers": {
       "imagesOnly": "画像生成のみ",
       "tasksInUse": {
+        "modelFilter": "モデルで絞り込む",
+        "modelFilterAll": "すべて",
         "nextTurnTarget": "次のターン → {{target}}",
         "count": {
           "running_other": "{{count}} 件実行中",
