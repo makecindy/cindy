@@ -4,22 +4,31 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { handlePluginObserveRequest } from '../../cindy-brain/pluginObserveSlot.js';
 import { openPluginSession, readPluginSessionStatuses } from '../pluginSessionNavigation.js';
 
-function fixture() {
+function fixture(options: { supportNewWindow?: boolean } = {}) {
   const session = { id: 'session', status: 'active', hiddenAt: null as string | null };
+  const openInNewWindow = vi.fn();
   const ports = {
     selfDeviceId: () => 'self',
     readLocal: vi.fn(async () => session),
     readRemote: vi.fn(async (): Promise<InvokeResultPayload> => ({ ok: true, result: session })),
     closeEpoch: vi.fn(() => 0),
     navigate: vi.fn(),
+    ...(options.supportNewWindow === false ? {} : { openInNewWindow }),
   };
   const hasHistory = vi.fn(() => true);
-  const request = (deviceId?: string) => handlePluginObserveRequest({
+  const send = (payload: unknown) => handlePluginObserveRequest({
     projectTasks: async () => [],
     openTask: async () => {},
-    openSession: (id, device, guard) => openPluginSession(ports, id, device, guard),
-  }, { kind: 'open-session', sessionId: 'session', deviceId }, () => {}, hasHistory);
-  return { ports, session, hasHistory, request };
+    openSession: (id, device, guard, openOptions) => openPluginSession(ports, id, device, guard, openOptions),
+  }, payload, () => {}, hasHistory);
+  const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'plugin' }), send }).api;
+  const request = (deviceId?: string, newWindow?: unknown) => send({
+    kind: 'open-session',
+    sessionId: 'session',
+    deviceId,
+    ...(newWindow !== undefined ? { newWindow } : {}),
+  });
+  return { ports, openInNewWindow, session, hasHistory, page, request };
 }
 
 it('routes identical session ids to the explicitly selected computer', async () => {
@@ -55,6 +64,38 @@ it('ignores a remote reply after the link closes', async () => {
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
+it('opens local and remote sessions in a new window when requested and keeps default navigation on main window', async () => {
+  const { ports, openInNewWindow, page } = fixture();
+  const openSession = page.observe.openSession!;
+  await expect(openSession({ sessionId: 'session', newWindow: false })).resolves.toEqual({ opened: true });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
+  expect(openInNewWindow).not.toHaveBeenCalled();
+  await expect(openSession({ sessionId: 'session', newWindow: true })).resolves.toEqual({ opened: true });
+  expect(openInNewWindow).toHaveBeenLastCalledWith('session', undefined);
+  await expect(openSession({ sessionId: 'session', deviceId: 'self', newWindow: true })).resolves.toEqual({ opened: true });
+  expect(openInNewWindow).toHaveBeenLastCalledWith('session', undefined);
+  await expect(openSession({ sessionId: 'session', deviceId: 'remote', newWindow: true })).resolves.toEqual({ opened: true });
+  expect(openInNewWindow).toHaveBeenLastCalledWith('session', 'remote');
+  expect(ports.navigate).toHaveBeenCalledTimes(1);
+});
+
+it('falls back to main window navigation when secondary windows are unsupported', async () => {
+  const { ports, request } = fixture({ supportNewWindow: false });
+  await expect(request(undefined, true)).resolves.toMatchObject({ ok: true, data: { opened: true } });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
+  await expect(request('remote', true)).resolves.toMatchObject({ ok: true, data: { opened: true } });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'remote');
+});
+
+it.each(['true', 1, null, {}])('rejects invalid newWindow value %j before lookup', async (invalidNewWindow) => {
+  const { ports, openInNewWindow, request } = fixture();
+  await expect(request('remote', invalidNewWindow)).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
+  expect(ports.readLocal).not.toHaveBeenCalled();
+  expect(ports.readRemote).not.toHaveBeenCalled();
+  expect(ports.navigate).not.toHaveBeenCalled();
+  expect(openInNewWindow).not.toHaveBeenCalled();
+});
+
 it.each([undefined, 'remote'])('rejects hidden active sessions on %s', async (device) => {
   const { ports, session, request } = fixture();
   session.hiddenAt = '2026-11-20T00:00:00Z';
@@ -77,6 +118,38 @@ it('distinguishes a missing remote session from an unavailable connection', asyn
   ports.readRemote.mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'Offline' } });
   await expect(request('remote')).resolves.toMatchObject({ error: { code: 'REMOTE_UNAVAILABLE' } });
   expect(ports.navigate).not.toHaveBeenCalled();
+});
+
+it('opens local and remote sessions in a new window when requested and keeps default navigation on main window', async () => {
+  const { ports, openInNewWindow, page } = fixture();
+  const openSession = page.observe.openSession!;
+  await expect(openSession({ sessionId: 'session', newWindow: false })).resolves.toEqual({ opened: true });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
+  expect(openInNewWindow).not.toHaveBeenCalled();
+  await expect(openSession({ sessionId: 'session', newWindow: true })).resolves.toEqual({ opened: true });
+  expect(openInNewWindow).toHaveBeenLastCalledWith('session', undefined);
+  await expect(openSession({ sessionId: 'session', deviceId: 'self', newWindow: true })).resolves.toEqual({ opened: true });
+  expect(openInNewWindow).toHaveBeenLastCalledWith('session', undefined);
+  await expect(openSession({ sessionId: 'session', deviceId: 'remote', newWindow: true })).resolves.toEqual({ opened: true });
+  expect(openInNewWindow).toHaveBeenLastCalledWith('session', 'remote');
+  expect(ports.navigate).toHaveBeenCalledTimes(1);
+});
+
+it('falls back to main window navigation when secondary windows are unsupported', async () => {
+  const { ports, request } = fixture({ supportNewWindow: false });
+  await expect(request(undefined, true)).resolves.toMatchObject({ ok: true, data: { opened: true } });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
+  await expect(request('remote', true)).resolves.toMatchObject({ ok: true, data: { opened: true } });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'remote');
+});
+
+it.each(['true', 1, null, {}])('rejects invalid newWindow value %j before lookup', async (invalidNewWindow) => {
+  const { ports, openInNewWindow, request } = fixture();
+  await expect(request('remote', invalidNewWindow)).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
+  expect(ports.readLocal).not.toHaveBeenCalled();
+  expect(ports.readRemote).not.toHaveBeenCalled();
+  expect(ports.navigate).not.toHaveBeenCalled();
+  expect(openInNewWindow).not.toHaveBeenCalled();
 });
 
 describe('session-status', () => {

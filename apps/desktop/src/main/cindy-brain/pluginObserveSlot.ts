@@ -1,9 +1,13 @@
 import { parseSessionStatusIds, type PluginObserveTask, type PluginSessionStatus } from '../../shared/pluginObserve.js';
 
+export interface PluginObserveOpenOptions {
+  newWindow?: boolean;
+}
+
 export interface PluginObserveAdapter {
   projectTasks(project: string): Promise<PluginObserveTask[]>;
-  openTask(taskId: string, guard: () => void): Promise<void>;
-  openSession?(sessionId: string, deviceId: string | undefined, guard: () => void): Promise<void>;
+  openTask(taskId: string, guard: () => void, options?: PluginObserveOpenOptions): Promise<void>;
+  openSession?(sessionId: string, deviceId: string | undefined, guard: () => void, options?: PluginObserveOpenOptions): Promise<void>;
   sessionStatus?(sessionIds: string[], deviceId: string | undefined, guard: () => void): Promise<PluginSessionStatus[]>;
 }
 
@@ -13,6 +17,8 @@ const MAX_ID_LENGTH = 4096;
 const fail = (code: string) => ({ ok: false as const, error: { code, message: code, retryable: false } });
 const idParam = (value: unknown) =>
   typeof value === 'string' && value.trim() !== '' && value.length <= MAX_ID_LENGTH ? value : null;
+const optionalBoolean = (value: unknown): boolean | null =>
+  value === undefined ? false : typeof value === 'boolean' ? value : null;
 
 export async function handlePluginObserveRequest(
   adapter: PluginObserveAdapter | null,
@@ -21,7 +27,7 @@ export async function handlePluginObserveRequest(
   hasHistoryApproval: () => boolean = () => false,
 ) {
   if (!adapter) return fail('HOST_NOT_READY');
-  const request = payload as { kind?: unknown; project?: unknown; taskId?: unknown; sessionId?: unknown; sessionIds?: unknown; deviceId?: unknown } | null;
+  const request = payload as { kind?: unknown; project?: unknown; taskId?: unknown; sessionId?: unknown; sessionIds?: unknown; deviceId?: unknown; newWindow?: unknown } | null;
   try {
     if (request?.kind === 'project-tasks') {
       const project = idParam(request.project);
@@ -32,8 +38,10 @@ export async function handlePluginObserveRequest(
     }
     if (request?.kind === 'open-task') {
       const taskId = idParam(request.taskId);
-      if (!taskId) return fail('INVALID_PARAMS');
-      await adapter.openTask(taskId, assertAuthorized);
+      const newWindow = optionalBoolean(request.newWindow);
+      if (!taskId || newWindow === null) return fail('INVALID_PARAMS');
+      if (newWindow) await adapter.openTask(taskId, assertAuthorized, { newWindow: true });
+      else await adapter.openTask(taskId, assertAuthorized);
       return { ok: true as const, data: { opened: true } };
     }
     if (request?.kind === 'open-session' || request?.kind === 'session-status') {
@@ -53,10 +61,12 @@ export async function handlePluginObserveRequest(
         return { ok: true as const, data: { sessions } };
       }
       const sessionId = idParam(request.sessionId);
-      if (!sessionId || sessionId.includes('::') || /[\u0000-\u001f\u007f]/.test(sessionId)) return fail('INVALID_PARAMS');
+      const newWindow = optionalBoolean(request.newWindow);
+      if (!sessionId || sessionId.includes('::') || /[\u0000-\u001f\u007f]/.test(sessionId) || newWindow === null) return fail('INVALID_PARAMS');
       guard();
       if (!adapter.openSession) return fail('HOST_NOT_READY');
-      await adapter.openSession(sessionId, deviceId, guard);
+      if (newWindow) await adapter.openSession(sessionId, deviceId, guard, { newWindow: true });
+      else await adapter.openSession(sessionId, deviceId, guard);
       return { ok: true as const, data: { opened: true } };
     }
     return fail('INVALID_PARAMS');

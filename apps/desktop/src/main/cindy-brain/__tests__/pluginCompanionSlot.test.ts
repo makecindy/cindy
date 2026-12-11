@@ -40,6 +40,12 @@ it('lists companions, reads the latest reply and opens through the guarded adapt
   expect(await handlePluginCompanionRequest(a, h, { kind: 'open', companionId: 'b1', interactionRef: 'r' }, ctx()))
     .toEqual({ ok: true, data: { opened: true } });
   expect(a.open).toHaveBeenCalledWith('b1', 'r', expect.any(Function));
+  expect(await handlePluginCompanionRequest(a, h, { kind: 'open', companionId: 'b1', newWindow: false }, ctx()))
+    .toEqual({ ok: true, data: { opened: true } });
+  expect(a.open).toHaveBeenLastCalledWith('b1', undefined, expect.any(Function));
+  expect(await handlePluginCompanionRequest(a, h, { kind: 'open', companionId: 'b1', interactionRef: 'r', newWindow: true }, ctx()))
+    .toEqual({ ok: true, data: { opened: true } });
+  expect(a.open).toHaveBeenLastCalledWith('b1', 'r', expect.any(Function), { newWindow: true });
 });
 
 it.each([
@@ -47,6 +53,10 @@ it.each([
   [{ kind: 'avatar', companionId: ' ' }],
   [{ kind: 'reply', companionId: 42 }],
   [{ kind: 'open', companionId: 'b1', interactionRef: 7 }],
+  [{ kind: 'open', companionId: 'b1', newWindow: 'true' }],
+  [{ kind: 'open', companionId: 'b1', newWindow: 1 }],
+  [{ kind: 'open', companionId: 'b1', newWindow: null }],
+  [{ kind: 'open', companionId: 'b1', newWindow: {} }],
   [{ kind: 'open', companionId: 'x'.repeat(4097) }],
   [{ kind: 'unwatch' }],
   [{ kind: 'send', companionId: 'b1', text: 'hi' }],
