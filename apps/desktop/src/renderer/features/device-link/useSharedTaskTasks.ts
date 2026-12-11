@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import {
   isDeterministicRemoteRefusalError,
-  isScopedPeer,
   isTransientPeerUnreachableError,
   parseSharedTaskPeer,
   sharedTaskHostPeer,
@@ -19,9 +18,9 @@ import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
   clearSharedTaskPeerRemoteDisabled,
+  handleSharedTaskHostPresence,
   isSharedTaskPeerRemoteDisabledCoolingDown,
   leaveHiddenSharedTask,
-  noteSharedTaskPeerPresenceDisabled,
   recordSharedTaskPeerRemoteDisabled,
   recordSharedTaskPeerUnreachable,
   subscribeSharedTaskPeerRecovery,
@@ -127,12 +126,7 @@ export function useSharedTaskTasks(): void {
       }
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (!currentOwner() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
-      if (snap.remoteControlEnabled === false) {
-        noteSharedTaskPeerPresenceDisabled(snap.deviceId);
-      } else {
-        clearSharedTaskHostRemoteDisabled(snap.deviceId);
-      }
+      if (currentOwner()) handleSharedTaskHostPresence(snap);
     });
     const forgetReadCompletion = ({ deviceId }: { deviceId: string }) => {
       if (currentOwner()) forgetLegacySharedTaskCompletions(deviceId);

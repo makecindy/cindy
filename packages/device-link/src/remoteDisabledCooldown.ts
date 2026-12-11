@@ -137,14 +137,16 @@ export class RemoteDisabledPeerCooldown {
     return this.entries.delete(peer);
   }
 
-  clearHostDevice(hostDeviceId: string): boolean {
-    let cleared = this.entries.delete(hostDeviceId);
-    for (const peer of [...this.entries.keys()]) {
-      const parsed = parseSharedTaskPeer(peer);
-      if (parsed?.role === 'host' && parsed.deviceId === hostDeviceId) {
-        this.entries.delete(peer);
-        cleared = true;
+  clearHostDevice(hostDeviceId: string, { includeUnreachable = true } = {}): boolean {
+    let cleared = false;
+    for (const [peer, entry] of this.entries) {
+      if (entry.unreachable && !includeUnreachable) continue;
+      if (peer !== hostDeviceId) {
+        const parsed = parseSharedTaskPeer(peer);
+        if (parsed?.role !== 'host' || parsed.deviceId !== hostDeviceId) continue;
       }
+      this.entries.delete(peer);
+      cleared = true;
     }
     return cleared;
   }
