@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/a2fb9ee1cc2748594d38214c847e7731b9b2d835fc5c002ede47d59c13498f85",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/f4e7e3045a02209a7464d28f03f5bb68ad556acd48ae92ff8055d7bdc19accd9",
   "creationInfo": {
-    "created": "2026-12-10T22:34:27Z",
+    "created": "2026-12-11T01:02:54Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -936,8 +936,8 @@
     },
     {
       "name": "cookie",
-      "SPDXID": "SPDXRef-Package-f2895d930552d43a",
-      "versionInfo": "0.18.1",
+      "SPDXID": "SPDXRef-Package-f7acb7786ffdd4ce",
+      "versionInfo": "0.18.3",
       "downloadLocation": "https://github.com/SergioBenitez/cookie-rs",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
@@ -947,7 +947,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/cookie@0.18.1"
+          "referenceLocator": "pkg:cargo/cookie@0.18.3"
         }
       ]
     },
@@ -10200,23 +10200,6 @@
       ]
     },
     {
-      "name": "big-integer",
-      "SPDXID": "SPDXRef-Package-d4c964d5752fd254",
-      "versionInfo": "1.6.52",
-      "downloadLocation": "https://github.com/peterolson/BigInteger.js",
-      "filesAnalyzed": false,
-      "licenseConcluded": "Unlicense",
-      "licenseDeclared": "Unlicense",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/big-integer@1.6.52"
-        }
-      ]
-    },
-    {
       "name": "bignumber.js",
       "SPDXID": "SPDXRef-Package-e6bcaebbcb046dc4",
       "versionInfo": "9.3.1",
@@ -10230,23 +10213,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/bignumber.js@9.3.1"
-        }
-      ]
-    },
-    {
-      "name": "binary",
-      "SPDXID": "SPDXRef-Package-169094cbdc1389db",
-      "versionInfo": "0.3.0",
-      "downloadLocation": "http://github.com/substack/node-binary",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/binary@0.3.0"
         }
       ]
     },
@@ -10286,8 +10252,8 @@
     },
     {
       "name": "bluebird",
-      "SPDXID": "SPDXRef-Package-281d2b6b5950a4ba",
-      "versionInfo": "3.4.7",
+      "SPDXID": "SPDXRef-Package-5456872d4d8ad501",
+      "versionInfo": "3.7.2",
       "downloadLocation": "https://github.com/petkaantonov/bluebird",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10297,7 +10263,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/bluebird@3.4.7"
+          "referenceLocator": "pkg:npm/bluebird@3.7.2"
         }
       ]
     },
@@ -10438,40 +10404,6 @@
       ]
     },
     {
-      "name": "buffer-indexof-polyfill",
-      "SPDXID": "SPDXRef-Package-62eb5a03ebf03674",
-      "versionInfo": "1.0.2",
-      "downloadLocation": "https://github.com/sarosia/buffer-indexof-polyfill",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/buffer-indexof-polyfill@1.0.2"
-        }
-      ]
-    },
-    {
-      "name": "buffers",
-      "SPDXID": "SPDXRef-Package-8e3f307fa2ee1e16",
-      "versionInfo": "0.1.1",
-      "downloadLocation": "http://github.com/substack/node-buffers",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/buffers@0.1.1"
-        }
-      ]
-    },
-    {
       "name": "buildcheck",
       "SPDXID": "SPDXRef-Package-06754e24895c5857",
       "versionInfo": "0.0.7",
@@ -10604,23 +10536,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/ccount@2.0.1"
-        }
-      ]
-    },
-    {
-      "name": "chainsaw",
-      "SPDXID": "SPDXRef-Package-b114758f8c10a13e",
-      "versionInfo": "0.1.0",
-      "downloadLocation": "http://github.com/substack/node-chainsaw",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/chainsaw@0.1.0"
         }
       ]
     },
@@ -13363,6 +13278,23 @@
     },
     {
       "name": "fs-extra",
+      "SPDXID": "SPDXRef-Package-7b471c8ddb20c9ca",
+      "versionInfo": "11.3.1",
+      "downloadLocation": "https://github.com/jprichardson/node-fs-extra",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/fs-extra@11.3.1"
+        }
+      ]
+    },
+    {
+      "name": "fs-extra",
       "SPDXID": "SPDXRef-Package-8c48f6f4844ef2c4",
       "versionInfo": "11.3.6",
       "downloadLocation": "https://github.com/jprichardson/node-fs-extra",
@@ -13392,23 +13324,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/fs.realpath@1.0.0"
-        }
-      ]
-    },
-    {
-      "name": "fstream",
-      "SPDXID": "SPDXRef-Package-8c228885d01e65b0",
-      "versionInfo": "1.0.12",
-      "downloadLocation": "https://github.com/npm/fstream",
-      "filesAnalyzed": false,
-      "licenseConcluded": "ISC",
-      "licenseDeclared": "ISC",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/fstream@1.0.12"
         }
       ]
     },
@@ -14196,8 +14111,8 @@
     },
     {
       "name": "hono",
-      "SPDXID": "SPDXRef-Package-e9913c988937d12d",
-      "versionInfo": "4.12.30",
+      "SPDXID": "SPDXRef-Package-f3361f194f01f8de",
+      "versionInfo": "4.13.24",
       "downloadLocation": "https://github.com/honojs/hono",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -14207,7 +14122,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/hono@4.12.30"
+          "referenceLocator": "pkg:npm/hono@4.13.24"
         }
       ]
     },
@@ -15364,23 +15279,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/lie@3.3.0"
-        }
-      ]
-    },
-    {
-      "name": "listenercount",
-      "SPDXID": "SPDXRef-Package-a12a1c81551b29a0",
-      "versionInfo": "1.0.1",
-      "downloadLocation": "https://github.com/jden/node-listenercount",
-      "filesAnalyzed": false,
-      "licenseConcluded": "ISC",
-      "licenseDeclared": "ISC",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/listenercount@1.0.1"
         }
       ]
     },
@@ -17391,6 +17289,23 @@
       ]
     },
     {
+      "name": "node-int64",
+      "SPDXID": "SPDXRef-Package-1610b73eed7948b3",
+      "versionInfo": "0.4.0",
+      "downloadLocation": "https://github.com/broofa/node-int64",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/node-int64@0.4.0"
+        }
+      ]
+    },
+    {
       "name": "node-machine-id",
       "SPDXID": "SPDXRef-Package-0850660543fd2801",
       "versionInfo": "1.1.12",
@@ -18327,8 +18242,8 @@
     },
     {
       "name": "prosemirror-model",
-      "SPDXID": "SPDXRef-Package-2fc98be32f8a3fb7",
-      "versionInfo": "1.25.11",
+      "SPDXID": "SPDXRef-Package-9c112f1b7b5e0e7d",
+      "versionInfo": "1.25.13",
       "downloadLocation": "https://code.haverbeke.berlin/prosemirror/prosemirror-model",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -18338,7 +18253,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/prosemirror-model@1.25.11"
+          "referenceLocator": "pkg:npm/prosemirror-model@1.25.13"
         }
       ]
     },
@@ -18412,8 +18327,8 @@
     },
     {
       "name": "prosemirror-view",
-      "SPDXID": "SPDXRef-Package-678a138b7991273e",
-      "versionInfo": "1.42.1",
+      "SPDXID": "SPDXRef-Package-3e2e7d9b11cb5f3a",
+      "versionInfo": "1.42.9",
       "downloadLocation": "https://code.haverbeke.berlin/prosemirror/prosemirror-view",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -18423,14 +18338,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/prosemirror-view@1.42.1"
+          "referenceLocator": "pkg:npm/prosemirror-view@1.42.9"
         }
       ]
     },
     {
       "name": "protobufjs",
-      "SPDXID": "SPDXRef-Package-1e336c3f5264317b",
-      "versionInfo": "7.6.5",
+      "SPDXID": "SPDXRef-Package-00a7bdba5b8fac23",
+      "versionInfo": "7.6.6",
       "downloadLocation": "https://github.com/protobufjs/protobuf.js",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -18440,7 +18355,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/protobufjs@7.6.5"
+          "referenceLocator": "pkg:npm/protobufjs@7.6.6"
         }
       ]
     },
@@ -19019,23 +18934,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/retry@0.13.1"
-        }
-      ]
-    },
-    {
-      "name": "rimraf",
-      "SPDXID": "SPDXRef-Package-1b50db6d94db0196",
-      "versionInfo": "2.6.3",
-      "downloadLocation": "https://github.com/isaacs/rimraf",
-      "filesAnalyzed": false,
-      "licenseConcluded": "ISC",
-      "licenseDeclared": "ISC",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/rimraf@2.6.3"
         }
       ]
     },
@@ -19721,8 +19619,8 @@
     },
     {
       "name": "source-map-js",
-      "SPDXID": "SPDXRef-Package-fe3768e6234927a0",
-      "versionInfo": "1.2.1",
+      "SPDXID": "SPDXRef-Package-2ba8d46e57eb1b33",
+      "versionInfo": "1.3.0",
       "downloadLocation": "https://github.com/7rulnik/source-map-js",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -19732,7 +19630,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/source-map-js@1.2.1"
+          "referenceLocator": "pkg:npm/source-map-js@1.3.0"
         }
       ]
     },
@@ -20209,23 +20107,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/toidentifier@1.0.1"
-        }
-      ]
-    },
-    {
-      "name": "traverse",
-      "SPDXID": "SPDXRef-Package-a141076283aa9950",
-      "versionInfo": "0.3.9",
-      "downloadLocation": "http://github.com/substack/js-traverse",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/traverse@0.3.9"
         }
       ]
     },
@@ -20741,8 +20622,8 @@
     },
     {
       "name": "unzipper",
-      "SPDXID": "SPDXRef-Package-0691de763eddddc8",
-      "versionInfo": "0.10.14",
+      "SPDXID": "SPDXRef-Package-b7033accb5294bc2",
+      "versionInfo": "0.12.5",
       "downloadLocation": "https://github.com/ZJONSSON/node-unzipper",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20752,7 +20633,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/unzipper@0.10.14"
+          "referenceLocator": "pkg:npm/unzipper@0.12.5"
         }
       ]
     },
@@ -21698,7 +21579,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f2895d930552d43a"
+      "relatedSpdxElement": "SPDXRef-Package-f7acb7786ffdd4ce"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24423,17 +24304,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-d4c964d5752fd254"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-e6bcaebbcb046dc4"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-169094cbdc1389db"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24448,7 +24319,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-281d2b6b5950a4ba"
+      "relatedSpdxElement": "SPDXRef-Package-5456872d4d8ad501"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24493,16 +24364,6 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-62eb5a03ebf03674"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8e3f307fa2ee1e16"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-06754e24895c5857"
     },
     {
@@ -24539,11 +24400,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-8454f0e154fad702"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-b114758f8c10a13e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25353,17 +25209,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-7b471c8ddb20c9ca"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-8c48f6f4844ef2c4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-066c98d78f779398"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8c228885d01e65b0"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25598,7 +25454,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-e9913c988937d12d"
+      "relatedSpdxElement": "SPDXRef-Package-f3361f194f01f8de"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25939,11 +25795,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-aaecb0d5f9d49a47"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a12a1c81551b29a0"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26538,6 +26389,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-1610b73eed7948b3"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-0850660543fd2801"
     },
     {
@@ -26813,7 +26669,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-2fc98be32f8a3fb7"
+      "relatedSpdxElement": "SPDXRef-Package-9c112f1b7b5e0e7d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26838,12 +26694,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-678a138b7991273e"
+      "relatedSpdxElement": "SPDXRef-Package-3e2e7d9b11cb5f3a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-1e336c3f5264317b"
+      "relatedSpdxElement": "SPDXRef-Package-00a7bdba5b8fac23"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27014,11 +26870,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-0a3fe084675d4031"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-1b50db6d94db0196"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27223,7 +27074,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe3768e6234927a0"
+      "relatedSpdxElement": "SPDXRef-Package-2ba8d46e57eb1b33"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27364,11 +27215,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-c834291cf2535d86"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a141076283aa9950"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27523,7 +27369,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-0691de763eddddc8"
+      "relatedSpdxElement": "SPDXRef-Package-b7033accb5294bc2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

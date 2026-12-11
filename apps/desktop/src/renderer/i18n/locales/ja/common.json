@@ -3999,6 +3999,7 @@
         "imported": "インポート済み",
         "sourceError": "{{name}} の記録を読み取れません"
       },
+      "directoryUnconfirmed": "フォルダーの状態は未確認です",
       "missingDir": "元のフォルダなし",
       "groupTasks_other": "{{count}} 件",
       "dialogue": "会話",
@@ -7428,6 +7429,7 @@
       },
       "toast": {
         "revoked": "このデバイスのアクセス権を撤回しました",
+        "databasePending": "設定を保存しました。データベースの確認待ちです",
         "revokeFailed": "撤回に失敗しました",
         "restored": "このデバイスのアクセス権を復元しました",
         "restoreFailed": "復元に失敗しました"
@@ -14893,6 +14895,7 @@
         "description": "サインイン情報、パスワード、確認コードなど本人の入力が必要なとき、この仲間がいずれかのデバイスでの入力を依頼できます。入力した内容が仲間に渡ることはありません。"
       },
       "intro": "この仲間が使えるスキル、ツール、MCP を選びます。次のメッセージから反映されます。",
+      "projectIntro": "この仲間は、所属するプロジェクトからローカルプラグインのスキルを引き継ぎます。",
       "alwaysOn": "常にオン",
       "core": {
         "group": "コアスキル",
@@ -18046,6 +18049,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
+      "branchOnlyTitle": "ローカルブランチが多数あります",
+      "branchOnlyEmpty": "ローカルブランチの数に対する通知です。直接整理できる worktree はありません。",
       "entryUrgentTitle": "未使用の worktree を整理",
       "entrySub": "履歴ブランチ {{cindyBranches}} 件・未使用コピー {{idleWorktrees}} 件が蓄積",
       "entrySubWithFailed": "履歴ブランチ {{cindyBranches}} 件・未使用 {{idleWorktrees}} 件・回収保留 {{failed}} 件",
@@ -18540,6 +18545,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
@@ -19569,6 +19575,7 @@
     },
     "turnChanges": {
       "title": "{{count}} ファイルを変更",
+      "recordedTitle": "記録済みファイル: {{count}} 件",
       "partialTitle": "このメッセージのファイル変更を完全には取得できませんでした",
       "review": "レビュー",
       "undo": "元に戻す",

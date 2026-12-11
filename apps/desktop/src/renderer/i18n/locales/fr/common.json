@@ -4086,6 +4086,7 @@
         "imported": "Déjà importées",
         "sourceError": "Impossible de lire l’historique de {{name}}"
       },
+      "directoryUnconfirmed": "État du dossier à confirmer",
       "missingDir": "Dossier introuvable",
       "groupTasks_one": "{{count}} tâche",
       "groupTasks_other": "{{count}} tâches",
@@ -7574,6 +7575,7 @@
       },
       "toast": {
         "revoked": "Accès révoqué pour cet appareil",
+        "databasePending": "Paramètres enregistrés, confirmation de la base de données en attente",
         "revokeFailed": "Échec de la révocation de l'accès",
         "restored": "Accès rétabli pour cet appareil",
         "restoreFailed": "Échec du rétablissement de l'accès"
@@ -15096,6 +15098,7 @@
         "description": "Lorsque cet ami rencontre une connexion, un mot de passe ou un code qu'il ne peut pas saisir lui-même, il peut vous demander de le saisir sur l'un de vos appareils. Les valeurs saisies ne lui sont jamais communiquées."
       },
       "intro": "Choisissez les skills, outils et serveurs MCP que cet ami peut utiliser. Les changements s’appliquent dès le prochain message.",
+      "projectIntro": "Cet ami hérite des skills des plugins locaux de son projet.",
       "alwaysOn": "Toujours actif",
       "core": {
         "group": "Skill de base",
@@ -18312,6 +18315,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Nettoyer worktrees et branches inactifs",
+      "branchOnlyTitle": "Nombreuses branches locales",
+      "branchOnlyEmpty": "Ce rappel est lié au nombre de branches locales. Aucun worktree à nettoyer directement.",
       "entryUrgentTitle": "Nettoyer les worktrees inactifs",
       "entrySub": "{{cindyBranches}} branches historiques et {{idleWorktrees}} copies inactives",
       "entrySubWithFailed": "{{cindyBranches}} branches, {{idleWorktrees}} inactives et {{failed}} reliquat(s)",
@@ -18792,6 +18797,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
@@ -19837,6 +19843,7 @@
     },
     "turnChanges": {
       "title": "{{count}} fichiers modifiés",
+      "recordedTitle": "Fichiers enregistrés : {{count}}",
       "partialTitle": "Les modifications de fichiers n'ont pas été entièrement capturées",
       "review": "Vérifier",
       "undo": "Annuler",
