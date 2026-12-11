@@ -15322,6 +15322,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” não pode receber o Skill “{{slug}}”. O conteúdo tem {{bodyBytes, number}} bytes e ultrapassa o limite de 64 KB. {{name}} continua funcionando no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo agora funciona em “{{device}}”",
       "shadowHint": "Este computador mantém sua conversa somente para leitura. Abra a conversa no computador principal para ver as mensagens seguintes.",
+      "localRestorePendingTitle": "A restauração deste amigo neste computador ainda não terminou",
+      "localRestorePendingHint": "Este computador mantém sua conversa somente para leitura. Tente concluir a restauração aqui para continuar.",
       "openOnHome": "Abrir em “{{device}}”",
       "runsOn": "Executado em “{{device}}”",
       "runsHere": "Funciona neste computador",

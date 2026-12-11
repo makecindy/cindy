@@ -15117,6 +15117,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请先更新彼机之 Cindy，或另择一机。",
       "shadowTitle": "此同伴已于「{{device}}」行事",
       "shadowHint": "此机旧谈，仅可观览。后续消息，请至主机查看。",
+      "localRestorePendingTitle": "此同伴本机复原未竟",
+      "localRestorePendingHint": "此机旧谈，仅可观览。可点右侧之钮，续于此机复原。",
       "openOnHome": "启「{{device}}」上之同伴",
       "runsOn": "行于「{{device}}」",
       "runsHere": "行于此机",
