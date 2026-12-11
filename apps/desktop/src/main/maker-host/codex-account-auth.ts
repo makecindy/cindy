@@ -17,13 +17,51 @@ import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
 import { legacyCodexAccountHome } from './codex-account-path.js';
 
-function publishedFileIdentity(file: string): string | null {
+function regularFileIdentity(stat: fs.BigIntStats): string | false {
+  return stat.isFile() && stat.nlink === 1n ? `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}` : false;
+}
+
+function snapshotCredentialFile(file: string): Buffer | null | false {
+  let linkStat: fs.BigIntStats;
   try {
-    const stat = fs.lstatSync(file, { bigint: true });
-    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+    linkStat = fs.lstatSync(file, { bigint: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
+  }
+  if (regularFileIdentity(linkStat) === false) return false;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (regularFileIdentity(opened) === false || opened.dev !== linkStat.dev || opened.ino !== linkStat.ino) return false;
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function publishedFileIdentity(file: string): string | null | false {
+  try {
+    return regularFileIdentity(fs.lstatSync(file, { bigint: true }));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function restoreCredentialBytes(file: string, bytes: Buffer, identity: string | null): boolean {
+  if (identity === null) {
+    fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
+    return true;
+  }
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    if (regularFileIdentity(fs.fstatSync(fd, { bigint: true })) !== identity || publishedFileIdentity(file) !== identity) return false;
+    fs.writeFileSync(fd, bytes);
+    fs.ftruncateSync(fd, bytes.length);
+    return true;
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -362,37 +400,33 @@ async function loginCodexAccount(
     if (!current()) return { ok: false, reason: 'login_cancelled' };
     const identityChanged = previous?.principal !== identity.principal;
     const files = ['auth.json', 'account.json', 'config.toml', 'disconnected', 'invalidated'];
-    const readBeforePublish = (file: string) => {
-      try {
-        return fs.readFileSync(file);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw error;
-      }
-    };
-    const before = files.map(file => readBeforePublish(path.join(home, file)));
+    const before = files.map(file => snapshotCredentialFile(path.join(home, file)));
     const trustedRoot = ports.getUserDataDir();
     const homeIdentity = physicalDirectoryIdentity(home, trustedRoot);
     const previousModelCache = identityChanged ? readOwnedRegularFile(home, trustedRoot, homeIdentity, 'models_cache.json') : null;
-    const published = new Map<string, string | null>();
-    const restorable = new Set<string>();
+    const published = new Map<string, string | null | false>();
     const publish = (file: string, write: (target: string) => void) => {
       const target = path.join(home, file);
       write(target);
       published.set(file, publishedFileIdentity(target));
-      if (before[files.indexOf(file)] !== null || published.get(file) !== null) restorable.add(file);
     };
     const rollbackCredentials = () => {
       try {
+        if (before.some(snapshot => snapshot === false)) return false;
         for (const [file, identity] of published) {
-          if (publishedFileIdentity(path.join(home, file)) !== identity) return false;
+          if (identity === false || publishedFileIdentity(path.join(home, file)) !== identity) return false;
         }
-        files.forEach((file, index) => {
-          if (!restorable.has(file)) return;
+        for (const [index, file] of files.entries()) {
           const previous = before[index];
-          if (previous === null) fs.rmSync(path.join(home, file), { force: true });
-          else fs.writeFileSync(path.join(home, file), previous, { mode: 0o600 });
-        });
+          const target = path.join(home, file);
+          const identity = published.get(file);
+          if (identity === false || identity === undefined || previous === false) return false;
+          if (previous === null) {
+            if (identity === null) continue;
+            if (publishedFileIdentity(target) !== identity) return false;
+            fs.rmSync(target, { force: true });
+          } else if (!restoreCredentialBytes(target, previous, identity)) return false;
+        }
         if (previousModelCache !== null) restoreOwnedFileIfAbsent(home, trustedRoot, homeIdentity, 'models_cache.json', previousModelCache);
         if (getActiveAppSession().generation === owner.generation) {
           broadcastCodexAccountAuthStarted(providerId);

@@ -446,6 +446,35 @@ describe('native Codex account credentials', () => {
     expect(openSync.mock.calls.filter(([target]) => String(target).endsWith('models_cache.json'))).toEqual([]);
     expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
   });
+  it('never snapshots or restores credentials reached through a linked auth file', async () => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const auth = path.join(home, 'auth.json');
+    const outside = path.join(state.root, 'outside-auth.json');
+    fs.renameSync(auth, outside);
+    fs.symlinkSync(outside, auth, 'file');
+    const outsideBytes = fs.readFileSync(outside, 'utf8');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(fs.lstatSync(auth).isFile()).toBe(true);
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(auth, 'utf8')).toBe(state.raw);
+    expect(fs.readFileSync(outside, 'utf8')).toBe(outsideBytes);
+    expect(codexAccountState('account-a').identity).toBe('person-b@example.test');
+  });
+  it('refuses to restore credentials in place once the published file gains another hard link', async () => {
+    await loginCodexAccount('account-a', () => true);
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const auth = path.join(codexAccountHome('account-a'), 'auth.json');
+    const shared = path.join(state.root, 'shared-auth.json');
+    fs.linkSync(auth, shared);
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(shared, 'utf8')).toBe(state.raw);
+    expect(fs.readFileSync(auth, 'utf8')).toBe(state.raw);
+  });
   it('keeps a later login of the same account with identical credentials', async () => {
     const stale = await loginCodexAccount('account-a', () => true);
     const latest = await loginCodexAccount('account-a', () => true);
@@ -487,6 +516,25 @@ describe('native Codex account credentials', () => {
     expect(result.rollbackCredentials?.()).toBe(false);
     expect(fs.existsSync(missing)).toBe(false);
     expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
+  });
+  it.each(['account.json', 'config.toml'])('leaves linked %s and the published credentials unchanged on rollback', async (name) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const entry = path.join(home, name);
+    const target = path.join(state.root, name);
+    fs.renameSync(entry, target);
+    fs.symlinkSync(target, entry, 'file');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const published = fs.readFileSync(target);
+    const replacement = path.join(state.root, 'replacement');
+    fs.writeFileSync(replacement, published);
+    fs.renameSync(replacement, target);
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(target)).toEqual(published);
+    expect(fs.lstatSync(entry).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
   });
   it.each([false, true])('resynchronizes rollback quota reads only for the original owner (owner changed: %s)', async (ownerChanged) => {
