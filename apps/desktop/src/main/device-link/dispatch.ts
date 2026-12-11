@@ -150,6 +150,7 @@ import {
   type PushOwnerStamp,
   type Topic,
 } from '@cindy/device-link';
+import { parseProviderShareAgentDeviceId } from './providerShareGuestCore.js';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -3785,6 +3786,12 @@ async function handleViewPackageBlock(client: PeerLinks, src: string, id: string
   }
 }
 
+function isSharedWorkerCatalog(channel: string, args: readonly unknown[] | undefined) {
+  if (channel !== ORCA_REMOTE_WORKER_MODELS_CHANNEL) return false;
+  const target = (args?.[0] as { agentDeviceId?: unknown } | null)?.agentDeviceId;
+  return typeof target === 'string' && parseProviderShareAgentDeviceId(target.trim()) !== null;
+}
+
 async function handleInvoke(
   client: PeerLinks,
   src: string,
@@ -3795,7 +3802,7 @@ async function handleInvoke(
   if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
-  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context');
+  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || isSharedWorkerCatalog(payload.channel, payload.args));
   const assertMemberOrigin = member && ports.captureMemberAccess?.(src, false);
   const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
   const link = member && captureInboundController(src);
@@ -5750,7 +5757,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     : () => undefined;
   try {
     const isMemberWrite = isOrcaMemberWrite(channel);
-    const isMember = isMemberWrite || channel === 'maker:worker:project-context';
+    const isMember = isMemberWrite || channel === 'maker:worker:project-context' || isSharedWorkerCatalog(channel, args);
     let result = isMember ? currentRemoteInvokeAdmissionFailure(src) : null;
     let checkMemberReply: (() => void) | undefined;
     if (isSubscriptionChannel(channel)) {

@@ -11839,8 +11839,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, createOrcaRemoteWorkerHost({
     readModels: async (request) => {
       const owner = getCurrentDbClientSnapshot();
+      const shareId = parseProviderShareAgentDeviceId(request.agentDeviceId);
+      const access = shareId && providerShareAccessEpoch(shareId);
+      const directoryRevision = providerShareReceivedChangeSequence();
+      const checkShare = () => {
+        if (directoryRevision !== providerShareReceivedChangeSequence() ||
+            (shareId && (providerShareAccessEpoch(shareId) !== access || findReceivedShare(shareId)?.status !== 'active')))
+          throwIpcError('PERMISSION_DENIED', 'Worker provider share changed');
+      };
+      checkShare();
+      getDeviceLinkInvokeContext()?.prepareMemberReply?.(async () => checkShare);
       const result = await orcaCollabServiceHolder?.listAvailableModels({ ...request, agentDeviceId: request.agentDeviceId ?? null });
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
+      checkShare();
       if (!result?.ok) throw new Error(`[${result?.errorCode ?? 'HOST_NOT_READY'}] ${result?.message ?? 'Worker model service is not ready'}`);
       return { ...result, ...(result.agentDeviceId === null ? { modelCatalogInvalidations: true as const } : {}) };
     },
