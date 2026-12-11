@@ -12748,11 +12748,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return !getSchedulerIfInitialized()?.resolveInflightRunForSession(sessionId)
         && !hasPendingSchedulerTargetInput(sessionId);
     },
-    assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId) => {
+    assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId) => {
       const agentDeviceId = targetAgentDeviceId !== undefined
         ? targetAgentDeviceId
         : sessionId ? await readSessionAgentDeviceId(sessionId) : null;
-      return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId);
+      return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId, remoteHostId);
     },
     assertAgentDeviceRouteUsable,
     describeAgentDevice,

@@ -497,6 +497,17 @@ describe('computeModelGroupSwitchOffer', () => {
       undefined,
       { sshHostId: 'host-1' },
     );
+
+    const crossEngineOnly = deps({
+      row: { remoteHostId: 'host-1', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], CANDIDATES[2]] }] },
+      facts: [FACTS[0], FACTS[2]],
+    });
+    expect(await computeModelGroupSwitchOffer(crossEngineOnly, 's1', {
+      current: CANDIDATES[0], accountUnavailable: false, excludeCurrentModel: true,
+      visited: new Set(), recordUnavailable: vi.fn(),
+    })).toBeNull();
+    expect(await computeModelGroupSwitchOffer(crossEngineOnly, 's1', undefined, { excludeCurrentModel: true })).toBeNull();
   });
 
   it('recovers a read-only guest lane only onto sources this computer can run read-only', async () => {

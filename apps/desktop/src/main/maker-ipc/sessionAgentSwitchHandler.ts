@@ -271,6 +271,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     providerId: string | null,
     sessionId?: string,
     targetAgentDeviceId?: string | null,
+    remoteHostId?: string | null,
   ): Promise<string | undefined>;
   assertAgentDeviceRouteUsable?(
     deviceId: string,
@@ -994,10 +995,20 @@ export async function performSessionAgentSwitch(
   if (row.source === 'review') {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
   }
-  if (row.remoteHostId) {
+  const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
+  const fromDbKind: DbEngineKind = sourceIsPluginEngine ? 'acp' : normalizeDbAgentKind(row.agentKind);
+  const toDbKind: DbEngineKind = builtinTarget ? makerToDbAgentKind(builtinTarget) : 'acp';
+  const sshSameEngineSafetyRebuild =
+    Boolean(row.remoteHostId) &&
+    params.cleanSafetyRebuild === true &&
+    params.applyNow === true &&
+    builtinTarget !== null &&
+    !sourceIsPluginEngine &&
+    fromDbKind === toDbKind &&
+    (requestedAgentDeviceId === undefined || requestedAgentDeviceId === (row.agentDeviceId ?? null));
+  if (row.remoteHostId && !sshSameEngineSafetyRebuild) {
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'agent switch is not supported for remote sessions');
   }
-  const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
   const scheduledBaseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
   const currentAgentDeviceId = row.agentDeviceId ?? null;
   const projectedAgentDeviceId = scheduledBaseline?.agentDeviceId === undefined
@@ -1021,6 +1032,7 @@ export async function performSessionAgentSwitch(
       typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
       sessionId,
       routeCheckAgentDeviceId,
+      ...(row.remoteHostId ? [row.remoteHostId] as const : []),
     ), signal);
     throwIfAgentSwitchAborted(signal);
     if (reroute && shouldApplyExclusiveProviderRerouteLive(normalizedProviderId)) {
@@ -1096,8 +1108,6 @@ export async function performSessionAgentSwitch(
   if (params.beforeMutation) await params.beforeMutation();
   params.assertSelectionCurrent?.();
 
-  const fromDbKind: DbEngineKind = sourceIsPluginEngine ? 'acp' : normalizeDbAgentKind(row.agentKind);
-  const toDbKind: DbEngineKind = builtinTarget ? makerToDbAgentKind(builtinTarget) : 'acp';
   const sameEngine = fromDbKind === toDbKind
     && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));
   let targetAgentDeviceId =
@@ -1132,6 +1142,7 @@ export async function performSessionAgentSwitch(
   const userChoseSource = params.configStaged !== true && params.scheduledModelSwitch !== true &&
     params.preserveModelGroupBinding !== true && !params.localSubscriptionAccount;
   if (
+    !row.remoteHostId &&
     builtinTarget &&
     params.applyNow === true &&
     params.providerGroupRelocation !== true &&
@@ -1599,6 +1610,7 @@ export async function performSessionAgentSwitch(
       const rerouteAtCommit = await deps.assertModelRouteUsable(
         builtinTarget, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
         sessionId, requestedAgentDeviceId,
+        ...(row.remoteHostId ? [row.remoteHostId] as const : []),
       );
       if (rerouteAtCommit && typeof normalizedProviderId !== 'string') normalizedProviderId = rerouteAtCommit;
     };
@@ -2298,7 +2310,6 @@ export async function prepareCleanSafetyRebuildForSession(
     !row
     || row.status === 'deleted'
     || row.source === 'review'
-    || row.remoteHostId
     || !row.model
     || (!live && !row.sdkSessionId && !hasPendingNonCleanHandoff)
   ) {
@@ -2307,7 +2318,7 @@ export async function prepareCleanSafetyRebuildForSession(
   const pluginEngine = isPluginEngineKind(row.agentKind);
   if (
     pluginEngine
-    && (!row.providerId || getDeviceLinkInvokeContext()?.sharedTask || !isPluginEngineSwitchSourceAllowed(row.source))
+    && (row.remoteHostId || !row.providerId || getDeviceLinkInvokeContext()?.sharedTask || !isPluginEngineSwitchSourceAllowed(row.source))
   ) {
     return false;
   }

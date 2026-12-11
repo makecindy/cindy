@@ -8941,6 +8941,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionId: string;
     errorKey: string;
     model: string;
+    source?: 'staged-model-group';
   } | null>(null);
   const sessionPersistedSafetyCanonicalModel = canonicalSafetyModelId(currentSession?.model ?? null);
   const effectiveSafetyModelId =
@@ -8994,10 +8995,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && currentSafetyCanonicalModel
     && currentSafetyCanonicalModel !== refusedModelSnapshot.canonicalModel,
   );
-  const noteSafetyRefusalModelSwitched = useCallback((modelId: string) => {
-    const key = activeSafetyRefusalKeyRef.current;
-    if (!sessionId || !key || !modelId.trim()) return;
-    setSafetyRefusalSwitchedModel({ sessionId, errorKey: key, model: modelId });
+  const noteSafetyRefusalModelSwitched = useCallback(
+    (modelId: string, options?: { source?: 'staged-model-group' }) => {
+      const key = activeSafetyRefusalKeyRef.current;
+      if (!sessionId || !key || !modelId.trim()) return;
+      setSafetyRefusalSwitchedModel({
+        sessionId,
+        errorKey: key,
+        model: modelId,
+        ...(options?.source ? { source: options.source } : {}),
+      });
+    },
+    [sessionId],
+  );
+  const clearStagedSafetyRefusalModelSwitch = useCallback(() => {
+    if (!sessionId) return;
+    setSafetyRefusalSwitchedModel((prev) =>
+      prev && prev.sessionId === sessionId && prev.source === 'staged-model-group'
+        ? null
+        : prev,
+    );
   }, [sessionId]);
   const safetySwitchInFlightCountRef = useRef(0);
   const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
@@ -9750,6 +9767,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
+  const sawStagedSafetyBindingRef = useRef<{ sessionId: string; errorKey: string } | null>(null);
+  useEffect(() => {
+    if (
+      !sessionId ||
+      !activeSafetyRefusalKey ||
+      safetyRefusalSwitchedModel?.source !== 'staged-model-group' ||
+      safetyRefusalSwitchedModel.sessionId !== sessionId ||
+      safetyRefusalSwitchedModel.errorKey !== activeSafetyRefusalKey
+    ) {
+      sawStagedSafetyBindingRef.current = null;
+      return;
+    }
+    if (activeSessionModelGroupBinding?.pendingSwitch) {
+      sawStagedSafetyBindingRef.current = { sessionId, errorKey: activeSafetyRefusalKey };
+      return;
+    }
+    if (
+      sawStagedSafetyBindingRef.current?.sessionId === sessionId &&
+      sawStagedSafetyBindingRef.current.errorKey === activeSafetyRefusalKey
+    ) {
+      sawStagedSafetyBindingRef.current = null;
+      clearStagedSafetyRefusalModelSwitch();
+    }
+  }, [
+    sessionId,
+    activeSafetyRefusalKey,
+    safetyRefusalSwitchedModel,
+    activeSessionModelGroupBinding?.pendingSwitch,
+    clearStagedSafetyRefusalModelSwitch,
+  ]);
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
     useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
@@ -9818,7 +9865,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               })
             : t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
         } else {
-          noteSafetyRefusalModelSwitched(result.route.model);
+          noteSafetyRefusalModelSwitched(result.route.model, { source: 'staged-model-group' });
           if (typeof maker.getModelGroupSessionBinding === 'function') {
             void maker.getModelGroupSessionBinding(sessionId)
               .then((raw) => {
@@ -9869,11 +9916,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const res = await maker.unbindModelGroupSession(sessionId);
     if (res.unbound) {
       remoteSessionStore.applySessionPatch(deviceId, sessionId, { modelGroupBinding: null });
+      clearStagedSafetyRefusalModelSwitch();
       showTransientNotice(t('models.modelGroups.picker.detached'));
       return true;
     }
     return false;
-  }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, showTransientNotice, t]);
+  }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, clearStagedSafetyRefusalModelSwitch, showTransientNotice, t]);
   const updatePendingRouteDeferredEffort = useCallback((next: string) => {
     if (!sessionId || !deviceId || !activeSessionModelGroupBinding?.pendingSwitch) return false;
     if (!next && (activeSessionModelGroupBinding.isSourceRoute || !activeSessionModelGroupBinding.deferredEffort)) return false;

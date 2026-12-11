@@ -2775,6 +2775,7 @@ function CCAgentSessionContent({
     sessionId: string;
     errorKey: string;
     model: string;
+    source?: 'staged-model-group';
   } | null>(null);
   const sessionPersistedSafetyCanonicalModel = session?.model?.trim()
     ? (usageModelSelection(session.model).servingUsageId || session.model.trim().toLowerCase())
@@ -2832,10 +2833,26 @@ function CCAgentSessionContent({
       currentSafetyCanonicalModel &&
       currentSafetyCanonicalModel !== refusedModelSnapshot.canonicalModel,
   );
-  const noteSafetyRefusalModelSwitched = useCallback((modelId: string) => {
-    const key = activeSafetyRefusalKeyRef.current;
-    if (!sessionId || !key || !modelId.trim()) return;
-    setSafetyRefusalSwitchedModel({ sessionId, errorKey: key, model: modelId });
+  const noteSafetyRefusalModelSwitched = useCallback(
+    (modelId: string, options?: { source?: 'staged-model-group' }) => {
+      const key = activeSafetyRefusalKeyRef.current;
+      if (!sessionId || !key || !modelId.trim()) return;
+      setSafetyRefusalSwitchedModel({
+        sessionId,
+        errorKey: key,
+        model: modelId,
+        ...(options?.source ? { source: options.source } : {}),
+      });
+    },
+    [sessionId],
+  );
+  const clearStagedSafetyRefusalModelSwitch = useCallback(() => {
+    if (!sessionId) return;
+    setSafetyRefusalSwitchedModel((prev) =>
+      prev && prev.sessionId === sessionId && prev.source === 'staged-model-group'
+        ? null
+        : prev,
+    );
   }, [sessionId]);
   const modelGroupsTaskDeviceId = remoteDeviceId && !isSharedTaskPeer(remoteDeviceId) ? remoteDeviceId : null;
   const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
@@ -2944,6 +2961,36 @@ function CCAgentSessionContent({
   const effectiveManagedBinding = sessionManagedBinding && sessionManagedKey !== detachedBindingKey
     ? sessionManagedBinding
     : null;
+  const sawStagedSafetyBindingRef = useRef<{ sessionId: string; errorKey: string } | null>(null);
+  useEffect(() => {
+    if (
+      !sessionId ||
+      !activeSafetyRefusalKey ||
+      safetyRefusalSwitchedModel?.source !== 'staged-model-group' ||
+      safetyRefusalSwitchedModel.sessionId !== sessionId ||
+      safetyRefusalSwitchedModel.errorKey !== activeSafetyRefusalKey
+    ) {
+      sawStagedSafetyBindingRef.current = null;
+      return;
+    }
+    if (effectiveManagedBinding?.pendingSwitch) {
+      sawStagedSafetyBindingRef.current = { sessionId, errorKey: activeSafetyRefusalKey };
+      return;
+    }
+    if (
+      sawStagedSafetyBindingRef.current?.sessionId === sessionId &&
+      sawStagedSafetyBindingRef.current.errorKey === activeSafetyRefusalKey
+    ) {
+      sawStagedSafetyBindingRef.current = null;
+      clearStagedSafetyRefusalModelSwitch();
+    }
+  }, [
+    sessionId,
+    activeSafetyRefusalKey,
+    safetyRefusalSwitchedModel,
+    effectiveManagedBinding?.pendingSwitch,
+    clearStagedSafetyRefusalModelSwitch,
+  ]);
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
   const allowManagedSourceSwitch =
     (effectiveManagedBinding?.autoSwitch === true || effectiveManagedBinding?.pendingSwitch === true) &&
@@ -2996,6 +3043,7 @@ function CCAgentSessionContent({
     if (!sessionId || hasPendingAgentSwitchOperation(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
+    clearStagedSafetyRefusalModelSwitch();
     const req = modelGroupsTaskDeviceId
       ? unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
       : unbindModelGroupSession(sessionId);
@@ -3003,7 +3051,7 @@ function CCAgentSessionContent({
       if (unbound) toast.success(t('modelGroups.picker.detached'));
     }).finally(finishSwitch);
     return true;
-  }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, t]);
+  }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, clearStagedSafetyRefusalModelSwitch, t]);
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
     context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
@@ -3044,7 +3092,7 @@ function CCAgentSessionContent({
             : t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
         } else {
           setDetachedBindingKey(null);
-          noteSafetyRefusalModelSwitched(result.route.model);
+          noteSafetyRefusalModelSwitched(result.route.model, { source: 'staged-model-group' });
           toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
         }
         return stage.staged;

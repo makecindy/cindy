@@ -1074,6 +1074,80 @@ describe('same-harness native relocation', () => {
     }));
   });
 
+  it('allows same-engine cleanSafetyRebuild on SSH sessions while rejecting cross-engine and normal SSH switches', async () => {
+    const assertModelRouteUsable = vi.fn(async () => undefined);
+    const resolveProviderGroupTarget = vi.fn(async () => null);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'cc',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        remoteHostId: 'ssh-host-1',
+        sdkSessionId: 'ssh-sdk-old',
+      })),
+      assertModelRouteUsable,
+      resolveProviderGroupTarget,
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal turn', createdAt: 1 },
+        { role: 'assistant', content: 'Normal answer', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused turn', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked fragment', createdAt: 4 },
+      ]),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+
+    const rebuilt = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    });
+    expect(rebuilt).toMatchObject({ switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true });
+    expect(assertModelRouteUsable).toHaveBeenCalledWith('claude-code', 'claude-sonnet-4-6', 'anthropic', 's1', null, 'ssh-host-1');
+    expect(resolveProviderGroupTarget).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-6',
+      sdkSessionId: null,
+    }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith(
+      's1',
+      expect.not.stringContaining('Blocked fragment'),
+      undefined,
+      expect.anything(),
+      { cleanSafetyRebuild: true },
+    );
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+      applyNow: true,
+      cleanSafetyRebuild: true,
+    })).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      applyNow: true,
+    })).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
+
+    expect(await prepareCleanSafetyRebuildForSession(deps, 's1', {
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    })).toBe(true);
+  });
+
   it('strips refused turn fragments while preserving normal history for later independent work', async () => {
     const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Earlier fixture input', createdAt: 1 },

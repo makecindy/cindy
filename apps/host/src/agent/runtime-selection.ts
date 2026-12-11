@@ -473,7 +473,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       ? sessionId => deps.pendingHandoff.hasCleanSafetyRebuild!(sessionId)
       : undefined,
     withSessionLock: withSendToSessionLock,
-    assertModelRouteUsable: async (agent, model, providerId) => assertModelRouteUsable(agent, model, providerId),
+    assertModelRouteUsable: async (agent, model, providerId, _sessionId, _targetAgentDeviceId, remoteHostId) =>
+      assertModelRouteUsable(agent, model, providerId, remoteHostId),
     getSessionRow: readAgentSwitchSessionRow,
     getLiveSession: sessionId => maker().getSession(sessionId),
     hasCindyHelper: (sessionId, target) => {
