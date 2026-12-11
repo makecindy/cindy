@@ -58,7 +58,7 @@ const createSessionNotification = createGhostProductionCallbacks<{
     data: { sessionId: string },
     claim: () => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
-  ): void;
+  ): Promise<void>;
 }>({ functions: ['notifyGhostSessionEvent'] });
 
 
@@ -644,6 +644,73 @@ describe('did-session-switched primary session resolution', () => {
       { sessionId: 'local-a', workdir: '/local/a' },
     ]);
   });
+
+  it('queues embedded desktop readiness retries during both lookup and eligibility checks', async () => {
+    const subscriber = ghost('a', { topics: ['session'] });
+    const { gw, sent, running } = makeGateway({ listGhostsAsync: async () => [subscriber] });
+    running.add('a');
+    let remoteOldReady = false;
+    let finishFirstLookup!: (value: string | null) => void;
+    let remoteOldLookupCount = 0;
+    let remoteRetryEligible = false;
+    let finishFirstEligibility!: (value: { outcome: 'eligible' | 'retry'; deviceId?: string }) => void;
+    let remoteRetryEligibilityCalls = 0;
+    const { notifyGhostSessionEvent } = createSessionNotification({
+      ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+      getGhostSubscriptionGateway: () => gw,
+      isGhostEligibleSession: async (sessionId: string) => {
+        if (sessionId === 'remote-old') {
+          return remoteOldReady ? { outcome: 'eligible', deviceId: 'dev-b' } : { outcome: 'retry' };
+        }
+        if (sessionId === 'remote-retry') {
+          remoteRetryEligibilityCalls += 1;
+          if (remoteRetryEligibilityCalls === 1) {
+            return new Promise((resolve) => {
+              finishFirstEligibility = resolve;
+            });
+          }
+          return remoteRetryEligible ? { outcome: 'eligible', deviceId: 'dev-b' } : { outcome: 'retry' };
+        }
+        return { outcome: 'retry' };
+      },
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(
+      async (id) => {
+        if (id === 'remote-old') {
+          remoteOldLookupCount += 1;
+          if (remoteOldLookupCount === 1) {
+            return new Promise<string | null>((resolve) => {
+              finishFirstLookup = resolve;
+            });
+          }
+          return remoteOldReady ? 'remote-old' : null;
+        }
+        return id === 'remote-retry' ? 'remote-retry' : null;
+      },
+      (sessionId, claim, releaseRaw) => notifyGhostSessionEvent('switched', { sessionId }, claim, releaseRaw),
+    );
+
+    const firstLookup = tracker.note('remote-old');
+    await vi.waitFor(() => expect(remoteOldLookupCount).toBe(1));
+    remoteOldReady = true;
+    const lookupRetry = tracker.note('remote-old');
+    expect(remoteOldLookupCount).toBe(1);
+    finishFirstLookup(null);
+    await Promise.all([firstLookup, lookupRetry]);
+
+    const firstEligibility = tracker.note('remote-retry');
+    await vi.waitFor(() => expect(remoteRetryEligibilityCalls).toBe(1));
+    remoteRetryEligible = true;
+    const eligibilityRetry = tracker.note('remote-retry');
+    expect(remoteRetryEligibilityCalls).toBe(1);
+    finishFirstEligibility({ outcome: 'retry' });
+    await Promise.all([firstEligibility, eligibilityRetry]);
+
+    expect(sent.map(({ payload }) => ('data' in payload ? payload.data : undefined))).toEqual([
+      { sessionId: 'remote-old', deviceId: 'dev-b' },
+      { sessionId: 'remote-retry', deviceId: 'dev-b' },
+    ]);
+  });
 });
 
 describe('createGhostPrimarySessionFocusTracker', () => {
@@ -805,6 +872,141 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     await vi.waitFor(() => expect(published).toHaveLength(3));
 
     expect(published).toEqual(['lead', 'lead', 'lead']);
+  });
+
+  it('queues a same-id retry behind an in-flight lookup that resolves to null', async () => {
+    let finishFirst!: (sessionId: string | null) => void;
+    let ready = false;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (resolve.mock.calls.length === 1) {
+        return new Promise<string | null>((done) => {
+          finishFirst = done;
+        });
+      }
+      return ready ? sessionId : null;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    const first = tracker.note('remote-old');
+    expect(resolve).toHaveBeenCalledTimes(1);
+    ready = true;
+    const second = tracker.note('remote-old');
+    expect(resolve).toHaveBeenCalledTimes(1);
+
+    finishFirst(null);
+    await Promise.all([first, second]);
+
+    expect(published).toEqual(['remote-old']);
+    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a queued same-id retry when the in-flight lookup commits', async () => {
+    let finishFirst!: (sessionId: string | null) => void;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (resolve.mock.calls.length === 1) {
+        return new Promise<string | null>((done) => {
+          finishFirst = done;
+        });
+      }
+      return sessionId;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    const first = tracker.note('remote-ok');
+    const second = tracker.note('remote-ok');
+    finishFirst('remote-ok');
+    await Promise.all([first, second]);
+
+    expect(published).toEqual(['remote-ok']);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a queued retry after async releaseRaw and drops it if superseded by another session', async () => {
+    let releaseFirstNotify!: () => void;
+    let notifyAttempt = 0;
+    let finishStaleLookup!: (sessionId: string | null) => void;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'remote-stale') {
+        return new Promise<string | null>((done) => {
+          finishStaleLookup = done;
+        });
+      }
+      return sessionId;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (
+      sessionId: string,
+      claim: () => Promise<boolean>,
+      releaseRaw: (resetPrimary?: boolean) => void,
+    ) => {
+      if (sessionId === 'remote-retry') {
+        notifyAttempt += 1;
+        if (notifyAttempt === 1) {
+          await new Promise<void>((done) => {
+            releaseFirstNotify = () => {
+              releaseRaw();
+              done();
+            };
+          });
+          return;
+        }
+      }
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    const first = tracker.note('remote-retry');
+    await vi.waitFor(() => expect(notifyAttempt).toBe(1));
+    const retry = tracker.note('remote-retry');
+    releaseFirstNotify();
+    await Promise.all([first, retry]);
+    expect(published).toEqual(['remote-retry']);
+
+    const stale = tracker.note('remote-stale');
+    const staleRetry = tracker.note('remote-stale');
+    const other = tracker.note('other-session');
+    finishStaleLookup(null);
+    await Promise.all([stale, staleRetry, other]);
+    expect(published).toEqual(['remote-retry', 'other-session']);
+    expect(resolve.mock.calls.filter(([id]) => id === 'remote-stale')).toHaveLength(1);
+  });
+
+  it('replays a queued same-id retry when the in-flight signal aborts', async () => {
+    let finishFirst!: (sessionId: string | null) => void;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (resolve.mock.calls.length === 1) {
+        return new Promise<string | null>((done) => {
+          finishFirst = done;
+        });
+      }
+      return sessionId;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+
+    const first = tracker.note('remote-abort', firstController.signal);
+    const second = tracker.note('remote-abort', secondController.signal);
+    firstController.abort();
+    finishFirst('remote-abort');
+    await Promise.all([first, second]);
+
+    expect(published).toEqual(['remote-abort']);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -4211,8 +4211,8 @@ export function notifyGhostSessionEvent(
   data: { sessionId: string; workdir?: string; deviceId?: string },
   shouldPublish: () => boolean | Promise<boolean> = () => true,
   onRetry: (resetPrimary?: boolean) => void = () => {},
-): void {
-  void (async () => {
+): Promise<void> {
+  return (async () => {
     try {
       const owner = ghostOwnerScope.capture();
       let publishSessionEvent: Awaited<ReturnType<GhostSubscriptionGateway['preparePublish']>>;
