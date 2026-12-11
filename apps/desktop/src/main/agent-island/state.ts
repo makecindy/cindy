@@ -2921,6 +2921,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
   return {
     ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
     ...(session.recoveredTerminal ? { recovered: true } : {}),
+    ...(session.recoveredFromActive ? { recoveredFromActive: true } : {}),
     ...(session.groupChat ? { groupChat: { avatars: session.groupChat.avatars, mentionLabel: session.groupChat.mentionLabel } } : {}),
     sessionId: session.sessionId,
     title: session.companion?.name || session.title || session.projectName || session.sessionId.slice(0, 8),

@@ -33,6 +33,7 @@ export interface AgentIslandSessionSnapshot {
   completionToken?: string;
   completionNotification?: 'silent';
   recovered?: boolean;
+  recoveredFromActive?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   sessionId: string;
   title: string;

@@ -2113,7 +2113,7 @@ export class AgentIslandService {
   }
 
   getLocalTaskActivitySnapshots(): AgentIslandSessionSnapshot[] {
-    return buildAllSessionActivitySnapshots(this.state, Date.now());
+    return this.silencedRelayHolds.applySnapshots(buildAllSessionActivitySnapshots(this.state, Date.now()));
   }
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
@@ -3683,7 +3683,10 @@ function getAgentIslandSoundEventForTransition(
     if (session.groupChat) continue;
     if (mutedCompletionSessionIds.has(session.sessionId)) continue;
     const prev = previousById.get(session.sessionId);
-    if (prev?.phase !== 'completed' || (prev.recovered === true && session.recovered !== true)) return 'complete';
+    const replacesObservedRecovery = prev?.recovered === true
+      && prev.recoveredFromActive === true
+      && session.recovered !== true;
+    if (prev?.phase !== 'completed' || replacesObservedRecovery) return 'complete';
   }
   for (const session of next.sessions) {
     if (session.phase !== 'running') continue;

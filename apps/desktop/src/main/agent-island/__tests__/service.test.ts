@@ -4963,6 +4963,9 @@ describe('AgentIslandService native publishing', () => {
       const snapshot = service.getSessionActivitySnapshots()
         .find((item) => item.sessionId === meta.sessionId);
       expect(snapshot).toMatchObject({ phase: 'running', attention: false });
+      const probeRow = service.getLocalTaskActivitySnapshots()
+        .find((item) => item.sessionId === meta.sessionId);
+      expect(probeRow).toMatchObject({ phase: 'running', attention: false });
     } finally {
       service.resetRuntimeState();
     }
@@ -8020,6 +8023,23 @@ describe('Agent Island device sessions', () => {
     expect(playSound).not.toHaveBeenCalled();
 
     service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    expect(playSound).not.toHaveBeenCalled();
+  });
+
+  it('keeps a first-seen recovered completion off the completion sound', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    service.setDeviceSessions([deviceSession('completed')]);
     expect(playSound).not.toHaveBeenCalled();
   });
 

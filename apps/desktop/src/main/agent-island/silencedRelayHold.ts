@@ -1,5 +1,5 @@
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
-import type { AgentIslandSessionActivity } from '../../shared/agentIsland.js';
+import type { AgentIslandSessionActivity, AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 
 export const SILENCED_RELAY_HOLD_MAX_MS = 5_000;
 
@@ -11,10 +11,30 @@ interface HeldEntry {
   timer: Timer;
 }
 
-function isPublishableActivity(activity: AgentIslandSessionActivity): boolean {
+function isPublishableActivity(activity: { phase: AgentIslandSessionActivity['phase']; attention?: boolean }): boolean {
   return activity.phase === 'running'
     || activity.phase === 'needs-interaction'
     || activity.attention === true;
+}
+
+function heldSnapshot(sessionId: string, activity: AgentIslandSessionActivity): AgentIslandSessionSnapshot {
+  const lastActivityAt = activity.lastActivityAtMs ?? activity.startedAtMs ?? Date.now();
+  return {
+    sessionId,
+    title: sessionId.slice(0, 8),
+    projectName: null,
+    detail: '',
+    compactDetail: '',
+    messagePreview: null,
+    phase: activity.phase,
+    agentKind: 'claude-code',
+    interactionKind: activity.interactionKind,
+    permissionAction: null,
+    attention: activity.attention,
+    activityLines: [],
+    startedAt: activity.startedAtMs ?? lastActivityAt,
+    lastActivityAt,
+  };
 }
 
 export function createSilencedHoldRunningActivity(
@@ -119,6 +139,21 @@ export class SilencedRelayHoldRegistry {
       if (!seen.has(sessionId)) result.push(held.activity);
     }
     return result;
+  }
+
+  applySnapshots(rows: readonly AgentIslandSessionSnapshot[]): AgentIslandSessionSnapshot[] {
+    if (this.entries.size === 0) return [...rows];
+    const seen = new Set(rows.map((row) => row.sessionId));
+    return [
+      ...rows.map((row) => {
+        const held = this.entries.get(row.sessionId);
+        if (!held || isPublishableActivity(row)) return row;
+        return { ...row, phase: held.activity.phase, attention: held.activity.attention };
+      }),
+      ...[...this.entries]
+        .filter(([sessionId]) => !seen.has(sessionId))
+        .map(([sessionId, held]) => heldSnapshot(sessionId, held.activity)),
+    ];
   }
 
   clear(): void {
