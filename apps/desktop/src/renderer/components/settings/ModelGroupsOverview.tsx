@@ -18,6 +18,7 @@ import {
   buildRelationGraph,
   decisionCandidate,
   mapEdgeKey,
+  nodeId,
   reachableCredits,
   relatedGraph,
   scopedAccountLeft,
@@ -90,9 +91,34 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function unapprovedCreditsAccounts(routes: readonly ModelGroupRoute[], providerGroups: Readonly<Record<string, ProviderGroupConfig>>) {
+  const explicitAccounts = new Map<string, string>();
+  const accountsWithOptIn = new Set<string>();
+  const pooledProviders = new Set<string>();
+  for (const route of routes) {
+    for (const candidate of route.candidates) {
+      if (candidate.off || candidate.agentDeviceId || candidate.agentKind !== 'codex') continue;
+      const group = providerGroups[candidate.providerId];
+      if (!candidate.accountId || candidate.merged || candidate.via || group) {
+        pooledProviders.add(candidate.providerId);
+        for (const member of group?.members ?? []) {
+          if (!member.paused && member.kind === 'local') pooledProviders.add(member.providerId);
+        }
+        continue;
+      }
+      const account = nodeId('account', `${candidate.providerId}\u0000${candidate.accountId}`);
+      explicitAccounts.set(account, candidate.providerId);
+      if (candidate.allowCredits === true) accountsWithOptIn.add(account);
+    }
+  }
+  return new Set([...explicitAccounts].flatMap(([id, provider]) =>
+    accountsWithOptIn.has(id) || pooledProviders.has(provider) ? [] : [id]));
+}
+
+function MapNodeButton({ node, left, credits, creditsUnapproved, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   credits?: CreditsBackup | null;
+  creditsUnapproved: boolean;
   fold?: { collapsed: boolean; count: number };
   onToggleFold(id: string): void;
   left: number | null | undefined;
@@ -110,7 +136,10 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const names = node.candidate ? providers(node.candidate) : null;
   const backup = left != null && left <= 0 ? credits : null;
-  const leftText = left == null ? '' : backup && node.kind !== 'route' ? creditsBackupText(backup, left, t, locale) : `${left}%`;
+  const creditsDisabled = !!backup && creditsUnapproved && !off;
+  const creditsDisabledHint = creditsDisabled ? t('modelGroups.overview.balance.creditsDisabledHint') : undefined;
+  const leftText = left == null ? '' : backup && node.kind !== 'route'
+    ? creditsBackupText(backup, left, t, locale, creditsDisabled) : `${left}%`;
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
   const kind = node.kind;
@@ -136,7 +165,7 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
       data-model-group-node={node.id}
       data-model-group-related={active ? '' : undefined}
       data-settings-search-action="Opens the route or account allocation behind a map node, or highlights the paths reaching it; changes no setting"
-      title={node.usageCard ? undefined : [full, status].filter(Boolean).join(' · ')}
+      title={node.usageCard ? undefined : [full, status, creditsDisabledHint].filter(Boolean).join(' · ')}
       aria-label={[actionLabel, status].filter(Boolean).join(' · ')}
       onClick={node.open}
       onMouseEnter={() => onHover(node.id)}
@@ -147,7 +176,7 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
       className={cn(
         'animate-fade-in motion-reduce:animate-none',
         'peer relative z-[1] flex min-h-9 w-full min-w-0 items-center gap-2 rounded-lg border bg-[var(--settings-theme-card-bg)] px-2.5 text-left text-13 font-medium leading-[1.38] text-[var(--text-primary)] outline-none',
-        node.detail ? 'py-1' : 'h-9',
+        node.detail || creditsDisabled ? 'py-1' : 'h-9',
         'transition-[border-color,background-color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         'hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
         active ? 'border-[var(--text-secondary)]' : 'border-[var(--settings-theme-card-border)]',
@@ -157,11 +186,12 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate">{node.name}</span>
+        <span className={cn('flex min-w-0 items-center gap-2', creditsDisabled && 'flex-wrap gap-y-0')}>
+          <span className={cn('min-w-0 flex-1', creditsDisabled ? 'basis-16 break-words' : 'truncate')}>{node.name}</span>
           {left != null ? (
             <span data-model-group-node-left data-model-group-node-credits={backup ? '' : undefined}
-              className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', sourceQuotaTone(left, credits))}>{leftText}</span>
+              className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]',
+                creditsDisabled && 'max-w-full break-words', sourceQuotaTone(left, creditsDisabled ? null : credits))}>{leftText}</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}
@@ -211,6 +241,11 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
         className="pointer-events-none max-w-none break-normal border-0 bg-transparent p-0 text-inherit shadow-none"
       >
         {status && <div className="rounded-lg bg-[var(--surface-elevated)] px-3 py-1 text-13 text-[var(--text-primary)]">{status}</div>}
+        {creditsDisabledHint && (
+          <div className="max-w-[min(20rem,calc(100vw-1.5rem))] rounded-lg bg-[var(--surface-elevated)] px-3 py-1 text-13 text-[var(--text-primary)]">
+            {creditsDisabledHint}
+          </div>
+        )}
         {node.usageCard.windows.length >= TIP_ROWS_FROM ? (
           <div
             data-model-group-tip-rows
@@ -229,7 +264,8 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
   );
 }
 
-function RelationMap({ availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+function RelationMap({ creditsUnapproved, availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+  creditsUnapproved: ReadonlySet<string>;
   availability?: RelationGraphInput['availability'];
   userRoutes: readonly ModelGroupRoute[];
   providerRoutes: readonly ProviderRouteView[];
@@ -396,6 +432,9 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
             node={node}
             left={scoped?.has(node.id) ? scoped.get(node.id) : node.left}
             credits={creditsAt(node.id)}
+            creditsUnapproved={node.kind === 'account' ? !!node.credits && creditsUnapproved.has(node.id)
+              : node.kind === 'source' && !node.candidate?.agentDeviceId && !!node.candidate?.accountId
+                && creditsUnapproved.has(nodeId('account', `${node.candidate.providerId}\u0000${node.candidate.accountId}`))}
             active={!!related?.nodes.has(node.id)}
             off={!enabledNodes.has(node.id)} reason={reasons.get(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
@@ -556,6 +595,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
   } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
+  const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups), [config.routes, providerGroups]);
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
     if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
       const engine = engines.find((item) => item.providerId === id);
@@ -585,7 +625,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
   return (
     <SettingsSection title={t('modelGroups.overview.mapTitle')} description={t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
-        <RelationMap availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
+        <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}
           decisions={decisions ?? []} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />

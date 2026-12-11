@@ -27510,6 +27510,8 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
         "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",

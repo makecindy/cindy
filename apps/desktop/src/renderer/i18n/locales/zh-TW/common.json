@@ -27352,6 +27352,8 @@
         "off": "沒在用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未啟用",
+        "creditsDisabledHint": "智慧路由不會使用這些 credits，可在路由中勾選啟用",
         "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的選擇",

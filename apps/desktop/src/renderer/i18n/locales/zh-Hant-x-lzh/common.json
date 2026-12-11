@@ -27353,6 +27353,8 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未啟用",
+        "creditsDisabledHint": "智能擇路不耗此 credits，可於路由中勾選啟用",
         "creditsUnlimited": "{{left}}% · credits 無限"
       },
       "recentTitle": "近日所擇",

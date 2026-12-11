@@ -27834,6 +27834,8 @@
         "off": "Fora de uso",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsDisabled": "{{left}}% · {{credits}} credits desativados",
+        "creditsDisabledHint": "O roteamento inteligente não vai usar estes credits. Você pode ativá-los nas configurações da rota.",
         "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",

@@ -27353,6 +27353,8 @@
         "off": "使用していません",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits（無効）",
+        "creditsDisabledHint": "スマートルーティングではこの credits を使用しません。ルート設定で有効にできます。",
         "creditsUnlimited": "{{left}}% · credits 無制限"
       },
       "recentTitle": "最近の選択",

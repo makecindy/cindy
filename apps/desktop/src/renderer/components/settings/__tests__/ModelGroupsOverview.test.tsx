@@ -911,9 +911,9 @@ describe('local subscription accounts that ran out of quota', () => {
       } },
     };
   };
-  const renderSpent = async (credits: Parameters<typeof spentAccount>[0]) => {
+  const renderSpent = async (credits: Parameters<typeof spentAccount>[0], routes?: ModelGroupsConfig['routes']) => {
     const previous = config;
-    config = { routes: [{ ...previous.routes[0]!, candidates: [SOL] }] };
+    config = { routes: routes ?? [{ ...previous.routes[0]!, candidates: [SOL] }] };
     const token = beginProvidersRefresh();
     commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
       providers: [{ id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} } as ProviderView] });
@@ -948,6 +948,28 @@ describe('local subscription accounts that ran out of quota', () => {
       const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
       expect(route.textContent).toBe('0%');
       expect(route.className).toContain('--quota-bar-warn');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(['unapproved', 'mixed', 'pool'] as const)('shows a disabled credits balance only for an unapproved explicit account (%s)', async (mode) => {
+    const account = { ...SOL, accountId: 'sub' };
+    const routes: ModelGroupsConfig['routes'] = [
+      { id: 'explicit', name: 'Explicit account', strategy: 'order', candidates: [account] },
+    ];
+    if (mode !== 'unapproved') {
+      routes.push({ id: 'other', name: 'Other route', strategy: 'order',
+        candidates: [mode === 'mixed' ? { ...account, allowCredits: true } : SOL] });
+    }
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, routes);
+    try {
+      await waitFor(() => {
+        const badge = cell().querySelector('[data-model-group-node-credits]');
+        expect(badge?.textContent).toBe(mode === 'unapproved'
+          ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft');
+        expect(badge?.className).toContain(mode === 'unapproved' ? '--quota-bar-crit' : '--quota-bar-warn');
+      });
     } finally {
       cleanup();
     }

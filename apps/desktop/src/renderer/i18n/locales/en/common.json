@@ -27508,6 +27508,8 @@
         "off": "Not in use",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits not enabled",
+        "creditsDisabledHint": "Smart routing won’t use these credits. Enable them in the route settings.",
         "creditsUnlimited": "{{left}}% · unlimited credits"
       },
       "recentTitle": "Recent choices",
