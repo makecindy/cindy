@@ -382,7 +382,13 @@ class GlobalShortcutsClient:
 
         def on_timeout():
             state["timer_id"] = None
-            finish(2, {})
+            if state["done"]:
+                return False
+            if self.active_request is state:
+                self._cancel_active_request(send_close=True)
+                on_done(2, {})
+            else:
+                finish(2, {})
             return False
 
         state["timer_id"] = self.GLib.timeout_add(timeout_ms, on_timeout)
