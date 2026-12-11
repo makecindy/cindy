@@ -29,6 +29,7 @@ export type DbTxName =
   | 'orca.upsertWorker'
   | 'orca.updateWorkerIdentity'
   | 'orca.markMemberRole'
+  | 'orca.promoteSideChatLead'
   | 'orca.setWorkerFocus'
   | 'orca.removeWorker'
   | 'orca.cancelStaleTeams'
@@ -229,6 +230,7 @@ export interface OrcaRemoteWorkerProxySessionSeed {
   fastMode: boolean | 'ultrafast';
   providerId?: string | null;
   agentDeviceId?: string | null;
+  hiddenAt?: number | null;
 }
 
 export interface OrcaUpsertWorkerArgs {
@@ -1270,6 +1272,7 @@ export type DbTxArgsByName = {
   'orca.upsertWorker': OrcaUpsertWorkerArgs;
   'orca.updateWorkerIdentity': import('../../worker/opHandlers/orcaMemberTx.js').OrcaIdentityWrite;
   'orca.markMemberRole': { sessionId: string; role: 'lead' | 'worker' };
+  'orca.promoteSideChatLead': { sessionId: string; teamId: string; workerId: string };
   'orca.setWorkerFocus': OrcaSetWorkerFocusArgs;
   'orca.removeWorker': OrcaRemoveWorkerArgs;
   'orca.cancelStaleTeams': OrcaCancelStaleTeamsArgs;
@@ -1389,6 +1392,7 @@ export type DbTxResultByName = {
   'orca.upsertWorker': undefined;
   'orca.updateWorkerIdentity': ReturnType<typeof import('../../worker/opHandlers/orcaMemberTx.js').updateOrcaIdentity>;
   'orca.markMemberRole': { changed: boolean; lead: string };
+  'orca.promoteSideChatLead': { parentSessionId: string | null } | undefined;
   'orca.setWorkerFocus': undefined;
   'orca.removeWorker': string | null;
   'orca.cancelStaleTeams': undefined;

@@ -11,7 +11,7 @@ import {
   type GhostHandoffFile,
 } from '../../shared/ghost.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
-import { readToLength } from '../utils/readBoundedFile.js';
+import { readBoundedHandleRange, readToLength } from '../utils/readBoundedFile.js';
 
 const TMP = '.tmp';
 const STALE_TMP_MS = 60 * 60_000;
@@ -298,6 +298,28 @@ export class GhostHandoffStore {
       const after = await opened.file.stat();
       if (bytes.byteLength !== opened.info.size || after.size !== opened.info.size) return 'changed';
       return { bytes, name: opened.info.name, mimeType: opened.info.mimeType };
+    } finally {
+      await opened.file.close();
+    }
+  }
+
+  async readRange(
+    instance: string,
+    ref: string,
+    offset: number,
+    length?: number,
+    maxBytes?: number,
+  ): Promise<{ bytes: Buffer; totalSize: number; name: string; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null> {
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+        (length !== undefined && (!Number.isSafeInteger(length) || length < 1))) {
+      return 'range_invalid';
+    }
+    const opened = await this.open(instance, ref);
+    if (!opened) return null;
+    try {
+      const result = await readBoundedHandleRange(opened.file, opened.info.size, offset, length, maxBytes);
+      if (typeof result === 'string') return result;
+      return { bytes: result.bytes, totalSize: result.totalSize, name: opened.info.name, mimeType: opened.info.mimeType };
     } finally {
       await opened.file.close();
     }

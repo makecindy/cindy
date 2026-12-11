@@ -1833,7 +1833,7 @@ export abstract class BaseAgent {
     return this.throwNotSupported('memory:set', 'not-implemented');
   }
 
-  async resetMemory(): Promise<MemoryResetResult> {
+  async resetMemory(_assertCurrent?: () => void): Promise<MemoryResetResult> {
     return this.throwNotSupported('memory:reset', 'not-implemented');
   }
 

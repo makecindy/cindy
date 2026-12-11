@@ -294,12 +294,12 @@ describe('mobile optimistic composer while session is not ready', () => {
     const branch = source.slice(handoffStart);
     expect(branch).toContain('const pendingSources = handoff ? await handoff.prepare() : [];');
     expect(branch).toContain('const readyAttachments = independent ? [] : [...attachmentsRef.current];');
-    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', 'await mobileDurableOutbox.add(record)', 'handoff?.release(true)']) {
+    const commit = 'await mobileDurableOutbox.add(saved, () => handoff.release(true, {';
+    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', commit]) {
       expect(branch.indexOf(step)).toBeGreaterThan(-1);
     }
     expect(branch.indexOf('await handoff.prepare()')).toBeLessThan(branch.indexOf('await retainOutboxFile'));
-    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf('await mobileDurableOutbox.add(record)'));
-    expect(branch.indexOf('await mobileDurableOutbox.add(record)')).toBeLessThan(branch.indexOf('handoff?.release(true)'));
+    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf(commit));
     expect(branch).toContain('handoff?.release(committed)');
   });
 
