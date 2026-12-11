@@ -339,3 +339,25 @@ it('rejects list_tasks history results when any task or recentInView item become
     '[NOT_FOUND] History page is no longer available',
   );
 });
+
+it('rejects list_tasks history results when teammate_id targets a hidden bot', async () => {
+  let hiddenBot = false;
+  setRemoteBotSessionLookup(async (id, kind) => {
+    if (kind === 'bot' && id === 'bot-private') return hiddenBot ? 'hidden' : 'visible';
+    return 'ordinary';
+  });
+  const payload = {
+    ok: true,
+    view: 'all',
+    teammate_id: 'bot-private',
+    totalMatching: 1,
+    counts: { inbox: 1, working: 0, needsAttention: 0, snoozed: 0 },
+    tasks: [{ id: 'visible-task', title: 'Visible' }],
+  };
+  expect(await projectRemoteSessionResult('local-db:history:query', payload)).toEqual(payload);
+
+  hiddenBot = true;
+  await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
+    '[NOT_FOUND] History page is no longer available',
+  );
+});

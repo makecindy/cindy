@@ -249,6 +249,9 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       return value;
     }
     if (Array.isArray(row.tasks)) {
+      if (typeof row.teammate_id === 'string') {
+        await assertHistoryReferences([row.teammate_id], 'bot');
+      }
       const taskRows = [
         ...row.tasks,
         ...(Array.isArray(row.recentInView) ? row.recentInView : []),

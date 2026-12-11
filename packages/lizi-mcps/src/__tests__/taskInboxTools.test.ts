@@ -4,7 +4,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { createXdtHelperMcpServer } from '../lizi_xdtHelperMcpServer.js';
-import { registerListTasksTool, type HistoryTaskListResult } from '../xdt-helper/list_tasks.js';
+import {
+  LIST_TASKS_MAX_BYTES,
+  boundTaskListItems,
+  registerListTasksTool,
+  type HistoryTaskListResult,
+} from '../xdt-helper/list_tasks.js';
 import { registerCompleteSessionsTool, type CompleteSessionsResult } from '../xdt-helper/complete_sessions.js';
 import { registerOpenSessionTool } from '../xdt-helper/open_session.js';
 import { historyPayload } from '../xdt-helper/_history_devices.js';
@@ -169,6 +174,94 @@ describe('list_tasks tool', () => {
     const remoteRes = historyPayload(await s.registry.call('list_tasks', { device: 'all' })) as Record<string, any>;
     expect(remoteRes.ok).toBe(false);
     expect(remoteRes.errorCode).toBe('HISTORY_SCOPE_DENIED');
+
+    s.history.resolveCallerTaskOwner = vi.fn(async () => ({
+      ok: true as const,
+      botId: 'bot-a',
+      isCindy: false,
+      targetIsCindy: false,
+    }));
+    const crossBot = historyPayload(await s.registry.call('list_tasks', { teammate_id: 'bot-b' })) as Record<string, any>;
+    expect(crossBot).toMatchObject({ ok: false, errorCode: 'HISTORY_SCOPE_DENIED' });
+  });
+
+  it('resolves scope=mine for bot callers locally and across devices, validates args, and bounds payload bytes', async () => {
+    const s = setup({ ...DEFAULT_CTX, sessionId: 'cindy-main' });
+    s.history.resolveCallerTaskOwner = vi.fn(async () => ({
+      ok: true as const,
+      botId: 'bot-cindy',
+      isCindy: true,
+    }));
+
+    const mineLocal = historyPayload(
+      await s.registry.call('list_tasks', {
+        scope: 'mine',
+        view: 'archived',
+        phase: 'waiting-permission',
+        idle_at_least_minutes: 60,
+        active_within_minutes: 1440,
+      }),
+    ) as Record<string, any>;
+    expect(mineLocal).toMatchObject({ ok: true, scope: 'mine', teammate_id: 'bot-cindy' });
+    expect(s.listTasks).toHaveBeenCalledWith(expect.objectContaining({
+      teammateId: 'bot-cindy',
+      includeCindyPeers: true,
+      view: 'archived',
+      phase: 'waiting-permission',
+      idleAtLeastMinutes: 60,
+      activeWithinMinutes: 1440,
+    }));
+
+    const mineRemote = historyPayload(
+      await s.registry.call('list_tasks', { device: 'all', scope: 'mine', view: 'inbox' }),
+    ) as Record<string, any>;
+    expect(mineRemote.ok).toBe(true);
+    expect(s.remoteQuery).toHaveBeenCalledWith(
+      'studio',
+      'list_tasks',
+      expect.objectContaining({
+        device: 'local',
+        teammate_id: 'bot-cindy',
+        include_cindy_peers: true,
+      }),
+    );
+
+    expect(historyPayload(await s.registry.call('list_tasks', { scope: 'all', teammate_id: 'bot-1' }))).toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+    });
+    expect(historyPayload(await s.registry.call('list_tasks', { cursor: 'bad-cursor' }))).toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+    });
+
+    const plugin = setup({
+      agentKind: 'claude-code',
+      workingDir: '',
+      hostCaller: { kind: 'plugin', pluginId: 'p1', dataOwnerId: 'o1', ownerGeneration: 1 },
+    });
+    expect(historyPayload(await plugin.registry.call('list_tasks', { scope: 'mine' }))).toMatchObject({
+      ok: false,
+      errorCode: 'UNSUPPORTED_CAPABILITY',
+    });
+
+    const largeItems = Array.from({ length: 240 }, (_, idx) => ({
+      id: `task-${idx}`,
+      title: 'T'.repeat(100),
+      kind: 'task',
+      section: 'inbox',
+      phase: 'idle',
+      attention: false,
+      action: 'A'.repeat(100),
+      preview: 'P'.repeat(120),
+      sessionUrl: `cindy://session/task-${idx}?device=${'d'.repeat(64)}`,
+    }));
+    const bounded = boundTaskListItems(largeItems);
+    expect(new TextEncoder().encode(JSON.stringify(bounded.items)).length).toBeLessThanOrEqual(LIST_TASKS_MAX_BYTES);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.items.length).toBeLessThan(largeItems.length);
+    expect(bounded.items[0]?.preview).toBeUndefined();
+    expect(bounded.items[0]?.action).toBeUndefined();
   });
 });
 
