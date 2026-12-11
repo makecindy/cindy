@@ -1452,6 +1452,103 @@ describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', ()
     await expect(uploadLocalFile('/fixture/concurrent-c.png')).resolves.toMatchObject({ key: KEY });
     expect(calledUrls).toEqual([ACCELERATE_URL]);
   });
+
+  it('首选加速较慢但能完成（16 MiB / 164 秒）且主路双栈不可达时，给加速路由完整上传预算并成功完成', async () => {
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const warmup = uploadLocalFile('/fixture/warmup-slow-acc.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await warmup;
+
+    const size = 16 * 1024 * 1024;
+    statMock.mockResolvedValue({ isFile: () => true, size });
+    readFileMock.mockResolvedValue(Buffer.alloc(size, 0x2a));
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('fetch failed'));
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          resolve({ ok: true, status: 200, text: async () => '' });
+        }, 164_000);
+        init.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('aborted', 'AbortError'));
+        }, { once: true });
+      });
+    });
+    netFetchMock.mockImplementation((url: string) => {
+      calledUrls.push(`net:${url}`);
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('net::ERR_CONNECTION_REFUSED'));
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+
+    const upload = uploadLocalFile('/fixture/slow-16m.bin');
+    await vi.waitFor(() => expect(calledUrls).toEqual([ACCELERATE_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.waitFor(() => expect(calledUrls).toEqual([
+      ACCELERATE_URL,
+      PRIMARY_URL,
+      `net:${PRIMARY_URL}`,
+      ACCELERATE_URL,
+    ]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(164_000);
+    await expect(upload).resolves.toMatchObject({ key: KEY, size });
+
+    statMock.mockResolvedValue({ isFile: () => true, size: 100 });
+    readFileMock.mockResolvedValue(Buffer.alloc(100, 7));
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation(async (url: string) => {
+      calledUrls.push(url);
+      return { ok: true, status: 200, text: async () => '' };
+    });
+    await expect(uploadLocalFile('/fixture/after-16m.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([ACCELERATE_URL]);
+  });
+
+  it('同批 A/B 主路不可达走加速时，A 的单次 403 不会抑制或阻断 B 随后写入加速偏好', async () => {
+    const accA = Promise.withResolvers<{ ok: boolean; status: number; text: () => Promise<string> }>();
+    const accB = Promise.withResolvers<{ ok: boolean; status: number; text: () => Promise<string> }>();
+    let accCalls = 0;
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('fetch failed'));
+      accCalls += 1;
+      if (accCalls === 1) return accA.promise;
+      if (accCalls === 2) return accB.promise;
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    netFetchMock.mockImplementation((url: string) => {
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('net::ERR_CONNECTION_REFUSED'));
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+
+    const uploadA = uploadLocalFile('/fixture/acc-403-a.png');
+    const uploadB = uploadLocalFile('/fixture/acc-ok-b.png');
+    await vi.waitFor(() => expect(accCalls).toBe(2), { interval: 1 });
+
+    accA.resolve({ ok: false, status: 403, text: async () => '<Error/>' });
+    await expect(uploadA).rejects.toThrow(/OSS PUT 失败 \(403\)/);
+
+    accB.resolve({ ok: true, status: 200, text: async () => '' });
+    await expect(uploadB).resolves.toMatchObject({ key: KEY });
+
+    calledUrls.length = 0;
+    await expect(uploadLocalFile('/fixture/acc-next-c.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([ACCELERATE_URL]);
+  });
 });
 
 describe('uploadLocalFile — presignPut 与本地读盘并行及 exactArrayBuffer 零拷贝', () => {
