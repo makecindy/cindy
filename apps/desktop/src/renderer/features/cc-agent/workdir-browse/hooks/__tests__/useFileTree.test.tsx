@@ -1667,3 +1667,156 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
     view.unmount();
   });
 });
+
+describe('useFileTree restore batching', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.eventCallbacks.length = 0;
+    mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
+    mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
+  });
+
+  it('batches 200 restored directories into frame-paced renders instead of emitting per directory', async () => {
+    vi.useFakeTimers();
+    try {
+      const dirs: DirEntry[] = Array.from({ length: 200 }, (_, i) => ({
+        name: `dir-${i}`,
+        relPath: `dir-${i}`,
+        type: 'directory',
+        size: 0,
+        mtimeMs: 1,
+      }));
+      mocks.loadExpandedSet.mockReturnValue(new Set(dirs.map((d) => d.relPath)));
+      mocks.listDir.mockImplementation(
+        ({ relPath }: { relPath: string }) =>
+          new Promise<readonly DirEntry[]>((resolve) => {
+            setTimeout(() => {
+              resolve(
+                relPath === ''
+                  ? dirs
+                  : [
+                      {
+                        name: 'index.ts',
+                        relPath: `${relPath}/index.ts`,
+                        type: 'file',
+                        size: 100,
+                        mtimeMs: 1,
+                      },
+                    ],
+              );
+            }, 2);
+          }),
+      );
+
+      let renders = 0;
+      const view = renderHook(() => {
+        renders += 1;
+        return useFileTree({ workdir: '/restore-batch-200' });
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+
+      expect(view.result.current.initialLoading).toBe(false);
+      expect(view.result.current.entries.size).toBe(201);
+      expect(view.result.current.loadingPaths.size).toBe(0);
+      expect(view.result.current.entries.get('dir-199')?.[0]?.relPath).toBe('dir-199/index.ts');
+      expect(renders).toBeLessThanOrEqual(20);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('commits root immediately, coalesces non-root completions per frame, and flushes before interactive actions', async () => {
+    vi.useFakeTimers();
+    try {
+      const rootEntries: DirEntry[] = [
+        { name: 'a', relPath: 'a', type: 'directory', size: 0, mtimeMs: 1 },
+        { name: 'b', relPath: 'b', type: 'directory', size: 0, mtimeMs: 1 },
+        { name: 'c', relPath: 'c', type: 'directory', size: 0, mtimeMs: 1 },
+      ];
+      mocks.loadExpandedSet.mockReturnValue(new Set(['a', 'b', 'c']));
+      const pending = new Map<string, Deferred<readonly DirEntry[]>>();
+      mocks.listDir.mockImplementation(({ relPath }: { relPath: string }) => {
+        const req = deferred<readonly DirEntry[]>();
+        pending.set(relPath, req);
+        return req.promise;
+      });
+
+      let renders = 0;
+      const view = renderHook(() => {
+        renders += 1;
+        return useFileTree({ workdir: '/restore-batch-root-first' });
+      });
+
+      await act(async () => {
+        pending.get('')!.resolve(rootEntries);
+        await Promise.resolve();
+      });
+      expect(view.result.current.entries.get('')).toEqual(rootEntries);
+      expect(view.result.current.loadingPaths.has('')).toBe(false);
+
+      const rendersAfterRoot = renders;
+      await act(async () => {
+        pending.get('a')!.resolve([{ name: 'a.ts', relPath: 'a/a.ts', type: 'file', size: 1, mtimeMs: 1 }]);
+        pending.get('b')!.resolve([{ name: 'b.ts', relPath: 'b/b.ts', type: 'file', size: 1, mtimeMs: 1 }]);
+        await Promise.resolve();
+      });
+      expect(renders).toBe(rendersAfterRoot);
+
+      act(() => {
+        view.result.current.toggleFolder('a');
+      });
+      expect(view.result.current.entries.get('a')?.[0]?.name).toBe('a.ts');
+      expect(view.result.current.entries.get('b')?.[0]?.name).toBe('b.ts');
+      expect(view.result.current.loadingPaths.has('a')).toBe(false);
+      expect(view.result.current.loadingPaths.has('b')).toBe(false);
+
+      await act(async () => {
+        pending.get('c')!.resolve([{ name: 'c.ts', relPath: 'c/c.ts', type: 'file', size: 1, mtimeMs: 1 }]);
+        await Promise.resolve();
+      });
+      expect(view.result.current.initialLoading).toBe(false);
+      expect(view.result.current.entries.get('c')?.[0]?.name).toBe('c.ts');
+      expect(view.result.current.loadingPaths.size).toBe(0);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles non-root ENOENT errors during batched restore and cancels pending flush on unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.loadExpandedSet.mockReturnValue(new Set(['gone', 'slow']));
+      const slowReq = deferred<readonly DirEntry[]>();
+      mocks.listDir.mockImplementation(({ relPath }: { relPath: string }) => {
+        if (relPath === '') {
+          return Promise.resolve([{ name: 'slow', relPath: 'slow', type: 'directory', size: 0, mtimeMs: 1 }]);
+        }
+        if (relPath === 'gone') {
+          return Promise.reject(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+        }
+        return slowReq.promise;
+      });
+
+      const view = renderHook(() => useFileTree({ workdir: '/restore-batch-enoent' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      expect(view.result.current.entries.has('gone')).toBe(false);
+      expect(view.result.current.loadingPaths.has('gone')).toBe(false);
+      expect(view.result.current.loadError).toBeNull();
+
+      view.unmount();
+      await act(async () => {
+        slowReq.resolve([]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
