@@ -3,7 +3,7 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import { resolvePluginEngineFavorite } from '@/lib/pluginEngineFavorites';
-import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { modelGroupsConfigForRemote, modelGroupsConfigFromRemote, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
 import {
   attachedSourceRouteForPluginEngine,
@@ -44,6 +44,22 @@ const config = (hidden = false): ModelGroupsConfig => ({
 });
 
 describe('provider routes in the model picker', () => {
+  it('shows one remote model when only the ninth provider of eighteen channels makes it visible', () => {
+    const providers = Array.from({ length: 9 }, (_, i) => provider(`p${i}`, ['first/gpt', 'second/gpt']));
+    const host: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'order', sources: providers.map(({ id }) => ({ providerId: id })) }],
+      routes: [{ id: 'src:many', name: 'gpt', strategy: 'order', parent: { id: 'many', name: 'Many', model: 'gpt' },
+        candidates: providers.flatMap((item) => item.models.codex!.map(({ id }) => ({ agentKind: 'codex' as const, providerId: item.id, model: id }))),
+      }],
+    };
+    const remote = modelGroupsConfigFromRemote(JSON.parse(JSON.stringify(modelGroupsConfigForRemote(host, { includeSourceRoutes: true }))));
+    const listed = withSourceRouteProviders(providers, remote);
+    expect(listed.providers[0].models.codex?.map(({ name }) => name)).toEqual(['gpt']);
+    expect(listed.hit('sroute:many', 'first/gpt')?.route.candidates).toHaveLength(18);
+    expect(listed.isModelVisible('sroute:many', 'first/gpt', 'codex', (member) => member.providerId === 'p8')).toBe(true);
+    for (const model of ['first/gpt', 'second/gpt']) expect(listed.mergedOf('p8', model)).toEqual({ providerId: 'sroute:many', modelId: 'first/gpt' });
+  });
+
   it('shows one model row and maps every channel of every provider back to that row', () => {
     const relay = provider('relay', ['codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol']);
     const backup = provider('backup', ['primary/gpt-6.1-sol', 'reserve/gpt-6.1-sol']);
