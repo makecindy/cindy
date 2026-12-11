@@ -6,6 +6,8 @@ import { MakerMemoryManager, type Logger } from '@cindy/maker-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createBotMemoryService } from '../botMemoryService.js';
 import { createBotMemoryCommands } from '../botMemoryCommandsCore.js';
+import { botProfileDir } from '../botProfileFolder.js';
+import { provisionDecoupledWorkspace } from '../../workspace-migration/service.js';
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 let root: string;
@@ -197,4 +199,55 @@ it('returns the committed memory version after a new hold and skips the pending 
   expect((await api.read('x', name)).updatedAt).toBe(saved.updatedAt);
   expect(timers).toHaveLength(0);
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it('refreshes after the request ends while the account and lease stay unchanged', async () => {
+  let open = true;
+  const service = createBotMemoryService({ readBot: async () => ({ canonicalSessionId: 's' }), getStore: key => manager.getStore(key),
+    requestRefresh: refresh, setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer() {} });
+  const api = createBotMemoryCommands(service, () => {
+    const generation = hold;
+    return { userDataDir: path.join(root, 'A'), assertCurrent: () => { if (!open) throw new Error('request finished'); },
+      assertRetained: () => { if (generation !== hold) throw new Error('lease revoked'); } };
+  });
+  const record = await api.read('x', name);
+  const saved = await api.update({ botId: 'x', filename: name, expectedUpdatedAt: record.updatedAt, title: 'New', body: 'New' });
+  open = false;
+  timers.shift()!();
+  expect(refresh).toHaveBeenCalledExactlyOnceWith('s');
+  open = true;
+  await api.delete({ botId: 'x', filename: name, expectedUpdatedAt: saved.updatedAt });
+  open = false;
+  hold++;
+  timers.shift()!();
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it('keeps memory inside a moved companion workspace usable and refuses an unverified workspace link', async () => {
+  const userDataDir = path.join(root, 'A');
+  await fs.mkdir(botProfileDir(userDataDir, 'x'), { recursive: true });
+  const drive = path.join(root, 'drive');
+  await fs.mkdir(drive);
+  const workspace = await provisionDecoupledWorkspace(userDataDir, 'x', drive);
+  expect((await fs.lstat(workspace)).isSymbolicLink()).toBe(true);
+  const moved = new MakerMemoryManager({ basePath: userDataDir, agents: {}, logger, initialEnabled: true,
+    sqliteFactory: f => new Database(f), resolveStorageDir: () => path.join(workspace, 'memory') });
+  try {
+    const store = await moved.getStore('bot:x');
+    await store.write({ type: 'user', name: 'note', title: 'Note', description: 'Original', body: 'Original' });
+    const service = createBotMemoryService({ readBot: async () => ({ canonicalSessionId: 's' }), getStore: key => moved.getStore(key),
+      requestRefresh: refresh, setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer() {} });
+    const api = createBotMemoryCommands(service, () => ({ userDataDir, assertCurrent() {} }));
+    expect((await api.list('x')).map(row => row.filename)).toContain(name);
+    const record = await api.read('x', name);
+    await api.update({ botId: 'x', filename: name, expectedUpdatedAt: record.updatedAt, title: 'Moved', body: 'Kept' });
+    const physical = await fs.realpath(workspace);
+    expect(await fs.readFile(path.join(physical, 'memory', name), 'utf8')).toContain('Kept');
+    const copy = path.join(root, 'copy');
+    await fs.cp(physical, copy, { recursive: true });
+    await fs.unlink(workspace);
+    await fs.symlink(copy, workspace, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(api.read('x', name)).rejects.toThrow('workspace is unavailable');
+    expect(await fs.readFile(path.join(copy, 'memory', name), 'utf8')).toContain('Kept');
+  } finally { moved.dispose(); }
 });

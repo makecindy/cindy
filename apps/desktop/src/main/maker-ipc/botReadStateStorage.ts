@@ -135,9 +135,8 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
   }
 
   async function merge(partition: Partition, owner: BotReadOwner, incoming: BotReadPosition, check: (name?: string) => void, guarded: boolean, deliver: (name: string) => void): Promise<BotReadPosition> {
-    checkOwner(owner);
     const name = digest(incoming.identity);
-    check(name);
+    deliver(name);
     const previous = read(partition, name, guarded);
     const next: BotReadPosition = { ...(previous ?? { identity: incoming.identity }) };
     if (incoming.initialAt !== undefined) next.initialAt = Math.min(previous?.initialAt ?? Infinity, incoming.initialAt);
@@ -189,10 +188,10 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     const version = () => ({ owner: { ...owner }, instanceId, revision: partition.revision });
     if (request.action === 'merge') {
       const positions: BotReadPosition[] = [];
-      const deliver = (name: string) => { checkOwner(owner); assertDelivery?.(); checkPath(name); };
+      const deliver = (name?: string) => { checkOwner(owner); assertDelivery?.(); checkPath(name); };
       for (const incoming of request.positions) {
         positions.push(await merge(partition, owner, incoming, check, !!assertCurrent, deliver));
-        if (positions.length % 32 === 0 && positions.length < request.positions.length) { await yieldToMain(); check(); }
+        if (positions.length % 32 === 0 && positions.length < request.positions.length) { await yieldToMain(); deliver(); }
       }
       return { ...version(), positions };
     }

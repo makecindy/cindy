@@ -120,3 +120,34 @@ test('an owner-authorized committed receipt survives a new hold and expires on a
     assert.equal(receipts[0]!(), false);
   } finally { await fs.rm(profileDir, { recursive: true, force: true }); }
 });
+
+test('a batched merge keeps settled positions across a new hold and admits only further writes', async () => {
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-batched-receipt-'));
+  let hold = 0;
+  let renewAt = 0;
+  let published = 0;
+  const owner = { dataOwnerId: 'A', ownerGeneration: 1 };
+  try {
+    const routes = createBotResourcesCollabBindings({ profileDir, readOwnerStamp: () => owner,
+      isOwnerBoundaryPending: () => false, profileHoldGeneration: () => hold, assertWritable() {},
+      trustedWindow: () => 'main', makerMemory: () => null, refreshCompanionResources() {},
+      publish: () => { published++; if (published === renewAt) hold++; }, log: { info() {}, warn() {} } });
+    const ctx = () => ({ owner: { ...owner }, caller: 'local' as const, signal: new AbortController().signal });
+    const merge = async (ids: number[], ackAt: number) => routes['maker:bot-read-state']!([{ action: 'merge',
+      owner: { dataOwnerId: 'A', generation: 1 }, positions: ids.map(id => ({ identity: { kind: 'bot', id: String(id) }, ackAt })) }], ctx());
+    const all = Array.from({ length: 40 }, (_, id) => id);
+    await merge(all.slice(32), 5);
+    published = 0;
+    renewAt = 32;
+    const settled = await merge(all, 5) as { positions: Array<{ ackAt: number }> };
+    assert.equal(settled.positions.length, 40);
+    assert.equal(hold, 1);
+    published = 0;
+    await assert.rejects(merge(all, 6), /Profile ownership changed/);
+    assert.equal(published, 32);
+    const snapshot = await routes['maker:bot-read-state']!([{ action: 'snapshot', owner: { dataOwnerId: 'A', generation: 1 } }], ctx()) as
+      { positions: Array<{ identity: { id: string }; ackAt: number }> };
+    const acks = new Map(snapshot.positions.map(position => [Number(position.identity.id), position.ackAt]));
+    assert.deepEqual(all.map(id => acks.get(id)), all.map(id => id < 32 ? 6 : 5));
+  } finally { await fs.rm(profileDir, { recursive: true, force: true }); }
+});

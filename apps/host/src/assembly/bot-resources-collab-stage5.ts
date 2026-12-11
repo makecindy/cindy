@@ -11,6 +11,7 @@ import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFol
 import { captureBotResourceRoot, runBotReadState } from '../../../desktop/src/main/maker-ipc/botReadStateCore.js';
 import { createBotReadStateStorage } from '../../../desktop/src/main/maker-ipc/botReadStateStorage.js';
 import { createCollaborationSettingsCommands } from '../../../desktop/src/main/maker-ipc/collaborationSettingsCore.js';
+import { captureWorkspaceResources } from '../../../desktop/src/main/workspace-migration/service.js';
 import type { BotReadStateChanged } from '../../../desktop/src/shared/botReadStateStorage.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
@@ -44,21 +45,32 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
         throwIpcError('PERMISSION_DENIED', 'Trusted application window required');
       ctx.assertCallerAuthorized?.();
     };
-    const assertDelivery = () => {
-      assertSender();
+    const assertAccount = () => {
       if (ports.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(stamp, ports.readOwnerStamp())
         || database !== getCurrentDbClientSnapshot() || (database && database.userId !== owner))
         throwIpcError('OWNER_CHANGED', 'Active account changed');
       checkPath(userDataDir);
     };
+    const assertHold = () => {
+      if (ports.profileHoldGeneration() !== generation) throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+    };
+    const assertDelivery = () => {
+      assertSender();
+      assertAccount();
+    };
     const assertCurrent = () => {
       assertDelivery();
-      if (ports.profileHoldGeneration() !== generation) throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+      assertHold();
       writable?.();
+    };
+    const assertRetained = () => {
+      assertAccount();
+      assertHold();
+      if (write) ports.assertWritable();
     };
     assertCurrent();
     ctx.registerReplyCheck?.(() => { try { (committedReceipt ? assertDelivery : assertCurrent)(); return true; } catch { return false; } });
-    return { assertCurrent, assertDelivery, assertSender, checkPath, database, userDataDir, stamp, assertWriteAllowed: writable };
+    return { assertCurrent, assertDelivery, assertRetained, assertSender, checkPath, database, userDataDir, stamp, assertWriteAllowed: writable };
   }
 
   const scopes = new AsyncLocalStorage<ReturnType<typeof capture>>();
@@ -71,9 +83,16 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     async readBot(id) {
       const s = scope();
       if (!s.database) throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
-      return readBotMemoryOwner(id, s.database.client, s.assertCurrent, () => {
+      return readBotMemoryOwner(id, s.database.client, s.assertCurrent, async () => {
         const workspace = path.join(botProfileDir(s.userDataDir, id), 'workspace');
-        s.checkPath(workspace);
+        const captured = await captureWorkspaceResources(s.userDataDir, id).catch(() =>
+          throwIpcError('PRECONDITION_FAILED', 'Companion workspace is unavailable or changed; reconnect it and retry'));
+        if (captured.directory === workspace) s.checkPath(workspace);
+        else {
+          try { captured.assertCurrent(); }
+          catch { throwIpcError('PRECONDITION_FAILED', 'Companion workspace is unavailable or changed; reconnect it and retry'); }
+        }
+        s.assertCurrent();
         return workspace;
       });
     },
