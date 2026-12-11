@@ -39,7 +39,8 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, getRemoteHistoryView, type HistoryChatMessage } from '@/lib/makerChatStore';
 import { projectHistoryView, HistoryViewHandoff } from '@cindy/maker-shared/message-window';
 import { getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, setRemoteReseedImpl } from '@/features/device-link/remoteProjectsStore';
+import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { readCachedMessages, clearCachedMessages } from '@/features/device-link/mirrorCacheClient';
 import { clearSystemSessionAttention, setRemoteReceiptDisplayReady } from '@/lib/sessionAttentionStore';
 import { createRemoteContentRecovery } from '@/features/cc-agent/hooks/remoteContentRecovery';
@@ -70,6 +71,7 @@ function makeFakeHost(deviceId: string, deviceName: string) {
   let pushCb: ((p: RemotePush) => void) | null = null;
   let historyViewEnabled = false;
   let historyViewStreaming = false;
+  let activeListIds: ReadonlySet<string> | null = null;
 
   function meta(sid: string): Record<string, unknown> {
     return {
@@ -106,7 +108,8 @@ function makeFakeHost(deviceId: string, deviceName: string) {
       case 'local-db:sessions:get':
         return meta(args[0] as string);
       case 'local-db:sessions:list':
-        return [...sessionsMeta.keys()].map((id) => ({ id, ...meta(id) }) as unknown as Session);
+        return [...sessionsMeta.keys()].filter(id => !activeListIds || activeListIds.has(id))
+          .map((id) => ({ id, ...meta(id) }) as unknown as Session);
       case 'maker:create-session': {
         const opts = (args[0] ?? {}) as Record<string, unknown>;
         const id = `remote-sess-${sessionsMeta.size + 1}`;
@@ -124,6 +127,7 @@ function makeFakeHost(deviceId: string, deviceName: string) {
   return {
     deviceId,
     deviceName,
+    setActiveList: (ids: string[]) => { activeListIds = new Set(ids); },
     enableHistoryView: (streaming = false) => { historyViewEnabled = true; historyViewStreaming = streaming; },
     disableHistoryView: () => { historyViewEnabled = false; },
     invoke,
@@ -208,6 +212,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setRemoteReseedImpl(null);
   makerChatStore.__teardownGlobalListeners();
   remoteProjectsStore.clear();
   delete (globalThis as { window?: unknown }).window;
@@ -216,6 +221,43 @@ afterEach(() => {
 });
 
 describe('device-link controller mirror — end-to-end scenarios', () => {
+  it('consumes identity-free list invalidation without overriding a verified home or deleting old companion history', async () => {
+    const canonical = sid();
+    const ordinary = sid();
+    const row = { title: 'Fixture', model: 'fixture', workingDir: null, status: 'active',
+      createdAt: '2026-12-11T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z' };
+    host.seedSession(canonical, { ...row, id: canonical, source: 'bot' });
+    host.seedSession(ordinary, { ...row, id: ordinary, source: 'desktop' });
+    const original = await host.invoke(DEVICE_ID, 'local-db:sessions:list', []) as Session[];
+    remoteProjectsStore.setDeviceSessions('new-home', 'New home', [original[0]]);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, original);
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe(DEVICE_ID);
+    remoteProjectsStore.pinSessionOrigin('new-home', canonical);
+    host.setActiveList([ordinary]);
+    let pending: Promise<unknown> | undefined;
+    setRemoteReseedImpl((deviceId, status) => {
+      pending = refreshRemoteDeviceSessions(deviceId, host.deviceName, { status });
+    });
+    host.push('local-db:sessions:created', {});
+    expect(pending).toBeDefined();
+    expect(await pending).toBe('ok');
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe('new-home');
+    expect(remoteProjectsStore.getDeviceSessions(DEVICE_ID).map(session => session.id)).toEqual([ordinary, canonical]);
+    expect(await host.invoke(DEVICE_ID, 'local-db:sessions:get', [canonical])).toMatchObject({ id: canonical, status: 'active' });
+    host.setActiveList([canonical, ordinary]);
+    host.push('local-db:sessions:created', {});
+    await pending;
+    expect(remoteProjectsStore.getDeviceSessions(DEVICE_ID).map(session => session.id)).toEqual([canonical, ordinary]);
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe('new-home');
+    remoteProjectsStore.clear();
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+    host.setActiveList([ordinary]);
+    remoteProjectsStore.setDeviceSessions('new-home', 'New home', [original[0]]);
+    expect(await refreshRemoteDeviceSessions(DEVICE_ID, host.deviceName)).toBe('ok');
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe('new-home');
+    expect(remoteProjectsStore.getDeviceSessions(DEVICE_ID).map(session => session.id)).toEqual([ordinary]);
+  });
+
   it.each(['success', 'force', 'hidden', 'page-failed', 'interaction-failed', 'replaced'])(
     'releases history-view read receipts only after visible successful reconciliation: %s',
     async (scenario) => {

@@ -1,6 +1,6 @@
 import { PROJECT_ARCHIVE_CHANNEL } from '../../shared/projectArchive.js';
 import { isPluginObserveTaskStatus, parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../shared/pluginObserve.js';
-import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT, topicForPush } from '@cindy/device-link';
 import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.js';
 import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
@@ -15,7 +15,7 @@ const BACKGROUND_EXCLUDED_LIST_CHANNELS = new Set([
   'local-db:sessions:list',
   'maker:list-active',
 ]);
-export type RemoteSessionLookupKind = 'session' | 'bot' | typeof SESSION_STATUS_PROJECTION;
+export type RemoteSessionLookupKind = 'session' | 'active-session' | 'bot' | typeof SESSION_STATUS_PROJECTION;
 type Lookup = (sessionId: string, kind?: RemoteSessionLookupKind) => Promise<RemoteBotSessionAccess>;
 export type RemoteBotSessionBatchLookup = (ids: readonly string[], kind: RemoteSessionLookupKind) => Promise<ReadonlyMap<string, RemoteBotSessionAccess>>;
 let lookup: Lookup | null = null;
@@ -31,7 +31,7 @@ interface PushAccessRound {
   readonly ids: Set<string>;
   readonly result: Promise<ReadonlyMap<string, Promise<RemoteBotSessionAccess>>>;
 }
-const pendingPushAccess = new Map<DbRpcAdmissionClass, PushAccessRound>();
+const pendingPushAccess = new Map<`${DbRpcAdmissionClass}:${RemoteSessionLookupKind}`, PushAccessRound>();
 
 function readSessionAccess(
   single: Lookup, batch: RemoteBotSessionBatchLookup | null, ids: readonly string[], kind: RemoteSessionLookupKind = 'session',
@@ -52,15 +52,15 @@ function readSessionAccess(
   return access;
 }
 
-function readPushSessionAccess(single: Lookup, ids: readonly string[]): Promise<RemoteBotSessionAccess[]> {
-  const admission = currentDbRpcAdmissionClass();
+function readPushSessionAccess(single: Lookup, ids: readonly string[], kind: RemoteSessionLookupKind = 'session'): Promise<RemoteBotSessionAccess[]> {
+  const admission = `${currentDbRpcAdmissionClass()}:${kind}` as const;
   let round = pendingPushAccess.get(admission);
   if (!round) {
     const roundIds = new Set<string>();
     const activeBatch = batchLookup;
     let start!: () => void;
     const result = new Promise<void>((resolve) => { start = resolve; })
-      .then(() => readSessionAccess(single, activeBatch, [...roundIds]));
+      .then(() => readSessionAccess(single, activeBatch, [...roundIds], kind));
     const created: PushAccessRound = { ids: roundIds, result };
     round = created;
     pendingPushAccess.set(admission, created);
@@ -317,6 +317,8 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   const activeLookup = lookup;
   const activeBatchLookup = batchLookup;
   const excludeBackground = BACKGROUND_EXCLUDED_LIST_CHANNELS.has(channel);
+  const lookupKind = (kind: 'session' | 'bot'): RemoteSessionLookupKind =>
+    kind === 'session' && excludeBackground ? 'active-session' : kind;
   const excluded = (access: RemoteBotSessionAccess) =>
     access === 'hidden' || (excludeBackground && access === 'background');
   const identity = (item: unknown) => {
@@ -344,10 +346,10 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   const project = async (item: unknown) => {
     const key = identity(item);
     if (!key) return item;
-    if (excluded(await activeLookup(key.id, key.kind))) return null;
+    if (excluded(await activeLookup(key.id, lookupKind(key.kind)))) return null;
     const refs = key.kind === 'session' ? localOriginRefs(item) : null;
     if (!refs) return item;
-    if (excluded(await activeLookup(refs.sessionId, 'session'))) return omitCreatedBySession(item);
+    if (excluded(await activeLookup(refs.sessionId, lookupKind('session')))) return omitCreatedBySession(item);
     if (excludeBackground && refs.botId && await activeLookup(refs.botId, 'bot') === 'hidden') {
       return omitCreatedBySession(item);
     }
@@ -368,10 +370,10 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       ])];
       if (!ids.length) continue;
       if (activeBatchLookup) {
-        accessByKind.set(kind, await activeBatchLookup(ids, kind));
+        accessByKind.set(kind, await activeBatchLookup(ids, lookupKind(kind)));
       } else {
         const access = new Map<string, RemoteBotSessionAccess>();
-        for (const id of ids) access.set(id, await activeLookup(id, kind));
+        for (const id of ids) access.set(id, await activeLookup(id, lookupKind(kind)));
         accessByKind.set(kind, access);
       }
     }
@@ -412,7 +414,7 @@ export async function projectRemoteBotPush(value: unknown, channel = ''): Promis
     const selected = record(record(value)?.selected);
     if (!selected) return value;
     if (!lookup || typeof selected.sessionId !== 'string') return { unavailable: true };
-    const [access] = await readPushSessionAccess(lookup, [selected.sessionId]);
+    const [access] = await readPushSessionAccess(lookup, [selected.sessionId], 'active-session');
     return access === 'ordinary' || access === 'visible' || access === 'background' ? value : { unavailable: true };
   }
   const activeLookup = lookup;
@@ -437,7 +439,8 @@ export async function projectRemoteBotPush(value: unknown, channel = ''): Promis
     ? [...primaryIds, pushOrigin.sessionId]
     : primaryIds;
   if (!lookupIds.length) return value;
-  const statuses = await readPushSessionAccess(activeLookup, lookupIds);
+  const statuses = await readPushSessionAccess(activeLookup, lookupIds,
+    topicForPush(channel, value) === 'sessions' ? 'active-session' : 'session');
   const statusById = new Map(lookupIds.map((id, index) => [id, statuses[index] ?? 'hidden'] as const));
   for (const id of primaryIds) {
     const status = statusById.get(id) ?? 'hidden';
