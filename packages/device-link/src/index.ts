@@ -23,6 +23,7 @@ export * from "./remoteResources.js";
 export * from "./remoteDesktop.js";
 export * from "./remoteDesktopViewerSession.js";
 export * from "./remoteDesktopViewerMedia.js";
+export * from "./remoteDesktopVideoRoute.js";
 export * from "./deviceIdentity.js";
 export * from "./remoteCredentials.js";
 export * from "./remoteDesktopIce.js";
@@ -102,3 +103,6 @@ export * from "./composerDraft.js";
 export { remoteVoiceExitIntent } from "./voiceExitIntent.js";
 
 export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';
+
+export * from "./viewPackageTransfer.js";
+export * from "./viewPackageCache.js";

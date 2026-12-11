@@ -24,9 +24,13 @@ it('counts all owned inventory and prioritizes waiting, unread, running without 
     runningCount: 1,
     selected: { sessionId: 'wait', title: 'wait', status: 'attention' },
   });
-  expect(projectHostTaskActivity([row('run', 'running'), ...unread]).selected?.status).toBe(
-    'completed',
-  );
+  const unreadAndRunning = projectHostTaskActivity([row('run', 'running'), ...unread]);
+  expect(unreadAndRunning.selected?.status).toBe('completed');
+  expect(unreadAndRunning.ongoingSelected).toEqual({
+    sessionId: 'run',
+    title: 'run',
+    status: 'running',
+  });
   expect(projectHostTaskActivity([row('read', 'completed')]).selected).toBeNull();
 });
 it('adds the waiting companion only to the device-link snapshot', () => {

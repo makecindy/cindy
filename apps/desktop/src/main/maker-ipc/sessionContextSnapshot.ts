@@ -1,4 +1,5 @@
 import type { AgentEvent, Session } from '@cindy/maker-core';
+import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 
 export interface ContextSnapshotStatusData {
   isRunning?: boolean;
@@ -8,7 +9,7 @@ export interface ContextSnapshotStatusData {
   contextSnapshotAuthoritative?: boolean;
 }
 
-export function isContextCompactionSnapshot(
+function isContextCompactionSnapshot(
   session: Pick<Session, 'instanceId' | 'getTurnGeneration'>,
   event: AgentEvent,
   data: ContextSnapshotStatusData,
@@ -21,7 +22,7 @@ export function isContextCompactionSnapshot(
     && typeof data.contextWindow === 'number' && Number.isFinite(data.contextWindow) && data.contextWindow > 0;
 }
 
-export function contextSnapshotForStatus(
+function contextSnapshotForStatus(
   isCompactionSnapshot: boolean,
   data: ContextSnapshotStatusData,
 ): { contextTokens: number; contextWindow: number } | null {
@@ -35,4 +36,25 @@ export function contextSnapshotForStatus(
     };
   }
   return null;
+}
+
+export function contextSnapshotForEvent(
+  session: Pick<Session, 'agentKind' | 'instanceId' | 'getTurnGeneration'>,
+  event: AgentEvent,
+): { contextTokens: number; contextWindow: number } | null {
+  if (event.type === 'status' && event.data) {
+    const data = event.data as ContextSnapshotStatusData;
+    return contextSnapshotForStatus(isContextCompactionSnapshot(session, event, data), data);
+  }
+  if (event.type !== 'done' || session.agentKind !== 'acp' || event.turnScope === 'background'
+    || event.sessionInstanceId !== session.instanceId || event.sessionTurnGeneration !== session.getTurnGeneration()
+    || isTurnContinuationBoundaryEvent(event)) return null;
+  const data = event.data as { type?: string; status?: string; stopReason?: string; silentStop?: boolean;
+    contextSnapshot?: { contextTokens?: number; contextWindow?: number } } | undefined;
+  if (data?.type !== 'acp/prompt_end' || data.status !== 'completed' || data.stopReason !== 'end_turn'
+    || data.silentStop === true) return null;
+  const { contextTokens, contextWindow } = data.contextSnapshot ?? {};
+  if (typeof contextTokens !== 'number' || !Number.isSafeInteger(contextTokens) || contextTokens < 0
+    || typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return null;
+  return { contextTokens, contextWindow };
 }

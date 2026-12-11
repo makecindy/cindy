@@ -78,8 +78,13 @@ export function supportsRemoteExitPrivacy(): boolean {
 }
 
 let linuxPrivacyReady = false;
-export function setLinuxPrivacyAvailable(available: boolean): void {
+let linuxPrivacyLock: (() => Promise<void>) | null = null;
+export function setLinuxPrivacyAvailable(
+  available: boolean,
+  lockCover: (() => Promise<void>) | null = null,
+): void {
   linuxPrivacyReady = available && process.platform === 'linux';
+  linuxPrivacyLock = linuxPrivacyReady ? lockCover : null;
   keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
 }
 
@@ -244,6 +249,7 @@ export function isAwayCoverUp(): boolean {
 
 export async function coverRemoteDesktopExit(): Promise<void> {
   if (!controller) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+  if (!privacyScreenEnabled()) throw new Error('DESKTOP_PRIVACY_DISABLED');
   await controller.coverRemoteExit();
 }
 
@@ -547,10 +553,13 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         cover: () => target.activate(),
         lockScreen: lockNow,
       })
-        .then((outcome) => log.info('lock key answered', { source, outcome }))
+        .then((outcome) => {
+          log.info('lock key answered', { source, outcome });
+          return outcome;
+        })
         .catch(async (error) => {
           log.warn('lock key answer failed; locking instead', error);
-          await lockNow();
+          return (await lockNow()) ? 'locked' : 'failed';
         });
     },
   );
@@ -628,6 +637,17 @@ export function registerAwayGuardIpc(settings: {
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+    if (!next) {
+      if (controller?.masked) {
+        void controller
+          .lockCover('disabled')
+          .catch((error) => log.warn('privacy disable lock failed', error));
+      } else if (process.platform === 'linux') {
+        void linuxPrivacyLock?.().catch((error) =>
+          log.warn('privacy disable lock failed', error),
+        );
+      }
+    }
     void controller?.tick();
     shortcut?.sync();
     lockKeys?.sync();

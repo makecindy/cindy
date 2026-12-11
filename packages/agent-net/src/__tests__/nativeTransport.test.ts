@@ -965,6 +965,101 @@ it('hands the engine the STUN and relay UDP addresses resolveUdpServer gives, wi
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
+it('keeps a healthy relay UDP IP sticky across 5-minute DNS round-robin and rotates after suspension while forwarding peer on relayStalled', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-sticky');
+  const commands: Record<string, unknown>[] = [];
+  let relayUp = true;
+  let relayRoute: { via: string; rttMs: number | null; udpSuspension?: { reason: string; cooldownMs: number } } = { via: 'udp', rttMs: 25 };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      commands.push(command);
+      let value: unknown = null;
+      if (command.op === 'identity') {
+        value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 4000, features: ['stun', 'relay-udp-v2', 'relay-udp-health'] };
+      }
+      if (command.op === 'poll') value = { packets: [], connections: [], relayUdp: relayUp, relayRoute };
+      return value as T;
+    }, async destroy() {},
+  };
+  const credentials = { session: new Uint8Array(8), key: new Uint8Array(32) };
+  let candidates = ['43.133.149.152:3479', '129.226.153.55:3479'];
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming: () => undefined,
+    relayUdpServer: 'agent-net-stun.example:3479',
+    stunServers: ['agent-net-stun.example:3479'],
+    resolveUdpServerCandidates: async () => candidates,
+    relay: {
+      deviceId: local.deviceId,
+      udpCredentials: () => credentials,
+      uplink: { kind: 'agent-net', send: () => undefined, onDatagram: () => undefined, close: () => undefined },
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(commands.filter(c => c.op === 'relayUdp')).toHaveLength(1);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: '43.133.149.152:3479' });
+
+    candidates = ['129.226.153.55:3479', '43.133.149.152:3479'];
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 100);
+    expect(commands.filter(c => c.op === 'relayUdp')).toHaveLength(1);
+
+    transport.relayStalled('peer-home-mini');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(commands.filter(c => c.op === 'relayStalled').at(-1)).toEqual({ op: 'relayStalled', peer: 'peer-home-mini' });
+
+    relayUp = false;
+    relayRoute = { via: 'websocket', rttMs: null, udpSuspension: { reason: 'request-timeouts', cooldownMs: 30_000 } };
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 200);
+    expect(commands.filter(c => c.op === 'relayUdp')).toHaveLength(2);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: '129.226.153.55:3479' });
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+it('falls back to the original server name without looping when only resolveUdpServerCandidates fails or returns empty', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-empty-candidates');
+  const commands: Record<string, unknown>[] = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      commands.push(command);
+      let value: unknown = null;
+      if (command.op === 'identity') {
+        value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 4000, features: ['stun', 'relay-udp-v2'] };
+      }
+      if (command.op === 'poll') value = { packets: [], connections: [], relayUdp: false };
+      return value as T;
+    }, async destroy() {},
+  };
+  const credentials = { session: new Uint8Array(8), key: new Uint8Array(32) };
+  let calls = 0;
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming: () => undefined,
+    relayUdpServer: 'relay-empty.example:3479',
+    stunServers: ['relay-empty.example:3479'],
+    resolveUdpServerCandidates: async () => {
+      calls += 1;
+      if (calls === 1) return [];
+      throw new Error('DNS_FAILED');
+    },
+    relay: {
+      deviceId: local.deviceId,
+      udpCredentials: () => credentials,
+      uplink: { kind: 'agent-net', send: () => undefined, onDatagram: () => undefined, close: () => undefined },
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toBe(2);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: 'relay-empty.example:3479' });
+    expect(commands.filter(c => c.op === 'stun').at(-1)).toMatchObject({ servers: ['relay-empty.example:3479'] });
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
 it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged once per udpRebind generation', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-rebind'), remote = generateIdentity('remote-rebind');
@@ -1171,6 +1266,14 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
   let udpPort = 40000;
   let udpPortV6: number | null = 40006;
   let udpRebind: { gen: number; port: number; portV6: number | null; reason: string } | null = null;
+  let mapped = [{ address: '203.0.113.1', port: 40000 }];
+  const initialAddresses = [
+    '192.168.68.59', 'fe80::1', '::1', '2400:cb00:2048:1::1', '2400:cb00:2048:1::2',
+    '2400:cb00:2048:1::3', 'fd7a:115c:a1e0::1', 'fd7a:115c:a1e0::2',
+  ];
+  const readAddresses = vi.fn().mockResolvedValue(initialAddresses);
+  const writes: string[] = [];
+  const migrate = vi.fn();
   let incomingData: Array<{ stream: number; data: string }> = [];
   let openedControl = false;
   const logs: Array<{ level: string; message: string }> = [];
@@ -1183,7 +1286,12 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
         } as T;
       }
       if (command.op === 'openStream') return (++nextStream) as T;
-      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'migrate') migrate();
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        writes.push(bytes.toString());
+        return bytes.length as T;
+      }
       if (command.op === 'poll') {
         const events = !openedControl ? [{ kind: 'open', stream: 99 }] : [];
         openedControl = true;
@@ -1191,7 +1299,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
         incomingData = [];
         return {
           packets: [],
-          mapped: [{ address: '203.0.113.1', port: 40000 }],
+          mapped,
           udpPort,
           udpPortV6,
           udpRebind,
@@ -1214,16 +1322,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       relayIdOf: () => '10e28030-5ffb-4cd2-8262-3b225e93ecaa',
       onIncoming: () => undefined,
       onLog: (level, message) => logs.push({ level, message }),
-    }, [
-      '192.168.68.59',
-      'fe80::1',
-      '::1',
-      '2400:cb00:2048:1::1',
-      '2400:cb00:2048:1::2',
-      '2400:cb00:2048:1::3',
-      'fd7a:115c:a1e0::1',
-      'fd7a:115c:a1e0::2',
-    ], true);
+    }, readAddresses, true);
     await vi.advanceTimersByTimeAsync(100);
     expect(transport.candidates()).toEqual([
       { address: '203.0.113.1', port: 40000 },
@@ -1231,6 +1330,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       { address: '2400:cb00:2048:1::2', port: 40006 },
       { address: '192.168.68.59', port: 40000 },
       { address: 'fd7a:115c:a1e0::1', port: 40006 },
+      { address: 'fd7a:115c:a1e0::2', port: 40006 },
     ]);
 
     await vi.advanceTimersByTimeAsync(21_000);
@@ -1257,6 +1357,28 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     await vi.advanceTimersByTimeAsync(120);
     expect(transport.candidates()).toContainEqual({ address: '2400:cb00:2048:1::1', port: 41006 });
     expect(transport.candidates()).toContainEqual({ address: '192.168.68.59', port: 41001 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::2', port: 41006 });
+
+    let finishStaleRead!: (addresses: string[]) => void;
+    readAddresses.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishStaleRead = resolve; }));
+    transport.refreshLocalCandidates();
+    readAddresses.mockResolvedValueOnce(['fd7a:115c:a1e0::3']);
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(120);
+    finishStaleRead(initialAddresses);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::3', port: 41006 });
+    expect(transport.candidates()).not.toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(writes.join('')).toContain('{"address":"fd7a:115c:a1e0::3","port":41006}');
+
+    mapped = [];
+    readAddresses.mockResolvedValueOnce([]);
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toEqual([]);
+    expect(writes.join('')).toContain('{"candidates":[]}');
+    expect(migrate).not.toHaveBeenCalled();
   } finally {
     await transport?.close();
     vi.useRealTimers();

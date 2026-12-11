@@ -353,7 +353,10 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   setSessionProvider(sessionId: string, providerId: string | null): void;
   supersedePendingCredentialSwitch?(sessionId: string): void;
   projectDeferredCredentialSwitchIntent?(sessionId: string): PublicAgentSwitchIntent | null;
-  insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent): Promise<string>;
+  insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent, publication?: {
+    beforePublish(): void;
+    onPublished(): void;
+  }): Promise<string>;
   applyResumeFallbackAtomically(
     sessionId: string,
     clientId: string,
@@ -794,9 +797,15 @@ export async function relocateForFreshStart(
       },
       { force: params.sharedRelocation === true },
     );
+    const setPending = () => {
+      const retry = nativeId ? undefined : buildUserReplayHandoff(source, handoffOptions, params.retryClientId);
+      deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
+    };
     let boundaryId: string | null = null;
     try {
-      boundaryId = await deps.insertBoundaryMessage(sessionId, boundaryContent);
+      boundaryId = deferred
+        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, { beforePublish: assertCurrent, onPublished: setPending })
+        : await deps.insertBoundaryMessage(sessionId, boundaryContent);
     } catch (err) {
       if (deferred) throw err;
       if (nativeId) {
@@ -814,10 +823,7 @@ export async function relocateForFreshStart(
         err: err instanceof Error ? err.message : String(err),
       });
     }
-    if (deferred) assertCurrent();
-    const retry = nativeId ? undefined : buildUserReplayHandoff(source, handoffOptions, params.retryClientId);
-    if (retry) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
-    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    if (!deferred) setPending();
     deps.log.info('agent-switch: relocated for a fresh start', {
       sessionId,
       handoffChars: handoff.length,

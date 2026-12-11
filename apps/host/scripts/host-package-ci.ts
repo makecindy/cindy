@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
+import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
+import { verifyPackagedReviewPdf } from './host-package-pdf.ts';
 import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
@@ -21,8 +23,15 @@ type Archive = { region: Region; version: string; file: string; sha256: string; 
 type PackageIndex = { commit: string; target: string; label: string; archives: Archive[] };
 
 const readJson = async <T>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
-const run = (cmd: string, args: string[], cwd: string, env = process.env) =>
-  execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
+const run = (cmd: string, args: string[], cwd: string, env = process.env) => {
+  try {
+    execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
+  } catch (error) {
+    const failed = error as { status?: number | null; signal?: string | null; code?: string };
+    const detail = failed.code ?? (failed.signal ? `signal ${failed.signal}` : `exit ${failed.status ?? 'unknown'}`);
+    throw new Error(`${path.basename(cmd)} failed (${detail})`);
+  }
+};
 
 async function sha256(file: string) {
   const hash = createHash('sha256');
@@ -33,6 +42,10 @@ async function sha256(file: string) {
 function packageName(label: string, region: Region) {
   assert.match(label, /^(?:unversioned|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
   return `cindy-host-${label}-${target}-${region}`;
+}
+
+export function sqliteVecLipoArgs(file: string): string[] {
+  return [file, '-verify_arch', 'arm64'];
 }
 
 async function checkRelease(dir: string, region: Region) {
@@ -64,7 +77,7 @@ async function build(output: string, commit: string) {
   if (platform === 'linux') {
     assert.equal((await readFile(vec)).subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
   } else if (platform === 'darwin') {
-    run('lipo', ['-verify_arch', 'arm64', vec], repo);
+    run('lipo', sqliteVecLipoArgs(vec), repo);
   } else {
     const binary = await readFile(vec);
     assert.equal(binary.subarray(0, 2).toString(), 'MZ', 'sqlite-vec must be a PE binary');
@@ -89,7 +102,7 @@ async function build(output: string, commit: string) {
     const file = `${name}.tar.gz`;
     const archive = path.join(output, file);
     const flags = platform === 'linux' ? ['--sort=name', '--owner=0', '--group=0', '--numeric-owner'] : [];
-    run('tar', [...flags, '-czf', file, name], output);
+    run(tarExecutable(), [...flags, '-czf', file, name], output);
     archives.push({ region, version: release.version, file, sha256: await sha256(archive),
       inventorySha256: await sha256(path.join(dir, 'SHA256SUMS.json')) });
     await rm(dir, { recursive: true });
@@ -144,7 +157,7 @@ export async function unpackVerifiedHostPackages(output: string, temporary: stri
     const file = path.join(output, archive.file);
     assert.equal(await sha256(file), archive.sha256, 'Archive digest');
     const regionRoot = await mkdtemp(path.join(temporary, `${archive.region} release `));
-    run('tar', ['-xzf', file], regionRoot);
+    run(tarExecutable(), ['-xzf', file], regionRoot);
     const entries = await readdir(regionRoot, { withFileTypes: true });
     assert.ok(entries.length === 1 && entries[0].name === name && entries[0].isDirectory(),
       `Unexpected archive root for ${archive.region}: expected only ${name}`);
@@ -169,6 +182,7 @@ async function smoke(output: string, commit: string) {
       'http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NODE_OPTIONS', 'NODE_PATH',
       'CINDY_HOST_REGION', 'CINDY_HOST_ENDPOINT_DIR', 'VITE_CINDY_AUTH_REGION']) delete env[key];
     for (const [region, dir] of await unpackVerifiedHostPackages(output, temporary, commit)) {
+      await verifyPackagedReviewPdf(dir, home, env);
       env[`CINDY_TEST_HOST_RELEASE_${region.toUpperCase()}`] = dir;
     }
     env.CINDY_TEST_HOST_RELEASE = env.CINDY_TEST_HOST_RELEASE_GLOBAL;

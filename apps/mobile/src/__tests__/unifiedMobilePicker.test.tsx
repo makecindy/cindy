@@ -8,7 +8,7 @@ import {
   providerShareFavoriteWireKey,
   type ProviderShareFavoriteSource,
 } from '@cindy/device-link';
-import { resolveStoredModelEntry } from '@cindy/model-providers';
+import { resolveStoredModelEntry } from '@cindy/model-providers/unified-selection';
 import {
   __flushForTest as flushRemoteAgentModelMemory,
   __resetForTest as resetRemoteAgentModelMemory,
@@ -76,6 +76,57 @@ async function mount(onSelect=vi.fn(async()=>true),extra: Record<string, unknown
   }
   return {onSelect,onClose};
 }
+it.each([
+  { verified: false, limit: undefined, expected: 'models.picker.windowUnverified' },
+  { verified: true, limit: undefined, expected: 'models.picker.contextSuffix' },
+  { verified: false, limit: 500_000, expected: 'models.picker.contextSuffix' },
+])('labels custom Pi windows from their source even at 500K: %j', async ({ verified, limit, expected }) => {
+  const entry = test.entries[0];
+  test.entries = [{
+    ...entry, candidates: ['pi'], recommended: 'pi', nativeAgent: 'pi',
+    capabilities: { pi: { ...entry.capabilities.codex, wireModelId: 'model', contextWindow: 500_000,
+      contextWindowVerified: verified, contextWindowOverride: limit } },
+  }];
+  await mount(undefined, {
+    agentKind: 'pi', activeModelId: 'model',
+    providers: [{ id: 'account', source: 'user', name: 'Provider', models: {}, connected: true }],
+    unified: { scope: 'user-device', agents: ['pi'], loadCapabilities: async () => ({}), onSelect: vi.fn() },
+  });
+  const row = test.view.groups[0].rows[0];
+  expect(row.windowNotice).toBe(verified || limit ? undefined : expected);
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain(expected);
+});
+
+it('shows the Pi window notice for a custom member of a builtin-led route', async () => {
+  const { mobileUnifiedEntries } = await vi.importActual<typeof import('@/session/unifiedMobileModels')>('@/session/unifiedMobileModels');
+  test.entriesFor = (providers, agents) => mobileUnifiedEntries(providers, agents, undefined, true);
+  const providers = ['builtin', 'user'].map(source => ({
+    id: source, name: source, source, agents: ['pi'], auth: { method: 'apiKey' }, connected: true, routing: { pi: {} },
+    models: { pi: [{ id: source + '-model', name: source, contextWindow: 500_000, efforts: [], defaultEffort: null }] },
+  }));
+  const route = { id: 'mixed', name: 'Mixed', sources: providers.map(p => ({ providerId: p.id })) };
+  await mount(undefined, {
+    agentKind: 'pi', activeModelId: 'builtin-model', selectedProviderId: 'builtin', providers,
+    unified: { scope: 'user-device', agents: ['pi'], onSelect: vi.fn(), loadCapabilities: async () => ({}),
+      modelGroups: { rows: [], onSelect: vi.fn(), onAttach: vi.fn(), sourceRoutesPayload: {
+        groups: [], sourceRoutes: [route], expandedRoutes: providers.map(p => ({
+          id: 'route-' + p.id, name: p.name, parent: route,
+          candidates: [{ agentKind: 'pi', providerId: p.id, model: p.models.pi[0].id }],
+        })),
+      } },
+    },
+  });
+  const rows = test.view.groups.flatMap((g: any) => g.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  expect(rows.map((r: any) => r.config.modelId).sort()).toEqual(['builtin-model', 'user-model']);
+  const custom = rows.find((r: any) => r.config.modelId === 'user-model');
+  expect(rows.find((r: any) => r.config.modelId === 'builtin-model').windowNotice).toBeUndefined();
+  expect(custom.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(custom));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  expect(test.view.options.context).not.toContain('models.picker.contextSuffix');
+});
+
 it('searches and previews a folded source then applies its complete configuration', async () => {
   const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
   test.entries.push(hidden);

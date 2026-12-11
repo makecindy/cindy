@@ -16,7 +16,7 @@ export interface ScheduleStorage {
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;
   listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]>;
-  claimInterruptedRun?(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null>;
+  claimInterruptedRun?(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null>;
   deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null>;
 
   markRunningAsInterrupted(
@@ -35,5 +35,10 @@ export interface ScheduleStorage {
     scheduleId: string,
     excludeRunId: string,
   ): Promise<TransientPrecheckOutageState>;
+  ownsPersistedPersistentBackoff?(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean>;
   pruneOldSkippedRuns?(olderThanMs: number, keepPerSchedule?: number): Promise<number>;
 }

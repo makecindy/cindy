@@ -39,14 +39,14 @@ import {
   __ingestGhostBadgeForTest,
   __resetGhostUnreadForTest,
 } from '@/cindy-brain/ghostUnreadStore';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { toGhostPluginListItem, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import {
   __resetPluginInstallProgressForTest,
   beginPluginInstallProgress,
   failPluginInstallProgress,
 } from '../lib/pluginInstallProgress';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
-import { PluginPublisherBadge } from '../PluginPublisherBadge';
+import { PluginPublisherBadge, PluginPublisherDescription } from '../PluginPublisherBadge';
 
 const {
   InstalledPluginDisclosure,
@@ -144,6 +144,28 @@ const marketPlugin: PluginMarketItem = {
 
 describe('GhostPluginCard', () => {
   afterEach(() => __resetGhostUnreadForTest());
+
+  it('distinguishes managed engine-only plugins from team plugins with model tools', () => {
+    const manifest = {
+      schemaVersion: 3 as const, id: 'fixture-engine', name: 'BYOK engine', version: '1.0.2', entry: 'main.js',
+      kind: 'chip' as const, harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp' as const, entry: 'engine.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' as const } }],
+    };
+    const ghost = { manifest, dir: 'fixture-engine', namespace: 'acme', namespaceState: 'confirmed' as const,
+      enabled: true, approval: { state: 'approved' as const, revision: 'fixture' } };
+    const card = (item: GhostPluginListItem) => <GhostPluginCard item={item} onPrimary={vi.fn()} onManage={vi.fn()} />;
+    const view = render(card(toGhostPluginListItem({ ...ghost, byokManagedBy: [] })));
+    expect(screen.getByText('newChat.pluginEngines.byokEnterpriseManaged').closest('.sr-only')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
+
+    view.rerender(card(toGhostPluginListItem({ ...ghost, manifest: { ...manifest,
+      tools: [{ name: 'lookup', description: 'Look up a record.' }],
+    } })));
+    expect(screen.queryByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeNull();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+  });
 
   it('opens plugin details from the whole card for a command plugin', () => {
     const onPrimary = vi.fn();
@@ -580,6 +602,37 @@ describe('GhostPluginCard', () => {
 });
 
 describe('MarketPluginCard', () => {
+  it('loads a recommendation thumbnail when its face becomes visible', () => {
+    const notify = new Map<Element, () => void>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) {
+        notify.set(target, () => this.callback([{ isIntersecting: !target.closest('[hidden]') }]));
+      }
+      disconnect() {}
+    });
+    try {
+      const items = ['first', 'second'].map((id, index) => ({
+        ...marketPlugin, ghostId: id, pluginId: id,
+        icon: { mimeType: 'image/png', sizeBytes: 100, sha256: String(index).repeat(64),
+          url: `https://example.test/${id}.png`, thumbnailUrl: `https://example.test/${id}-small.png`,
+          expiresAt: '2099-01-01T00:00:00Z' },
+      }));
+      const card = (item: PluginMarketItem) => <MarketPluginCard compact item={item} recommendationDeck={{ items }}
+        busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />;
+      const { container, rerender } = render(card(items[0]!));
+      const visibleImage = () => container.querySelector<HTMLImageElement>('[data-recommendation-layer="current"] img');
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[0]!.icon.thumbnailUrl);
+      expect(container.querySelector('[hidden] img')).toBeNull();
+      rerender(card(items[1]!));
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[1]!.icon.thumbnailUrl);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ['public', 'official', 'settings.ghosts.market.publisherKind.official'],
     ['public', 'personal', 'settings.ghosts.market.publisherKind.community'],
@@ -644,6 +697,36 @@ describe('MarketPluginCard', () => {
       onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
     expect(screen.getAllByText(label).length).toBeGreaterThan(1);
     expect(screen.queryByText('settings.ghosts.market.publisherKind.official')).toBeNull();
+  });
+
+  it('shows a marketplace plugin added by the organization as team shared next to its publisher', () => {
+    const { rerender } = render(<MarketPluginCard item={{ ...marketPlugin, organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<MarketPluginCard item={marketPlugin} busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<MarketPluginCard item={{ ...marketPlugin, sourceType: 'git-market', organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+  });
+
+  it('keeps the team shared mark on an installed marketplace plugin and explains it in the details', () => {
+    const installed = { ...commandPlugin, origin: 'public' as const, publisherKind: 'official' as const };
+    const { rerender } = render(<GhostPluginCard item={{ ...installed, organizationAdopted: true }} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<GhostPluginCard item={installed} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<PluginPublisherDescription origin="public" kind="official" organizationAdopted />);
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="public" kind="personal" hidePublisher organizationAdopted />);
+    expect(screen.queryByText('settings.ghosts.market.publisherDescription.community')).toBeNull();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="organization" organizationAdopted />);
+    expect(screen.getAllByText('settings.ghosts.market.publisherDescription.team')).toHaveLength(1);
   });
 
   it('does not guess a public identity from author text when provenance is missing', () => {

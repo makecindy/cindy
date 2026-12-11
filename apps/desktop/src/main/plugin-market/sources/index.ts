@@ -24,6 +24,8 @@ import { discoverMarketplace, type DiscoveredMarketplace, type DiscoverError } f
 import {
   MarketGitError,
   cloneMarketplace,
+  currentRevision,
+  isCleanMarketCheckout,
   fetchMarketplace,
   hasBranchConditionalConfig,
   resolveFetchUrl,
@@ -42,6 +44,7 @@ export interface MarketSourceManagerDeps {
   homeDir?: string;
   now?: () => string;
   sourceIdOf?: MarketSourceIdOf;
+  assertCurrent?: () => void;
 }
 
 export interface DiscoveredSource {
@@ -68,10 +71,11 @@ export function marketCloneSlug(name: string, source: MarketSource): string {
   return `${base}-${hash}`;
 }
 
-async function renameWithRetry(from: string, to: string): Promise<void> {
+async function renameWithRetry(from: string, to: string, assertCurrent?: () => void): Promise<void> {
   const transient = new Set(['EBUSY', 'EACCES', 'EPERM', 'ENOTEMPTY']);
   for (let attempt = 0; ; attempt += 1) {
     try {
+      assertCurrent?.();
       await fs.promises.rename(from, to);
       return;
     } catch (error) {
@@ -212,6 +216,10 @@ export class MarketSourceManager {
   ): Promise<void> {
     await removeCachePath(dir, {
       ...options,
+      skipIf: () => {
+        try { this.deps.assertCurrent?.(); } catch { return true; }
+        return options.skipIf?.() ?? false;
+      },
       onError: (error: unknown) => {
         this.log.warn('failed to remove marketplace cache directory', {
           target: path.basename(dir),
@@ -230,7 +238,8 @@ export class MarketSourceManager {
     }
   }
 
-  private async activateVersion(slot: string, newVersion: string): Promise<void> {
+  private activateVersion(slot: string, newVersion: string): void {
+    this.deps.assertCurrent?.();
     atomicWriteFileSync(this.currentPointer(slot), newVersion);
   }
 
@@ -366,19 +375,23 @@ export class MarketSourceManager {
         await this.removeCacheDir(slot, { skipIf: () => this.slotIsConfigured(slot) });
         await settleCachePathRemovals(slot);
         await fs.promises.mkdir(this.versionsDir(slot), { recursive: true });
-        await renameWithRetry(discoveredRoot, dir);
+        await renameWithRetry(discoveredRoot, dir, this.deps.assertCurrent);
+        this.deps.assertCurrent?.();
         atomicWriteFileSync(this.currentPointer(slot), version);
+        this.deps.assertCurrent?.();
         this.deps.store.add(config);
       } finally {
         releaseCachePath(slot);
       }
       return this.toSummary(config, discovered.marketplace);
     }
+    this.deps.assertCurrent?.();
     this.deps.store.add(config);
     return this.toSummary(config, discovered.marketplace);
   }
 
   async removeSource(name: string): Promise<{ ok: true }> {
+    this.deps.assertCurrent?.();
     const removed = this.deps.store.remove(name);
     if (!removed) {
       throwIpcError('NOT_FOUND', 'The marketplace source is not added');
@@ -405,6 +418,7 @@ export class MarketSourceManager {
         throwIpcError(discovered.code, discovered.detail ?? discovered.code);
       }
       const syncedAt = this.now();
+      this.deps.assertCurrent?.();
       this.deps.store.update(name, { lastSyncedAt: syncedAt });
       return this.toSummary({ ...config, lastSyncedAt: syncedAt }, discovered.marketplace);
     }
@@ -424,6 +438,7 @@ export class MarketSourceManager {
       await settleCachePathRemovals(slot);
       await fs.promises.mkdir(path.dirname(fastForwardDir), { recursive: true });
       await fs.promises.mkdir(this.versionsDir(slot), { recursive: true });
+      this.deps.assertCurrent?.();
       const current = this.acquireCurrentVersion(config);
       let revision = '';
       let stagedDir = fastForwardDir;
@@ -435,6 +450,7 @@ export class MarketSourceManager {
             await fs.promises.cp(current, fastForwardDir, { recursive: true });
             const sourceKey = marketSourceKey(gitSource);
             const before = await resolveFetchUrl('origin', this.deps.gitExecutor, fastForwardDir);
+            this.deps.assertCurrent?.();
             await this.deps.sourceIdOf?.prepare?.();
             if (fetchedSourceId(before, sourceKey, this.deps.sourceIdOf) !== this.currentKeySourceId(await readFetchIdentity(current))) {
               throw new Error('The fetch address changed since the cached version');
@@ -477,15 +493,15 @@ export class MarketSourceManager {
       retainCachePath(newDir);
       try {
         try {
-          await renameWithRetry(stagedDir, newDir);
-          await this.activateVersion(slot, newVersion);
+          await renameWithRetry(stagedDir, newDir, this.deps.assertCurrent);
+          this.activateVersion(slot, newVersion);
         } catch (error) {
           await this.removeCacheDir(newDir, { skipIf: () => this.isCurrentVersionDir(newDir) });
           throw error;
         }
-        await this.pruneStaleVersions(slot);
         const syncedAt = this.now();
         try {
+          this.deps.assertCurrent?.();
           this.deps.store.update(name, { lastSyncedAt: syncedAt, lastRevision: revision });
         } catch (error) {
           this.log.error('failed to persist marketplace sync metadata', {
@@ -494,6 +510,7 @@ export class MarketSourceManager {
           });
           throw error;
         }
+        await this.pruneStaleVersions(slot);
         return this.toSummary(
           { ...config, lastSyncedAt: syncedAt, lastRevision: revision },
           discovered.marketplace,
@@ -526,10 +543,11 @@ export class MarketSourceManager {
 
   private async sourceFactsAt(
     config: MarketSourceConfig,
-    root: string,
+    root: string, expectedRevision?: string,
   ): Promise<Pick<DiscoveredSource, 'sourceIdentity' | 'sourceId'>> {
+    this.deps.assertCurrent?.();
     await this.deps.sourceIdOf?.prepare?.();
-    const record = config.source.type === 'git' ? await readFetchIdentity(root) : null;
+    const record = config.source.type === 'git' ? await readFetchIdentity(root, expectedRevision) : null;
     const sourceId = config.source.type === 'local'
       ? this.localSourceIdOf(marketSourceKey(config.source))
       : this.currentKeySourceId(record);
@@ -576,6 +594,7 @@ export class MarketSourceManager {
     revision: string,
   ): Promise<void> {
     try {
+      this.deps.assertCurrent?.();
       await this.deps.sourceIdOf?.prepare?.();
       await writeFetchIdentity(dir, { resolved, revision, sourceKey: marketSourceKey(source), sourceIdOf: this.deps.sourceIdOf });
     } catch {
@@ -585,6 +604,7 @@ export class MarketSourceManager {
   async withDiscoveredSource<T>(
     name: string,
     fn: (discovered: DiscoveredSource) => Promise<T>,
+    options?: { verifyGitRevision: boolean },
   ): Promise<T> {
     const config = this.deps.store.get(name);
     if (!config) {
@@ -599,10 +619,17 @@ export class MarketSourceManager {
           result: { ok: false, code: 'MARKET_SOURCE_INVALID', detail: 'market root missing' },
         });
       }
+      if (options?.verifyGitRevision && config.source.type === 'git') {
+        const head = await currentRevision(root, this.deps.gitExecutor);
+        if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head) || head !== config.lastRevision ||
+            !(await isCleanMarketCheckout(root, this.deps.gitExecutor)))
+          throwIpcError('PRECONDITION_FAILED', 'The selected marketplace revision changed');
+        this.deps.assertCurrent?.();
+      }
       const discovered = await discoverMarketplace(root);
       return fn({
         config: config!,
-        ...(await this.sourceFactsAt(config!, root)),
+        ...(await this.sourceFactsAt(config!, root, options?.verifyGitRevision ? config.lastRevision ?? undefined : undefined)),
         result: discovered.ok
           ? { ok: true, marketplace: discovered.marketplace }
           : {

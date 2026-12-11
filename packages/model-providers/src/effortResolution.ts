@@ -127,6 +127,11 @@ export function effortRank(e: Effort): number {
   return i === -1 ? EFFORT_ORDER.length : i;
 }
 
+export function orderEffortsForDisplay<T extends string>(efforts: readonly T[]): readonly T[] {
+  if (efforts.some((effort) => effortRank(effort) === EFFORT_ORDER.length)) return efforts;
+  return [...efforts].sort((a, b) => effortRank(a) - effortRank(b));
+}
+
 export function lowestEffort(efforts: readonly Effort[]): Effort | null {
   if (!efforts.length) return null;
   let best = efforts[0];

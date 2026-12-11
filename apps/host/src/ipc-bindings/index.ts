@@ -39,7 +39,9 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 
 type HostBindingContext = HostIpcHandlerContext & {
   readonly uiLocale?: SupportedLocale;
+  readonly paging?: { connection: string; sequence: number; clientVersion: string };
   readonly registerReplyCheck?: (check: () => boolean) => void;
+  readonly platformClient?: Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'readPluginTransfer'>;
 };
 export type { HostBindingContext as HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;
