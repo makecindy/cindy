@@ -34,7 +34,6 @@ export function recordSyncDiagnostic(input: {
 }): void {
   if (!recorder) return;
   const code = classifySyncErrorCode(input.rawError, input.code);
-  // Teardown cleanup against an already-offline peer is expected and not an actionable sync error.
   if (input.operation === 'unsubscribe' && code === 'SYNC_OFFLINE') return;
   recordStructuredDiagnostic({
     level: 'warn',

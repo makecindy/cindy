@@ -887,7 +887,6 @@ test('clusterDiagnosticEvents splits sync-error by meta channel/action/phase and
         meta: { service: 'device-link', action: 'invoke', channel: 'maker:provider:list' },
       }),
     }),
-    // Mobile events omit userId/deviceId by design; affectedSessions should still count clientSessionId.
     normalizeRecord({
       __topic__: DIAG_EVENT_TOPIC,
       __time__: '1796934106',
@@ -958,7 +957,6 @@ test('clusterDiagnosticEvents splits sync-error by meta channel/action/phase and
   assert.ok(clusters.some((c) => c.normalizedMessage === '[open-link] device link operation failed' && c.affectedDevices === 1 && c.affectedSessions === 1));
   assert.ok(clusters.some((c) => c.normalizedMessage === '[maker:provider:list] device link operation failed' && c.affectedDevices === 1 && c.affectedSessions === 1));
 
-  // Verify text output renders session counts
   const dir = makeTempDir();
   const file = writeFile(dir, 'mob.ndjson', `${JSON.stringify({
     __topic__: DIAG_EVENT_TOPIC,
