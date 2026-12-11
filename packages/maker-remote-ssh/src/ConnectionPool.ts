@@ -24,7 +24,7 @@ export class ConnectionPool {
     this.deps = deps;
   }
 
-  async hydrate(configs: HostConfig[]): Promise<void> {
+  async hydrate(configs: HostConfig[], check: () => void = () => {}): Promise<void> {
     const incoming = new Set<string>();
     for (const config of configs) {
       if (incoming.has(config.id)) throw new Error(`duplicate host id: ${config.id}`);
@@ -32,15 +32,19 @@ export class ConnectionPool {
     }
     for (const [id, host] of this.hosts) {
       if (!incoming.has(id)) {
+        check();
         await host.dispose();
+        check();
         this.hosts.delete(id);
       }
     }
     for (const cfg of configs) {
+      check();
       const existing = this.hosts.get(cfg.id);
       if (existing) {
         if (connectionFieldsChanged(existing.config, cfg)) {
           await existing.disconnect();
+          check();
         }
         existing.updateConfig(cfg);
       } else {
