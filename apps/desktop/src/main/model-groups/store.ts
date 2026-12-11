@@ -30,6 +30,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.autoName && Object.keys(next.autoName).length > 0 ? { autoName: next.autoName } : {}),
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
+    ...(next.autoReservePercent && Object.keys(next.autoReservePercent).length > 0 ? { autoReservePercent: next.autoReservePercent } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
     ...(next.autoExceptions && Object.keys(next.autoExceptions).length > 0 ? { autoExceptions: next.autoExceptions } : {}),
     ...(next.autoModelShown && Object.keys(next.autoModelShown).length > 0 ? { autoModelShown: next.autoModelShown } : {}),
@@ -82,7 +83,7 @@ export function hasModelGroup(groupId: string): boolean {
   return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
 }
 
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
 
 function applySourceRowEdit(
@@ -184,6 +185,7 @@ export function writeModelGroupsConfig(
     autoName: pick('autoName') ?? {},
     autoStrategy: pick('autoStrategy') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
+    autoReservePercent: pick('autoReservePercent') ?? {},
     autoSources: pick('autoSources') ?? {},
     autoExceptions: pick('autoExceptions') ?? {},
     autoModelShown: pick('autoModelShown') ?? {},

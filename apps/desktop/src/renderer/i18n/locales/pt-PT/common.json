@@ -27716,6 +27716,8 @@
       "unavailable": "Sem ligação, ou este modelo não pode ser escolhido agora",
       "limited": "Sem quota",
       "limitedUntil": "Sem quota até {{reset}}",
+      "belowReserve": "Atingiu a reserva mínima de quota",
+      "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Preço de tabela mais baixo",
       "cheapestFree": "Ainda há quota de subscrição, sem custo adicional",
@@ -27746,6 +27748,14 @@
       "autoSwitch": {
         "title": "Mudar de fonte automaticamente quando uma falhar",
         "hint": "Quando a fonte que esta rota está a usar falhar, mudar para a seguinte utilizável e anotá-lo por baixo dessa ronda. Desligado, a mudança só é sugerida no erro."
+      },
+      "reservePercent": {
+        "title": "Reserva mínima de quota",
+        "hint": "Não afeta fontes pagas por utilização",
+        "off": "Sem reserva (0%)",
+        "option": "Reservar {{percent}}%",
+        "optionRecommended": "Reservar {{percent}}% (Recomendado)",
+        "summary": "Reserva ≥{{percent}}%"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",

@@ -1,5 +1,6 @@
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import {
+  isBelowReserveUnavailable,
   isCreditsExcludedFallback,
   type ModelGroupAgentKind,
   type ModelGroupResolveRequest,
@@ -23,6 +24,7 @@ export function isExcludedDraftFallback(
 ): boolean {
   if (providers.some(view => view.id === fallback.providerId && view.subscriptionPoolAlias)) return true;
   if (result?.outcome !== 'unavailable') return false;
+  if (isBelowReserveUnavailable(result)) return true;
   if (result.trace.some(entry =>
     !entry.agentDeviceId && entry.providerId === fallback.providerId && entry.model === fallback.model
     && entry.agentKind === fallback.persistedAgentKind && (entry.accountId !== undefined || entry.why === 'off'))) return true;

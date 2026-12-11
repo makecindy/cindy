@@ -617,4 +617,30 @@ describe('model groups store', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('persists, preserves via keep, normalizes, and clears reservePercent and autoReservePercent', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-reserve-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [{ ...ROUTE, reservePercent: 10 }],
+        sourceRoutes: [{ id: 'sr-1', name: 'Claude Pool', strategy: 'order', reservePercent: 20, sources: [{ providerId: 'anthropic' }] }],
+        autoReservePercent: { 'auto:anthropic': 15, 'auto:zero': 0, 'auto:over': 100, 'auto:float': 12.5, 'manual:bad': 10 },
+      }));
+      expect(saved.routes[0]?.reservePercent).toBe(10);
+      expect(saved.sourceRoutes?.[0]?.reservePercent).toBe(20);
+      expect(saved.autoReservePercent).toEqual({ 'auto:anthropic': 15 });
+      expect(readModelGroupsConfig().autoReservePercent).toEqual({ 'auto:anthropic': 15 });
+
+      const kept = writeModelGroupsConfig({ routes: [{ ...ROUTE, reservePercent: 10 }] }, ['autoReservePercent']);
+      expect(kept.autoReservePercent).toEqual({ 'auto:anthropic': 15 });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoReservePercent: {} });
+      expect(cleared.routes[0]?.reservePercent).toBeUndefined();
+      expect(cleared.autoReservePercent).toBeUndefined();
+      expect(readModelGroupsConfig().autoReservePercent).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

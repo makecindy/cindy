@@ -575,6 +575,7 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
             urgency: facts?.urgency ?? null,
             fiveHourTight: facts ? fiveHourTightFor(facts) : false,
             headroom: facts?.headroom ?? null,
+            ...(facts?.minWindowLeft !== undefined ? { minWindowLeft: facts.minWindowLeft } : {}),
           };
         })
         .catch(() => null);
@@ -600,6 +601,7 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,
     headroom: summary.headroom ?? null,
+    ...(summary.minWindowLeft !== undefined ? { minWindowLeft: summary.minWindowLeft } : {}),
   }, () => null);
 }
 

@@ -13,6 +13,7 @@ import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
+  hostModelGroupUnavailableText,
   resolveHostModelGroup,
   type HostModelGroupResult,
 } from './hostModelGroups';
@@ -162,6 +163,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
+        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+        throw new OutboxCreationError(
+          'model',
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id),
+        );
+      }
       if (resolvedResult) {
         effectiveDraft = applyHostModelGroupRoute(effectiveDraft, resolvedResult);
       }

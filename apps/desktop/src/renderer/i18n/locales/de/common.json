@@ -27393,6 +27393,8 @@
       "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
       "limited": "Kontingent aufgebraucht",
       "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",
+      "belowReserve": "Mindest-Kontingentreserve erreicht",
+      "belowReservePercent": "Mindest-Kontingentreserve von {{percent}}% erreicht",
       "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
       "cheapest": "Niedrigster Listenpreis",
       "cheapestFree": "Abo-Kontingent übrig, keine Zusatzkosten",
@@ -27423,6 +27425,14 @@
       "autoSwitch": {
         "title": "Quelle automatisch wechseln, wenn eine ausfällt",
         "hint": "Fällt die Quelle aus, die diese Route gerade nutzt, wird zur nächsten nutzbaren gewechselt und das unter diesem Durchgang vermerkt. Ist die Option aus, wird ein Wechsel nur beim Fehler angeboten."
+      },
+      "reservePercent": {
+        "title": "Mindest-Kontingentreserve",
+        "hint": "Nutzungsbasierte Quellen sind nicht betroffen",
+        "off": "Keine Reserve (0%)",
+        "option": "{{percent}}% reservieren",
+        "optionRecommended": "{{percent}}% reservieren (Empfohlen)",
+        "summary": "Reserve ≥{{percent}}%"
       },
       "newRoute": "Neue Route",
       "newRouteName": "Neue Route",

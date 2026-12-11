@@ -41,7 +41,7 @@ import {
 
 import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
-import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
+import { isBelowReserveUnavailable, isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
@@ -464,6 +464,9 @@ async function resolveNewSessionConfig(
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
+  }
+  if (options?.newTask && isBelowReserveUnavailable(resolvedModelGroup)) {
+    throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} ${imText('modelGroups.why.belowReserve')}${routeReselectHint()}`);
   }
   let defaults = imDefaults;
   const selectedAgent = mergedOverrides.agentKind;

@@ -179,7 +179,7 @@ describe('provider group quota eligibility', () => {
   it('does not keep blocking a reset window or rank it as unused before fresh data arrives', () => {
     const value = { ...snapshot(20, 100), sevenDay: { utilization: 100, resetsAt: NOW / 1000 } };
     expect(providerGroupUsageState(value, 'opus', NOW))
-      .toEqual({ limited: false, resetAtMs: null, fiveHourTight: false, fiveHourLeft: null, urgency: null, headroom: null, quota: null });
+      .toEqual({ limited: false, resetAtMs: null, fiveHourTight: false, fiveHourLeft: null, minWindowLeft: 80, urgency: null, headroom: null, quota: null });
   });
 
   it('keeps unknown and stale data distinct from low usage', () => {
@@ -273,6 +273,19 @@ describe('received share quota for group ranking', () => {
     expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW)).toMatchObject({
       limited: false, urgency: urgencyOneDayLeft(20),
     });
+  });
+
+  it('tracks tightest remaining live window in minWindowLeft across 5h, 7d, and scoped buckets without reset-soon exemption', () => {
+    const low5hHigh7d = {
+      updatedAt: NOW - 1_000,
+      fiveHour: { utilization: 95, resetsAt: (NOW + 20 * 60_000) / 1000 },
+      sevenDay: { utilization: 30, resetsAt: (NOW + DAY) / 1000 },
+      scoped: [{ modelDisplayName: 'Opus', modelId: null, utilization: 40, resetsAt: (NOW + DAY) / 1000 }],
+    };
+    const state = providerGroupUsageState(low5hHigh7d, 'claude-opus-4-6', NOW);
+    expect(state.headroom).toBe(60);
+    expect(state.fiveHourLeft).toBeNull();
+    expect(state.minWindowLeft).toBe(5);
   });
 });
 

@@ -72,7 +72,7 @@ import {
 import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -394,6 +394,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
         ? t(`effortLevels.${uniform}`, { defaultValue: uniform })
         : t('modelGroups.picker.customEffort');
     })(),
+    route.reservePercent ? t('modelGroups.settings.reservePercent.summary', { percent: route.reservePercent }) : '',
     route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 
@@ -457,6 +458,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
             name: current.name,
             strategy: current.strategy,
             ...(current.autoSwitch === false ? { autoSwitch: false as const } : {}),
+            ...(current.reservePercent !== undefined ? { reservePercent: current.reservePercent } : {}),
             ...(current.exceptions?.length ? { exceptions: current.exceptions } : {}),
           };
           if (model) {
@@ -756,6 +758,14 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                       })}
                     />
                   }
+                />
+                <ReservePercentRow
+                  value={route.reservePercent}
+                  onChange={(next) => void updateRoute(route.id, (current) => {
+                    const { reservePercent: _was, ...rest } = current;
+                    void _was;
+                    return next !== undefined ? { ...rest, reservePercent: next } : rest;
+                  })}
                 />
               </SettingsCard>
             </SettingsSection>

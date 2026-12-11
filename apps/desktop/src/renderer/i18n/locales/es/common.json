@@ -27716,6 +27716,8 @@
       "unavailable": "Sin conexión, o este modelo no se puede elegir ahora",
       "limited": "Cuota agotada",
       "limitedUntil": "Cuota agotada hasta el {{reset}}",
+      "belowReserve": "Se alcanzó la reserva mínima de cuota",
+      "belowReservePercent": "Se alcanzó la reserva mínima de cuota del {{percent}}%",
       "tight": "Su cuota de 5 horas está casi llena, así que se omite por ahora",
       "cheapest": "Precio de lista más bajo",
       "cheapestFree": "Queda cuota de suscripción, sin coste adicional",
@@ -27746,6 +27748,14 @@
       "autoSwitch": {
         "title": "Cambiar de fuente automáticamente si una falla",
         "hint": "Cuando falla la fuente que usa esta ruta, pasar a la siguiente disponible y anotarlo bajo ese turno. Si está desactivado, solo se propone el cambio en el error."
+      },
+      "reservePercent": {
+        "title": "Reserva mínima de cuota",
+        "hint": "No afecta a las fuentes de pago por uso",
+        "off": "Sin reserva (0%)",
+        "option": "Reservar {{percent}}%",
+        "optionRecommended": "Reservar {{percent}}% (Recomendado)",
+        "summary": "Reserva ≥{{percent}}%"
       },
       "newRoute": "Nueva ruta",
       "newRouteName": "Nueva ruta",
