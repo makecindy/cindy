@@ -1,4 +1,6 @@
-import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort } from '../maker-ipc/orcaSavedTeamsTools.js';
+import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
+import { listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -2660,6 +2662,37 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       captureRosterReceipt: id => orcaTeamRosterNotes.captureReceipt(id),
       getWorkerBatchStore: deps.getWorkerBatchStore,
       requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
+      isSavedTeamsSupported: supportsDesktopOrcaSavedTeamsTools,
+      savedTeams: createOrcaSavedTeamsToolPort({
+        service: getDesktopOrcaSavedTeamsService,
+        readWorkers: listWorkersByLead,
+        confirmDelete: (id, target) => confirmTaskAction(id, 'delete_saved_team',
+          { saved_team_id: target.id, name: target.name, expected_revision: target.revision }, { server: 'cindy_orca' }),
+        async admit(context) {
+          const id = context.sessionId;
+          const db = tryGetDbClient();
+          const owner = activeOwnerScopeKey();
+          const instance = context.sessionInstanceId;
+          const input = getTaskActionInputState(id);
+          if (!db || isAppSessionBoundaryPending()) return;
+          return admitOrcaSavedTeamsTask({
+            isAccountInputCurrent() {
+              const current = getTaskActionInputState(id);
+              return Boolean(instance && getTaskActionSession(id)?.instanceId === instance &&
+                current.key === input.key && current.boundary === input.boundary &&
+                isActiveInputAccountScoped(id) && !isSharedGuestTurnActive(id));
+            },
+            assertOwner() {
+              if (isAppSessionBoundaryPending() || db !== tryGetDbClient() || owner !== activeOwnerScopeKey())
+                throw new Error('Saved teams owner changed');
+            },
+            readTask: () => getSessionRowSnapshotStrict(id),
+            async assertTaskAllowed() {
+              if (await resolveHelperSurface(db, id) === 'restricted') throw new Error('Task cannot access account data');
+            },
+          });
+        },
+      }),
       authorizeCall: authorizeTaskToolCall,
       startTeam: wrap((s, params) => s.startTeam(params)),
       createWorker: wrap((s, params) => s.createWorker(params)),

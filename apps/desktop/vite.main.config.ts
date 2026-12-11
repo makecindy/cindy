@@ -125,6 +125,7 @@ export default defineConfig(({ mode }) => {
           : [],
     },
     define: {
+      'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': JSON.stringify(readMainEnv('VITE_CINDY_ORCA_TEAM_MODE')),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(
         readViteEnv('VITE_CINDY_AUTH_REGION'),
       ),

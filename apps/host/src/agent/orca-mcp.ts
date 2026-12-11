@@ -20,6 +20,8 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
+import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsTools.js';
+import type { OrcaSavedTeamsService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsCore.js';
 import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -37,6 +39,11 @@ import type { createHostRuntimeSelection } from './runtime-selection.js';
 interface OrcaMcpPorts {
   orca: HostOrca;
   approval?: OrcaWorkerApprovalContext;
+  savedTeams?: {
+    service(): OrcaSavedTeamsService | undefined;
+    captureAccountInput(id: string, instance: string): (() => boolean) | undefined;
+    confirmDelete(id: string, target: { id: string; name: string; revision: number }): Promise<boolean>;
+  };
   getMaker(): Maker;
   readProviderViews(): Promise<ProviderView[]>;
   readSessionActivity: NonNullable<OrcaDiagnosticsDeps['readSessionActivity']>;
@@ -86,7 +93,25 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         message: error instanceof Error ? error.message : 'Collaboration request failed' };
     }
   }
+  const savedTeams = ports.savedTeams;
   const deps: OrcaMcpDeps = {
+    ...(savedTeams ? { savedTeams: createOrcaSavedTeamsToolPort({
+      service: savedTeams.service,
+      readWorkers: store.listWorkersByLead,
+      confirmDelete: savedTeams.confirmDelete,
+      async admit(context) {
+        if (!context.sessionInstanceId) return;
+        const id = context.sessionId;
+        const inputCurrent = savedTeams.captureAccountInput(id, context.sessionInstanceId);
+        if (!inputCurrent?.()) return;
+        return admitOrcaSavedTeamsTask({
+          isAccountInputCurrent: inputCurrent,
+          assertOwner: orca.captureAuthority(),
+          readTask: () => getSessionRowSnapshotStrict(id),
+          assertTaskAllowed: async check => { await orca.admitLead(id, check); },
+        });
+      },
+    }) } : {}),
     captureRosterReceipt: id => store.orcaTeamRosterNotes.captureReceipt(id),
     withInputAttempt: orca.withInputAttempt,
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),

@@ -7743,6 +7743,8 @@ const registerIpcHandlers = () => {
       registerOrcaSavedTeamsIpc(ipcMain, {
         profileDir: app.getPath('userData'),
         canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
+        enableTools: (import.meta.env.DEV || CURRENT_CINDY_REGION === 'dev')
+          && import.meta.env.VITE_CINDY_ORCA_TEAM_MODE === '1',
         getMainWindow: () => mainWindowRef,
         notify: (channel, revision, owner) => {
           for (const window of BrowserWindow.getAllWindows()) {
