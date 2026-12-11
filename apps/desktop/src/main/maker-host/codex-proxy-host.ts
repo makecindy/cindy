@@ -4056,7 +4056,8 @@ async function createCodexProxyHandle(
       if (ports.withRuntimeModelRequestPolicy && context.sessionId && !guestProviderId
         && !hasHostedSessionModelAccess(context.sessionId)
         && !guestProviderRouteForSession(context.sessionId)
-        && !headerValue(ctx.headers, 'x-openai-subagent') && !context.subagentRoute) {
+        && (!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers))
+        && (!context.subagentRoute || isCollabSpawnRequest(ctx.headers))) {
         const sessionId = context.sessionId;
         const adjusted = ports.withRuntimeModelRequestPolicy(decision, {
           sessionId,
@@ -4084,12 +4085,13 @@ async function createCodexProxyHandle(
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
   ): Promise<Buffer> => {
-    if (ports.transformWebSocketModelRequest && !guestProviderId && !headerValue(ctx.headers, 'x-openai-subagent')) {
+    if (ports.transformWebSocketModelRequest && !guestProviderId
+      && (!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers))) {
       const wsSessionId = sessionIdFromHeaders(ctx.headers);
       if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
         const wsModel = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
         const wsCtx = providerContextForRequest(ctx.headers, wsModel);
-        if (!wsCtx.subagentRoute) {
+        if (!wsCtx.subagentRoute || isCollabSpawnRequest(ctx.headers)) {
           const next = await ports.transformWebSocketModelRequest(
             request,
             parsed,
