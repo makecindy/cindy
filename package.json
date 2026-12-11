@@ -108,7 +108,7 @@
     "licenses:generate": "node scripts/generate-third-party-notices.mjs",
     "lint": "pnpm -r lint",
     "format": "pnpm -r format",
-    "test:packaged-upgrade": "node --import ./apps/host/src/loaders/test-region.mjs --import tsx --import ./apps/host/src/loaders/register-raw.mjs --test scripts/__tests__/packaged-upgrade.test.mts && pnpm test:upgrade-linux",
+    "test:packaged-upgrade": "node --import ./apps/host/src/loaders/test-region.mjs --import tsx --import ./apps/host/src/loaders/register-raw.mjs --test scripts/__tests__/packaged-upgrade.test.mts && pnpm test:upgrade-linux && pnpm test:upgrade-windows",
     "test:upgrade-linux": "node --import ./apps/host/src/loaders/test-region.mjs --import tsx --import ./apps/host/src/loaders/register-raw.mjs --test scripts/__tests__/packaged-upgrade-linux.test.mts",
     "test:macos-qualification:contracts": "node --import tsx --test scripts/macos-qualification/*.test.mts",
     "test:windows-package-checks": "node --import tsx --test scripts/windows-qualification/qualification-contract.test.ts scripts/windows-qualification/qualification-run.test.mts",
