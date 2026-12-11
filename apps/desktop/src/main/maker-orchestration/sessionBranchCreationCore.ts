@@ -19,7 +19,7 @@ export function bindHistoryDirectory(directory: string, beforeCreate?: () => voi
       pending.push(entry);
     }
   } else {
-    while (!fs.lstatSync(parent, { throwIfNoEntry: false })) {
+    while (!fs.lstatSync(parent, { bigint: true, throwIfNoEntry: false })) {
       pending.unshift(parent);
       parent = path.dirname(parent);
     }
@@ -51,7 +51,7 @@ export function bindHistoryDirectory(directory: string, beforeCreate?: () => voi
   check();
   for (const entry of pending) {
     check();
-    if (!fs.lstatSync(entry, { throwIfNoEntry: false })) {
+    if (!fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false })) {
       try { fs.mkdirSync(entry, { mode: 0o700 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
@@ -74,8 +74,8 @@ export function claimSideChat(profileRoot: string, directory: string, childId: s
   function matches(filePath: string, value: string) {
     const fd = fs.openSync(filePath, readFlags);
     try {
-      const stat = fs.fstatSync(fd);
-      return stat.isFile() && stat.nlink === 1 && stat.size === Buffer.byteLength(value) && fs.readFileSync(fd, 'utf8') === value;
+      const stat = fs.fstatSync(fd, { bigint: true });
+      return stat.isFile() && stat.nlink === 1n && stat.size === BigInt(Buffer.byteLength(value)) && fs.readFileSync(fd, 'utf8') === value;
     } finally { fs.closeSync(fd); }
   }
   function openRecord(filePath: string, guard: () => void) {

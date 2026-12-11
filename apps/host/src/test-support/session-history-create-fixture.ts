@@ -158,7 +158,11 @@ async function desktopForkBoundary(root: string, scenario: string) {
     fs.fsyncSync = fd => {
       sync(fd);
       if (scheduled || scenario !== 'after-claim' || !fs.existsSync(claims)) return;
-      if (fs.readdirSync(claims).some(name => fs.statSync(path.join(claims, name)).ino === fs.fstatSync(fd).ino)) {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      if (fs.readdirSync(claims).some(name => {
+        const entry = fs.statSync(path.join(claims, name), { bigint: true });
+        return entry.dev === opened.dev && entry.ino === opened.ino;
+      })) {
         scheduled = true;
         queueMicrotask(() => { generation++; });
       }

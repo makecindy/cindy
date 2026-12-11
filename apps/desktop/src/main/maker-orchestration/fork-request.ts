@@ -82,12 +82,12 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
     return { state: record.phase === 'failed' ? 'failed' : inFlight.has(key) ? 'pending' : 'unknown' };
   };
-  if (request.action === 'status' && !lstatSync(ownerRoot, { throwIfNoEntry: false })) {
+  if (request.action === 'status' && !lstatSync(ownerRoot, { bigint: true, throwIfNoEntry: false })) {
     await assertCurrent();
     return { state: 'not-sent' };
   }
   checkRoot = bindHistoryDirectory(ownerRoot);
-  if (lstatSync(path.dirname(file), { throwIfNoEntry: false })) checkDirectory = bindHistoryDirectory(path.dirname(file));
+  if (lstatSync(path.dirname(file), { bigint: true, throwIfNoEntry: false })) checkDirectory = bindHistoryDirectory(path.dirname(file));
   const existing = await read();
   await assertCurrent();
   if (request.action === 'status') return existing ? result(existing) : { state: 'not-sent' };
