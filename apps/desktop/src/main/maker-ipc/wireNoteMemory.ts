@@ -18,6 +18,7 @@ const KINDS: readonly RepeatableWireNoteKind[] = ['ui-language', 'client-environ
 
 export function createWireNoteMemory(): WireNoteMemory {
   const lastSent = new Map<string, Map<RepeatableWireNoteKind, string | null>>();
+  const lastDeviceWasRemote = new Set<string>();
   const resetEpoch = new Map<string, number>();
   const epochOf = (sessionId: string): number => resetEpoch.get(sessionId) ?? 0;
   const tails = new Map<string, { promise: Promise<void>; generation: symbol }>();
@@ -57,7 +58,7 @@ export function createWireNoteMemory(): WireNoteMemory {
       const epoch = epochOf(sessionId);
       const planned: RepeatableWireNotes = {};
       const remote = notes['client-environment'];
-      if (remote == null && opts?.confirmedLocal && previous?.get('client-environment')) {
+      if (remote == null && opts?.confirmedLocal && lastDeviceWasRemote.has(sessionId)) {
         planned['client-environment'] = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。本轮用户已切回本机电脑。';
       }
       for (const kind of KINDS) {
@@ -74,12 +75,15 @@ export function createWireNoteMemory(): WireNoteMemory {
           if (remote == null && !opts?.confirmedLocal) {
             next.set('client-environment', lastSent.get(sessionId)?.get('client-environment') ?? null);
           }
+          if (remote) lastDeviceWasRemote.add(sessionId);
+          else if (opts?.confirmedLocal) lastDeviceWasRemote.delete(sessionId);
           lastSent.set(sessionId, next);
         },
       };
     },
     reset(sessionId) {
       tails.delete(sessionId);
+      lastDeviceWasRemote.delete(sessionId);
       memory.compact(sessionId);
     },
     compact(sessionId) {
