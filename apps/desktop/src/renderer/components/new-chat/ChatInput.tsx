@@ -576,6 +576,7 @@ interface ChatInputProps {
   sessionModelPickRef?: { current: SessionModelPick | null };
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
+  onModelPickerIdleClose?: () => void;
   onSend: (
     message: string,
     model: string,
@@ -923,6 +924,7 @@ export function ChatInput({
   sessionModelPickRef,
   modelPickerRequest,
   onModelPickerRequestConsumed,
+  onModelPickerIdleClose,
   onSend,
   onComposerTyping,
   onComposerVoiceBusyChange,
@@ -8971,6 +8973,7 @@ export function ChatInput({
                         : undefined
                     }
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
+                    onPickerIdleClose={onModelPickerIdleClose}
                     sshCodex={sshCodexCatalog}
                     modelId={activeModel}
                     effort={activeEffort}
