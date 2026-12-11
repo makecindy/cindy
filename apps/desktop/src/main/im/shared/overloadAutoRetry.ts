@@ -25,14 +25,14 @@ import {
   type ModelGroupSwitchCause,
 } from '../../maker-ipc/botCandidateRecovery.js';
 import type { AgentInputToolLoopDetails } from '../../../shared/agentInputQueue.js';
-import { MODEL_GROUP_LIMITS } from '../../../shared/modelGroups.js';
+import { MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT } from '../../../shared/modelGroups.js';
 import type { ProviderGroupUsageLimit } from '../../../shared/providerGroup.js';
 import { imText } from './imText.js';
 
 export const CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS = 4;
 
 export const CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS =
-  MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
+  MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
 
 export const CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS = 1_500;
 

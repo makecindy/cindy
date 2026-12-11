@@ -191,9 +191,9 @@ function runnableProviderModels(
   for (const agent of allowed) {
     for (const model of view.models?.[agent] ?? []) {
       const key = sourceModelKey(view, agent, model.id);
-      if (model.disabled || seen.has(key)) continue;
-      if (account?.supportedModelIds && !account.supportedModelIds.has(model.id.replace(/^chatgpt\//, ''))) continue;
       const own = unifiedModelKeyId(model.id);
+      if (model.disabled || seen.has(own)) continue;
+      if (account?.supportedModelIds && !account.supportedModelIds.has(model.id.replace(/^chatgpt\//, ''))) continue;
       const recommended = recommendedAgentForModel(views as ProviderView[], view.id, own, { agents: allowed });
       const agentKind = recommended ? GROUP_KIND[recommended] : undefined;
       const wire = recommended ? resolveWireModelId(view, own, recommended) : null;
@@ -208,10 +208,11 @@ function runnableProviderModels(
         ...(source.allowCredits === true ? { allowCredits: true } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
-      seen.add(key);
+      seen.add(own);
+      const name = view.models?.[recommended]?.find((item) => item.id === wire)?.name ?? model.name ?? key;
       out.push({
         key,
-        name: view.models?.[recommended]?.find((item) => item.id === wire)?.name ?? model.name ?? key,
+        name: name === wire ? key : name,
         candidate,
       });
     }
@@ -234,7 +235,7 @@ function withoutRepeatedAccounts(
             ...(member.accountId ? { accountId: member.accountId } : {}),
           },
           member.account,
-        ).map((item) => item.key))
+        ).map((item) => unifiedModelKeyId(item.candidate.model)))
       : null
   ));
   const keysOf = members.map((member) => accountKeysFor(member.view, member.accountId, member.account));
@@ -581,7 +582,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
           continue;
         }
         const key = pluginEngineSourceModelKey(model.id);
-        if (seen.has(key)) continue;
+        if (seen.has(model.id)) continue;
         const candidate: ModelGroupCandidate = {
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
@@ -591,8 +592,9 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
           ...(source.tier ? { tier: source.tier } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
-        seen.add(key);
-        push(key, model.displayName || model.id, { candidate, account, off: source.off }, whole);
+        seen.add(model.id);
+        const name = model.displayName && model.displayName !== model.id ? model.displayName : key;
+        push(key, name, { candidate, account, off: source.off }, whole);
       }
       continue;
     }
@@ -621,6 +623,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
       const outer = items[outerIndex];
       const inner = items[innerIndex];
       if (outer.off) return false;
+      if (unifiedModelKeyId(outer.candidate.model) !== unifiedModelKeyId(inner.candidate.model)) return false;
       if (!isOwnProviderView(outer.view, outer.candidate.agentDeviceId) || !isOwnProviderView(inner.view, inner.candidate.agentDeviceId)) return false;
       if (!inner.candidate.agentDeviceId && outer.candidate.agentDeviceId) return false;
       const innerKeys = keysOf[innerIndex];
@@ -635,6 +638,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
       return innerKeys.every((key) => items.some((outer, outerIndex) =>
         outerIndex !== innerIndex
         && !outer.off
+        && unifiedModelKeyId(outer.candidate.model) === unifiedModelKeyId(inner.candidate.model)
         && !outer.candidate.agentDeviceId
         && isOwnProviderView(outer.view, outer.candidate.agentDeviceId)
         && keysOf[outerIndex].includes(key)));

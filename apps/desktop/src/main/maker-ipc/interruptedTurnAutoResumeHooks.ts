@@ -4,7 +4,7 @@ import {
 } from '@cindy/maker-core';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { AgentInputQueuedMessage, ReconnectHandoff } from '../../shared/agentInputQueue.js';
-import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
+import { MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
@@ -151,7 +151,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           botFallbackInputs.has(item.createOpts) &&
           isBotCandidateUnavailable(signals));
   };
-  const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
+  const modelGroupEpisodeLimit = MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
   const hooks: {
     onResumableTurnErrorDiscarded: Hook<'onResumableTurnErrorDiscarded'>;
     onResumableTurnError: Hook<'onResumableTurnError'>;
