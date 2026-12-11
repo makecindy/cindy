@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "仅生图",
       "tasksInUse": {
+        "nextTurnTarget": "下一轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 个运行中",
           "awaiting_other": "{{count}} 个等你处理",
@@ -7458,6 +7459,7 @@
         "description": "把 Slack、Telegram、飞书 / Lark 等渠道接入同一个 Cindy：消息都会派发到这台设备，共用这里的项目清单和任务；每个项目的模型和权限所有渠道共用一份，账号绑定按渠道分开保存。",
         "slackDescription": "绑定 Slack workspace，在 Slack 里 @Cindy 派发任务。",
         "slackDisabledHint": "打开开关即发起 Slack 授权，绑定完成后即可在 Slack 里派发任务。",
+        "slackPluginHint": "如只需在多台电脑搜索、阅读或发送 Slack 消息而不接管 Bot 对话，可在「插件」中安装独立的 Slack 插件。",
         "slackBoundHint": "已完成绑定。关闭开关将解除绑定，重新打开需再次授权。",
         "lifecycleAnnouncement": {
           "label": "上下线通知",
@@ -14761,7 +14763,14 @@
           "topicPostPermissionManagers": "仅群主和管理员",
           "topicPostPermissionAllHint": "所有群成员都可以发布新话题。",
           "topicPostPermissionManagersHint": "仅群主和管理员可发布新话题；其他成员仍可在已有话题内回复。",
-          "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。"
+          "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。",
+          "leaveAndDissolveHint": "群里没有其他成员，退出后将直接解散并从列表移出",
+          "transferLeaveTitle": "转让群主并退出",
+          "transferLeaveDescription": "选择一位新群主接管群聊，确认后将完成转让并退出；你的伙伴也会一并离开。",
+          "transferLeaveLabel": "将群主转交给",
+          "transferLeaveConfirm": "转让并退出",
+          "transferLeaveRowHint": "选择新群主并一步完成转让退出",
+          "hideQuiet": "仅从我的列表隐藏"
         },
         "edit": {
           "bannerTitle": "编辑消息",
@@ -14786,7 +14795,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群聊",
-        "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效。成员仍可查看原本有权访问的历史消息。",
+        "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效，且群聊将自动从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。",
         "hide": "从我的列表移除",
         "hiddenGroups": "已隐藏的群聊",
         "hiddenGroupsEmpty": "没有已隐藏的群聊",
@@ -14799,7 +14808,9 @@
         "unavailable": "当前服务器或电脑暂不支持此操作。",
         "dissolved": "群聊已解散，仍可查看有权访问的历史消息。",
         "failed": "操作未完成，请重试。",
-        "lastOwner": "请先转让群主或解散群聊，再退出。"
+        "lastOwner": "请先转让群主或解散群聊，再退出。",
+        "leaveAndDissolve": "退出并解散群聊",
+        "leaveAndDissolveNote": "群里没有其他成员，退出后将直接解散此群聊并从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。"
       },
       "externalBadge": "外部",
       "links": {

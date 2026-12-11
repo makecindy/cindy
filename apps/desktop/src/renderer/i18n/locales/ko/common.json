@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "이미지 전용",
       "tasksInUse": {
+        "nextTurnTarget": "다음 턴 → {{target}}",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",
@@ -7458,6 +7459,7 @@
         "description": "Slack, Telegram, Feishu / Lark 등을 하나의 Cindy에 연결합니다. 메시지는 이 기기로 전달되며 프로젝트 목록과 작업 실행기를 공유합니다. 각 프로젝트의 모델과 권한은 모든 채널이 함께 쓰고, 계정 연동만 채널별로 분리됩니다.",
         "slackDescription": "Slack 워크스페이스를 연결하고 Slack에서 Cindy에게 작업을 맡기세요.",
         "slackDisabledHint": "스위치를 켜면 Slack 인증이 시작됩니다. 연결이 완료되면 Slack에서 작업을 맡길 수 있습니다.",
+        "slackPluginHint": "Bot 수신을 넘겨받지 않고 여러 기기에서 Slack 메시지를 검색·조회·전송하려면 「플러그인」에서 독립 Slack 플러그인을 설치하세요.",
         "slackBoundHint": "연결이 완료되었습니다. 스위치를 끄면 연결이 해제되며 다시 켜려면 재인증이 필요합니다.",
         "lifecycleAnnouncement": {
           "label": "온라인/오프라인 알림",
@@ -14761,7 +14763,14 @@
           "topicPostPermissionManagers": "소유자 및 관리자만",
           "topicPostPermissionAllHint": "모든 그룹 멤버가 새 토픽을 작성할 수 있습니다.",
           "topicPostPermissionManagersHint": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있으며, 다른 멤버는 기존 토픽에 답글을 남길 수 있습니다.",
-          "replyModeTopicAllNote": "토픽 모드에서는 멘션 없는 자동 응답이 새 토픽 첫 글에만 적용되며, 토픽 내 추가 대화는 @멘션 또는 인용이 필요합니다."
+          "replyModeTopicAllNote": "토픽 모드에서는 멘션 없는 자동 응답이 새 토픽 첫 글에만 적용되며, 토픽 내 추가 대화는 @멘션 또는 인용이 필요합니다.",
+          "leaveAndDissolveHint": "다른 멤버가 없어 해산 후 목록에서 제거됩니다",
+          "transferLeaveTitle": "소유권 이전 후 나가기",
+          "transferLeaveDescription": "새 그룹 관리자를 선택한 뒤 나갑니다. 내 동반자도 함께 나갑니다.",
+          "transferLeaveLabel": "새 그룹 관리자",
+          "transferLeaveConfirm": "이전 후 나가기",
+          "transferLeaveRowHint": "새 관리자를 선택해 한 번에 나가기",
+          "hideQuiet": "내 목록에서만 숨기기"
         },
         "edit": {
           "bannerTitle": "메시지 편집",
@@ -14786,7 +14795,7 @@
       },
       "lifecycle": {
         "dissolve": "그룹 해산",
-        "dissolveNote": "이 작업은 되돌릴 수 없습니다. 모든 멤버의 메시지 전송이 중단되고 진행 중인 작업이 멈추며 초대가 만료됩니다. 멤버는 기존에 열람할 수 있었던 기록을 계속 볼 수 있습니다.",
+        "dissolveNote": "해산 후에는 복구할 수 없습니다. 모든 멤버의 메시지 전송과 진행 중인 작업이 중단되고 초대가 만료되며 목록에서 자동으로 제거됩니다. 기록은 숨겨진 그룹 채팅이나 검색에서 다시 찾을 수 있습니다.",
         "hide": "내 목록에서 제거",
         "hiddenGroups": "숨긴 그룹 채팅",
         "hiddenGroupsEmpty": "숨긴 그룹 채팅이 없습니다",
@@ -14799,7 +14808,9 @@
         "unavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
         "dissolved": "이 그룹은 해산되었습니다. 열람 권한이 있는 기록은 계속 볼 수 있습니다.",
         "failed": "작업을 완료하지 못했습니다. 다시 시도하세요.",
-        "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요."
+        "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요.",
+        "leaveAndDissolve": "나가고 그룹 해산",
+        "leaveAndDissolveNote": "다른 멤버가 없으므로 나가면 그룹이 해산되고 목록에서 제거됩니다. 기록은 숨겨진 그룹 채팅이나 검색에서 다시 찾을 수 있습니다."
       },
       "externalBadge": "외부",
       "links": {

@@ -4276,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Images uniquement",
       "tasksInUse": {
+        "nextTurnTarget": "Prochain tour → {{target}}",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -7604,6 +7605,7 @@
         "description": "Connectez Slack, Telegram, Feishu / Lark et d'autres canaux au même Cindy. Les messages sont transmis à cet appareil et partagent sa liste de projets et son exécuteur de tâches ; le modèle et les autorisations de chaque projet sont partagés par tous les canaux, et chaque canal conserve sa propre liaison de compte.",
         "slackDescription": "Associez des espaces de travail Slack et confiez des tâches à Cindy depuis Slack.",
         "slackDisabledHint": "Activez l'interrupteur pour lancer l'autorisation Slack ; une fois l'association faite, vous pourrez envoyer des tâches depuis Slack.",
+        "slackPluginHint": "Pour rechercher, lire ou envoyer des messages Slack sur plusieurs ordinateurs sans reprendre le bot, installez le plugin Slack autonome dans « Plugins ».",
         "slackBoundHint": "Association terminée. Désactiver l'interrupteur dissocie cet appareil ; le réactiver nécessite une nouvelle autorisation.",
         "lifecycleAnnouncement": {
           "label": "Notifications en ligne/hors ligne",
@@ -14960,7 +14962,14 @@
           "topicPostPermissionManagers": "Propriétaire et administrateurs uniquement",
           "topicPostPermissionAllHint": "Tous les membres du groupe peuvent lancer de nouveaux sujets.",
           "topicPostPermissionManagersHint": "Seuls le propriétaire et les administrateurs peuvent lancer de nouveaux sujets ; les autres membres peuvent répondre dans les sujets existants.",
-          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire."
+          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire.",
+          "leaveAndDissolveHint": "Aucun autre membre ; dissout et retire de votre liste",
+          "transferLeaveTitle": "Transférer la propriété et quitter",
+          "transferLeaveDescription": "Choisissez un nouveau responsable du groupe avant de quitter. Vos amis quitteront aussi ce groupe.",
+          "transferLeaveLabel": "Nouveau responsable",
+          "transferLeaveConfirm": "Transférer et quitter",
+          "transferLeaveRowHint": "Choisir un remplaçant et quitter en une étape",
+          "hideQuiet": "Masquer uniquement de ma liste"
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
@@ -14988,7 +14997,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissoudre le groupe",
-        "dissolveNote": "Cette action est irréversible. La messagerie s'arrêtera pour tout le monde, le travail en cours s'arrêtera et les invitations expireront. Les membres conservent l'accès à l'historique qu'ils peuvent déjà lire.",
+        "dissolveNote": "Cette action est irréversible. Les messages et travaux en cours seront arrêtés pour tout le monde, les invitations expireront et le groupe sera retiré de votre liste. L’historique reste accessible via les groupes masqués ou la recherche.",
         "hide": "Retirer de ma liste",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
@@ -15001,7 +15010,9 @@
         "unavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
         "dissolved": "Ce groupe a été dissous. Vous pouvez toujours lire l'historique disponible.",
         "failed": "Impossible d'effectuer cette action. Réessayez.",
-        "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter."
+        "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
+        "leaveAndDissolve": "Quitter et dissoudre le groupe",
+        "leaveAndDissolveNote": "Aucun autre membre ne reste dans ce groupe. Quitter le dissoudra et le retirera de votre liste. L’historique reste accessible via les groupes masqués ou la recherche."
       },
       "memberCount_many": "{{count}} membres",
       "externalBadge": "Externe",
