@@ -34,6 +34,7 @@ function harness(originalState: 'EACCES' | 'file' | 'ENOENT' | 'ready', saved = 
     assertCindyMakeWorkspace: vi.fn(async () => {}),
     getManagedWorktreeBasePath: managedBase,
     getManagedWorktreeReadinessForSession: readiness,
+    ensureAttachedWorktreeReadyForSession: vi.fn(async () => ({ status: 'ready' as const })),
     findSimilarDirOnDisk: vi.fn(async () => null),
     listActiveSessions: () => [],
     workdirLog: { debug: vi.fn(), warn: vi.fn() },
@@ -212,4 +213,30 @@ describe('persistent ordinary recovery in workdir preflight', () => {
     expect(h.recovery.isFallback('task', h.original)).toBe(false);
     expect(h.stat).not.toHaveBeenCalled();
   });
+
+  it.each(['initial-missing', 'late-disappearance'] as const)(
+    'preferFallbackOnMissing avoids mkdir(original) on %s',
+    async (scenario) => {
+      const h = harness(scenario === 'initial-missing' ? 'ENOENT' : 'ready', false);
+      h.readiness.mockResolvedValue('gone');
+      if (scenario === 'late-disappearance') {
+        let probes = 0;
+        h.stat.mockImplementation(async (dir: string) => {
+          if (dir === h.fallback) return { isDirectory: () => true };
+          if (dir === h.original) {
+            probes += 1;
+            if (probes === 1) return { isDirectory: () => true };
+            throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          }
+          return { isDirectory: () => true };
+        });
+      }
+
+      expect(await h.check('task', h.original, 'codex', undefined, { preferFallbackOnMissing: true })).toBe(true);
+      expect(h.mkdir).not.toHaveBeenCalled();
+      expect(h.allocate).toHaveBeenCalledWith('task', h.original, 'missing-directory', expect.any(Function));
+      expect(h.recovery.resolve('task', h.original)).toBe(h.fallback);
+      expect(h.emit).not.toHaveBeenCalled();
+    },
+  );
 });

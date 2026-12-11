@@ -36,6 +36,10 @@ function packageName(label: string, region: Region) {
   return `cindy-host-${label}-${target}-${region}`;
 }
 
+export function sqliteVecLipoArgs(file: string): string[] {
+  return [file, '-verify_arch', 'arm64'];
+}
+
 async function checkRelease(dir: string, region: Region) {
   const release = await readJson<Release>(path.join(dir, 'release.json'));
   assert.equal(release.region, region);
@@ -65,7 +69,7 @@ async function build(output: string, commit: string) {
   if (platform === 'linux') {
     assert.equal((await readFile(vec)).subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
   } else if (platform === 'darwin') {
-    run('lipo', ['-verify_arch', 'arm64', vec], repo);
+    run('lipo', sqliteVecLipoArgs(vec), repo);
   } else {
     const binary = await readFile(vec);
     assert.equal(binary.subarray(0, 2).toString(), 'MZ', 'sqlite-vec must be a PE binary');

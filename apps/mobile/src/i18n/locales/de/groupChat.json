@@ -163,14 +163,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Sitzungen erreicht.",
-        "advice": "Bitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren.",
-        "details": "Bitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen."
+        "summary": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Aufgaben erreicht.",
+        "advice": "Bitte den Besitzer des Freundes, ungenutzte Aufgaben zu archivieren.",
+        "details": "Bitte den Besitzer des Freundes, ungenutzte Aufgaben zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} kann nicht antworten: Der Remote-Computer hat sein Gesamtlimit für Remote-Sitzungen erreicht.",
-        "advice": "Bitte den Besitzer des Remote-Computers, ungenutzte Sitzungen freizugeben oder das Limit zu erhöhen.",
-        "details": "Bitte den Besitzer dieses Computers, ungenutzte Sitzungen freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen."
+        "summary": "{{name}} kann nicht antworten: Der Remote-Computer hat sein Gesamtlimit für Remote-Aufgaben erreicht.",
+        "advice": "Bitte den Besitzer des Remote-Computers, ungenutzte Aufgaben freizugeben oder das Limit zu erhöhen.",
+        "details": "Bitte den Besitzer dieses Computers, ungenutzte Aufgaben freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} konnte nicht antworten: Das aktuelle Modell unterstützt keine Bilder.",
@@ -803,10 +803,7 @@
     "title": "Fehlgeschlagene Antworten",
     "one": "{{name}} konnte nicht antworten",
     "oneAnonymous": "1 fehlgeschlagene Antwort",
-    "many_one": "{{count}} fehlgeschlagene Antwort",
-    "many_other": "{{count}} fehlgeschlagene Antworten",
-    "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
-    "dismissAll": "Alle löschen"
+    "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
   },
   "topicCard": {
     "replyTopic": "Auf Thema antworten",

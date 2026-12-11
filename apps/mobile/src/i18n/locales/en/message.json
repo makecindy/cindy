@@ -15,11 +15,11 @@
     "title": "Voice Call",
     "saved": "Record saved",
     "you": "You",
-    "companion": "Companion",
+    "companion": "Buddy",
     "sendFailed": "Could not send. Your words have been kept.",
     "handoff": {
       "sending": "Handing over…",
-      "accepted": "Handed to your companion",
+      "accepted": "Handed to your buddy",
       "failed": "Could not hand over. Your words have been kept.",
       "completed": "Result received"
     },
@@ -48,7 +48,7 @@
       "mute": "Mute",
       "unmute": "Unmute",
       "interrupt": "Interrupt",
-      "stopTask": "Stop current task",
+      "stopTask": "Stop current session",
       "end": "End call",
       "reconnect": "Reconnect",
       "dismiss": "Dismiss",
@@ -79,7 +79,7 @@
       "hostOffline": "Your computer is offline or disconnected. Reconnect and try again.",
       "invalidCompanion": "Voice calls are not available in this conversation.",
       "connection": "Voice connection dropped. Tap Reconnect to try again.",
-      "invalidSession": "This task is unavailable or does not support voice calls."
+      "invalidSession": "This session is unavailable or does not support voice calls."
     },
     "settings": {
       "title": "Voice Call Settings",
@@ -121,7 +121,7 @@
       "modeRealtime": "Realtime voice",
       "modeRealtimeShort": "Low-latency full-duplex audio",
       "modeSpeech": "Speech synthesis",
-      "modeSpeechShort": "Uses the task chat model with TTS",
+      "modeSpeechShort": "Uses the session chat model with TTS",
       "restoreFollowGlobal": "Restore follow global",
       "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings.",
       "estimatedPerMinute": "About {{price}} / min, billed by usage"
@@ -338,6 +338,24 @@
     "you": "You",
     "recentActivity": "Recent activity"
   },
+  "svg": {
+    "viewSource": "View source",
+    "viewImage": "View image",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
+    "viewOriginal": "View original",
+    "lossyHint": "Some effects aren't shown. View the original.",
+    "unsupported": "Can't show as an image",
+    "background": "Background",
+    "backgroundLight": "Light",
+    "backgroundDark": "Dark",
+    "backgroundChecker": "Checkerboard",
+    "fit": "Fit to window",
+    "actualSize": "1:1",
+    "download": "Download",
+    "downloadFailed": "Couldn't download"
+  },
   "actions": {
     "attachmentsPrefix": "Attachments: {{names}}",
     "justNow": "Just now",
@@ -377,7 +395,7 @@
     "annotateImageUnavailable": "Annotate image (unavailable)"
   },
   "queue": {
-    "continueSystemInstruction": "Continue the unfinished task (system instruction)",
+    "continueSystemInstruction": "Continue the unfinished session (system instruction)",
     "systemInstruction": "System instruction",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Retry Send",
@@ -387,9 +405,10 @@
     "networkRecoveryAutoContinue": "Continues automatically when network returns",
     "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
-    "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi task.",
-    "codexResumeNotReady": "Codex can't resume this task right now. Try again in a little while.",
-    "credentialSwitchWait": "Waiting for another Codex task to finish; it will send automatically once done",
+    "piRestoreTimeoutQueued": "Pi timed out while resuming this session. Your message hasn’t been sent and is still queued.",
+    "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
+    "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
+    "credentialSwitchWait": "Waiting for another Codex session to finish; it will send automatically once done",
     "aborting": "Stopping; queued messages will stay here",
     "paused": "Queue paused; queued messages won't send automatically",
     "resumeSendQueue": "Resume sending the queue",
@@ -434,11 +453,11 @@
   },
   "systemCard": {
     "pluginModelRoute": {
-      "routed": "{{plugin}} chose {{model}} for this task",
+      "routed": "{{plugin}} chose {{model}} for this session",
       "kept": {
-        "no-opinion": "{{plugin}} kept your choice for this task: {{model}}",
-        "failed": "{{plugin}} didn’t answer in time, so this task uses {{model}}",
-        "unavailable-route": "{{plugin}} chose a model you can’t use, so this task uses {{model}}"
+        "no-opinion": "{{plugin}} kept your choice for this session: {{model}}",
+        "failed": "{{plugin}} didn’t answer in time, so this session uses {{model}}",
+        "unavailable-route": "{{plugin}} chose a model you can’t use, so this session uses {{model}}"
       }
     },
     "contextRebuild": {
@@ -498,7 +517,7 @@
     "learnStarted": "Skill learning started",
     "learnStartedBody": "Distillation runs in the background on desktop. When it's done, review the skill draft on desktop.",
     "learnFailed": "Skill learning couldn't start",
-    "learnBusyBody": "A learning task is already running. Try again after it finishes.",
+    "learnBusyBody": "A learning session is already running. Try again after it finishes.",
     "learnFailedBody": "Failed to start: {{detail}}",
     "unknownError": "Unknown error",
     "goalNetworkResumed": "Network restored — resuming the goal",
@@ -604,7 +623,15 @@
     "memoryReads_one": "Read {{count}} memory",
     "memoryReads_other": "Read {{count}} memories",
     "memoryScopeUser": "About you",
-    "memoryScopeProject": "Project"
+    "memoryScopeProject": "Project",
+    "memoryHostUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update Cindy on that computer to view and edit memories here.",
+    "memoryDeleteTitle": "Delete this memory?",
+    "memoryDeleteConfirm": "Cindy will no longer refer to “{{title}}”.",
+    "memoryTitleLabel": "Title",
+    "memoryBodyLabel": "Content",
+    "memoryTypeFeedback": "Your preferences",
+    "memoryTypeProject": "Projects",
+    "memoryTypeReference": "References"
   },
   "richAnswer": {
     "send": "Send Message",
@@ -624,7 +651,7 @@
     "callDone": "Submitted",
     "callUnavailable": "This button's action is unavailable. Ask the assistant to check it.",
     "callFailed": "Didn't go through. Your entries are kept; try again.",
-    "callNeedsDesktopUpdate": "Update Cindy on the computer running this task to use this button.",
+    "callNeedsDesktopUpdate": "Update Cindy on the computer running this session to use this button.",
     "resultTooLarge": "Done, but the result is too large to show here.",
     "addRow": "Add row",
     "removeRow": "Remove row",
@@ -729,7 +756,7 @@
       "cause1": "The prompt, an attachment, or earlier conversation context triggered the provider’s safety classifier.",
       "cause2": "An output safety filter stopped the model mid-generation.",
       "action1": "Retrying the exact same prompt usually hits the same block; rephrase or remove the triggering section before sending again.",
-      "action2": "If earlier context caused the block, start a new task or switch to another model."
+      "action2": "If earlier context caused the block, start a new session or switch to another model."
     },
     "overload": {
       "title": "Why the provider is busy",
@@ -781,8 +808,8 @@
       "summary": "Your connected model account hit the periodic usage window set by the model provider and cannot accept new requests right now. This limit is not imposed by Cindy.",
       "summaryWithProvider": "Your connected {{provider}} account hit the periodic usage window set by {{provider}} and cannot accept new requests right now. This limit is not imposed by Cindy.",
       "cause1": "Your subscription used up its allowance for the current window (such as a 5-hour or weekly cap).",
-      "cause2": "Multiple tasks or devices sharing the same account count toward the same usage window.",
-      "action1": "Wait for the window to reset and retry; if auto-continue is armed, the task will resume automatically.",
+      "cause2": "Multiple sessions or devices sharing the same account count toward the same usage window.",
+      "action1": "Wait for the window to reset and retry; if auto-continue is armed, the session will resume automatically.",
       "action2": "To continue immediately, switch to another model, another connected subscription account, or an API provider."
     },
     "encryptedContent": {
@@ -791,8 +818,8 @@
       "summaryWithProvider": "Some models store encrypted internal reasoning in conversation history that only the original provider and account can decrypt. After switching providers/accounts or compacting remotely, {{provider}} may be unable to read older encrypted blocks.",
       "cause1": "You switched to a different model provider or account that cannot decrypt earlier encrypted reasoning.",
       "cause2": "Remote context compaction or cross-endpoint routing did not match the key used for earlier turns.",
-      "action1": "Switch back to the original provider or account to continue this task directly.",
-      "action2": "Or choose “Continue in a new task”—Cindy keeps all readable conversation history and strips unreadable encrypted blocks while leaving the original task intact."
+      "action1": "Switch back to the original provider or account to continue this session directly.",
+      "action2": "Or choose “Continue in a new session”—Cindy keeps all readable conversation history and strips unreadable encrypted blocks while leaving the original session intact."
     },
     "failedSamplingAttempt": {
       "title": "Why an incomplete reply is shown",
@@ -804,10 +831,10 @@
     }
   },
   "botStartedTasks": {
-    "started": "Tasks started",
-    "handedTo": "Tasks handed to",
-    "open": "Open task “{{title}}”",
-    "untitled": "Untitled task",
+    "started": "Sessions started",
+    "handedTo": "Sessions handed to",
+    "open": "Open session “{{title}}”",
+    "untitled": "Untitled session",
     "startedOne": "Started",
     "handedToOne": "Handed to",
     "orcaHandedTo": "Handed to",
@@ -827,6 +854,6 @@
   "botTaskLetter": {
     "replied": "replied",
     "toggle": "Show or hide the reply from “{{title}}”",
-    "openTask": "Open task"
+    "openTask": "Open session"
   }
 }

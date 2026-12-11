@@ -41,6 +41,21 @@ function harness() {
 }
 
 describe("mobile maker transport", () => {
+  it("confirms the Host's ambiguous creation precheck against the same task's deletion status", async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, [id]: unknown[]) =>
+      id === 'absent' ? null : { id, status: 'deleted' });
+    const maker = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as RemoteInvoke });
+    const missing = new Error('session not found');
+    expect(await maker.confirmMissingCreationSession('absent', missing)).toBe(true);
+    expect(await maker.confirmMissingCreationSession('deleted', missing)).toBe(false);
+    expect(await maker.confirmMissingCreationSession('denied', Object.assign(new Error('session not found'), { code: 'PERMISSION_DENIED' }))).toBe(false);
+    expect(await maker.confirmMissingCreationSession('other', new Error('read failed'))).toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      ['host', 'local-db:sessions:delete-status:v1', ['absent']],
+      ['host', 'local-db:sessions:delete-status:v1', ['deleted']],
+    ]);
+  });
+
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -605,6 +620,7 @@ describe("mobile maker transport", () => {
       "fs:mkdir-p",
       "worktree:detect-cwd",
       "worktree:list-branches",
+      "worktree:list-sparse-profiles",
       "worktree:suggest-name",
       "worktree:create",
       "worktree:discard-precreated",
@@ -987,6 +1003,8 @@ describe("mobile maker transport", () => {
     } as never);
     await maker.input.setEditLock("s1", "queued-1", true);
     await maker.input.setEditLock("s1", "queued-1", false);
+    await maker.input.move("s1", "queued-2", 0);
+    await maker.input.move("s1", "queued-2", 0, { beforeClientId: "queued-1" });
     await maker.fs.readTextFilePreview("/repo/spec.md");
     await maker.getModelPricing();
     await maker.getCodexRateLimits();
@@ -1073,6 +1091,8 @@ describe("mobile maker transport", () => {
       ],
       ["maker:input:set-edit-lock", ["s1", "queued-1", true]],
       ["maker:input:set-edit-lock", ["s1", "queued-1", false]],
+      ["maker:input:move", ["s1", "queued-2", 0]],
+      ["maker:input:move", ["s1", "queued-2", 0, { beforeClientId: "queued-1" }]],
       ["text-file:read-preview", [{ filePath: "/repo/spec.md" }]],
       ["maker:usage:model-pricing", []],
       ["maker:usage:codex-rate-limits", []],

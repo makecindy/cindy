@@ -22,6 +22,7 @@ interface WorkerProjectHandlerDeps<Event, Owner> {
   getOwner(): Owner | null;
   getSession(owner: Owner, id: string): Promise<ProjectSession | undefined>;
   getTeamByWorkerSession(id: string): Promise<{ leadSessionId: string } | null>;
+  readRemoteContext?(owner: Owner, id: string, directory: unknown): Promise<WorkerProjectContext | WorkerProjectInfo>;
   readContext(lead: ProjectSession, remote: boolean): Promise<WorkerProjectContext>;
   probe(directory: string, details: boolean): Promise<WorkerProjectInfo>;
   remember(directory: string, ownerId: string): Promise<void>;
@@ -56,6 +57,7 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     ) {
       throwIpcError('INVALID_PARAMS', 'Absolute project directory required');
     }
+    if (deps.isDeviceLinkInvoke() && deps.readRemoteContext) return deps.readRemoteContext(owner, lead.id, directory);
     const context =
       typeof directory === 'string'
         ? await deps.probe(directory, true)
@@ -70,20 +72,12 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
     const team = await deps.getTeamByWorkerSession(worker.id);
     if (!team) return null;
-    const { lead } = await workerProjectLead(event, team.leadSessionId);
-    if (!worker.workingDir || !lead.workingDir) return null;
-    const [workerProject, leadProject] = await Promise.all([
-      deps.probe(worker.workingDir, false),
-      deps.probe(lead.workingDir, false),
-    ]);
+    await workerProjectLead(event, team.leadSessionId);
+    if (!worker.workingDir) return null;
+    const workerProject = await deps.probe(worker.workingDir, false);
     if (deps.getOwner() !== owner) throwIpcError('PERMISSION_DENIED', 'Account changed');
     const workerBase = workerProject.baseRepo ?? worker.workingDir;
-    const leadBase = leadProject.baseRepo ?? lead.workingDir;
-    const sameProject =
-      process.platform === 'win32'
-        ? workerBase.toLowerCase() === leadBase.toLowerCase()
-        : workerBase === leadBase;
-    return sameProject ? null : { name: path.basename(workerBase), path: workerBase };
+    return { name: path.basename(workerBase) || workerBase, path: workerBase };
   }
 
   async function workerProjectOptions(

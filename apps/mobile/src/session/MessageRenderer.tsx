@@ -19,6 +19,7 @@ import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
@@ -300,6 +301,7 @@ import {
   parseMobileMarkdownIncremental,
   rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
+  svgFenceBlocksAsCode,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
   type MobileMarkdownBlockGroup,
@@ -655,6 +657,7 @@ interface MessageActions {
   companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
+  onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
   companionAvatar?: ReactNode;
   companionTurnContinuation?: boolean;
   companionTimeGroups?: ReadonlyMap<string, number>;
@@ -729,6 +732,7 @@ export function MessageRenderer({
   companionWorkingLabel,
   companionAttentionLabel,
   onOpenCompanionSettings,
+  onOpenMemoryEntry,
   companionAvatar,
   companionPluginInvocations,
   remoteDeviceId,
@@ -810,6 +814,7 @@ export function MessageRenderer({
   companionThreads?: CompanionThreads;
   conversationHeader?: ReactNode;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
+  onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
   companionWorkingLabel?: string | null;
   companionAttentionLabel?: string;
   companionAvatar?: ReactNode;
@@ -1839,6 +1844,9 @@ export function MessageRenderer({
   const subagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
     ? openSubagent : undefined;
   const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
+  const openMemoryEntryAction = useLatestHandler(
+    remoteDeviceId && isScopedPeer(remoteDeviceId) ? undefined : onOpenMemoryEntry,
+  );
   const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
   const stableSideChatMessage = useLatestHandler(onSideChatMessage);
   const stableDiagnoseError = useLatestHandler(onDiagnoseError);
@@ -1867,6 +1875,7 @@ export function MessageRenderer({
     companionQuoteActions,
     companionThreads,
     onOpenCompanionSettings: stableOpenCompanionSettings,
+    onOpenMemoryEntry: openMemoryEntryAction,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -1922,6 +1931,7 @@ export function MessageRenderer({
     companionQuoteActions,
     companionThreads,
     stableOpenCompanionSettings,
+    openMemoryEntryAction,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -4927,10 +4937,16 @@ function MessageBubble({
       ) : null}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
-          onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined} />
+          onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined}
+          onOpenMemoryEntry={actions.onOpenMemoryEntry} />
       ) : null}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
-        <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads} />
+        <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads}
+          onOpenMemoryEntry={actions.onOpenMemoryEntry}
+          companion={Boolean(actions.companion)}
+          onOpenCompanionMemory={actions.onOpenMemoryEntry && actions.onOpenCompanionSettings
+            ? () => actions.onOpenCompanionSettings?.('memory')
+            : undefined} />
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.turnCompleted === true
         && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(
@@ -6831,6 +6847,7 @@ function MarkdownBodyBase({
   pinContentWidth = false,
   selectable: selectionAllowed,
   streaming,
+  svgPreview = true,
   text,
 }: {
   androidTableSelection?: boolean;
@@ -6849,6 +6866,7 @@ function MarkdownBodyBase({
   codeCopyEnabled?: boolean;
   selectable?: boolean;
   streaming?: boolean;
+  svgPreview?: boolean;
   text: string;
 }) {
   const { colors, mode } = useTheme();
@@ -6912,7 +6930,11 @@ function MarkdownBodyBase({
   useEffect(() => {
     if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
   }, [markdownParse, streaming, text]);
-  const blocks = markdownParse.result.blocks;
+  const parsedBlocks = markdownParse.result.blocks;
+  const blocks = useMemo(
+    () => (svgPreview ? parsedBlocks : svgFenceBlocksAsCode(parsedBlocks)),
+    [parsedBlocks, svgPreview],
+  );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
@@ -7112,6 +7134,15 @@ function MarkdownBodyBase({
             />
           ) : null}
         </View>
+      );
+    }
+    if (block.type === 'svg') {
+      return (
+        <SvgFenceBlock
+          key={block.key}
+          text={block.text}
+          source={renderSingleBlock({ type: 'code', key: `${block.key}:source`, language: 'svg', text: block.text })}
+        />
       );
     }
     if (block.type === 'math') {
@@ -10986,7 +11017,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

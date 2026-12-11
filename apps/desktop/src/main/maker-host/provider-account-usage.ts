@@ -3,7 +3,7 @@ import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../s
 import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -54,24 +54,28 @@ const MAX_CACHE_ENTRIES = 256;
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
-  'copilot-quota-v1': { origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
-  'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
+  'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
+  'kimi-coding-quota-v1': { kind: 'kimi-coding-quota', origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
+    kind: 'opencode-go-quota',
     origins: ['https://opencode.ai'],
     pathPrefixes: ['/zen/go'],
     endpoint: 'https://opencode.ai/zen/go/v1/usage',
   },
-  'stepfun-plan-quota-v1': { origins: [STEP_FUN_ORIGIN], endpoint: STEP_FUN_PLAN_USAGE_ENDPOINT },
+  'stepfun-plan-quota-v1': { kind: 'stepfun-plan-quota', origins: [STEP_FUN_ORIGIN], endpoint: STEP_FUN_PLAN_USAGE_ENDPOINT },
   'command-code-quota-v1': {
+    kind: 'command-code-quota',
     origins: [COMMAND_CODE_API_ORIGIN],
     pathPrefixes: ['/provider'],
     endpoint: COMMAND_CODE_CREDITS_ENDPOINT,
   },
   'deepseek-balance-v1': {
+    kind: 'deepseek-balance',
     origins: ['https://api.deepseek.com'],
     endpoint: 'https://api.deepseek.com/user/balance',
   },
   'zhipu-coding-plan-quota-v1': {
+    kind: 'zhipu-coding-plan-quota',
     origins: ZHIPU_CODING_PLAN_ORIGINS,
     endpointFor: (origin: string) =>
       origin === 'https://api.z.ai'
@@ -80,6 +84,7 @@ const INTEGRATIONS = {
     matchesPath: isZhipuCodingPlanPath,
   },
   'mimo-token-plan-quota-v1': {
+    kind: 'mimo-token-plan-quota',
     origins: MIMO_TOKEN_PLAN_ORIGINS,
     endpointFor: (origin: string) => `${origin}/v1/platform/token_plan`,
     matchesPath: isMimoTokenPlanPath,
@@ -221,7 +226,7 @@ function currentCodingBindingStamp(providerId: string): string | undefined {
     return isBailianCodingUsageRoute(route) ? [{ agent, key: keyReader(providerId, agent), endpoint: route?.upstream }] : [];
   });
   if (!routes.length || routes.some(route => !route.key) || new Set(routes.map(route => route.key)).size !== 1) return undefined;
-  return createHash('sha256').update(JSON.stringify([owner, providerId, routes])).digest('hex');
+  return internUsageIdentity(codingBindingIdentities, JSON.stringify([owner, providerId, routes]));
 }
 async function readBailianCodingUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult> {
   const dashboardUrl = BAILIAN_CODING_DASHBOARD;
@@ -377,10 +382,24 @@ interface CacheRecord {
 }
 
 const cache = new Map<string, CacheRecord>();
+const usageIdentities = new Map<string, string>();
+const codingBindingIdentities = new Map<string, string>();
+let nextUsageIdentity = 0n;
 const providerActivitySeq = new Map<string, number>();
 let activitySequence = 0;
 let deepSeekReadOrder = 0;
 const commandCodeSubscriptionRetryAt = new Map<string, number>();
+
+function internUsageIdentity(identities: Map<string, string>, value: string): string {
+  const id = identities.get(value) ?? (++nextUsageIdentity).toString();
+  identities.delete(value);
+  identities.set(value, id);
+  if (identities.size > MAX_CACHE_ENTRIES) {
+    const oldest = identities.keys().next().value;
+    if (oldest !== undefined) identities.delete(oldest);
+  }
+  return id;
+}
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
   cache.delete(cacheKey);
@@ -846,18 +865,21 @@ export async function readProviderAccountUsage(
   const kimi = integrationId === 'kimi-coding-quota-v1';
   const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
-  const fingerprint = createHash('sha256').update(key).digest('hex');
+  const credential = `credential:${key}`;
+  const credentialId = internUsageIdentity(usageIdentities, credential);
   if (kimi) {
-    const identity = createHash('sha256').update(JSON.stringify([config, endpoint, resolution.agent, fingerprint])).digest('hex');
+    const identity = internUsageIdentity(usageIdentities, `kimi:${JSON.stringify([config, endpoint, resolution.agent, credentialId])}`);
     if (kimiIdentities.get(scope)?.identity !== identity) kimiIdentities.set(scope, { identity });
   }
   const generation = kimiIdentities.get(scope);
-  const current = () => !shareRead || (ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
-    && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
+  const current = () => ownerCurrent() && usageIdentities.get(credential) === credentialId
+    && (!kimi || kimiIdentities.get(scope) === generation)
+    && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution);
 
   const accountQuotaKey = shareRead ? JSON.stringify([
-    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : resolution.generation ?? null,
+    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, credentialId, kimi ? epoch : resolution.generation ?? null,
   ]) : undefined;
+  const cacheKey = accountQuotaKey ?? providerUsageCacheKey(request.providerId, resolution, ownerStamp, credentialId);
   const previous = accountQuotaKey ? quotaInFlight.get(accountQuotaKey) : undefined;
   const activityKey = activityScopeKey(ownerStamp, request.providerId);
   const caller = { current, activity: () => providerActivitySeq.get(activityKey) ?? 0 };
@@ -881,7 +903,7 @@ export async function readProviderAccountUsage(
     const run = async (): Promise<ProviderAccountUsageResult> => {
       if (previous) await previous.result.catch(() => undefined);
       if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
-      return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, readActivity, afterGoLimit, accountQuotaKey);
+      return readResolvedAccountUsage(request, resolution, cacheKey, readCurrent, readActivity, afterGoLimit, shareRead);
     };
     pending = accountQuotaKey ? Promise.resolve().then(run) : run();
     if (accountQuotaKey) {
@@ -895,22 +917,37 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...(result.status === 'ready' ? { agent: resolution.agent } : {}),
+    ...(result.status === 'ready' ? { agent: resolution.agent }
+      : result.status === 'unavailable' ? { usageKind: INTEGRATIONS[integrationId].kind } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };
+}
+
+function providerUsageCacheKey(
+  providerId: string, resolution: ProviderAccountUsageResolution, owner: ReturnType<OwnerStampReader>, credentialId: string,
+): string {
+  return JSON.stringify([owner.dataOwnerId, owner.generation, providerId, resolution.integrationId,
+    resolution.endpoint, resolution.agent, credentialId]);
+}
+
+export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageRequest) {
+  const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
+  if (resolution?.integrationId !== 'deepseek-balance-v1') return null;
+  const credentialId = usageIdentities.get(`credential:${resolution.key}`);
+  if (credentialId === undefined) return null;
+  const snapshot = cache.get(providerUsageCacheKey(request.providerId, resolution, ownerStampReader(), credentialId))?.snapshot;
+  return snapshot?.kind === 'deepseek-balance' ? snapshot : null;
 }
 
 async function readResolvedAccountUsage(
   request: ProviderAccountUsageRequest,
   resolution: ProviderAccountUsageResolution,
-  ownerStamp: ReturnType<OwnerStampReader>,
+  cacheKey: string,
   current: () => boolean,
   currentActivitySeq: () => number,
   afterGoLimit: boolean,
-  accountQuotaKey?: string,
+  shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
-  const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
-  const cacheKey = accountQuotaKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}`;
   const now = accountUsageNow();
   const record = cache.get(cacheKey);
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
@@ -944,7 +981,7 @@ async function readResolvedAccountUsage(
     }
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
-  const activitySeqBefore = accountQuotaKey ? activitySequence : currentActivitySeq();
+  const activitySeqBefore = shareRead ? activitySequence : currentActivitySeq();
   if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
@@ -1066,6 +1103,8 @@ async function readResolvedAccountUsage(
 
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
+  usageIdentities.clear();
+  codingBindingIdentities.clear();
   providerActivitySeq.clear();
   activitySequence = 0;
   deepSeekReadOrder = 0;

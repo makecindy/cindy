@@ -569,3 +569,47 @@ it("falls back to iceRoute=all when the viewer ICE fetch fails or times out whil
     expect.any(Function),
   );
 });
+
+it("stops WebRTC retries and surfaces DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED immediately", async () => {
+  const request = vi.fn(async () => {
+    throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+  });
+  const h = viewer("lease", request);
+  const fallbackHandled: boolean[] = [];
+  h.send.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === "fallback")
+      fallbackHandled.push(
+        h.media.fallback({ attemptId: message.attemptId, reason: "host" }),
+      );
+  });
+  await h.config("attempt");
+  await expect(h.offer("attempt")).rejects.toThrow(
+    "DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED",
+  );
+  expect(h.send).toHaveBeenLastCalledWith({
+    type: "fallback",
+    epoch: "lease",
+    attemptId: "attempt",
+    retry: false,
+    capturePending: false,
+  });
+  expect(fallbackHandled).toEqual([false]);
+  expect(h.onOfferFailure).not.toHaveBeenCalled();
+
+  h.send.mockReset();
+  let reject!: (error: Error) => void;
+  request.mockImplementationOnce(
+    () =>
+      new Promise<never>((_, fail) => {
+        reject = fail;
+      }),
+  );
+  await h.config("retired");
+  h.send.mockClear();
+  const pending = h.offer("retired");
+  h.media.reset();
+  reject(new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED"));
+  await pending;
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.onOfferFailure).not.toHaveBeenCalled();
+});

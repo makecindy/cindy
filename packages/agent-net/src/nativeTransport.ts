@@ -100,7 +100,7 @@ export type NativeAddresses = string[] | (() => Promise<string[]>);
 const MAX_PENDING = 16 * 1024 * 1024;
 const MAX_CANDIDATES = 16;
 const MAX_LOCAL_IPV6_PUBLIC_CANDIDATES = 2;
-const MAX_LOCAL_IPV6_PRIVATE_CANDIDATES = 1;
+const MAX_LOCAL_IPV6_PRIVATE_CANDIDATES = 2;
 const NATIVE_REPROBE_MS = 10_000;
 const MAX_STUN_SERVERS = 4;
 const UDP_SERVER_REFRESH_MS = 5 * 60_000;
@@ -174,7 +174,7 @@ export class NativeTransport implements Transport {
   private udpRefresh: ReturnType<typeof setInterval> | null = null;
   private route: RelayRoute | null = null;
   private lastRebindGen = 0;
-  private refreshingAddresses = false;
+  private addressRefreshGeneration = 0;
   readonly webrtcOverlay: AgentNetWebRtcOverlay | null;
   private webrtcRevision = 0;
   private mirroredWebRtcRevision = 0;
@@ -581,13 +581,16 @@ export class NativeTransport implements Transport {
     for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
     this.wake();
     void this.refreshUdpServer(true);
-    if (!this.readAddresses || this.refreshingAddresses) return;
-    this.refreshingAddresses = true;
+    this.refreshLocalCandidates();
+  }
+  refreshLocalCandidates(): void {
+    if (this.closed || !this.readAddresses) return;
+    const generation = ++this.addressRefreshGeneration;
     void this.readAddresses().then(addresses => {
-      if (this.closed) return;
+      if (this.closed || generation !== this.addressRefreshGeneration) return;
       this.localAddresses = addresses;
       this.updateCandidates();
-    }).catch(() => undefined).finally(() => { this.refreshingAddresses = false; });
+    }).catch(() => undefined);
   }
   reserve(bytes: number): void {
     if (this.pendingBytes + bytes > MAX_PENDING) throw new Error('NATIVE_TRANSPORT_BACKPRESSURE');
@@ -1097,7 +1100,7 @@ class NativeChannel implements PeerChannel {
     }
   }
   announceCandidates(): void {
-    if (this.events.closed || !this.owner.candidates().length) return;
+    if (this.events.closed) return;
     this.control.push(utf8(JSON.stringify({ candidates: this.owner.candidates() }) + '\n'));
     this.owner.wake();
   }

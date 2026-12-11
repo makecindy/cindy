@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -126,6 +126,7 @@ const SESSION_ROW_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [r
 
 export function isNestedSessionRowAction(target: EventTarget | null, row: Element): boolean {
   if (!(target instanceof Element)) return false;
+  if (!row.contains(target)) return true;
   const interactive = target.closest(SESSION_ROW_INTERACTIVE_SELECTOR);
   return interactive !== null && interactive !== row;
 }
@@ -267,8 +268,9 @@ export interface SessionItemProps {
   inboxAttention?: AttentionKind;
   taskInfoMode?: Parameters<typeof useTaskInfoFields>[0];
   hideInboxActions?: boolean;
+  allowInboxActions?: boolean;
   navigationOnly?: boolean;
-  navigationAction?: ReactNode;
+  navigationActions?: readonly ReactElement[];
   registerPrInfo?: boolean;
   sharedTaskRole?: 'owned' | 'joined';
   session: Session;
@@ -316,6 +318,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   inboxAttention,
   taskInfoMode,
   hideInboxActions = false,
+  allowInboxActions = false,
   session,
   isActive,
   isNavigationActive = isActive,
@@ -334,7 +337,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   hideRemoteIcon = false,
   insideAutomationGroup = false,
   navigationOnly = false,
-  navigationAction,
+  navigationActions,
   registerPrInfo = true,
   sharedTaskRole,
 }: SessionItemProps & SidebarNavigationProps) {
@@ -376,6 +379,9 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     showRemoteIcon,
     showTaskOriginMark,
   } = rowIdentity;
+  const visibleFollowers = showTeammate
+    ? followers
+    : followers.filter((bot) => bot.taskRelation === 'created' || bot.taskRelation === 'owned');
   const { registerPrConsumer } = usePrActions();
   const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
@@ -542,19 +548,19 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         })
       : displayTitle;
   const isArchived = session.status === 'archived';
+  const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
-    inboxMode &&
-    !navigationOnly &&
+    inboxActionsEnabled &&
     Boolean(session.deviceLinkDeviceId) &&
     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
     isRemoteSessionWriteBlocked(session);
-  const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
+  const canQueueOfflineArchive = (!navigationOnly || inboxActionsEnabled) && canQueueOfflineSessionArchive(session);
   const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
   const canQuickArchive =
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
-    inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
+    inboxActionsEnabled && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
 
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
@@ -801,13 +807,14 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     />
   ) : null;
 
-  const canSnooze = inboxMode && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
+  const canSnooze = inboxActionsEnabled && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
   const showUnarchiveAction = isArchived && !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const showArchiveAction = canQuickArchive && !inboxMode;
-  const hasHoverActions =
-    navigationAction != null ||
-    (!navigationOnly && (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction));
+  const showSessionActions =
+    (!navigationOnly || inboxActionsEnabled) &&
+    (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
+  const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   const actionsOpen = menuPos !== null || snoozeOpen;
   const showAutomationRunAction =
     !inboxMode &&
@@ -1043,12 +1050,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             {titleContent}
           </SidebarTitleMarquee>
           <TaskTagDots tags={session.tags} />
-          {showTeammate && <BotFollowMark followers={followers} />}
+          {visibleFollowers.length > 0 && <BotFollowMark followers={visibleFollowers} />}
           {showTaskOriginMark && (
             <SessionOriginMark
               session={session}
               isActive={isActive}
-              suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+              suppressTaskOrigin={visibleFollowers.length > 0 && Boolean(session.createdBySession?.botId)}
             />
           )}
           {showRemoteIcon && remoteIconKind && (
@@ -1170,7 +1177,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'hidden group-hover:flex group-focus-within/slot:flex',
                   )}
                 >
-                  {navigationAction != null ? <span className="size-5 shrink-0" /> : (
+                  {navigationActions?.map(action => <span key={action.key} className="size-5 shrink-0" />)}
+                  {showSessionActions ? (
                     <>
                       {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
                       {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
@@ -1178,7 +1186,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                         <span className="size-5 shrink-0" />
                       ) : null}
                     </>
-                  )}
+                  ) : null}
                 </div>
                 <div
                   className={cn(
@@ -1188,7 +1196,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
                   )}
                 >
-                  {navigationAction ?? sessionActionButtons}
+                  {navigationActions}
+                  {showSessionActions ? sessionActionButtons : null}
                 </div>
               </>
             )}

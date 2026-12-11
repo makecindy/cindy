@@ -24,6 +24,7 @@ import {
   type ComposerPlugin,
 } from '@/session/remoteComposerPlugins';
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
+import type { QueueMoveAnchor } from "@cindy/maker-shared/queue";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
 import {
   getMobileAuthOwner,
@@ -60,6 +61,8 @@ import {
   ORCA_WORKER_ROLES_GET,
   ORCA_WORKER_PERMISSION_PREFERENCE,
   isSharedTaskPeer,
+  isScopedPeer,
+  SESSION_DELETE_STATUS_CHANNEL,
   readDeviceFile,
   FILE_PEER_MAX_BYTES,
   FILE_PEER_PREVIEW_DEFAULT_WIDTH,
@@ -493,6 +496,7 @@ export interface MobileMakerTransport {
     modelVisibilityOverrides?: Record<string, boolean>;
   }>;
   getSession(sessionId: string): Promise<RemoteSession>;
+  confirmMissingCreationSession(sessionId: string, error: unknown): Promise<boolean>;
   prewarmSession(sessionId: string, createOpts: unknown): Promise<unknown>;
   createSideChat(sessionId: string, childId?: string): Promise<RemoteSession>;
   listSideChats(sessionId: string): Promise<Array<{ id: string }>>;
@@ -805,6 +809,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       clientId: string,
       targetIndex: number,
+      anchor?: QueueMoveAnchor,
     ): Promise<InputProjection>;
     setExpanded(sessionId: string, expanded: boolean): Promise<InputProjection>;
     setInteractionLock(
@@ -1252,6 +1257,12 @@ export function createMobileMakerTransport({
       call("maker:navigate-session-tree", [sessionId, entryId, options]),
     listProviders: (retainedModel) => call("maker:provider:list", providerPickerListArgs(retainedModel)),
     getSession: (sessionId) => call("local-db:sessions:get", [sessionId]),
+    async confirmMissingCreationSession(sessionId, error) {
+      if (!(error instanceof Error) || error.message !== 'session not found' || 'code' in error
+        || isScopedPeer(deviceId) || !fileIsCurrent()) return false;
+      const status = await call(SESSION_DELETE_STATUS_CHANNEL, [sessionId]);
+      return fileIsCurrent() && status === null;
+    },
     prewarmSession: (sessionId, createOpts) =>
       call("maker:session:prewarm", [sessionId, createOpts]),
     createSideChat: (sessionId, childId) => call("maker:side-chat:v1", childId ? [{ parentSessionId: sessionId, childId }] : [sessionId]),
@@ -1648,8 +1659,8 @@ export function createMobileMakerTransport({
         if (!isCurrent()) throw new Error('Message update superseded');
         return call("maker:input:update-content", [sessionId, clientId, expanded]);
       },
-      move: (sessionId, clientId, targetIndex) =>
-        call("maker:input:move", [sessionId, clientId, targetIndex]),
+      move: (sessionId, clientId, targetIndex, anchor) =>
+        call("maker:input:move", anchor ? [sessionId, clientId, targetIndex, anchor] : [sessionId, clientId, targetIndex]),
       setExpanded: (sessionId, expanded) =>
         call("maker:input:set-expanded", [sessionId, expanded]),
       setInteractionLock: (sessionId, lockId, locked) =>

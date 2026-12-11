@@ -20,6 +20,7 @@ const PYTHON_SCRIPT_EXTENSIONS = new Set(['.py']);
 const SHELL_SCRIPT_EXTENSIONS = new Set(['.sh']);
 const POWERSHELL_SCRIPT_EXTENSIONS = new Set(['.ps1']);
 const DIRECT_SCRIPT_EXTENSIONS = new Set(['.bat', '.cmd', '.exe']);
+const POSIX_LITERAL_COMMAND = /^[ \t]*(?:[\p{L}\p{M}\p{N}./_@+-]+|'[^'\r\n]+'|"[^"$`\\\r\n]+")[ \t]*$/u;
 
 function parsedPath(match: RegExpExecArray, offset: number): string {
   return match[offset] ?? match[offset + 1] ?? match[offset + 2];
@@ -271,6 +272,13 @@ export function stabilizeHookCommand(
   const parsed = parseSingleFileHookCommand(command);
   if (!parsed) return command;
   const extension = path.extname(parsed.scriptPath).toLowerCase();
+  if (process.platform !== 'win32' && !parsed.prefix && extension === '.mjs') {
+    if (!workingDir || !path.isAbsolute(workingDir) || !parsed.scriptPath.startsWith('./') ||
+        !POSIX_LITERAL_COMMAND.test(command)) return command;
+    const directory = workingDir.endsWith('/') ? workingDir : workingDir + '/';
+    const absolutePath = directory + parsed.scriptPath.slice(2);
+    return exists(absolutePath) ? shellQuotePath(absolutePath) : command;
+  }
   if (!parsed.extensions.has(extension)) return command;
   if (path.isAbsolute(parsed.scriptPath)) return command;
   if (!workingDir?.trim()) {
@@ -288,4 +296,185 @@ export function stabilizeHookCommand(
 
 export function shellQuotePath(p: string): string {
   return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
+}
+
+const PR_GATE_URL_RE = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100})\/pull\/([1-9]\d*)\/?$/i;
+const PR_GATE_REPO_RE = /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i;
+const PR_GATE_POSITIVE_INT_RE = /^[1-9]\d*$/;
+const PR_GATE_RULES = new Set(['default', 'author_replies', 'final']);
+const PR_GATE_BOOLEAN_FLAGS = new Set(['--json', '--triggered', '--no-pacing']);
+const PR_GATE_NUMERIC_FLAGS = new Set([
+  '--max-snapshot-failures',
+  '--max-pass-attempts',
+  '--retry-backoff-minutes',
+  '--min-pass-spacing-minutes',
+  '--max-silence-hours',
+]);
+
+function tokenizeSimpleHookCommand(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] | null {
+  if (!command || /[\r\n$`%]/.test(command)) return null;
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (platform === 'win32') {
+        if (ch === '\\' && command[i + 1] === '"') return null;
+        current += ch;
+      } else if (ch === '\\' && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+        current += command[i + 1]!;
+        i += 1;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+    if (';|&<>()'.includes(ch)) return null;
+    if (platform === 'win32' && ch === '^') return null;
+    if (ch === "'") {
+      if (platform === 'win32') return null;
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\' && platform !== 'win32') {
+      if (i + 1 >= command.length) return null;
+      current += command[i + 1]!;
+      i += 1;
+      inToken = true;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+function isCwdIndependentAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') {
+    return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/?*<>|"]+\\[^\\/?*<>|"]+/.test(value);
+  }
+  return value.startsWith('/');
+}
+
+function pathBasenameForPlatform(filePath: string, platform: NodeJS.Platform): string {
+  const parts = (platform === 'win32' ? filePath.split(/[\\/]/) : filePath.split('/')).filter(Boolean);
+  return (parts[parts.length - 1] ?? '').toLowerCase();
+}
+
+function readEnvValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[name];
+  if (typeof direct === 'string') return direct;
+  if (platform !== 'win32') return undefined;
+  const upper = name.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === upper && typeof value === 'string') return value;
+  }
+  return undefined;
+}
+
+export function isCwdIndependentPrGateCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (readEnvValue(env, 'PR_SNAPSHOT_SCRIPT', platform)?.trim()) return false;
+  const envStateDir = readEnvValue(env, 'CINDY_PR_STATE_DIR', platform)?.trim();
+  if (envStateDir && !isCwdIndependentAbsolutePath(envStateDir, platform)) return false;
+  if (readEnvValue(env, 'NODE_OPTIONS', platform)?.trim()) return false;
+
+  const tokens = tokenizeSimpleHookCommand(command.trim(), platform);
+  if (!tokens || tokens.length < 3) return false;
+  if (!/^(?:node|xdt-node)$/i.test(tokens[0]!)) return false;
+
+  const firstScript = tokens[1]!;
+  if (!isCwdIndependentAbsolutePath(firstScript, platform)) return false;
+  if (platform === 'win32' ? /[\\/]$/.test(firstScript) : firstScript.endsWith('/')) return false;
+  const firstBase = pathBasenameForPlatform(firstScript, platform);
+  let argIndex: number;
+  if (firstBase === 'pr-node.cjs') {
+    if (tokens.length < 4 || tokens[2] !== 'pr-heartbeat-gate.mjs') return false;
+    argIndex = 3;
+  } else if (firstBase === 'pr-heartbeat-gate.mjs') {
+    argIndex = 2;
+  } else {
+    return false;
+  }
+
+  let hasPrUrl = false;
+  let hasPrNumber = false;
+  let hasRepo = false;
+  for (let i = argIndex; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (PR_GATE_BOOLEAN_FLAGS.has(token)) continue;
+    if (token === '--repo') {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_REPO_RE.test(value)) return false;
+      hasRepo = true;
+      continue;
+    }
+    if (token === '--rule') {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_RULES.has(value)) return false;
+      continue;
+    }
+    if (token === '--state-dir') {
+      const value = tokens[++i];
+      if (!value || !isCwdIndependentAbsolutePath(value, platform)) return false;
+      continue;
+    }
+    if (PR_GATE_NUMERIC_FLAGS.has(token)) {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_POSITIVE_INT_RE.test(value)) return false;
+      continue;
+    }
+    if (token.startsWith('-')) return false;
+    if (PR_GATE_URL_RE.test(token)) {
+      if (hasPrUrl || hasPrNumber) return false;
+      hasPrUrl = true;
+      continue;
+    }
+    if (PR_GATE_POSITIVE_INT_RE.test(token)) {
+      if (hasPrUrl || hasPrNumber) return false;
+      hasPrNumber = true;
+      continue;
+    }
+    return false;
+  }
+
+  return hasPrUrl || (hasPrNumber && hasRepo);
 }

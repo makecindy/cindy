@@ -17,17 +17,44 @@ supportedArchitectures:
     - glibc
 overrides:
   "@electron/rebuild": ^4.0.3
-  protobufjs: 7.6.5
-  tar: ^7.5.21
-  brace-expansion@^5.0.0: ^5.0.8
+  protobufjs: 7.6.6
+  tar: ^7.5.24
+  brace-expansion@^1.0.0: ^1.1.22
+  brace-expansion@^2.0.0: ^2.1.8
+  brace-expansion@^5.0.0: ^5.1.4
   "@anthropic-ai/sdk": 0.93.0
-  js-yaml@^4.0.0: ^4.3.0
+  js-yaml@^3.0.0: ^3.15.3
+  js-yaml@^4.0.0: ^4.3.3
   zod: 4.3.6
   tmp: ^0.2.7
-  fast-uri: ^3.1.4
+  fast-uri: ^3.1.9
   sharp: ^0.35.0
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
   builder-util-runtime: ^9.7.0
+  tinypool: ^2.2.0
+  proxy-addr@^2.0.0: ^2.0.8
+  axios@^1.0.0: ^1.20.0
+  shell-quote@^1.0.0: ^1.11.0
+  cross-spawn@^6.0.0: ^6.0.10
+  cross-spawn@^7.0.0: ^7.1.2
+  undici@^6.0.0: ^6.29.2
+  undici@^7.0.0: ^7.30.5
+  node-forge@^1.0.0: ^1.4.4
+  dompurify@^3.0.0: ^3.5.1
+  terser@^5.0.0: ^5.51.3
+  exceljs>uuid: ^11.1.1
+  vite@^6.0.0: ^6.4.4
+  vite@^8.0.0: ^8.2.4
+  "@hono/node-server": ^2.1.11
+  qs@^6.0.0: ^6.16.1
+  compression@^1.0.0: ^1.8.2
+  prosemirror-model@^1.0.0: ^1.25.13
+  prosemirror-view@^1.0.0: ~1.42.3
+  source-map-js@^1.0.0: ^1.2.2
+  unzipper@^0.10.0: ^0.12.4
+  hono@^4.0.0: ^4.13.16
+  baseline-browser-mapping@^2.0.0: ^2.11.0
+  postcss-selector-parser@^6.0.0: ^6.1.5
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
