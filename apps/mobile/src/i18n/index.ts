@@ -16,10 +16,9 @@ import zhTWCommon from "./locales/zh-TW";
 import jaCommon from "./locales/ja";
 import koCommon from "./locales/ko";
 import {
-  CLASSICAL_LOCALE_BASE,
   DEFAULT_LOCALE,
-  isClassicalLocale,
   isSupportedLocale,
+  requiredLocalesFor,
   type SupportedLocale,
 } from "./locale";
 import { detectSystemLocale } from "./systemLocale";
@@ -28,6 +27,7 @@ export {
   DEFAULT_LOCALE,
   isLocalePreference,
   isSupportedLocale,
+  requiredLocalesFor,
   resolveSystemLocale,
   SUPPORTED_LOCALES,
 } from "./locale";
@@ -65,16 +65,6 @@ function loadLocaleResource(locale: SupportedLocale): LocaleResource {
     case "zh-Hans-x-lzh":
       return lzhHansCommon;
   }
-}
-
-export function requiredLocalesFor(locale: SupportedLocale): SupportedLocale[] {
-  const locales: SupportedLocale[] = [locale];
-  if (isClassicalLocale(locale)) {
-    const base = CLASSICAL_LOCALE_BASE[locale];
-    if (!locales.includes(base)) locales.push(base);
-  }
-  if (!locales.includes(DEFAULT_LOCALE)) locales.push(DEFAULT_LOCALE);
-  return locales;
 }
 
 function buildInitialResources(initialLocale: SupportedLocale): Resource {

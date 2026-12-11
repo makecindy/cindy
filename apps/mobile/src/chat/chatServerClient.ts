@@ -4,16 +4,16 @@ import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, typ
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
-import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress, resolveRemoteText } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
 import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, readBotGroupListMessagePage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
-import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
+import type { ChatRowPreviewDescriptor, HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
-import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '@/i18n/locale';
+import { DEFAULT_LOCALE, isSupportedLocale, requiredLocalesFor, type SupportedLocale } from '@/i18n/locale';
 import { mobileMarkdownPreviewText } from '@/session/messageMarkdown';
 import { buildBotGroupThreadShareCard, botGroupThreadMutationSignature, botGroupThreadReadSignature, botGroupThreadShareOperationId, readBotGroupThreadShareCard, type BotGroupThreadShareView, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -270,23 +270,82 @@ function chatShownSnapshot(snapshot: ChatSnapshot, selfId: string): ChatSnapshot
   return messages.length === snapshot.messages.length ? snapshot : { ...snapshot, messages };
 }
 
-function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[], ownerMembers: ChatMember[],
-  selfId?: string): string | { fallback: string; translations: Record<string, string> } {
+function activePreviewLocales(): SupportedLocale[] {
+  const current = i18next.resolvedLanguage || i18next.language;
+  return requiredLocalesFor(isSupportedLocale(current) ? current : DEFAULT_LOCALE);
+}
+
+function formatChatRowPreviewDescriptor(preview: ChatRowPreviewDescriptor, lng?: string): string {
+  if (!i18next.isInitialized) {
+    return preview.kind === 'message' ? preview.text : '';
+  }
+  if (preview.kind === 'threadShare') {
+    return i18next.t(
+      preview.own ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther',
+      { name: preview.name, lng },
+    );
+  }
+  const text = preview.isTask ? i18next.t('groupChat.list.task', { text: preview.text, lng }) : preview.text;
+  if (preview.speaker === 'system') return text;
+  if (preview.speaker === 'self') return i18next.t('groupChat.list.previewYou', { text, lng });
+  if (preview.speaker === 'direct' || !preview.name) return text;
+  return i18next.t('groupChat.list.preview', { name: preview.name, text, lng });
+}
+
+export function resolveChatRowPreview(
+  row: Pick<HostedRemoteCollectionItem, 'chatPreview' | 'item'>,
+  locale?: string,
+): string {
+  if (row.chatPreview && i18next.isInitialized) {
+    const active = i18next.resolvedLanguage || i18next.language;
+    const target = locale && isSupportedLocale(locale)
+      ? locale
+      : (isSupportedLocale(active) ? active : DEFAULT_LOCALE);
+    return formatChatRowPreviewDescriptor(row.chatPreview, target);
+  }
+  return row.item.display.preview ? resolveRemoteText(row.item.display.preview, locale) : '';
+}
+
+function buildChatRowPreview(
+  last: ChatMessage,
+  room: ChatRoom,
+  members: ChatMember[],
+  ownerMembers: ChatMember[],
+  selfId?: string,
+): {
+  preview: string | { fallback: string; translations: Record<string, string> };
+  descriptor: ChatRowPreviewDescriptor;
+} {
   const member = members.find(candidate => candidate.id === last.authorId);
   const name = (member ? memberName(member, ownerMembers, selfId) : last.author.name).trim();
   const taskTitle = !contentText(last).trim() ? botGroupListTaskTitle(last) : undefined;
-  const body = mobileMarkdownPreviewText(taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last))).slice(0, 160);
-  const line = (lng?: string) => {
-    if (readBotGroupThreadShareCard(last)) {
-      return i18next.t(last.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther', { name, lng });
-    }
-    const text = taskTitle !== undefined ? i18next.t('groupChat.list.task', { text: body, lng }) : body;
-    if (last.origin === 'system') return text;
-    if (last.authorId === selfId) return i18next.t('groupChat.list.previewYou', { text, lng });
-    return room.kind === 'direct' || !name ? text : i18next.t('groupChat.list.preview', { name, text, lng });
+  const body = mobileMarkdownPreviewText(
+    taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last)),
+  ).slice(0, 160);
+  const descriptor: ChatRowPreviewDescriptor = readBotGroupThreadShareCard(last)
+    ? { kind: 'threadShare', own: last.authorId === selfId, name }
+    : {
+        kind: 'message',
+        speaker: last.origin === 'system'
+          ? 'system'
+          : last.authorId === selfId
+            ? 'self'
+            : room.kind === 'direct'
+              ? 'direct'
+              : 'other',
+        name,
+        text: body,
+        isTask: taskTitle !== undefined,
+      };
+  if (!i18next.isInitialized) return { preview: body, descriptor };
+  const locales = activePreviewLocales();
+  return {
+    preview: {
+      fallback: formatChatRowPreviewDescriptor(descriptor, DEFAULT_LOCALE),
+      translations: Object.fromEntries(locales.map(lng => [lng, formatChatRowPreviewDescriptor(descriptor, lng)])),
+    },
+    descriptor,
   };
-  if (!i18next.isInitialized) return body;
-  return { fallback: line(DEFAULT_LOCALE), translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, line(lng)])) };
 }
 
 export const chatRoomPicture = (room: Pick<ChatRoom, 'kind' | 'avatar'>) => room.kind === 'direct' ? null : botGroupPictureUrl(room.avatar);
@@ -298,19 +357,19 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
     ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const subtitle = members.map(member => memberName(member, ownerMembers, selfId)).join(' · ');
-  const preview = last ? chatRowPreview(last, room, members, ownerMembers, selfId) : '';
+  const builtPreview = last ? buildChatRowPreview(last, room, members, ownerMembers, selfId) : null;
+  const preview = builtPreview ? builtPreview.preview : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
     translations: Object.fromEntries(
-      SUPPORTED_LOCALES
-        .filter(lng => i18next.hasResourceBundle(lng, 'common'))
-        .map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })]),
+      activePreviewLocales().map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })]),
     ),
   } : 'External') : undefined;
   const avatar = botGroupPictureAvatar(room.name, chatRoomPicture(room));
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
+    ...(snapshot && builtPreview ? { chatPreview: builtPreview.descriptor } : {}),
     groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
     revision: String(room.head ?? room.revision), display: { title: room.name,
