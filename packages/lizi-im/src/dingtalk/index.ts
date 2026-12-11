@@ -726,6 +726,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
               isOwner: envelope.senderId === this.ownerUserId,
             },
           }
+        : envelope.senderId === this.ownerUserId ? { verifiedOwnerRespondentId: envelope.senderId }
         : {}),
       attachments,
       unsupported,

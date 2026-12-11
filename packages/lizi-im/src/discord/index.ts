@@ -1256,7 +1256,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
-      this.emitInbound(event);
+      this.emitInbound({ ...event, verifiedOwnerRespondentId: acceptedContext.ownerUserId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord inbound message failed: ${msg}`);

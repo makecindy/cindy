@@ -501,10 +501,13 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it.each(['telegram-dm', 'guest', 'unknown'] as const)('retains only verified IM question answers after persistence (%s)', async source => {
+  it.each(['telegram-dm', 'feishu-dm', 'guest', 'unknown', 'mismatched-id'] as const)('retains only verified IM question answers after persistence (%s)', async source => {
     const sqlite = createDb();
     try {
-      const { previous, latest } = seedHandoffRows(sqlite);
+      const { previous, latest: longAnswer } = seedHandoffRows(sqlite);
+      const latest = source === 'feishu-dm' ? 'Cancel X; do not send the quote.' : longAnswer;
+      const confirmed = source === 'telegram-dm' || source === 'feishu-dm';
+      const channel = source === 'telegram-dm' ? 'telegram' : 'feishu';
       const id = 'question-' + source;
       const request = { kind: 'ask_user_question' as const, requestId: id, questions: [{ id: 'choice', question: 'Which?' }] };
       insertCostMessage(sqlite, { id, role: 'ask_user', createdAt: 2 });
@@ -515,13 +518,15 @@ describe('local-db:messages:list cursor', () => {
       const runAgentTurn = vi.fn((turn: ImRunAgentTurnArgs) => presentImQuestion({ request, output, lane: turn.userId,
         respondent: turn.questionRespondentId!, respondentIsOwner: turn.questionRespondentIsOwner,
         current: () => true, warn: vi.fn(), controls: { settled, answer: resolve } }));
-      const adapter = { channel: 'telegram', output, ui: {}, turnPermissionPolicyFor: () => source === 'unknown'
+      const adapter = { channel, output, ui: {}, turnPermissionPolicyFor: () => source === 'unknown'
         ? { autoReviewContext: { requesterAuthority: 'unknown' } } : undefined };
       createMessageHandler(adapter as unknown as Parameters<typeof createMessageHandler>[0], {} as Parameters<typeof createMessageHandler>[1],
         { runAgentTurn } as unknown as Parameters<typeof createMessageHandler>[2])(im);
       const deliver = onMessage.mock.calls[0]![0];
-      let event: IMMessageEvent = { channelName: 'telegram', senderId: '111', chatId: '111', contextId: '999',
+      let event: IMMessageEvent = { channelName: channel, senderId: '111', chatId: '111', contextId: '999',
         messageId: 'input', text: 'Question please', attachments: [], unsupported: [],
+        ...(source === 'feishu-dm' ? { verifiedOwnerRespondentId: '111' } : {}),
+        ...(source === 'mismatched-id' ? { verifiedOwnerRespondentId: '222' } : {}),
         ...(source === 'guest' ? { speaker: { id: '111', name: 'Guest', isOwner: false } } : {}) };
       if (source === 'telegram-dm') {
         const telegram = new TelegramIM({} as IMHost);
@@ -544,12 +549,12 @@ describe('local-db:messages:list cursor', () => {
       const { messages: rows } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
       const card = rows.find(row => row.clientId === id)?.content;
       expect(card).toMatchObject({ status: 'answered', answers: { choice: latest } });
-      if (source === 'unknown') expect(card).not.toHaveProperty('answeredBy');
-      else expect(card).toHaveProperty('answeredBy.kind', source === 'telegram-dm' ? 'owner' : 'im_guest');
+      if (source === 'unknown' || source === 'mismatched-id') expect(card).not.toHaveProperty('answeredBy');
+      else expect(card).toHaveProperty('answeredBy.kind', confirmed ? 'owner' : 'im_guest');
       const replay = boundedReplay(rows, 8000);
-      expect(replay).toContain(source === 'telegram-dm' ? latest : previous);
-      expect(replay).not.toContain(source === 'telegram-dm' ? previous : latest);
-      expect(replay.indexOf(source === 'telegram-dm' ? latest : previous)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay).toContain(confirmed ? latest : previous);
+      expect(replay).not.toContain(confirmed ? previous : latest);
+      expect(replay.indexOf(confirmed ? latest : previous)).toBeLessThan(replay.indexOf('Latest report'));
       expect(buildHandoffText(rows.filter(row => row.clientId === id), { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(latest);
     } finally { sqlite.close(); }
   });

@@ -1828,6 +1828,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
               isOwner: sender === "owner",
             },
           }
+        : body.chattype === "single" && sender === "owner" ? { verifiedOwnerRespondentId: body.from.userid }
         : {}),
       ...(quoted.replyContext ? { replyContext: quoted.replyContext } : {}),
     };

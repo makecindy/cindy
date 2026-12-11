@@ -176,6 +176,7 @@ describe("WecomIM routing and ownership", () => {
 
     expect(secrets.get("wecom-owner-user-id")).toBe("owner");
     expect(received.map((event) => event.text)).toEqual(["hello"]);
+    expect(received[0].verifiedOwnerRespondentId).toBe("owner");
   });
 
   it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
