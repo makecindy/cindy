@@ -696,7 +696,7 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentTest' }));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
-    expect(screen.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
     const start = () => screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
     await waitFor(() => expect(start().disabled).toBe(false));
 
@@ -712,13 +712,14 @@ describe('CreateWorkerPopover', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
     fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
-    const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.new' });
-    expect(parked.getAttribute('aria-pressed')).toBe('false');
-    await act(async () => fireEvent.click(within(parked.parentElement!).getByRole('button', {
-      name: 'orca.teamView.favorites.save',
-    })));
+    const blank = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.blank' });
+    await waitFor(() => expect(blank.disabled).toBe(false));
+    fireEvent.click(blank);
+    expect(within(screen.getByTestId('worker-team-canvas')).getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeTruthy();
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.save' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    await act(async () => fireEvent.click(save));
     expect(listOrcaTeamFavorites(owner)[0].members).toEqual([expect.objectContaining({ role: 'tester' })]);
-    expect(start().disabled).toBe(true);
 
     const release = screen.getByRole('button', { name: 'Release review' }) as HTMLButtonElement;
     await waitFor(() => expect(release.disabled).toBe(false));
@@ -792,7 +793,7 @@ describe('CreateWorkerPopover', () => {
 
   it.each([
     'same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded',
-    'cleared a different draft', 'edited after reopening', 'capabilities arrived while closed',
+    'cleared a different draft', 'edited after reopening', 'capabilities arrived while closed', 'edited favorite',
   ])(
     'restores only the matching draft after closing the collaboration dialog (%s)', async (scenario) => {
       vi.stubEnv('DEV', true);
@@ -878,7 +879,7 @@ describe('CreateWorkerPopover', () => {
         target: { value: 'Keep this unsent task' },
       });
       if (capabilitiesArrivedWhileClosed) {
-        expect(readWorkerTeamDraftMemory(draftScope).scratch).toBeUndefined();
+        expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft).toBeUndefined();
         close();
         expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
         act(() => { enableFavorites(); });
@@ -899,7 +900,15 @@ describe('CreateWorkerPopover', () => {
       await waitFor(() => expect(saved.disabled).toBe(false));
       await act(async () => fireEvent.click(saved));
       expect(saved.getAttribute('aria-pressed')).toBe('true');
-      expect(screen.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('false');
+      expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft?.length).toBeGreaterThan(0);
+      const editFavorite = scenario === 'edited favorite';
+      const selectReviewer = () => fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+      if (editFavorite) {
+        selectReviewer();
+        fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+          target: { value: 'Keep this task with the saved review' },
+        });
+      }
       if (scenario === 'creation succeeded') {
         const start = screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
         await waitFor(() => expect(start.disabled).toBe(false));
@@ -917,12 +926,13 @@ describe('CreateWorkerPopover', () => {
         const reviewer = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
         fireEvent.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
         expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
-        expect(screen.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('false');
+        expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft?.length).toBeGreaterThan(0);
       }
       close();
       expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
 
-      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft' && !editedAfterReopening && !capabilitiesArrivedWhileClosed) {
+      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft'
+        && !editedAfterReopening && !capabilitiesArrivedWhileClosed && !editFavorite) {
         if (scenario === 'different Lead') view.rerender(<Harness lead="other" />);
         else act(() => setDataOwnerGeneration(scenario === 'account changed' ? 'other-owner' : owner));
         open();
@@ -936,13 +946,24 @@ describe('CreateWorkerPopover', () => {
       open();
       expect(screen.getByRole('button', { name: 'Saved review' }).getAttribute('aria-pressed'))
         .toBe(scenario === 'cleared a different draft' ? 'false' : 'true');
-      const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.new' }) as HTMLButtonElement;
+      if (editFavorite) {
+        selectReviewer();
+        expect(screen.getByDisplayValue('Keep this task with the saved review')).toBeTruthy();
+      }
+      const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }) as HTMLButtonElement;
       await waitFor(() => expect(parked.disabled).toBe(false));
       fireEvent.click(parked);
       fireEvent.click(developer());
       expect((screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }) as HTMLTextAreaElement).value)
         .toBe(editedAfterReopening ? 'Keep the new text too' : 'Keep this unsent task');
-      expect(screen.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
+      if (editFavorite) {
+        const favorite = screen.getByRole<HTMLButtonElement>('button', { name: 'Saved review' });
+        expect(within(favorite).getByText('orca.teamView.favorites.modified')).toBeTruthy();
+        await act(async () => fireEvent.click(favorite));
+        selectReviewer();
+        expect(screen.getByDisplayValue('Keep this task with the saved review')).toBeTruthy();
+      }
       if (scenario === 'same Lead') {
         const canvas = within(screen.getByTestId('worker-team-canvas'));
         for (const member of ['developer', 'tester']) {

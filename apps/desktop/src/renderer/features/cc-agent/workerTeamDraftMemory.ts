@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore, type SetStateAction } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
@@ -12,16 +12,11 @@ export interface WorkerTeamDraftScope {
   owner: DataOwnerGeneration;
 }
 
-export interface WorkerTeamFavoriteScratch {
-  members: readonly WorkerMemberDraft[];
-  editing: boolean;
-  validated?: boolean;
-}
-
 interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
-  scratch?: WorkerTeamFavoriteScratch;
-  selection?: { favoriteId: string | null; signature: string; templateDraftSignature?: string };
+  unsavedDraft?: readonly WorkerMemberDraft[];
+  favoriteDrafts?: ReadonlyMap<string, readonly WorkerMemberDraft[]>;
+  selection?: { favoriteId: string | null; signature: string; justSavedSignature?: string };
 }
 
 const empty: WorkerTeamDraftMemory = {};
@@ -73,18 +68,4 @@ export function useWorkerTeamDraftMemory(scope: WorkerTeamDraftScope | null) {
     notify();
   }, [scope]);
   return [scope ? stored : local, update] as const;
-}
-
-export function useWorkerTeamDraftMemoryField<K extends 'scratch' | 'selection'>(
-  scope: WorkerTeamDraftScope | null,
-  field: K,
-) {
-  const [memory, update] = useWorkerTeamDraftMemory(scope);
-  const setField = useCallback((action: SetStateAction<WorkerTeamDraftMemory[K]>) => {
-    update((previous) => {
-      const value = typeof action === 'function' ? action(previous[field]) : action;
-      return previous[field] === value ? previous : { ...previous, [field]: value };
-    });
-  }, [field, update]);
-  return [memory[field], setField] as const;
 }

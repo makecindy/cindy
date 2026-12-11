@@ -24045,7 +24045,11 @@
           "project": "請選擇可用的專案目錄。",
           "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用收藏。",
           "worktree": "請選擇可用的 worktree 分支。"
-        }
+        },
+        "blank": "空白編排",
+        "modified": "已修改",
+        "saveChanges": "儲存修改",
+        "restore": "還原為收藏原樣"
       },
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",

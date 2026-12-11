@@ -24460,7 +24460,11 @@
           "project": "Choisissez un dossier de projet disponible.",
           "directoryUnchecked": "Ce dossier doit encore être vérifié. Appliquez de nouveau le favori quand l’ordinateur sera en ligne.",
           "worktree": "Choisissez une branche de worktree disponible."
-        }
+        },
+        "blank": "Configuration vierge",
+        "modified": "Modifié",
+        "saveChanges": "Enregistrer les modifications",
+        "restore": "Restaurer la version enregistrée"
       },
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",

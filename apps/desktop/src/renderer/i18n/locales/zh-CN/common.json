@@ -24045,7 +24045,11 @@
           "project": "请选择可用的项目目录。",
           "directoryUnchecked": "目录尚未核验。电脑在线后，请重新套用收藏。",
           "worktree": "请选择可用的 worktree 分支。"
-        }
+        },
+        "blank": "空白编排",
+        "modified": "已修改",
+        "saveChanges": "保存修改",
+        "restore": "还原为收藏原样"
       },
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",

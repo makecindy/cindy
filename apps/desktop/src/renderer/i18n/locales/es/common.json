@@ -24460,7 +24460,11 @@
           "project": "Elige una carpeta de proyecto disponible.",
           "directoryUnchecked": "Falta comprobar esta carpeta. Vuelve a aplicar el favorito cuando el ordenador esté en línea.",
           "worktree": "Elige una rama de worktree disponible."
-        }
+        },
+        "blank": "Configuración en blanco",
+        "modified": "Modificado",
+        "saveChanges": "Guardar cambios",
+        "restore": "Restaurar versión guardada"
       },
       "templates": "Plantillas",
       "developmentReview": "Desarrollo + revisión",

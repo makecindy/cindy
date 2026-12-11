@@ -24460,7 +24460,11 @@
           "project": "Escolha uma pasta de projeto disponível.",
           "directoryUnchecked": "Esta pasta ainda precisa de ser verificada. Volte a aplicar o favorito quando o computador estiver ligado.",
           "worktree": "Escolha um ramo de worktree disponível."
-        }
+        },
+        "blank": "Configuração em branco",
+        "modified": "Modificado",
+        "saveChanges": "Guardar alterações",
+        "restore": "Restaurar versão guardada"
       },
       "templates": "Modelos de equipa",
       "developmentReview": "Desenvolvimento + revisão",

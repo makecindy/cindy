@@ -23,9 +23,8 @@ import { cn } from '@/lib/utils';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { WorkerFavoriteProjectIssue, WorkerMemberDraft } from './workerFormDraft';
 import {
-  useWorkerTeamDraftMemoryField,
+  useWorkerTeamDraftMemory,
   type WorkerTeamDraftScope,
-  type WorkerTeamFavoriteScratch,
 } from './workerTeamDraftMemory';
 import {
   canUseWorkerTeamFavorites,
@@ -40,10 +39,16 @@ import {
 type Members = readonly WorkerMemberDraft[];
 type Failure = Extract<OrcaTeamFavoriteWriteResult<unknown>, { ok: false }>['reason'];
 
-const teamSignature = (members: Members) => JSON.stringify(members.map(({ values }) => snapshotWorkerTeamMember(values)));
-const draftSignature = (members: Members) => JSON.stringify(members.map(({ id, values }) => [
-  id, values.initialTask, snapshotWorkerTeamMember(values),
+const draftSignature = (members: Members, withTasks = true) => JSON.stringify(members.map(({ values }) => [
+  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
 ]));
+
+function withoutFavoriteDraft(drafts: ReadonlyMap<string, Members> | undefined, id: string) {
+  if (!drafts?.has(id)) return drafts;
+  const remaining = new Map(drafts);
+  remaining.delete(id);
+  return remaining.size ? remaining : undefined;
+}
 
 export function useWorkerTeamFavorites({
   open, memoryScope, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember,
@@ -65,8 +70,7 @@ export function useWorkerTeamFavorites({
   const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
-  const [selection, setSelection] = useWorkerTeamDraftMemoryField(memoryScope, 'selection');
-  const [scratch, setScratch] = useWorkerTeamDraftMemoryField(memoryScope, 'scratch');
+  const [{ selection, unsavedDraft, favoriteDrafts }, updateMemory] = useWorkerTeamDraftMemory(memoryScope);
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [failure, setFailure] = useState<Failure>();
   const [pending, setPending] = useState(false);
@@ -74,12 +78,12 @@ export function useWorkerTeamFavorites({
   const latest = useRef({ open, draftScope, scope, members });
   latest.current = { open, draftScope, scope, members };
   const entries = scope && list?.scope === scope ? list.entries : [];
-  const signature = teamSignature(members);
+  const signature = draftSignature(members);
   const [baseline, setBaseline] = useState<{ scope: string; signature: string }>();
 
   useEffect(() => {
-    if (!memoryScope) setScratch(undefined);
-  }, [draftScope, memoryScope, setScratch]);
+    if (!memoryScope) updateMemory(() => ({}));
+  }, [draftScope, memoryScope, updateMemory]);
 
   useEffect(() => {
     if (open && enabled && draftScope) {
@@ -90,7 +94,6 @@ export function useWorkerTeamFavorites({
 
   useEffect(() => {
     operation.current = null;
-    if (!memoryScope) setSelection(undefined);
     setMarked(new Set());
     setFailure(undefined);
     setPending(false);
@@ -102,46 +105,35 @@ export function useWorkerTeamFavorites({
       operation.current = null;
       unsubscribe();
     };
-  }, [scope, owner.dataOwnerId, memoryScope, setSelection]);
+  }, [scope, owner.dataOwnerId]);
 
-  const matchesSelection = selection?.signature === signature;
-  const matched = !scope ? undefined : matchesSelection
-    ? entries.find(({ id }) => id === selection?.favoriteId)
-    : entries.find(({ members: saved }) => teamSignature(saved.map((item, index) => ({
-      id: String(index), values: restoreWorkerTeamFavoriteMember(item),
-    }))) === signature);
-  const changedFromTemplate = (draft: Members) => selection?.templateDraftSignature !== undefined
-    && draftSignature(draft) !== selection.templateDraftSignature;
-  const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched
-    && (matchesSelection ? changedFromTemplate(members)
-      : scratch?.editing === true || draftSignature(members) !== baseline.signature);
-  const preserveRemovedFavorite = useCallback((members: Members, signature: string) => {
-    if (scratch && !scratch.editing) {
-      setSelection({ favoriteId: null, signature });
-    } else {
-      setSelection(undefined);
-      setScratch({ members, editing: true });
-    }
-  }, [scratch, setSelection, setScratch]);
-  const selectedFavoriteMissing = !!scope && list?.scope === scope && !pending
-    && matchesSelection && !!selection?.favoriteId && !matched;
+  const activeId = selection?.favoriteId ?? null;
+  const matched = activeId ? entries.find(({ id }) => id === activeId) : undefined;
+  const baselineSignature = selection?.signature ?? baseline?.signature;
+  const hasEdits = (draft: Members) => draft.length > 0 && draftSignature(draft) !== baselineSignature;
+  const modified = !!matched && hasEdits(members) && signature !== selection?.justSavedSignature;
+  const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
   useEffect(() => {
-    if (!scope || baseline?.scope !== scope) return;
-    if (selectedFavoriteMissing) {
-      preserveRemovedFavorite(members, signature);
-      return;
+    if (!scope || list?.scope !== scope || pending) return;
+    const ids = new Set(list.entries.map(({ id }) => id));
+    if (!activeId || ids.has(activeId)) {
+      if (!favoriteDrafts || [...favoriteDrafts.keys()].every((id) => ids.has(id))) return;
     }
-    if (changed) {
-      setScratch((previous) => previous && (!previous.editing || previous.members === members)
-        ? previous : { members, editing: true });
-    } else {
-      setScratch((previous) => previous?.editing
-        ? matched || matchesSelection ? undefined : { ...previous, editing: false }
-        : previous);
-    }
-  }, [scope, baseline?.scope, changed, members, matched, matchesSelection, selectedFavoriteMissing,
-    preserveRemovedFavorite, signature, setScratch]);
+    updateMemory((memory) => {
+      const remaining = memory.favoriteDrafts && new Map(
+        [...memory.favoriteDrafts].filter(([id]) => ids.has(id)),
+      );
+      const removedActive = memory.selection?.favoriteId && !ids.has(memory.selection.favoriteId);
+      return {
+        ...memory,
+        favoriteDrafts: remaining?.size ? remaining : undefined,
+        selection: removedActive
+          ? { favoriteId: null, signature: memory.unsavedDraft ? signature : draftSignature([]) }
+          : memory.selection,
+      };
+    });
+  }, [activeId, favoriteDrafts, list, pending, scope, signature, updateMemory]);
 
   const isDraftCurrent = () => draftScope !== null && latest.current.open
     && latest.current.draftScope === draftScope && isDataOwnerGenerationCurrent(owner);
@@ -164,57 +156,86 @@ export function useWorkerTeamFavorites({
     };
   };
 
-  const keepScratch = (members: Members) => {
-    const validated = members.every(validateMember);
-    const editedTemplate = changedFromTemplate(members);
-    setScratch((previous) => previous?.editing || (!previous && editedTemplate)
-      ? { members, editing: false, validated } : previous);
+  const parkCurrent = (settledMembers: Members) => {
+    if (!hasEdits(settledMembers)) return;
+    updateMemory((memory) => activeId
+      ? { ...memory, favoriteDrafts: new Map(memory.favoriteDrafts).set(activeId, settledMembers) }
+      : { ...memory, unsavedDraft: settledMembers });
   };
 
   const markTemplate = (next: Members, settledMembers: Members) => {
-    keepScratch(settledMembers);
-    setSelection({ favoriteId: null, signature: teamSignature(next), templateDraftSignature: draftSignature(next) });
+    if (!enabled || !draftScope) return;
+    parkCurrent(settledMembers);
+    updateMemory((memory) => ({
+      ...memory, selection: { favoriteId: null, signature: draftSignature(next) },
+    }));
+  };
+
+  const restoreUnsaved = (settledMembers: Members, commit: (members: Members) => boolean) => {
+    const currentIsUnsaved = !activeId && hasEdits(settledMembers);
+    if (!commit(currentIsUnsaved ? settledMembers : unsavedDraft ?? [])) return;
+    if (!currentIsUnsaved) parkCurrent(settledMembers);
+    updateMemory((memory) => ({
+      ...memory, unsavedDraft: undefined, selection: undefined,
+    }));
   };
 
   const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeSaveFailures = true): FavoriteMemberField[] =>
     (favoriteProjectIssues ?? []).filter(({ field, value, source }) => (includeSaveFailures || source !== 'save')
       && favoriteFieldValue(values, field) === value).map(({ field }) => field);
 
-  const canSave = (target: Members) => {
-    const validated = target !== members && scratch?.members === target && !scratch.editing
-      ? scratch.validated === true : target.every(validateMember);
-    return validated && target.every((member) => memberAvailable(member) && getIssues(member, false).length === 0);
-  };
+  const canSave = (target: Members) => target.every((member) =>
+    validateMember(member) && memberAvailable(member) && getIssues(member, false).length === 0);
 
   const apply = async (
     favorite: OrcaTeamFavorite,
     settledMembers: Members,
     createId: () => string,
     commit: (members: Members) => boolean,
+    discard = false,
   ) => {
+    if (!isCurrent() || operation.current) return;
+    if (discard && activeId !== favorite.id) {
+      updateMemory((memory) => ({
+        ...memory, favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, favorite.id),
+      }));
+      return;
+    }
+    const selectingCurrent = activeId === favorite.id;
     const transaction = begin();
     if (!transaction || !context) return;
     const original = draftSignature(latest.current.members);
     const settled = draftSignature(settledMembers);
     try {
       const check = createFavoriteProjectCheck(context);
-      const restored = await Promise.all(favorite.members.map(async (snapshot) => ({
-        values: restoreWorkerTeamFavoriteMember(snapshot),
-        fields: (await check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId))).fields,
-      })));
-      const current = draftSignature(latest.current.members);
-      if (!transaction.current() || (current !== original && current !== settled)) return;
-      const next = restored.map(({ values, fields }): WorkerMemberDraft => ({
-        id: createId(),
-        values,
-        ...(fields.length ? { favoriteProjectIssues: fields.map((field) => ({ field, value: favoriteFieldValue(values, field) })) } : {}),
+      const unmodified = favorite.members.map((item) => ({ id: createId(), values: restoreWorkerTeamFavoriteMember(item) }));
+      const edited = discard ? undefined : selectingCurrent && hasEdits(settledMembers)
+        ? settledMembers : favoriteDrafts?.get(favorite.id);
+      const next = await Promise.all((edited ?? unmodified).map(async ({ id, values }, index): Promise<WorkerMemberDraft> => {
+        const saved = favorite.members[index];
+        const snapshot = edited ? snapshotWorkerTeamMember(values) : saved;
+        if (edited && saved?.projectPath && snapshot.workingDir === (saved.workingDir ?? saved.projectPath)
+          && snapshot.executionDeviceId === saved.executionDeviceId) snapshot.projectPath = saved.projectPath;
+        const { fields } = await check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId));
+        return { id, values, ...(fields.length ? { favoriteProjectIssues: fields.map((field) => ({
+          field, value: favoriteFieldValue(values, field),
+        })) } : {}) };
       }));
-      if (!commit(next)) return;
-      keepScratch(settledMembers);
-      setSelection({ favoriteId: favorite.id, signature: teamSignature(next) });
+      const current = draftSignature(latest.current.members);
+      if (!transaction.current() || (current !== original && current !== settled) || !commit(next)) return;
+      if (!selectingCurrent) parkCurrent(settledMembers);
+      updateMemory((memory) => ({
+        ...memory,
+        favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, favorite.id),
+        selection: {
+          favoriteId: favorite.id,
+          signature: draftSignature(unmodified),
+          justSavedSignature: selectingCurrent && !discard ? selection?.justSavedSignature : undefined,
+        },
+      }));
       setMarked((previous) => {
         const after = new Set(previous);
-        if (restored.some(({ fields }) => fields.length)) after.add(favorite.id);
+        if (next.some(({ favoriteProjectIssues }) => favoriteProjectIssues?.length)) after.add(favorite.id);
         else after.delete(favorite.id);
         return after;
       });
@@ -255,34 +276,36 @@ export function useWorkerTeamFavorites({
         });
         return next.some((member, index) => member !== members[index]) ? next : members;
       };
-      const refreshScratch = (previous: WorkerTeamFavoriteScratch | undefined) => {
-        if (!previous) return previous;
-        const members = updateSaveIssues(previous.members);
-        return members === previous.members ? previous : { ...previous, members };
-      };
       updateMembers(updateSaveIssues);
-      const invalid = checked.some(({ fields }) => fields.length);
-      if (invalid) {
-        setScratch(refreshScratch);
+      if (checked.some(({ fields }) => fields.length)) {
         setFailure('invalid-input');
         return;
       }
       const result = await saveOrcaTeamFavorite(transaction.ownerId, {
-        name: setupName(target).slice(0, MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH).trim(),
+        id: matched?.id,
+        name: matched?.name ?? setupName(target).slice(0, MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH).trim(),
         members: checked.map(({ snapshot }) => snapshot),
       });
       if (!transaction.current()) return;
       if (!result.ok) {
-        setScratch(refreshScratch);
         setFailure(result.reason);
         return;
       }
-      const savedSignature = teamSignature(target);
-      const savedCurrentSetup = teamSignature(latest.current.members) === savedSignature;
-      if (savedCurrentSetup) setSelection({ favoriteId: result.value.id, signature: savedSignature });
-      const targetHasTasks = target.some(({ values }) => values.initialTask.trim());
-      setScratch((previous) => (!targetHasTasks && previous?.members === target) || (savedCurrentSetup && previous?.editing)
-        ? undefined : refreshScratch(previous));
+      updateMemory((memory) => ({
+        ...memory,
+        unsavedDraft: !matched && hasEdits(target) ? undefined : memory.unsavedDraft,
+        favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, result.value.id),
+        selection: latest.current.members.length ? {
+          favoriteId: result.value.id, signature: draftSignature(target, false),
+          justSavedSignature: draftSignature(target),
+        } : undefined,
+      }));
+      setMarked((previous) => {
+        if (!previous.has(result.value.id)) return previous;
+        const after = new Set(previous);
+        after.delete(result.value.id);
+        return after;
+      });
     } finally {
       transaction.finish();
     }
@@ -300,9 +323,6 @@ export function useWorkerTeamFavorites({
         setFailure(result.reason);
         return false;
       }
-      if (name === undefined && matched?.id === id) {
-        preserveRemovedFavorite(latest.current.members, signature);
-      }
       return true;
     } finally {
       transaction.finish();
@@ -313,9 +333,13 @@ export function useWorkerTeamFavorites({
     enabled,
     available: !!scope,
     entries,
-    scratch: scope && list?.scope === scope ? scratch : undefined,
     matched,
     changed,
+    modified,
+    isModified: (id: string) => id === activeId ? modified : favoriteDrafts?.has(id) === true,
+    favoriteSize: (favorite: OrcaTeamFavorite) => favoriteDrafts?.get(favorite.id)?.length ?? favorite.members.length,
+    parkedFavorite: (id: string) => favoriteDrafts?.get(id),
+    unsavedSize: unsavedDraft?.length ?? 0,
     pending,
     failure,
     marked,
@@ -327,54 +351,50 @@ export function useWorkerTeamFavorites({
     save,
     change,
     markTemplate,
-    pickScratch: () => {
-      if (scratch) setScratch({ ...scratch, editing: true });
-      setSelection(undefined);
-    },
+    restoreUnsaved,
   };
 }
 
 export function TeamFavoriteRows({
-  favorites, canApply, unavailable, onApply, onPickScratch, onSave,
+  favorites, canApply, unavailable, onApply, onRestore,
 }: {
   favorites: ReturnType<typeof useWorkerTeamFavorites>;
   canApply: (members: number) => boolean;
   unavailable: (favorite: OrcaTeamFavorite) => boolean;
   onApply: (favorite: OrcaTeamFavorite) => void;
-  onPickScratch: () => void;
-  onSave: (members: Members) => void;
+  onRestore: (favorite: OrcaTeamFavorite) => void;
 }) {
   const { t } = useTranslation();
   const warningId = useId();
-  const { available, entries, scratch, matched, pending, marked } = favorites;
+  const { available, entries, matched, pending, marked } = favorites;
   return (
     <section className="grid gap-1">
       <h2 className="px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.favorites.title')}</h2>
       {!available ? <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p> : (
         <>
-          {scratch && <div className={cn('flex min-w-0 items-center rounded-lg border border-dashed border-[var(--border-default)]', scratch.editing && 'bg-[var(--surface-chip)]')}>
-            <button type="button" aria-pressed={scratch.editing} disabled={pending || !canApply(scratch.members.length)}
-              onClick={onPickScratch} className="min-w-0 grow rounded-lg px-2 py-2 text-left text-13 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
-              {t('orca.teamView.favorites.new')}
-            </button>
-            <FavoriteStar disabled={pending} onClick={() => onSave(scratch.members)} />
-          </div>}
-          {!scratch && !entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
+          {!entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
           {entries.map((favorite, index) => {
             const invalid = marked.has(favorite.id) || unavailable(favorite);
-            const description = invalid ? `${warningId}-${index}` : undefined;
+            const modified = favorites.isModified(favorite.id);
+            const warning = invalid ? `${warningId}-${index}` : undefined;
+            const badge = modified ? `${warningId}-modified-${index}` : undefined;
             return (
               <div key={favorite.id} className={cn('flex min-w-0 items-center rounded-lg', matched?.id === favorite.id && 'bg-[var(--surface-chip)]')}>
                 <button type="button" aria-pressed={matched?.id === favorite.id}
-                  aria-label={favorite.name} aria-describedby={description}
-                  disabled={pending || !canApply(favorite.members.length)}
+                  aria-label={favorite.name} aria-describedby={[badge, warning].filter(Boolean).join(' ') || undefined}
+                  disabled={pending || !canApply(favorites.favoriteSize(favorite))}
                   className="flex min-w-0 grow items-center gap-1 rounded-lg px-2 py-2 text-left text-13 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
                   onClick={() => onApply(favorite)}>
                   <span className="truncate" title={favorite.name}>{favorite.name}</span>
-                  {invalid && <TriangleAlert id={description} size={13} className="shrink-0 text-[var(--warning-fg)]"
+                  {modified && <span id={badge} className="shrink-0 text-11 text-[var(--text-secondary)]">
+                    {t('orca.teamView.favorites.modified')}
+                  </span>}
+                  {invalid && <TriangleAlert id={warning} size={13} className="shrink-0 text-[var(--warning-fg)]"
                     role="img" aria-label={t('orca.teamView.favorites.invalid')} />}
                 </button>
-                <FavoriteRename favorite={favorite} disabled={pending} onRename={favorites.change} />
+                <FavoriteRename favorite={favorite} disabled={pending} onRename={favorites.change}
+                  restoreDisabled={matched?.id === favorite.id && !canApply(favorite.members.length)}
+                  onRestore={modified ? () => onRestore(favorite) : undefined} />
                 <FavoriteStar saved name={favorite.name} disabled={pending} onClick={() => void favorites.change(favorite.id)} />
               </div>
             );
@@ -385,11 +405,12 @@ export function TeamFavoriteRows({
   );
 }
 
-export function FavoriteStar({ disabled, saved, name, onClick, text }: {
-  disabled?: boolean; saved?: boolean; name?: string; onClick: () => void; text?: boolean;
+export function FavoriteStar({ disabled, saved, name, onClick, text, modified }: {
+  disabled?: boolean; saved?: boolean; name?: string; onClick: () => void; text?: boolean; modified?: boolean;
 }) {
   const { t } = useTranslation();
-  const label = !saved ? t('orca.teamView.favorites.save')
+  const label = modified ? t('orca.teamView.favorites.saveChanges')
+    : !saved ? t('orca.teamView.favorites.save')
     : name ? t('orca.teamView.favorites.removeNamed', { name }) : t('orca.teamView.favorites.remove');
   return (
     <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={disabled}
@@ -400,10 +421,12 @@ export function FavoriteStar({ disabled, saved, name, onClick, text }: {
   );
 }
 
-function FavoriteRename({ favorite, disabled, onRename }: {
+function FavoriteRename({ favorite, disabled, onRename, onRestore, restoreDisabled }: {
   favorite: OrcaTeamFavorite;
   disabled: boolean;
   onRename: (id: string, value: string) => Promise<boolean>;
+  onRestore?: () => void;
+  restoreDisabled: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -432,6 +455,10 @@ function FavoriteRename({ favorite, disabled, onRename }: {
             maxLength={MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH} />
           <Button type="submit" size="sm" disabled={disabled || !name.trim()}>{t('orca.teamView.favorites.rename')}</Button>
         </form>
+        {onRestore && <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={disabled || restoreDisabled}
+          className="mt-2 w-full" onClick={() => { setOpen(false); onRestore(); }}>
+          {t('orca.teamView.favorites.restore')}
+        </Button>}
       </PopoverContent>
     </Popover>
   );

@@ -24184,7 +24184,11 @@
           "project": "Wähle einen verfügbaren Projektordner.",
           "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende den Favoriten erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
-        }
+        },
+        "blank": "Leere Zusammenstellung",
+        "modified": "Geändert",
+        "saveChanges": "Änderungen speichern",
+        "restore": "Gespeicherte Version wiederherstellen"
       },
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",

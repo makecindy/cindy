@@ -102,12 +102,12 @@ export default {
       await page.getByRole('button', { name: await ui.t('newChat.folderPicker.browseProjectFolder'), exact: true }).click();
       await settings.getByRole('button', { name: 'design-system', exact: true }).waitFor();
       await dialog.getByText(await ui.t('orca.teamView.favorites.customized'), { exact: true }).waitFor();
-      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.new'), exact: true }).waitFor();
+      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).waitFor();
       await ui.capture('customized-team');
 
       const autoName = await role('reviewer');
       const savedName = 'Release review';
-      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).click();
+      await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).click();
       await nav.getByRole('button', { name: autoName, exact: true }).waitFor();
       await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.renameNamed', { name: autoName }), exact: true }).click();
       const nameInput = page.getByRole('textbox', { name: await ui.t('orca.teamView.favorites.name') });
@@ -118,12 +118,14 @@ export default {
       await favorite.waitFor();
       await ui.capture('saved-and-renamed');
 
+      await nav.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+      await favorite.getByText(await ui.t('orca.teamView.favorites.modified'), { exact: true }).waitFor();
       await favorite.click();
       await emptyPrompt.waitFor();
       await (await start(1)).click();
       const [member] = await readSubmitted();
       assert.equal(member.values.model, 'fixture-model');
-      assert.equal(member.values.initialTask, '');
+      assert.equal(member.values.initialTask, 'Only use this task once.');
       assert.equal(member.values.project.target.directory, '/projects/design-system/packages/ui');
 
       await page.evaluate(() => window.orcaTeamView.moveFavoriteProject());

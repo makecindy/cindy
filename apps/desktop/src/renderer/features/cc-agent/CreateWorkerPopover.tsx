@@ -370,8 +370,11 @@ function CreateWorkerPopoverForm({
       const next = typeof action === 'function' ? action(previous) : action;
       if (previous === next) return memory;
       if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) {
-        const scratch = memory.scratch;
-        return scratch && !scratch.editing && scratch.members.length ? { scratch } : {};
+        const { unsavedDraft, favoriteDrafts, selection } = memory;
+        if (!selection?.favoriteId) return { unsavedDraft, favoriteDrafts };
+        const remaining = new Map(favoriteDrafts);
+        remaining.delete(selection.favoriteId);
+        return { unsavedDraft, favoriteDrafts: remaining.size ? remaining : undefined };
       }
       return { ...memory, draft: next };
     });
@@ -409,7 +412,7 @@ function CreateWorkerPopoverForm({
       if (editDraft) setTeamDraft(editDraft);
       if (newTaskTeam && !editDraft) return;
       const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
-      setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.scratch?.members.length));
+      setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.unsavedDraft?.length || restored?.favoriteDrafts?.size));
       setShowPermissionConflicts(false);
     } else {
       setTeamSelected(false);
@@ -421,8 +424,8 @@ function CreateWorkerPopoverForm({
   useEffect(() => {
     if (!open || !teamDraftScope) return;
     return () => {
-      const { draft, scratch } = readWorkerTeamDraftMemory(teamDraftScope);
-      if (!draft?.members.length && !scratch?.members.length) clearWorkerTeamDraftMemory(teamDraftScope);
+      const { draft, unsavedDraft, favoriteDrafts } = readWorkerTeamDraftMemory(teamDraftScope);
+      if (!draft?.members.length && !unsavedDraft?.length && !favoriteDrafts?.size) clearWorkerTeamDraftMemory(teamDraftScope);
     };
   }, [open, teamDraftScope]);
   useEffect(() => {

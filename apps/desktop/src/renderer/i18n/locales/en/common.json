@@ -24182,7 +24182,11 @@
           "project": "Choose an available project directory.",
           "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
           "worktree": "Choose an available worktree branch."
-        }
+        },
+        "blank": "Blank setup",
+        "modified": "Modified",
+        "saveChanges": "Save changes",
+        "restore": "Restore saved version"
       },
       "templates": "Templates",
       "developmentReview": "Develop + review",
