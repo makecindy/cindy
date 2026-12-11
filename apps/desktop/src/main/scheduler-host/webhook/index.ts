@@ -20,10 +20,13 @@ import {
   type Scheduler,
 } from '@cindy/maker-scheduler';
 import { ownerScopedUserDataPath } from '../../appSessionState.js';
-import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
+import { withoutScheduleReplyOrigin } from '../replyOrigin.js';
 import { oauthSecureStorageAvailable } from '../../plugin-oauth/identityStore.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile.js';
 import { createWebhookIngress, type WebhookDeliveryOutcome } from './ingress.js';
+import { manualWebhookStatusProblem } from './webhookEndpointCore.js';
 import type { GithubAppStatus } from './github';
 import {
   pluginEventSourceStatus,
@@ -132,6 +135,12 @@ function remoteIdentityStore(file: string): NonNullable<ScheduleWebhookRemoteDep
   };
 }
 
+function runDetached<T>(work: () => T): T {
+  return withoutScheduleReplyOrigin(() =>
+    runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(work)));
+}
+
 export class ScheduleWebhookHost {
   private readonly dataDir = ownerScopedUserDataPath(DIR);
   private readonly queue: ScheduleWebhookQueue;
@@ -148,8 +157,10 @@ export class ScheduleWebhookHost {
   private releasePluginEvents: (() => void) | null = null;
   private refreshing: Promise<void> = Promise.resolve();
   private readonly onChanged = () => {
-    this.refreshing = this.refreshing.then(() => this.refresh()).catch((error) => {
-      this.logger.warn?.('[schedule-webhook] refresh failed', { error: String(error) });
+    runDetached(() => {
+      this.refreshing = this.refreshing.then(() => this.refresh()).catch((error) => {
+        this.logger.warn?.('[schedule-webhook] refresh failed', { error: String(error) });
+      });
     });
   };
 
@@ -161,15 +172,20 @@ export class ScheduleWebhookHost {
     this.remote = options.remote
       ? new ScheduleWebhookRemote({
           ...options.remote,
+          ...(options.remote.onGithubPrs
+            ? { onGithubPrs: (urls, isCurrent, refresh) => runDetached(() => options.remote!.onGithubPrs!(urls, isCurrent, refresh)) }
+            : {}),
           identityStore: remoteIdentityStore(this.dataPath('remote-identities.json')),
-          onBatch: (batch) => this.acceptBatch(batch),
-          onGithubBatch: (batch, isCurrent) => this.acceptGithubBatch(batch, isCurrent),
-          onInvalidated: (id) => this.queue.forget(id),
-          onChanged: () => {
+          onBatch: (batch) => runDetached(() => this.acceptBatch(batch)),
+          onGithubBatch: (batch, isCurrent) => runDetached(() => this.acceptGithubBatch(batch, isCurrent)),
+          onInvalidated: (id) => runDetached(() => this.queue.forget(id)),
+          onChanged: () => runDetached(() => {
             this.reconcileGithubPrHealth();
             options.onStatusChanged?.();
-          },
-          ...(options.onQuotaExhausted ? { onQuotaExhausted: options.onQuotaExhausted } : {}),
+          }),
+          ...(options.onQuotaExhausted
+            ? { onQuotaExhausted: (quota) => runDetached(() => options.onQuotaExhausted!(quota)) }
+            : {}),
         })
       : null;
     const stateFile = this.dataPath('state.json');
@@ -178,17 +194,16 @@ export class ScheduleWebhookHost {
       save: async (state) => writeAtomically(stateFile, JSON.stringify(state)),
       getSchedule: (id) => scheduler.get(id),
       isBusy: (id) => scheduler.getInflightCount(id) > 0,
-      fire: async (id, webhook, onRunCreated) => {
+      fire: (id, webhook, onRunCreated) => runDetached(async () => {
         if (this.remote && !this.options.local && !isPluginSource(await scheduler.get(id))) {
           await this.remote.refresh({ passive: true });
           if (this.remote.problem(id) === 'released') return {};
           if (!this.remote.canDeliver(id)) return { deferred: true };
         }
         if (this.stopped) return { deferred: true };
-        return runTaskActionRequest(() =>
-          scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated }));
-      },
-      onMaxRunsReached: async (id, { maxRuns, dispatched }) => {
+        return scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated });
+      }),
+      onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
         if (this.stopped) return;
         await this.refreshing;
         if (this.stopped) return;
@@ -215,7 +230,7 @@ export class ScheduleWebhookHost {
         } catch (error) {
           logger.warn?.('[schedule-webhook] failed to pause schedule after maxRuns', { scheduleId: id, error: String(error) });
         }
-      },
+      }),
       now: () => Date.now(),
       onError: (message, detail) => logger.warn?.(`[schedule-webhook] ${message}`, detail),
     });
@@ -233,20 +248,22 @@ export class ScheduleWebhookHost {
   }
 
   async start(): Promise<void> {
-    await this.queue.start();
-    if (this.stopped) {
-      this.queue.stop();
-      return;
-    }
-    this.port = this.queue.port;
-    this.releasePluginEvents = setPluginEventSink((plugin, event) => this.acceptPluginEvent(plugin, event));
-    this.scheduler.on('changed', this.onChanged);
-    await this.refresh();
-    if (!this.stopped && this.remote && !this.options.local) {
-      this.githubHealthTimer = setInterval(() => this.reconcileGithubPrHealth(true), 30_000);
-      this.githubHealthTimer.unref?.();
-    }
-    if (!this.stopped) await this.sweepOrphans();
+    return runDetached(async () => {
+      await this.queue.start();
+      if (this.stopped) {
+        this.queue.stop();
+        return;
+      }
+      this.port = this.queue.port;
+      this.releasePluginEvents = setPluginEventSink((plugin, event) => this.acceptPluginEvent(plugin, event));
+      this.scheduler.on('changed', this.onChanged);
+      await this.refresh();
+      if (!this.stopped && this.remote && !this.options.local) {
+        this.githubHealthTimer = setInterval(() => this.reconcileGithubPrHealth(true), 30_000);
+        this.githubHealthTimer.unref?.();
+      }
+      if (!this.stopped) await this.sweepOrphans();
+    });
   }
 
   private async sweepOrphans(): Promise<void> {
@@ -264,21 +281,23 @@ export class ScheduleWebhookHost {
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
-    clearInterval(this.githubHealthTimer);
-    const previouslyHealthy = [...this.healthyGithubPrUrls];
-    this.trackedGithubPrUrls.clear();
-    this.healthyGithubPrUrls.clear();
-    this.releasePluginEvents?.();
-    this.releasePluginEvents = null;
-    this.scheduler.off('changed', this.onChanged);
-    this.remote?.stop();
-    this.queue.stop();
-    this.secrets.clear();
-    await this.closeServer();
-    if (previouslyHealthy.length > 0) {
-      void this.scheduler.rearmDeferredPrSchedules(previouslyHealthy).catch(() => undefined);
-    }
+    return runDetached(async () => {
+      this.stopped = true;
+      clearInterval(this.githubHealthTimer);
+      const previouslyHealthy = [...this.healthyGithubPrUrls];
+      this.trackedGithubPrUrls.clear();
+      this.healthyGithubPrUrls.clear();
+      this.releasePluginEvents?.();
+      this.releasePluginEvents = null;
+      this.scheduler.off('changed', this.onChanged);
+      this.remote?.stop();
+      this.queue.stop();
+      this.secrets.clear();
+      await this.closeServer();
+      if (previouslyHealthy.length > 0) {
+        void this.scheduler.rearmDeferredPrSchedules(previouslyHealthy).catch(() => undefined);
+      }
+    });
   }
 
   receiver(): ScheduleWebhookReceiver {
@@ -290,12 +309,14 @@ export class ScheduleWebhookHost {
 
   authChanged(ownerChanged = false): void {
     if (this.options.local || this.stopped) return;
-    if (ownerChanged) this.remote?.pause();
-    this.onChanged();
+    runDetached(() => {
+      if (ownerChanged) this.remote?.pause();
+      this.onChanged();
+    });
   }
 
   async githubStatus(): Promise<GithubAppStatus> {
-    return this.remote?.githubStatus() ?? { available: false };
+    return runDetached(() => this.remote?.githubStatus() ?? Promise.resolve({ available: false }));
   }
 
   githubEventsHealthy(url: string): boolean {
@@ -309,53 +330,64 @@ export class ScheduleWebhookHost {
 
   async connectGithub(): Promise<string> {
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    return this.remote.connectGithub();
+    const remote = this.remote;
+    return runDetached(() => remote.connectGithub());
   }
 
   async refreshGithubAuthorization(credential: { refreshToken: string } | { recovery: string }) {
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    return this.remote.refreshGithubAuthorization(credential);
+    const remote = this.remote;
+    return runDetached(() => remote.refreshGithubAuthorization(credential));
   }
 
   async installGithub(): Promise<string | undefined> {
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    return this.remote.installGithub();
+    const remote = this.remote;
+    return runDetached(() => remote.installGithub());
   }
 
   async disconnectGithub(): Promise<void> {
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    await this.remote.disconnectGithub();
-    for (const schedule of this.byEndpoint.values()) {
-      if (schedule.webhookTrigger?.source?.preset === 'github-app') await this.queue.forget(schedule.id);
-    }
+    const remote = this.remote;
+    return runDetached(async () => {
+      await remote.disconnectGithub();
+      for (const schedule of this.byEndpoint.values()) {
+        if (schedule.webhookTrigger?.source?.preset === 'github-app') await this.queue.forget(schedule.id);
+      }
+    });
   }
 
   async accountOverview() {
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    const schedules = await this.scheduler.list();
-    const overview = await this.remote.accountOverview();
-    return { ...overview, endpoints: overview.endpoints.map((endpoint) => ({
-      ...endpoint,
-      scheduleName: endpoint.currentDevice
-        ? schedules.find((schedule) => schedule.id === endpoint.scheduleId)?.name ?? endpoint.scheduleName
-        : endpoint.scheduleName,
-    })) };
+    const remote = this.remote;
+    return runDetached(async () => {
+      const schedules = await this.scheduler.list();
+      const overview = await remote.accountOverview();
+      return { ...overview, endpoints: overview.endpoints.map((endpoint) => ({
+        ...endpoint,
+        scheduleName: endpoint.currentDevice
+          ? schedules.find((schedule) => schedule.id === endpoint.scheduleId)?.name ?? endpoint.scheduleName
+          : endpoint.scheduleName,
+      })) };
+    });
   }
 
   async releaseEndpoint(id: string): Promise<void> {
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    await this.remote.releaseEndpoint(id);
+    const remote = this.remote;
+    await runDetached(() => remote.releaseEndpoint(id));
   }
 
   async restoreEndpoint(schedule: Schedule): Promise<void> {
     if (isPluginSource(schedule)) throw new Error('PLUGIN_EVENT_SOURCE');
     if (schedule.webhookTrigger?.source?.preset === 'github-app') throw new Error('GITHUB_APP_MANAGED_CONNECTION');
     if (!schedule.webhookTrigger || this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    await this.remote.restoreEndpoint(schedule.id);
+    const remote = this.remote;
+    await runDetached(() => remote.restoreEndpoint(schedule.id));
   }
 
   async refreshStatus(): Promise<void> {
-    if (this.receiver() === 'cloud') await this.remote?.refresh();
+    if (this.receiver() === 'cloud') await runDetached(() => this.remote?.refreshIfStale());
   }
 
   status(schedule: Schedule): ScheduleWebhookStatus | null {
@@ -388,10 +420,12 @@ export class ScheduleWebhookHost {
     const serverReceivedAt = view?.lastReceivedAt ? Date.parse(view.lastReceivedAt) : undefined;
     const lastReceivedAt = Math.max(serverReceivedAt ?? 0, counters.lastReceivedAt ?? 0);
     const quota = this.remote.quota();
-    const problem = this.remote.isSuspended() || view?.status === 'suspended'
-      ? 'suspended'
-      : this.remote.problem(schedule.id) === 'released' ? 'released'
-      : quota ? 'quota' : this.remote.problem(schedule.id);
+    const problem = manualWebhookStatusProblem({
+      suspended: this.remote.isSuspended(),
+      view,
+      endpointProblem: this.remote.problem(schedule.id),
+      quotaExhausted: !!quota,
+    });
     return {
       receiver,
       ...(view ? { url: view.url } : {}),
@@ -417,7 +451,8 @@ export class ScheduleWebhookHost {
       if (!kind) throw new Error('WEBHOOK_UNSIGNED');
       const secret = pasted ?? generateSecret(kind === 'hmac-whsec');
       if (!isValidWebhookSecret(kind, secret)) throw new Error('WEBHOOK_SECRET_INVALID');
-      await this.remote.setSecret(schedule.id, secret);
+      const remote = this.remote;
+      await runDetached(() => remote.setSecret(schedule.id, secret));
       return pasted === undefined ? { secret } : {};
     }
     if (receiver !== 'local') throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
@@ -434,7 +469,8 @@ export class ScheduleWebhookHost {
     if (schedule.webhookTrigger?.source?.preset === 'github-app') throw new Error('GITHUB_APP_MANAGED_CONNECTION');
     if (!schedule.webhookTrigger) throw new Error('Webhook trigger is not enabled for this schedule');
     if (this.receiver() !== 'cloud' || !this.remote) throw new Error('WEBHOOK_ACCOUNT_REQUIRED');
-    return this.remote.rotateUrl(schedule.id);
+    const remote = this.remote;
+    return runDetached(() => remote.rotateUrl(schedule.id));
   }
 
   private urlFor(endpointId: string): string {
@@ -528,28 +564,32 @@ export class ScheduleWebhookHost {
     }
     this.healthyGithubPrUrls = nextHealthy;
     if (degraded.length > 0) {
-      void this.scheduler.rearmDeferredPrSchedules(degraded).catch((error) => {
-        this.logger.warn?.('[schedule-webhook] failed to rearm deferred PR schedules', { error: String(error) });
+      runDetached(() => {
+        void this.scheduler.rearmDeferredPrSchedules(degraded).catch((error) => {
+          this.logger.warn?.('[schedule-webhook] failed to rearm deferred PR schedules', { error: String(error) });
+        });
       });
     }
   }
 
   async acceptPluginEvent(plugin: string, published: PluginPublishedEvent): Promise<PluginEventPublishResult> {
-    if (this.stopped) throw new Error('schedule webhook host is stopped');
-    let accepted = 0;
-    let matched = 0;
-    let duplicates = 0;
-    for (const schedule of await this.scheduler.list({ status: 'active' })) {
+    return runDetached(async () => {
       if (this.stopped) throw new Error('schedule webhook host is stopped');
-      const trigger = schedule.webhookTrigger;
-      if (trigger?.source?.preset !== 'plugin' || !trigger.source.sources.some((item) => item.plugin === plugin)) continue;
-      const result = await this.queue.acceptPlugin(schedule.id, plugin, published, trigger.endpointId);
-      if (result === 'filtered') continue;
-      matched += 1;
-      if (result === 'queued') accepted += 1;
-      if (result === 'duplicate') duplicates += 1;
-    }
-    return { accepted, duplicate: matched > 0 && duplicates === matched };
+      let accepted = 0;
+      let matched = 0;
+      let duplicates = 0;
+      for (const schedule of await this.scheduler.list({ status: 'active' })) {
+        if (this.stopped) throw new Error('schedule webhook host is stopped');
+        const trigger = schedule.webhookTrigger;
+        if (trigger?.source?.preset !== 'plugin' || !trigger.source.sources.some((item) => item.plugin === plugin)) continue;
+        const result = await this.queue.acceptPlugin(schedule.id, plugin, published, trigger.endpointId);
+        if (result === 'filtered') continue;
+        matched += 1;
+        if (result === 'queued') accepted += 1;
+        if (result === 'duplicate') duplicates += 1;
+      }
+      return { accepted, duplicate: matched > 0 && duplicates === matched };
+    });
   }
 
   private async acceptGithubBatch(batch: RemoteWebhookBatch, isCurrent: () => boolean): Promise<void> {
@@ -579,7 +619,7 @@ export class ScheduleWebhookHost {
 
   private async openServer(): Promise<void> {
     if (this.server) return;
-    const server = createServer((req, res) => this.handle(req, res));
+    const server = createServer((req, res) => runDetached(() => this.handle(req, res)));
     server.requestTimeout = 15_000;
     server.headersTimeout = 10_000;
     const listen = (port: number) => new Promise<void>((resolve, reject) => {

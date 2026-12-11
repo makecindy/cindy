@@ -54,7 +54,7 @@ describe('task-bound MCP App operations', () => {
         f.local,
       ),
     ).toEqual({ viewId: 'view', transport: 'sandbox', prefersBorder: true });
-    expect(f.api.open).toHaveBeenCalledWith('renderer:1', 'task', 'card', { theme: 'dark' }, undefined, undefined);
+    expect(f.api.open).toHaveBeenCalledWith('renderer:1', 'task', 'card', { theme: 'dark' }, undefined, undefined, false);
     expect(f.local.supply).toHaveBeenCalledWith(f.document, 'renderer:1', { theme: 'dark' });
     await handleMcpAppOperation(f.host, 'device:phone', 'task', {
       op: 'poll',
@@ -99,7 +99,7 @@ describe('task-bound MCP App operations', () => {
     expect(await handleMcpAppOperation(f.host, 'device:phone', 'task', {
       op: 'open', clientId: 'card',
     })).toEqual(f.document);
-    expect(f.api.open).toHaveBeenCalledWith('device:phone', 'task', 'card', {}, undefined, undefined);
+    expect(f.api.open).toHaveBeenCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false);
     expect(f.local.supply).not.toHaveBeenCalled();
   });
   it.each([
@@ -168,7 +168,7 @@ it('returns an SDK reference only when the viewer advertises its exact content h
     op: 'open', clientId: 'card', context: { theme: 'dark' }, sdkCacheHashes: [hash],
   });
   expect(result).toEqual({ ...f.document, sdkRef: hash });
-  expect(f.api.open).toHaveBeenCalledWith('device:viewer', 'task', 'card', { theme: 'dark' }, undefined, expect.any(Function));
+  expect(f.api.open).toHaveBeenCalledWith('device:viewer', 'task', 'card', { theme: 'dark' }, undefined, expect.any(Function), false);
   for (const hashes of [undefined, [], ['0'.repeat(64)]]) {
     await expect(handleMcpAppOperation(f.host, 'device:viewer', 'task', {
       op: 'open', clientId: 'card', sdkCacheHashes: hashes,

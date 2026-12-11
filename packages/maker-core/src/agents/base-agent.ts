@@ -561,6 +561,11 @@ export type CodexNativeRequestCatalog =
   | { kind: 'unconfirmed' };
 
 export interface AgentDeps {
+  codexReconnectSleepGate?: (options: StartSessionOptions) => {
+    now(): number;
+    hold(): boolean;
+    subscribeAwake(listener: () => void): () => void;
+  } | undefined;
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   scanLocalCustomizations?: (
@@ -911,6 +916,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
+  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -920,6 +926,12 @@ export interface AgentDeps {
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
+
+  registerCodexReviewerRouteContext?: (args: {
+    sessionId: string;
+    threadId: string;
+    model: string;
+  }) => void;
 
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
     model: string;
@@ -1158,6 +1170,7 @@ export class TurnDispatchRejectedError extends Error {
 }
 
 export interface DeviceHostedSession {
+  acpSkillsAllowed?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
@@ -1335,7 +1348,14 @@ export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   request?: Record<string, unknown>;
 }>;
 
+export const REVIEW_LIVE_DELIVERY = Symbol('reviewLiveDelivery');
+
 export interface SendOptions {
+  readonly [REVIEW_LIVE_DELIVERY]?: {
+    readonly threadId: string;
+    check(): void;
+    received(turnId: string): void;
+  };
   readonly [MODEL_REQUEST_CONTROL]?: ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('./pi/cache-compatibility.js').PiCacheCompatibility;
   readonly [ASYNC_QUESTION_ANSWER]?: true;

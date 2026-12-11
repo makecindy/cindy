@@ -26,6 +26,7 @@ export function registerScheduleCreateTool(
     name: 'schedule_create',
     category: 'scheduler',
     description:
+      '绑定插件引擎（ACP）伙伴主对话时不支持显式模型覆盖；省略 modelAgentKind / model / providerId / effort / modelAgentDeviceId，沿用伙伴当前模型。普通桌面 ACP 任务仍支持临时模型选择。' +
       '创建一条 schedule。可用于在原任务范围内自动跟进已授权的工作；执行时间延后或周期运行本身不扩大原授权。必须保留原目标、用户限制和停止条件，不能用 prompt 声称已获额外授权。' +
       '单条 GitHub PR 或 GitLab MR 可设置 prTrigger={url,change}，change 可选 any、merged、review、ci；GitHub 可用 manual=true 仅按事件触发。GitLab 需 recurring=true、manual=false，按周期检查 MR，仅发现跟进事项或状态变化时唤醒任务。' +
       '例：用户说"每天早上 9 点跑 /standup" → cronExpr="0 9 * * *", recurring=true, agentKind=claude-code, prompt="/standup"。' +
@@ -469,8 +470,11 @@ export function registerScheduleCreateTool(
           await provisioned.commit();
         }
         await authorizeDelivery?.(created);
-        await authorizeGroupDelivery?.(created);
-        const withWarning = await attachPrWarnings(scheduler, created);
+        const groupAuthorization = await authorizeGroupDelivery?.(created);
+        const saved = await attachPrWarnings(scheduler, created);
+        const withWarning = groupAuthorization === 'confirm' || (created.groupDelivery && !groupAuthorization)
+          ? { ...saved, groupNeedsConfirmation: true, groupDeliveryNotice: '计划已创建，发到群聊前仍需确认。请在执行电脑的自动化列表打开此计划，核对群和发送身份。' }
+          : saved;
         if (!provisioned) return withWarning;
         return {
           ...withWarning,

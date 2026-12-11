@@ -1446,11 +1446,47 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
       ok: true,
       workerPermissionMode: 'auto',
     });
-    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'plugin-w', agent: 'codex' });
+    await service.createWorker({
+      leadSessionId: 'lead-1', role: 'worker', label: 'plugin-w', agent: 'codex',
+      followsWorkerPermissionDefault: true, workerPermissionMode: 'bypassPermissions',
+    });
     expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
       expect.objectContaining({ workerPermissionMode: 'auto' }),
       expect.any(Function),
       expect.any(Function),
     );
+    deps.getActiveTeamByLead = vi.fn(async () => null);
+    await expect(service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', role: 'developer', label: 'dev', workerPermissionMode: 'bypassPermissions',
+    })).resolves.toMatchObject({ ok: true, workerPermissionMode: 'auto' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('skips broadcastSessionCreated when the created Worker inherits hidden state', async () => {
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => activeTeam()),
+    });
+    const create = vi.mocked(deps.createWorkerInTeam);
+    const base = create.getMockImplementation()!;
+    create.mockImplementation(async (params, ...rest) => {
+      const created = await base(params, ...rest);
+      return created.ok ? { ...created, hidden: true } : created;
+    });
+
+    const created = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      agent: 'codex' as AgentKind,
+      label: 'hidden-worker',
+    });
+
+    expect(created).toMatchObject({ ok: true, hidden: true });
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+    expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
   });
 });

@@ -32,7 +32,7 @@ export interface MigrationRuntimeIdentity {
 }
 
 export interface MigrationRuntimeManifest {
-  version: 1;
+  version: 1 | 2;
   legacyBaselineVersion: number;
   migrations: MigrationRuntimeIdentity[];
 }
@@ -85,6 +85,7 @@ export interface MigrationCompatibilityReport {
 export interface RunMigrationReplayOptions {
   drizzleDir: string;
   currentVersion?: number;
+  pending?: MigrationFile[];
   scriptLoader?: (scriptPath: string) => unknown;
   onMigrationStart?: (migration: MigrationFile) => void;
   onMigrationApplied?: (migration: MigrationFile, durationMs: number) => void;
@@ -123,6 +124,7 @@ function writeMigrationRuntimeManifestFile(
   fs.writeFileSync(tempPath, `${JSON.stringify(manifest)}\n`, {
     encoding: 'utf8',
     mode: 0o600,
+    flush: true,
   });
   try {
     fs.renameSync(tempPath, targetPath);
@@ -190,7 +192,7 @@ function readMigrationRuntimeManifest(dbFilePath: string): MigrationRuntimeManif
       fs.readFileSync(migrationRuntimeManifestPath(dbFilePath), 'utf8'),
     ) as MigrationRuntimeManifest;
     if (
-      parsed.version !== 1 ||
+      (parsed.version !== 1 && parsed.version !== 2) ||
       !Number.isSafeInteger(parsed.legacyBaselineVersion) ||
       !Array.isArray(parsed.migrations)
     ) {
@@ -207,12 +209,17 @@ export function prepareMigrationRuntimeManifest(
   dbFilePath: string,
   drizzleDir: string,
   databaseVersion: number,
+  hostWriter = false,
 ): { bootstrappedLegacyBaseline: boolean } {
   if (!Number.isSafeInteger(databaseVersion) || databaseVersion < -1) {
     throw new Error(`invalid database schema_version for runtime manifest: ${databaseVersion}`);
   }
   const expected = createMigrationRuntimeManifest(drizzleDir);
+  if (hostWriter && databaseVersion > (expected.migrations.at(-1)?.seq ?? -1)) {
+    throw new Error('WRITER_UPGRADE_REQUIRED: 请升级 Cindy 后重新启动。');
+  }
   const existing = readMigrationRuntimeManifest(dbFilePath);
+  if (existing?.version === 2 && !hostWriter) throw new Error('HOST_PROFILE_ADOPTED: 请使用新版 Cindy 客户端连接本机 Host。');
   if (existing) {
     const expectedBySeq = new Map(expected.migrations.map((identity) => [identity.seq, identity]));
     const existingBySeq = new Map(existing.migrations.map((identity) => [identity.seq, identity]));
@@ -242,7 +249,7 @@ export function prepareMigrationRuntimeManifest(
   }
 
   const next: MigrationRuntimeManifest = {
-    version: 1,
+    version: hostWriter ? 2 : 1,
     legacyBaselineVersion: existing?.legacyBaselineVersion ?? databaseVersion,
     migrations: expected.migrations,
   };
@@ -282,15 +289,28 @@ export function readSchemaVersion(db: Database.Database): number {
   }
 }
 
+export function readMigrationStartVersion(db: Database.Database): number {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_meta'").get()) {
+    return -1;
+  }
+  const version = readRecordedSchemaVersion(db);
+  if (version === null) throw new Error('invalid migration_meta schema_version');
+  return version;
+}
+
+function readRecordedSchemaVersion(db: Database.Database): number | null {
+  const row = db.prepare(`SELECT value FROM migration_meta WHERE key='schema_version'`).get() as
+    { value: unknown } | undefined;
+  if (!row || typeof row.value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(row.value)) {
+    return null;
+  }
+  const version = Number(row.value);
+  return Number.isSafeInteger(version) ? version : null;
+}
+
 function readSchemaVersionStrict(db: Database.Database): number | null {
   try {
-    const row = db.prepare(`SELECT value FROM migration_meta WHERE key='schema_version'`).get() as
-      { value: unknown } | undefined;
-    if (!row || typeof row.value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(row.value)) {
-      return null;
-    }
-    const version = Number(row.value);
-    return Number.isSafeInteger(version) ? version : null;
+    return readRecordedSchemaVersion(db);
   } catch {
     return null;
   }
@@ -452,7 +472,7 @@ export function runMigrationReplay(
   options: RunMigrationReplayOptions,
 ): MigrationReplayResult {
   const currentVersion = options.currentVersion ?? readSchemaVersion(db);
-  const pending = listPendingMigrations(options.drizzleDir, currentVersion);
+  const pending = options.pending ?? listPendingMigrations(options.drizzleDir, currentVersion);
   const scriptLoader = options.scriptLoader ?? loadScriptWithRequire;
 
   for (const migration of pending) {
@@ -519,7 +539,7 @@ function writeMigrationHistory(
     ).run(seq, fileName, contentHash, Date.now());
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!/no such table/i.test(msg)) {
+    if (!(seq < 26 && msg === 'no such table: migration_history')) {
       onFailure?.({ seq, fileName, contentHash, error: err });
     }
   }

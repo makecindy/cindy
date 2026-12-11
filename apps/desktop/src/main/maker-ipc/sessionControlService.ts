@@ -9,7 +9,17 @@ import type {
   SessionGracefulStopResult,
   SessionTurnControlSnapshot,
 } from '@cindy/maker-core';
-import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  bindTaskActionInput,
+  captureTaskActionGuard,
+  captureTaskActionDeliveryGuard,
+  combineInputGuards,
+  preserveLocalTaskActionDeliveryGuard,
+  hasTaskActionAuthorization,
+  settleTaskActionInput,
+  type TaskActionDeliveryGuard,
+} from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionQueueBlock } from '@cindy/maker-shared/queue';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
@@ -87,6 +97,7 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   queueBlock?: SessionQueueBlock;
   localAppToolPolicy?: import('../../shared/localAgent.js').LocalAppToolPolicy;
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration: number;
   baselineProfile: ToolRuntimeProfile<EngineKind>;
   effectiveProfile: ToolRuntimeProfile<EngineKind>;
@@ -168,7 +179,7 @@ export interface SessionControlServiceDeps {
     action: 'pause' | 'resume' | 'retry' | 'compact';
     instructions?: string;
     beforeMutation: () => Promise<void>;
-    beforeDelivery?: () => Promise<void>;
+    beforeDelivery?: TaskActionDeliveryGuard;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
@@ -302,6 +313,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       action: 'pause' | 'resume' | 'retry' | 'compact';
       instructions?: string;
       beforeMutation?: () => Promise<void>;
+      preserveLocalTaskActionBaseline?: boolean;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<{ ok: true; result: unknown } | Failure<string>> {
       const plugin = params.remotePluginCaller ?? deps.getPluginCaller?.();
@@ -309,8 +321,20 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const actionGuard = captureTaskActionGuard();
       const deliveryGuard = captureTaskActionDeliveryGuard();
       const beforeMutation = async () => { await params.beforeMutation?.(); await actionGuard?.(); plugin?.assertCurrent(); };
-      const beforeDelivery = deliveryGuard
-        ? async () => { await params.beforeMutation?.(); await deliveryGuard(); plugin?.assertCurrent(); }
+      const beforeDelivery: TaskActionDeliveryGuard | undefined = deliveryGuard
+        ? (!params.beforeMutation && !plugin
+            ? deliveryGuard
+            : (() => {
+                const wrapped: TaskActionDeliveryGuard = async () => {
+                  await params.beforeMutation?.();
+                  await deliveryGuard();
+                  plugin?.assertCurrent();
+                };
+                if (params.preserveLocalTaskActionBaseline && !plugin) {
+                  preserveLocalTaskActionDeliveryGuard(wrapped, deliveryGuard);
+                }
+                return wrapped;
+              })())
         : beforeMutation;
       const missing = await ensureTarget(params.targetSessionId);
       await beforeMutation();

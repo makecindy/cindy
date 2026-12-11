@@ -1,6 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { list as listMessages } from '@/lib/messageService';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   __resetStickySessionOriginForTest,
@@ -26,6 +31,7 @@ vi.mock('@/lib/messageService', () => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({
+  get: vi.fn(async () => { throw new Error('[NOT_FOUND] Session not found'); }),
   touchUserSend: vi.fn(async () => {}),
   update: vi.fn(async () => ({})),
 }));
@@ -84,14 +90,25 @@ import {
   makerChatStore,
   type QueuedMessage,
 } from '@/lib/makerChatStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
-import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  hydrateDesktopRemoteOutbox,
+  resetDesktopRemoteOutboxForTest,
+} from '@/lib/desktopRemoteOutbox';
+import {
+  createDesktopRemoteOutboxStore,
+  type DesktopRemoteOutboxMessageRecord,
+} from '../../main/maker-host/remoteOutboxStoreCore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
 import { buildRenderItems } from '../components/chat/MessageStream';
 import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
+import {
+  dispatchDeferredUiAssignment,
+  getRecoverableDeferredUiAssignment,
+  rememberDeferredUiAssignment,
+} from '../features/cc-agent/deferredUiAssignment';
 
 const MODEL = 'claude-opus-4-7';
 const EFFORT = 'medium';
@@ -101,6 +118,7 @@ const WD = 'C:\\workspace';
 let projectionHandler: ((projection: AgentInputProjection) => void) | null = null;
 let messageCreatedHandler: ((payload: unknown) => void) | null = null;
 let messageDeletedHandler: ((payload: unknown) => void) | null = null;
+let remotePushHandler: ((payload: unknown) => void) | null = null;
 let remoteInvoke = vi.fn();
 
 const legacySend = vi.fn(async () => {});
@@ -205,6 +223,7 @@ function installElectronBridge(): void {
   projectionHandler = null;
   messageCreatedHandler = null;
   messageDeletedHandler = null;
+  remotePushHandler = null;
   remoteInvoke = vi.fn().mockResolvedValue(undefined);
   const w = (globalThis as unknown as { window?: Record<string, unknown> });
   if (!w.window) w.window = {};
@@ -238,7 +257,13 @@ function installElectronBridge(): void {
         }),
       },
     },
-    deviceLink: { invoke: remoteInvoke },
+    deviceLink: {
+      invoke: remoteInvoke,
+      onRemotePush: vi.fn((cb: (payload: unknown) => void) => {
+        remotePushHandler = cb;
+        return vi.fn();
+      }),
+    },
     cacheMediaForSession,
     cleanupCachedImages,
     cleanupStagedChatAttachments,
@@ -388,6 +413,75 @@ describe('renderer input queue facade', () => {
     expect(snap.pendingQueue.map((q) => q.text)).toEqual(['hello']);
     expect(snap.messages).toHaveLength(0);
     expect(snap.isFirstMessage).toBe(false);
+  });
+
+  it('recovers a Worker assignment after reloading the persisted first message with a local annotated image', async () => {
+    const leadSessionId = 'lead-with-annotated-image';
+    const identity = { clientId: 'first-message-with-image', createdAt: '2026-12-08T00:00:00.000Z' };
+    const file: AttachedFile = {
+      id: 'first-image',
+      name: 'screenshot.png',
+      path: 'C:\\workspace\\screenshot.png',
+      ext: '.png',
+      category: 'image',
+      mimeType: 'image/png',
+      size: 10,
+      annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }] }],
+    };
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', {
+      ...window,
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const dispatchOrcaUiAssignment = vi.fn(async () => ({ ok: true }));
+    Object.assign(window.electronAPI.maker, { dispatchOrcaUiAssignment });
+    const assignment = {
+      workerSessionId: 'worker-with-image-context',
+      initialTask: 'Inspect the screenshot',
+      snapshotBeforeMs: Date.parse(identity.createdAt),
+      leadMessageClientId: identity.clientId,
+    };
+    rememberDeferredUiAssignment(leadSessionId, assignment);
+
+    expect(await makerChatStore.sendMessage(
+      leadSessionId, 'Look at this', MODEL, EFFORT, PERM, WD, [file], undefined,
+      { firstMessageIdentity: identity },
+    )).toBe(true);
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledOnce();
+    expect(input.enqueue).toHaveBeenCalledOnce();
+    const [, item] = input.enqueue.mock.calls[0];
+    vi.mocked(listMessages).mockResolvedValueOnce([{
+      id: 'persisted-image-message',
+      clientId: item.clientId,
+      sessionId: leadSessionId,
+      role: 'user',
+      content: item.persistedContent,
+      createdAt: item.chatMessage.createdAt!,
+      toolUseId: null,
+      agentMeta: null,
+    }]);
+
+    makerChatStore.reloadMessages(leadSessionId);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(leadSessionId).historyLoaded).toBe(true));
+    const recover = () => getRecoverableDeferredUiAssignment({
+      leadSessionId,
+      messages: makerChatStore.getSnapshot(leadSessionId).messages,
+      remoteRouteUnavailable: false,
+    });
+    expect(recover()).toEqual(assignment);
+    await dispatchDeferredUiAssignment(leadSessionId, recover());
+
+    expect(item.chatMessage).toMatchObject(identity);
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadSessionId, assignment.workerSessionId, assignment.initialTask, assignment.snapshotBeforeMs, true,
+    );
+    expect(recover()).toBeUndefined();
+    expect(input.enqueue).toHaveBeenCalledOnce();
   });
 
   it('marks only dictated composer sends; typed queue items keep their exact shape', async () => {
@@ -540,6 +634,30 @@ describe('renderer input queue facade', () => {
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
       queueEditLocks: [], queueInteractionLocks: [], queueAbortPending: false,
     });
+  });
+
+  it('keeps the newer local queue push when a stamped move reply arrives late', async () => {
+    const sid = 'local-stamped-move-' + crypto.randomUUID();
+    const previousOwner = getDataOwnerGeneration();
+    onTestFinished(() => setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation));
+    setDataOwnerGeneration('queue-owner', 17);
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    makerChatStore.initGlobalListeners();
+    const a = queued('a', 'a');
+    const b = queued('b', 'b');
+    let release!: (value: AgentInputProjection) => void;
+    input.move.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    makerChatStore.moveQueueItem(sid, 'b', 0);
+    expect(input.move).toHaveBeenCalledWith(sid, 'b', 0, undefined, { dataOwnerId: 'queue-owner', ownerGeneration: 17 });
+    projectionHandler?.(projection(sid, { queueSnapshot: { host: 'local', sequence: 6 },
+      pendingQueue: [b, a], queueInteractionLocks: ['drag'] }));
+    if (process.env.F03_SLOW_FS === '1') await new Promise(resolve => setTimeout(resolve, 8));
+    release(projection(sid, { queueSnapshot: { host: 'local', sequence: 5 }, pendingQueue: [a, b],
+      queueInteractionLocks: ['execution-pause'] }));
+    await flushPromises();
+    const snapshot = makerChatStore.getSnapshot(sid);
+    expect(snapshot.queueInteractionLocks).toEqual(['drag']);
+    expect(snapshot.pendingQueue.map(item => item.clientId)).toEqual(['b', 'a']);
   });
 
   it('delegates queue row operations to main input intents', async () => {
@@ -1944,5 +2062,439 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     });
     expect(onAfterRestore).toHaveBeenCalledTimes(1);
     resetDesktopRemoteOutboxForTest();
+  });
+
+  it('avoids remote-outbox remove IPC storm and INVALID_PARAMS across 100 local/remote/long-clientId message_created events while deleting real persisted outbox records', async () => {
+    setDataOwnerGeneration('owner-storm');
+    resetDesktopRemoteOutboxForTest();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outbox-storm-'));
+    try {
+      const store = createDesktopRemoteOutboxStore({
+        resolveOwnerScope: () => 'owner-storm',
+        resolveFilePath: () => path.join(tmpDir, 'desktop-remote-outbox.json'),
+      });
+      const removeErrors: unknown[] = [];
+      const removeSpy = vi.fn(async (params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) => {
+        try {
+          return await store.remove(params);
+        } catch (err) {
+          removeErrors.push(err);
+          throw err;
+        }
+      });
+      const removeSessionSpy = vi.fn(async (sessionId: string) => store.removeSession(sessionId));
+      const w = globalThis as unknown as {
+        window: { electronAPI: Record<string, unknown> };
+      };
+      w.window.electronAPI.remoteOutbox = {
+        list: vi.fn(() => store.list()),
+        upsert: vi.fn((rec: unknown) => store.upsert(rec)),
+        remove: removeSpy,
+        removeSession: removeSessionSpy,
+      };
+
+      makerChatStore.initGlobalListeners();
+      await hydrateDesktopRemoteOutbox('owner-storm');
+
+      const localSid = 'local-session-storm';
+      const remoteSid = 'remote-session-storm';
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteSid);
+
+      const roles = ['user', 'assistant', 'thinking', 'tool_use', 'tool_result', 'error'] as const;
+      const longClientId = `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}async-question:${'1'.repeat(36)}:${'f'.repeat(64)}`;
+      expect(longClientId.length).toBe(140);
+
+      for (let i = 0; i < 100; i += 1) {
+        const isRemote = i >= 50;
+        const clientId =
+          i % 10 === 0
+            ? longClientId
+            : i % 10 === 1
+              ? ''
+              : `msg-${i}`;
+        const role = i % 10 === 0 ? 'user' : roles[i % roles.length]!;
+        const payload = {
+          sessionId: isRemote ? remoteSid : localSid,
+          message: {
+            id: `srv-${i}`,
+            sessionId: isRemote ? remoteSid : localSid,
+            clientId,
+            role,
+            content: `body-${i}`,
+            createdAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+          },
+        };
+        if (isRemote) {
+          remotePushHandler?.({
+            deviceId: 'mac-mini',
+            channel: 'local-db:messages:created',
+            payload,
+          });
+        } else {
+          messageCreatedHandler?.(payload);
+        }
+      }
+      await flushPromises();
+
+      expect(removeSpy).toHaveBeenCalledTimes(0);
+      expect(removeErrors).toEqual([]);
+
+      makerChatStore.purgeSession(localSid);
+      await flushPromises();
+      expect(removeSessionSpy).toHaveBeenCalledTimes(0);
+
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await makerChatStore.sendMessage(remoteSid, 'offline remote send', MODEL, EFFORT, PERM, WD);
+      await flushPromises();
+      const persistedBeforeEcho = await store.list();
+      expect(persistedBeforeEcho).toHaveLength(1);
+      const outboxClientId = persistedBeforeEcho[0]!.clientId;
+
+      remotePushHandler?.({
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-outbox-confirmed',
+            sessionId: remoteSid,
+            clientId: outboxClientId,
+            role: 'user',
+            content: 'offline remote send',
+            createdAt: new Date(1_700_000_200_000).toISOString(),
+          },
+        },
+      });
+      await flushPromises();
+
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeErrors).toEqual([]);
+      expect(await store.list()).toEqual([]);
+
+      remotePushHandler?.({
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-outbox-confirmed-dup',
+            sessionId: remoteSid,
+            clientId: outboxClientId,
+            role: 'user',
+            content: 'offline remote send',
+            createdAt: new Date(1_700_000_201_000).toISOString(),
+          },
+        },
+      });
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await makerChatStore.sendMessage(remoteSid, 'offline session wipe', MODEL, EFFORT, PERM, WD);
+      await flushPromises();
+      expect(await store.list()).toHaveLength(1);
+
+      makerChatStore.purgeSession(remoteSid);
+      await flushPromises();
+      expect(removeSessionSpy).toHaveBeenCalledTimes(1);
+      expect(await store.list()).toEqual([]);
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up pre-hydration remote user outbox records on echo while ignoring local, non-user, and over-limit events', async () => {
+    setDataOwnerGeneration('owner-prehydrate');
+    resetDesktopRemoteOutboxForTest();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outbox-prehydrate-'));
+    try {
+      const store = createDesktopRemoteOutboxStore({
+        resolveOwnerScope: () => 'owner-prehydrate',
+        resolveFilePath: () => path.join(tmpDir, 'desktop-remote-outbox.json'),
+      });
+      const remoteSid = 'remote-prehydrate-session';
+      const diskClientId = 'persisted-before-restart';
+      await store.upsert({
+        kind: 'message',
+        id: `message:${remoteSid}:${diskClientId}`,
+        deviceId: 'mac-mini',
+        sessionId: remoteSid,
+        clientId: diskClientId,
+        createdAt: 1000,
+        updatedAt: 1000,
+        localSeq: 1,
+        deliveryMode: 'queue',
+        state: 'queued',
+        queued: {
+          clientId: diskClientId,
+          content: 'queued before restart',
+          createdAt: '2026-12-09T00:00:00.000Z',
+        },
+      });
+
+      const removeErrors: unknown[] = [];
+      const removeSpy = vi.fn(async (params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) => {
+        try {
+          return await store.remove(params);
+        } catch (err) {
+          removeErrors.push(err);
+          throw err;
+        }
+      });
+      const w = globalThis as unknown as {
+        window: { electronAPI: Record<string, unknown> };
+      };
+      w.window.electronAPI.remoteOutbox = {
+        list: vi.fn(() => store.list()),
+        upsert: vi.fn((rec: unknown) => store.upsert(rec)),
+        remove: removeSpy,
+        removeSession: vi.fn((sessionId: string) => store.removeSession(sessionId)),
+      };
+
+      makerChatStore.initGlobalListeners();
+
+      const longClientId = `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}async-question:${'2'.repeat(36)}:${'e'.repeat(64)}`;
+      messageCreatedHandler?.({
+        sessionId: 'local-prehydrate',
+        message: {
+          id: 'srv-local',
+          sessionId: 'local-prehydrate',
+          clientId: 'local-user-1',
+          role: 'user',
+          content: 'local message',
+          createdAt: '2026-12-09T00:00:01.000Z',
+        },
+      });
+      remotePushHandler?.({
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-remote-assistant',
+            sessionId: remoteSid,
+            clientId: 'assistant-1',
+            role: 'assistant',
+            content: 'reply',
+            createdAt: '2026-12-09T00:00:02.000Z',
+          },
+        },
+      });
+      remotePushHandler?.({
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-remote-long',
+            sessionId: remoteSid,
+            clientId: longClientId,
+            role: 'user',
+            content: 'answered',
+            createdAt: '2026-12-09T00:00:03.000Z',
+          },
+        },
+      });
+      await flushPromises();
+
+      expect(removeSpy).toHaveBeenCalledTimes(0);
+      expect(removeErrors).toEqual([]);
+      expect(await store.list()).toHaveLength(1);
+
+      remotePushHandler?.({
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-remote-disk',
+            sessionId: remoteSid,
+            clientId: diskClientId,
+            role: 'user',
+            content: 'queued before restart',
+            createdAt: '2026-12-09T00:00:04.000Z',
+          },
+        },
+      });
+      await flushPromises();
+
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeErrors).toEqual([]);
+      expect(await store.list()).toEqual([]);
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up cross-window persisted remote outbox records on explicit /clear, removeFromQueue, and remote purge after empty hydration', async () => {
+    setDataOwnerGeneration('owner-cross-win');
+    resetDesktopRemoteOutboxForTest();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outbox-cross-win-'));
+    try {
+      const store = createDesktopRemoteOutboxStore({
+        resolveOwnerScope: () => 'owner-cross-win',
+        resolveFilePath: () => path.join(tmpDir, 'desktop-remote-outbox.json'),
+      });
+      const removeSpy = vi.fn(
+        (params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) =>
+          store.remove(params),
+      );
+      const removeSessionSpy = vi.fn((sessionId: string) => store.removeSession(sessionId));
+      const w = globalThis as unknown as {
+        window: { electronAPI: Record<string, unknown> };
+      };
+      w.window.electronAPI.remoteOutbox = {
+        list: vi.fn(() => store.list()),
+        upsert: vi.fn((rec: unknown) => store.upsert(rec)),
+        remove: removeSpy,
+        removeSession: removeSessionSpy,
+      };
+
+      makerChatStore.initGlobalListeners();
+      await hydrateDesktopRemoteOutbox('owner-cross-win');
+
+      const remoteClearSid = 'remote-cross-win-clear';
+      const remoteQueueSid = 'remote-cross-win-queue';
+      const remotePurgeSid = 'remote-cross-win-purge';
+      const localSid = 'local-cross-win';
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteClearSid);
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteQueueSid);
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remotePurgeSid);
+
+      for (const [idx, [sid, cid]] of [
+        [remoteClearSid, 'c-win-a-clear'],
+        [remoteQueueSid, 'c-win-a-queue'],
+        [remotePurgeSid, 'c-win-a-purge'],
+      ].entries()) {
+        await store.upsert({
+          kind: 'message',
+          id: `message:${sid}:${cid}`,
+          deviceId: 'mac-mini',
+          sessionId: sid,
+          clientId: cid,
+          createdAt: 1000 + idx,
+          updatedAt: 1000 + idx,
+          localSeq: idx + 1,
+          deliveryMode: 'queue',
+          state: 'queued',
+          queued: {
+            clientId: cid,
+            content: `from window A ${idx}`,
+            createdAt: '2026-12-09T00:00:00.000Z',
+          },
+        });
+      }
+      expect(await store.list()).toHaveLength(3);
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        const sid = typeof args[0] === 'string' ? args[0] : '';
+        if (channel === 'maker:input:clear-session' || channel === 'maker:input:remove') {
+          return projection(sid);
+        }
+        return undefined;
+      });
+
+      await makerChatStore.clearSession(localSid);
+      makerChatStore.removeFromQueue(localSid, 'local-q-1');
+      makerChatStore.purgeSession(localSid);
+      await flushPromises();
+      expect(removeSpy).not.toHaveBeenCalled();
+      expect(removeSessionSpy).not.toHaveBeenCalled();
+
+      await makerChatStore.clearSession(remoteClearSid);
+      await flushPromises();
+      expect((await store.list()).map((r) => r.sessionId)).toEqual([remoteQueueSid, remotePurgeSid]);
+
+      makerChatStore.removeFromQueue(remoteQueueSid, 'c-win-a-queue');
+      await flushPromises();
+      expect((await store.list()).map((r) => r.sessionId)).toEqual([remotePurgeSid]);
+
+      makerChatStore.purgeSession(remotePurgeSid);
+      await flushPromises();
+      expect(await store.list()).toEqual([]);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeSessionSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries failed remote outbox remove on subsequent handleMessageCreatedRaw echo and deletes disk record', async () => {
+    setDataOwnerGeneration('owner-echo-retry');
+    resetDesktopRemoteOutboxForTest();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outbox-echo-retry-'));
+    try {
+      const store = createDesktopRemoteOutboxStore({
+        resolveOwnerScope: () => 'owner-echo-retry',
+        resolveFilePath: () => path.join(tmpDir, 'desktop-remote-outbox.json'),
+      });
+      let failFirstRemove = true;
+      const removeSpy = vi.fn(
+        async (params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) => {
+          if (failFirstRemove) {
+            failFirstRemove = false;
+            throw new Error('[PRECONDITION_FAILED] transient boundary');
+          }
+          return store.remove(params);
+        },
+      );
+      const w = globalThis as unknown as {
+        window: { electronAPI: Record<string, unknown> };
+      };
+      w.window.electronAPI.remoteOutbox = {
+        list: vi.fn(() => store.list()),
+        upsert: vi.fn((rec: unknown) => store.upsert(rec)),
+        remove: removeSpy,
+        removeSession: vi.fn((sessionId: string) => store.removeSession(sessionId)),
+      };
+
+      makerChatStore.initGlobalListeners();
+      await hydrateDesktopRemoteOutbox('owner-echo-retry');
+
+      const remoteSid = 'remote-echo-retry';
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteSid);
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await makerChatStore.sendMessage(remoteSid, 'must retry remove', MODEL, EFFORT, PERM, WD);
+      await flushPromises();
+      const persisted = await store.list();
+      expect(persisted).toHaveLength(1);
+      const outboxClientId = persisted[0]!.clientId;
+
+      const echoPayload = {
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-retry-1',
+            sessionId: remoteSid,
+            clientId: outboxClientId,
+            role: 'user',
+            content: 'must retry remove',
+            createdAt: '2026-12-09T00:00:05.000Z',
+          },
+        },
+      };
+
+      remotePushHandler?.(echoPayload);
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(await store.list()).toHaveLength(1);
+
+      remotePushHandler?.(echoPayload);
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(2);
+      expect(await store.list()).toEqual([]);
+
+      remotePushHandler?.(echoPayload);
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

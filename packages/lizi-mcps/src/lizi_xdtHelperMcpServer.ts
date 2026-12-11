@@ -53,6 +53,10 @@ import {
   registerCreateTaskWorktreeTool,
   type CreateTaskWorktreeCallback,
 } from './xdt-helper/create_task_worktree.js';
+import {
+  registerHibernateTaskWorktreeTool,
+  type HibernateTaskWorktreeCallback,
+} from './xdt-helper/hibernate_task_worktree.js';
 import { registerProjectManagementTools, type ProjectManagementCallbacks } from './xdt-helper/project_management.js';
 import {
   registerGetCapabilitiesTool,
@@ -121,6 +125,7 @@ import {
   type BotCapabilityCallbacks,
 } from './xdt-helper/bot_capabilities.js';
 import { registerTeammateSkillReader } from './xdt-helper/teammate_skills.js';
+import { resolveHistoryScope } from './xdt-helper/_history_scope.js';
 import type { XdtHelperHistoryDeps } from './xdt-helper/_history_types.js';
 import type { SessionQueueDeps } from './xdt-helper/list_session_queue.js';
 import type { SessionControlDeps } from './xdt-helper/session_control.js';
@@ -190,7 +195,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
     '排队消息控制（update/cancel/steer/move_session_queued_message）、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session：暂停/恢复/重试/压缩）、运行探针与运行设置（get_session_runtime / set_session_runtime，含权限档）支持本机与同账号跨电脑（deviceId::sessionId）；',
     '原生任务包导入（import_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；加密包与未指定目录的项目包交原生向导完成；',
-    '改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
+    '改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）与休眠空闲任务托管 worktree 检出目录（hibernate_task_worktree）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
   ].join(''),
   github: [
     '读取 PR、CI、评审变化与详情，按 PR 查找关联任务，明确管理任务关联。',
@@ -218,6 +223,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
   handoff: [
     '用于跨任务发消息，或为独立业务工作流新建用户侧边栏可见的普通任务（只服务当前任务的临时检查、复核或子步骤优先用引擎原生 subagent，多 worker 协同用 cindy_orca）。',
+    '发给已有任务前拿不准它在做什么或有没有排队时，先用 history/get_task_digest（有排队时再看 history/list_session_queue）；支持 delivery="queue"（默认，空闲立即执行、忙碌排队，入队回执可读时附带排队位置与其它排队消息）或 delivery="steer"（纠偏、改方向或补充当前依赖的关键信息时优先同轮插话，空闲自动启动、不支持或边界忙时安全回退排队）。',
     '新建普通任务默认在本机；宿主支持跨电脑新建时，可用 device 指定任务和文件所在电脑。',
     '新建可指定 title；',
     '本机省略 project_path 继承来源归属（来源不绑项目时按执行目录所在的已登记可见项目归属），传已有项目路径切换项目，传 null 创建不绑项目的任务。',
@@ -440,7 +446,13 @@ function registerBotMessagingEntries(
       const callerSessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
       if (!callerSessionId) return errorPayload('NOT_A_BOT_SESSION', 'An active Cindy task is required');
       const result = await deps.botMessaging!.listAgents!({ callerSessionId });
-      return result.ok ? okPayload(result) : errorPayload(result.errorCode, result.message);
+      if (!result.ok) return errorPayload(result.errorCode, result.message);
+      return okPayload({
+        ...result,
+        hint: '若当前任务可用 send_to_session，将所选行的完整 session_id 原样传给 target_session_id（保留远端设备前缀），消息填入 message。' +
+          '缺少 session_id 或工具不可用时停止投递，省略 target_session_id 会新建任务。' +
+          '原生 SendMessage 的收件人请查原生 ListAgents，勿用本名单的 name 或 id 猜地址。',
+      });
     },
   });
 }
@@ -470,6 +482,7 @@ export type ControlDispatchOutcome =
     };
 
 export interface XdtHelperMcpDeps {
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   terminal?: TerminalToolCallbacks;
   files?: FileToolCallbacks;
   storage?: StorageToolCallbacks;
@@ -509,6 +522,7 @@ export interface XdtHelperMcpDeps {
   createProject?: CreateProjectCallback;
   moveSession?: MoveSessionCallback;
   createTaskWorktree?: CreateTaskWorktreeCallback;
+  hibernateTaskWorktree?: HibernateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
@@ -670,6 +684,12 @@ function createXdtHelperCore(
       createTaskWorktree: deps.createTaskWorktree,
     });
   }
+  if (deps.hibernateTaskWorktree) {
+    registerHibernateTaskWorktreeTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      hibernateTaskWorktree: deps.hibernateTaskWorktree,
+    });
+  }
   if (deps.renameSessions) {
     registerRenameSessionsTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
@@ -740,7 +760,20 @@ function createXdtHelperCore(
     registerListDispatchedTasksTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
-    registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));
+    const readRuntime = deps.sessionControl?.getSessionRuntime;
+    const queueDeps: SessionQueueDeps = readRuntime && !deps.sessionQueue.getSessionRuntime
+      ? {
+          ...deps.sessionQueue,
+          getSessionRuntime: async (params) => {
+            const runtimeTool = registry.get('get_session_runtime');
+            if (runtimeTool && !toolAllowed(await allowedSurface(), runtimeTool)) {
+              return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'unavailable' };
+            }
+            return readRuntime(params);
+          },
+        }
+      : deps.sessionQueue;
+    registerListSessionQueueTool(registry, queueDeps, () => resolveLiziMcpSessionContext(sessionCtx));
   }
   if (deps.sessionControl) {
     const controlDeps: SessionControlDeps = {
@@ -778,6 +811,7 @@ function createXdtHelperCore(
   });
 
   if (deps.sendToSession) {
+    const listQueueTool = registry.get('list_session_queue');
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
@@ -785,6 +819,21 @@ function createXdtHelperCore(
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
+      ...(deps.sessionQueue
+        ? {
+            listSessionQueue: deps.sessionQueue.listSessionQueue,
+            canInspectQueue: async (targetSessionId: string) => {
+              if (listQueueTool && !toolAllowed(await allowedSurface(), listQueueTool)) return false;
+              if (!deps.history?.resolveSessionScope) return true;
+              const scope = await resolveHistoryScope(
+                deps.history,
+                () => resolveLiziMcpSessionContext(sessionCtx),
+                [targetSessionId],
+              );
+              return scope.ok && scope.deniedSessionIds.length === 0;
+            },
+          }
+        : {}),
       ...(sessionUrl ? { sessionUrl } : {}),
     });
   }
@@ -865,7 +914,9 @@ function createXdtHelperCore(
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
   }, allowedSurface);
-  return { registry, allowedSurface, discoverySurface, call };
+  const invoke: typeof call = (name, args, signal) => name === 'send_to_session' && deps.withInputAttempt
+    ? deps.withInputAttempt(() => call(name, args, signal)) : call(name, args, signal);
+  return { registry, allowedSurface, discoverySurface, call: invoke };
 }
 
 function buildXdtHelperHostTools(

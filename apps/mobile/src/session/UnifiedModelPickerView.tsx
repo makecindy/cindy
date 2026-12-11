@@ -107,6 +107,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
 }) {
   const disabled = busy || row.disabled;
   const quick = rowQuick?.optionsOf(row) ?? null;
+  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -176,7 +177,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
             row.remoteDevice?.name,
             mobileAgentLabel(row.config.agent),
             row.subtitle,
-            row.sourceUnavailableReason,
+            notice,
             row.config.fast ? t("models.options.fastMode") : null,
             row.quotaLabel,
           ].filter(Boolean).join(", ")}
@@ -220,8 +221,8 @@ const AndroidModelRow = memo(function AndroidModelRow({
                 {origin}
               </Text>
             ) : null}
-            {row.sourceUnavailableReason ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{row.sourceUnavailableReason}</Text>
+            {notice ? (
+              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -1653,6 +1654,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const modelRow = (row: UnifiedMobileRow, layout: Pick<ModelPickerGroupLayout, "mixed" | "showRowQuota">) => {
     const disabled = p.busy || row.disabled;
     const quick = p.rowQuick?.optionsOf(row) ?? null;
+    const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
     const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
     const origin = layout.mixed
       ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -1672,7 +1674,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             row.remoteDevice?.name,
             mobileAgentLabel(row.config.agent),
             row.subtitle,
-            row.sourceUnavailableReason,
+            notice,
             row.config.fast ? t("models.options.fastMode") : null,
             row.quotaLabel,
           ]
@@ -1718,8 +1720,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 {origin}
               </Text>
             ) : null}
-            {row.sourceUnavailableReason ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{row.sourceUnavailableReason}</Text>
+            {notice ? (
+              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>

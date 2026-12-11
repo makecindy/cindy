@@ -17,10 +17,12 @@ import {
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   getRemoteSessionActivity,
+  reconcileRemoteLegacyErrorTurn,
   removeRemoteSessionActivityForDevice,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -604,6 +606,79 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps optimistic suppression and queues replay on DEVICE_UNRESPONSIVE without hammering or replaying while unresponsive', async () => {
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed' as const,
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-unresp',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      deviceLinkInvokeMock.mockRejectedValue(
+        new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device dev1 is unresponsive (circuit open)'),
+      );
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      deviceLinkInvokeMock.mockClear();
+      unresponsiveDevicesStore.apply('dev1', true);
+      flushPendingRemoteReceiptsForDevice('dev1');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
+      unresponsiveDevicesStore.apply('dev1', false);
+      deviceLinkInvokeMock.mockResolvedValue(undefined as never);
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith(
+        'dev1',
+        'notification:clear-session-attention',
+        ['rs1', 'explicit'],
+      );
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
+
+  it('drains a late-rejected DEVICE_UNRESPONSIVE receipt if a recovery flush already ran while in flight', async () => {
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed' as const,
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-late',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      let rejectFirst!: (err: Error) => void;
+      deviceLinkInvokeMock
+        .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectFirst = reject; }))
+        .mockResolvedValue(undefined as never);
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+
+      flushPendingRemoteReceiptsForDevice('dev1');
+      rejectFirst(new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(2);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
 });
 
 describe('sessionAttentionStore restart persistence (done only)', () => {
@@ -677,5 +752,112 @@ describe('sessionAttentionStore restart persistence (done only)', () => {
     const fresh = await import('@/lib/sessionAttentionStore');
     fresh.hydrateSessionAttentionForOwner('att-alice');
     expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
+});
+
+describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+  });
+
+  afterEach(() => {
+    clearSessionAttentionMany(['exp-1', 'exp-2', 'exp-done'], { intent: 'explicit' });
+    removeRemoteSessionActivityForDevice('dev-exp');
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('auto-clears local error attention after 4 hours without extending on idempotent re-marks', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-1', 'error');
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    addSessionAttention('exp-1', 'error');
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2 - 1);
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    ipcClearMock.mockClear();
+    vi.advanceTimersByTime(1);
+    expect(getSessionAttentionKind('exp-1')).toBeUndefined();
+    expect(ipcClearMock).toHaveBeenCalledWith('exp-1', 'explicit');
+  });
+
+  it('refreshes the 4-hour error deadline when a newer occurredAtMs is supplied and cancels timer on non-error transition', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-2', 'error');
+    addSessionAttention('exp-done', 'error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    addSessionAttention('exp-2', 'error', undefined, { occurredAtMs: Date.now() });
+    addSessionAttention('exp-done', 'done');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    expect(getSessionAttentionKind('exp-2')).toBe('error');
+    expect(getSessionAttentionKind('exp-done')).toBe('done');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    expect(getSessionAttentionKind('exp-2')).toBeUndefined();
+    expect(getSessionAttentionKind('exp-done')).toBe('done');
+  });
+
+  it('keeps interruption attention after a terminal error deadline would have elapsed', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-1', 'error');
+    addSessionAttention('exp-1', 'error', undefined, { expires: false });
+    addSessionAttention('exp-1', 'error');
+    ipcClearMock.mockClear();
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS);
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+    expect(ipcClearMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'timestamp', 'future'])('expires remote errors at the original deadline without a remote clear frame (%s)', async (source) => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    const remainingMs = source === 'timestamp' ? 60_000 : SESSION_ERROR_ATTENTION_TTL_MS;
+    const firstTurnStartedAt = Date.now() - 1000;
+    const activity = {
+      sessionId: 'rs-exp',
+      phase: 'error',
+      attention: true,
+      compactDetail: 'boom',
+      ...(source === 'timestamp' ? { lastActivityAtMs: Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs } : {}),
+      ...(source === 'future' ? { lastActivityAtMs: Date.now() + 5 * 60 * 60 * 1000 } : {}),
+    };
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+
+    vi.advanceTimersByTime(remainingMs - 1);
+    applyRemoteSessionActivity('dev-exp', { ...activity, compactDetail: 'replayed error' }, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+
+    vi.advanceTimersByTime(1);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+
+    if (source === 'legacy') {
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: firstTurnStartedAt, lastTurnEndedAt: firstTurnStartedAt + 1,
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: Date.now() - 1000, lastTurnEndedAt: Date.now(),
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+    }
+
+    applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
+    applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
   });
 });

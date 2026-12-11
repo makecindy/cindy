@@ -10,9 +10,10 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  errorInstanceId?: string;
   message?: string;
   sdkError?: string;
   reason?: string;
@@ -24,6 +25,7 @@ export interface InterruptedTurnErrorSignals {
   usageLimit?: boolean;
   usageResetAt?: number;
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
+  providerGroupMemberBlocked?: 'paused' | 'removed';
   codexErrorInfo?: string;
   providerId?: string | null;
   hasRecoverableSessionContext?: boolean;
@@ -182,6 +184,8 @@ const ACP_TRANSIENT_INVALID_ARGUMENT_RE =
 
 export const ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
   const status = signals.errorStatus;
   if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
@@ -243,6 +247,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return false;
   }
+  if (signals.toolLoop || signals.outputLimit) return false;
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
@@ -252,7 +257,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return true;
   }
-  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
+  if (reason.length > 0 && reason !== 'acp-request-failed' && reason !== UPSTREAM_SERVER_ERROR_REASON) return false;
   if (
     signals.usageLimit === true ||
     signals.codexErrorInfo === 'usageLimitExceeded' ||
@@ -267,6 +272,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return signals.hasRecoverableSessionContext !== false;
   }
   if (status !== undefined && status >= 400 && status < 500) return false;
+  if (reason === UPSTREAM_SERVER_ERROR_REASON) return true;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;

@@ -150,6 +150,7 @@ it('uses the new locale for cards published after a locale-only refresh', async 
   const owner = {};
   const records: McpAppRecord[] = [];
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner, config: readAppServer,
     readCard: async () => { throw new Error('no existing card'); },
     writeCard: async (_session, _client, record) => { records.push(record); },
@@ -339,6 +340,7 @@ it('revokes old Views and transports when the approved package moves directories
     const client = await connection.getClient();
     const tool = (await connection.tools())[0];
     host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner, config: readAppServer,
       readCard: async () => ({ version: 1, serverId: before.id,
         serverRevision: appServerRevision(before), resourceUri: 'ui://form', tool,
@@ -401,6 +403,7 @@ it('opens an already approved pre-assetRoot installation without changing its gr
     expect(config.plugin!.browserFeatures(uri)).toBeUndefined();
     const owner = {};
     host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner, config: id => configs.get(id)?.(),
       readCard: async () => { throw new Error('unexpected card read'); },
       writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
@@ -507,6 +510,7 @@ it('verifies plugin apps in one receipt read with zero market or migration ledge
 
     const owner = {};
     host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: (id) => configs.get(id)?.(),
       readCard: async () => { throw new Error('unused'); },
@@ -710,6 +714,7 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
   let revokeDuringAsync = false;
   let cardRevokeDuringAsync = false;
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: (id) => (id === config.id ? config : undefined),
     readCard: async () => {
@@ -760,6 +765,7 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
     f2.refresh();
     const config2 = state.configs.get(pluginAppServerId(f2.ghost))!();
     const host2 = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: (id) => (id === config2.id ? config2 : undefined),
       readCard: async () => {

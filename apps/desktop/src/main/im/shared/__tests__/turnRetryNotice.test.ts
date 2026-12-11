@@ -425,6 +425,14 @@ describe('额度类终态错误', () => {
     );
   });
 
+  it('按结构化原因向渠道说明本次请求超出预算', () => {
+    const message = 'This request exceeds the available budget.';
+    const error = { reason: 'request_budget_exceeded', message };
+    expect(terminalErrorText(error, PERSONAL)).toBe('本次请求超出可用预算。');
+    expect(terminalErrorText(error)).toBe('本次请求超出可用预算。');
+    expect(terminalErrorText({ message }, PERSONAL)).toBe(message);
+  });
+
   it('不外发上游原文，显示标签中的敏感信息仍脱敏', () => {
     const text = terminalErrorText({ message: 'insufficient_quota for key sk-abcdefghijklmnop' },
       { ...PERSONAL, taskLabel: 'key sk-abcdefghijklmnop' });
@@ -491,11 +499,11 @@ describe('控制文案跟随界面语言', () => {
       { surface: 'official', providerLabel: 'OpenAI', taskLabel: 'Fix login (12345678)' },
     );
     expect(text.split('\n')).toEqual([
-      '⚠️ Provider limit reached: “OpenAI” has reached the spending cap set by the workspace owner, so this task can\'t continue for now.',
+      '⚠️ Provider limit reached: “OpenAI” has reached the spending cap set by the workspace owner, so this session can\'t continue for now.',
       'Source: official bot',
-      'Task: Fix login (12345678)',
+      'Session: Fix login (12345678)',
       'Ask a workspace admin to adjust the spending cap, or switch to another provider.',
-      'Open this task in Cindy, switch the provider or model, then come back and resend this message.',
+      'Open this session in Cindy, switch the provider or model, then come back and resend this message.',
     ]);
     expect(text.startsWith(quotaFailureNoticePrefix())).toBe(true);
   });
@@ -596,7 +604,7 @@ describe('远端电脑与设备互联终态错误本地化', () => {
       taskLabel: 'Cindy (285484a6)',
     });
     expect(enText).toContain('“Cindy’s Mac mini”');
-    expect(enText).toContain('send /new to start a new task');
+    expect(enText).toContain('send /new to start a new session');
     expect(enText).not.toContain('REMOTE_AGENT_OFFLINE');
   });
 

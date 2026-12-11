@@ -302,7 +302,9 @@ export async function removeBotProfileFolder(
   userDataDir: string,
   botId: string,
   legacyUserDataDir?: string,
+  assertWritable?: () => void,
 ): Promise<void> {
+  assertWritable?.();
   await fs.rm(botProfileDir(userDataDir, botId), { recursive: true, force: true });
   if (!legacyUserDataDir || path.resolve(userDataDir) === path.resolve(legacyUserDataDir)) return;
   for (const legacyDir of [
@@ -310,6 +312,7 @@ export async function removeBotProfileFolder(
     path.join(legacyUserDataDir, 'bot-skills', botDirName(botId)),
   ]) {
     if (await legacyOwnerClaimMatches(legacyDir, userDataDir)) {
+      assertWritable?.();
       await fs.rm(legacyDir, { recursive: true, force: true });
     }
   }
@@ -319,6 +322,18 @@ export interface BotProfileFolderSeed {
   identitySource: string;
   userContextSource: string;
   config: Record<string, unknown>;
+}
+
+export async function seedMissingBotProfileFiles(
+  userDataDir: string,
+  botId: string,
+  seed: BotProfileFolderSeed,
+  assertWritable?: () => void,
+): Promise<boolean> {
+  const at = (relative: string) => resolveInside(userDataDir, botId, relative);
+  await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource, assertWritable);
+  await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`, assertWritable);
+  return writeTextIfAbsent(at(SLOT.soul), seed.identitySource, assertWritable);
 }
 
 export interface BotProfileFolderMigration {
@@ -344,9 +359,7 @@ export async function migrateBotProfileFolder(
     await fs.access(soulPath);
   } catch {
     try {
-      await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource, assertWritable);
-      await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`, assertWritable);
-      seeded = await writeTextIfAbsent(soulPath, seed.identitySource, assertWritable);
+      seeded = await seedMissingBotProfileFiles(userDataDir, botId, seed, assertWritable);
     } catch (cause) {
       seedFailure = cause;
     }

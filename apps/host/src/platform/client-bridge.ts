@@ -1,3 +1,4 @@
+import { isRetiredDesktop, type DesktopIdentity } from './desktop-process-presence.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -14,6 +15,8 @@ export function createPlatformClientBridge(options: {
   assertCurrent(): void;
   ownerId: string;
   profileDir?: string;
+  isRetired?(identity: DesktopIdentity): Promise<boolean>;
+  onExecutorAttach?(identity: DesktopIdentity): () => void;
   uploadRoots?(id: string): Promise<string[]>;
 }) {
   let current: (PlatformIdentity & { socket: WebSocket }) | null = null;
@@ -38,13 +41,16 @@ export function createPlatformClientBridge(options: {
 
   let attaching = false;
   const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
-    isRetired: async ({ pid }: { pid: number }) => {
-      try { process.kill(pid, 0); return false; }
-      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-    },
+    isRetired: options.isRetired ?? (async (identity: DesktopIdentity) => isRetiredDesktop(identity)),
   });
   return {
     call: gate.call,
+    callReviewWindow(peer: string, request: Record<string, unknown>, signal: AbortSignal) {
+      const status = gate.status();
+      if (!current || current.id !== peer || current.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
+        throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      return gate.call(request, { signal });
+    },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();
       const selected = current;
@@ -132,10 +138,13 @@ export function createPlatformClientBridge(options: {
           gate.reconnect(executor, identity.frozen === true);
         } else {
           if (current) { await gate.retireLost(current); current = null; }
+          if (socket.readyState !== WebSocket.OPEN) throw Error('PLATFORM_CLIENT_INVALID');
           gate.attach(executor);
         }
         current = selected;
+        const disconnected = options.onExecutorAttach?.(identity);
         socket.once('close', () => {
+          disconnected?.();
           try { if (current === selected) gate.lost(selected); } catch { }
         });
       } catch (error) { rpc?.close(); socket.terminate(); throw error; }
