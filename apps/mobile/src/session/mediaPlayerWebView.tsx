@@ -172,10 +172,14 @@ export function RemoteMediaPlayerWebView({
           logPlayerFailure('media player process terminated', {});
           if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
-        onRenderProcessGone={externalAudioControls ? () => {
+        onRenderProcessGone={() => {
           logPlayerFailure('media player process terminated', {});
-          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-        } : undefined}
+          if (externalAudioControls || kind === 'audio') {
+            onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          } else {
+            setReloadGeneration((value) => (value < 1 ? value + 1 : value));
+          }
+        }}
         onMessage={handleMessage}
         originWhitelist={['*']}
         scrollEnabled={false}

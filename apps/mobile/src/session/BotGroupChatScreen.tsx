@@ -454,6 +454,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   useEffect(() => { if (diagramInvalid) closeDiagram(); }, [diagramInvalid, closeDiagram]);
   const richContent = useMemo(() => Platform.OS === 'android' ? new RichContentRuntime() : null, [viewportOwner]);
   useEffect(() => () => richContent?.clear(), [richContent]);
+  useEffect(() => {
+    if (!focused || !foreground) richContent?.clearPending();
+  }, [focused, foreground, richContent]);
   useEffect(closeDiagram, [focused, foreground, viewportOwner, closeDiagram]);
   const [awayFromBottom, setAwayFromBottom] = useState<{ owner: string; value: boolean } | null>(null);
   const isAwayFromBottom = awayFromBottom?.owner === viewportOwner && awayFromBottom.value;
@@ -1786,7 +1789,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
       onLayout={event => { scroll?.props.onLayout?.(event); updateGeometry(); }}
       onContentSizeChange={(width, height) => { scroll?.props.onContentSizeChange?.(width, height); updateGeometry(); }}
       alignItemsAtEnd={scroll?.alignItemsAtEnd} maintainScrollAtEnd={false}
-      estimatedItemSize={180} drawDistance={500} recycleItems={false} />
+      estimatedItemSize={180} drawDistance={Platform.OS === 'android' ? 360 : 500} recycleItems={false} />
   </GroupCellLayout.Provider>;
 }
 

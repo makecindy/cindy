@@ -243,6 +243,22 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('wrong');
 });
 
+it('recovers bounded once for math and exposes retry for mermaid when the Android render process is killed', () => {
+  render('math', 'a+b=c'); tick();
+  expect(state.mounts).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(2);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(2);
+
+  render('mermaid', 'graph LR; A-->B'); tick();
+  const mermaidMounts = state.mounts;
+  expect(state.live).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.live).toBe(0);
+  expect(state.mounts).toBe(mermaidMounts);
+});
+
 it('keeps full-screen diagrams live and exports through the original request/response handle', async () => {
   const ref = createRef<MermaidDiagramWebViewHandle>();
   act(() => root.render(createElement(RichContentContext.Provider, { value: runtime },
