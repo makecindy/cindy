@@ -45,6 +45,7 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     firstMessage: QueuedRemoteMessage,
     updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+    sendAtMs?: number,
   ): Promise<
     | { kind: 'unsupported' }
     | { kind: 'paused' }
@@ -382,10 +383,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             planMode: record.creation!.planModeArm,
           },
         };
-        if (record.sendAtMs === undefined) {
-          await update({ sendAtMs: Date.now() });
-          if (!current(record) || !deps.canRun(record)) return;
-        }
+        const attemptSendAtMs = record.sendAtMs ?? Date.now();
         const applyAtomicProjection = deps.bindProjection(record);
         const outcome = await deps.createSessionAndEnqueue(
           record,
@@ -394,6 +392,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             await update(patch);
             return record;
           },
+          attemptSendAtMs,
         );
         if (!current(record)) return;
         if (outcome.kind === 'paused') {
@@ -422,7 +421,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             prepared: atomicPrepared,
             retrySafe: true,
             enqueueStarted: true,
-            sendAtMs: record.sendAtMs ?? Date.now(),
+            sendAtMs: record.sendAtMs ?? attemptSendAtMs,
             state: 'host-owned',
             retryAfterConfirmedMiss: undefined,
             error: undefined,

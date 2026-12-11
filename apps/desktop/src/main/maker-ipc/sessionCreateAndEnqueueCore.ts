@@ -147,6 +147,17 @@ function normalizeEngineKind(kind: unknown, fallback: CreateSessionAndEnqueueReq
   return fallback;
 }
 
+function enqueueCreateOptsAgentKind(
+  requestAgentKind: CreateSessionAndEnqueueRequest['agentKind'],
+  existingCreateOpts: Record<string, unknown>,
+): string {
+  if (requestAgentKind === 'acp') {
+    const existing = asNonEmptyString(existingCreateOpts.agentKind);
+    return existing && existing !== 'acp' ? existing : 'claude-code';
+  }
+  return requestAgentKind;
+}
+
 function applyResolvedRouteToRequest(
   request: CreateSessionAndEnqueueRequest,
   resolved: ResolvedModelRouteResult,
@@ -177,7 +188,7 @@ function applyResolvedRouteToRequest(
   if (nextEffort !== undefined) firstMessage.effort = nextEffort;
   firstMessage.createOpts = {
     ...existingCreateOpts,
-    agentKind: nextAgentKind,
+    agentKind: enqueueCreateOptsAgentKind(nextAgentKind, existingCreateOpts),
     model: nextModel,
     ...(nextProviderId !== undefined ? { providerId: nextProviderId } : {}),
     ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
@@ -245,7 +256,7 @@ function patchFirstMessageForSession(
     ...(request.effort ? { effort: request.effort } : {}),
     createOpts: {
       ...createOpts,
-      agentKind: request.agentKind,
+      agentKind: enqueueCreateOptsAgentKind(request.agentKind, createOpts),
       model: request.model,
       workingDir: nextWorkDir,
       ...(projectDir ? { projectDir } : {}),

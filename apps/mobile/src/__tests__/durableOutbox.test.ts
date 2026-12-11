@@ -28,6 +28,7 @@ import {
   isDurableOutboxTimelineAnchor,
   isDurableOutboxUnsent,
   isPendingHostCreation,
+  needsHostCreation,
   observeConfirmedCreationCancellation,
   observeDurableOutboxSending,
   shouldDeferPrecreatedWorktreeRecovery,
@@ -3113,5 +3114,84 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(atomicCalls).toHaveLength(1);
     expect(store.getSnapshot()[0]?.error).toBeUndefined();
     expect(store.getSnapshot()[0]?.creation?.hostCreated).toBe(true);
+  });
+
+  it('keeps sendAtMs unset and needsHostCreation true when atomic create fails transiently or pauses so retry re-invokes creation', async () => {
+    const store = createDurableOutbox(disk());
+    await store.activate('alice');
+    const record: DurableOutboxRecord = {
+      ...message('m-atomic-retry', 'sess-atomic-retry'),
+      creation: {
+        needsHostCreation: true,
+        deviceName: 'Mac',
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'dialogue',
+          workingDir: '',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'retry me',
+        },
+      },
+    };
+    await store.add(record);
+
+    let attempt = 0;
+    const getProjection = vi.fn(async () => projection('m-atomic-retry'));
+    const createSessionAndEnqueue = vi.fn(async (_rec, _first, _update, sendAtMs) => {
+      attempt += 1;
+      expect(typeof sendAtMs).toBe('number');
+      if (attempt === 1) return { kind: 'paused' as const };
+      if (attempt === 2) throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+      return {
+        kind: 'accepted' as const,
+        projection: { ...projection('m-atomic-retry', 'accepted'), inputDeliveryVersion: 1 as const, accepted: true },
+      };
+    });
+
+    const delivery = createDurableOutboxDelivery({
+      store,
+      isCurrent: () => true,
+      canRun: () => true,
+      createSessionAndEnqueue,
+      session: async () => null,
+      projection: getProjection,
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue: async () => projection('m-atomic-retry'),
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: isAutoRecoveringRemoteError,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+
+    await delivery.run();
+    expect(attempt).toBe(1);
+    expect(store.getSnapshot()[0]?.sendAtMs).toBeUndefined();
+    expect(needsHostCreation(store.getSnapshot()[0]!)).toBe(true);
+
+    delivery.wake();
+    await delivery.run();
+    expect(attempt).toBe(2);
+    expect(store.getSnapshot()[0]?.sendAtMs).toBeUndefined();
+    expect(store.getSnapshot()[0]?.state).toBe('queued');
+    expect(needsHostCreation(store.getSnapshot()[0]!)).toBe(true);
+
+    delivery.wake();
+    await delivery.run();
+    await vi.waitFor(() => expect(store.getSnapshot()[0]?.state).toBe('host-owned'));
+    expect(attempt).toBe(3);
+    expect(store.getSnapshot()[0]?.sendAtMs).toEqual(expect.any(Number));
+    expect(getProjection).not.toHaveBeenCalled();
   });
 });

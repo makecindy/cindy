@@ -572,6 +572,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     record: DurableOutboxRecord,
     firstMessage: QueuedRemoteMessage,
     updateRecord: UpdateOutboxRecord,
+    sendAtMs?: number,
   ): Promise<
     | { kind: 'unsupported' }
     | { kind: 'paused' }
@@ -639,7 +640,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           planMode: record.creation.planModeArm,
         },
       } as unknown as Record<string, unknown>,
-      ...(record.sendAtMs !== undefined ? { enqueueOpts: { sendAtMs: record.sendAtMs } } : {}),
+      ...((sendAtMs ?? record.sendAtMs) !== undefined
+        ? { enqueueOpts: { sendAtMs: sendAtMs ?? record.sendAtMs } }
+        : {}),
     };
 
     let currentRecord = record;

@@ -328,6 +328,40 @@ describe('runSessionCreateAndEnqueue', () => {
       ),
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE]');
   });
+
+  it('preserves non-acp createOpts.agentKind for ordinary mobile ACP tasks during enqueue', async () => {
+    const createSession = vi.fn(async (opts: Record<string, unknown>) => ({
+      sessionId: String(opts.id),
+      agentKind: String(opts.agentKind),
+      workDir: String(opts.workingDir),
+      session: { id: opts.id, agentKind: opts.agentKind, workingDir: opts.workingDir },
+    }));
+    const enqueueInput = vi.fn(async () => ({ queue: [], active: null, revision: 1 }));
+    const ports = makePorts({ createSession, enqueueInput });
+
+    const result = await runSessionCreateAndEnqueue(
+      baseRequest({
+        agentKind: 'acp',
+        model: 'custom-acp-model',
+        firstMessage: {
+          clientId: 'client-acp-1',
+          text: 'hello acp',
+          createOpts: { agentKind: 'claude-code', model: 'custom-acp-model', workingDir: '/workspace/repo' },
+        },
+      }),
+      ports,
+    );
+
+    expect(result.status).toBe('accepted');
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp' }));
+    expect(enqueueInput).toHaveBeenCalledWith(
+      'session-atomic-1',
+      expect.objectContaining({
+        createOpts: expect.objectContaining({ agentKind: 'claude-code' }),
+      }),
+      undefined,
+    );
+  });
 });
 
 describe('createAsyncAutoTitleCommitter', () => {
