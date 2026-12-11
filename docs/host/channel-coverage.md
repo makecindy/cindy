@@ -353,12 +353,7 @@
 | `cloud-settings-client:instance-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-capacity` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-claim` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-initialize` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-login-close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-login-dispatch` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-login-poll` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-login-start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-policy` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-power` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
@@ -590,7 +585,6 @@
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:usage-clear` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
 | `ghosts:usage-history` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |
 | `ghosts:usage-history-summary` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |
 | `ghosts:usage-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
@@ -1003,7 +997,6 @@
 | `maker:hook-control:add-binding` | invoke | A（记忆、学习与钩子） | — | 0 | `hook-control/ipc.ts` |
 | `maker:hook-control:add-project` | invoke | A（记忆、学习与钩子） | — | 0 | `hook-control/ipc.ts` |
 | `maker:hook-control:bind-revoke` | invoke | legacy（云设置同名方法发送 set-enabled。管理服务撤销时直接调用 manager.bindRevoke，二者都不使用此 IPC。保留底层撤销。 见 apps/desktop/src/renderer/features/cloud-settings/cloudImTarget.ts:141、apps/desktop/src/main/host-settings/managementBots.ts:159。） | — | 0 | `hook-control/ipc.ts` |
-| `maker:hook-control:bind-start` | invoke | A（记忆、学习与钩子） | — | 0 | `hook-control/ipc.ts` |
 | `maker:hook-control:cancel-pending-bind` | invoke | A（记忆、学习与钩子） | — | 0 | `hook-control/ipc.ts` |
 | `maker:hook-control:get` | invoke | A（记忆、学习与钩子） | — | 0 | `hook-control/ipc.ts` |
 | `maker:hook-control:provider-bind-cancel` | invoke | A（记忆、学习与钩子） | — | 0 | `hook-control/ipc.ts` |
@@ -1081,7 +1074,6 @@
 | `maker:local-model:install-abort` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:local-model:list` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:local-model:pull` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
-| `maker:local-model:set-in-picker` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:local-model:start` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:local-model:status` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:lsp-mode:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
