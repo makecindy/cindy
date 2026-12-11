@@ -757,3 +757,25 @@ describe('plugin-card-rich projection', () => {
     })).rejects.toThrow();
   });
 });
+
+it('sends the click record and processing text only to readers that declare plugin-card-pending', async () => {
+  const html = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>' +
+    '<button data-ghost-action="pr:draft">Draft</button>';
+  let view: { clickId: string; actionId: string; label?: string; phase: 'slow' } | null = null;
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html, v: 2, height: 80 }),
+    authorize: async () => {}, captureScope: () => () => true,
+    interactions: { externalLinks: () => false, dispatch: async () => true, pendingView: () => view },
+  });
+  const read = async (primitives: string[]) => (await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives } }))
+    .blocks?.find(block => block.id === 'actions')?.data as { pending?: unknown; items: Array<{ id: string; pendingLabel?: string }> };
+  const older = await read(['plugin-card-actions']);
+  expect(older).not.toHaveProperty('pending');
+  expect(older.items.every(item => !('pendingLabel' in item))).toBe(true);
+  const aware = await read(['plugin-card-actions', 'plugin-card-pending']);
+  expect(aware.pending).toBeNull();
+  expect(aware.items).toMatchObject([{ id: 'pr:publish', pendingLabel: 'Publishing…' }, { id: 'pr:draft' }]);
+  expect(aware.items[1]).not.toHaveProperty('pendingLabel');
+  view = { clickId: 'click0001', actionId: 'pr:publish', label: 'Publishing…', phase: 'slow' };
+  expect((await read(['plugin-card-actions', 'plugin-card-pending'])).pending).toEqual(view);
+});

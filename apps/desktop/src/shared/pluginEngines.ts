@@ -1,3 +1,5 @@
+import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+
 export const PLUGIN_ENGINE_AGENT_KIND = 'acp' as const;
 export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 export const PLUGIN_ENGINE_DEFAULT_MODEL = 'default';
@@ -100,7 +102,7 @@ export interface PluginEngineView {
   accountProviderOf?: string;
   byokModelRelay?: true;
   hostModelRouting?: {
-    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
+    protocols: GhostHarnessModelProtocol[];
     providers?: string[];
   };
   hostModelRoutingDeclared?: true;
@@ -131,12 +133,17 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     const key = typeof view.key === 'string' ? view.key : '';
     if (!key || view.providerId !== pluginEngineProviderId(key) || !pluginEngineKeyFromProviderId(view.providerId)) return [];
     if (typeof view.name !== 'string' || !view.name || !Array.isArray(view.models)) return [];
+    if (view.suspended === true) return [];
     const availability = view.availability;
     if (!availability || typeof availability !== 'object' || typeof availability.state !== 'string') return [];
     const remoteUse = view.remoteUse;
     if (!remoteUse || typeof remoteUse !== 'object') return [];
+    const disabledIds = Array.isArray(view.disabledModels)
+      ? view.disabledModels.flatMap((model) => typeof model?.id === 'string' && model.id ? [model.id] : [])
+      : [];
     const models = view.models.filter((model): model is PluginEngineModel =>
-      !!model && typeof model === 'object' && typeof model.id === 'string' && !!model.id && typeof model.displayName === 'string')
+      !!model && typeof model === 'object' && typeof model.id === 'string' && !!model.id && typeof model.displayName === 'string'
+      && !isPluginEngineModelDisabled(model.id, disabledIds))
       .map((model) => ({
         ...model,
         ...(Array.isArray(model.efforts) ? { efforts: model.efforts.filter(isPluginEngineEffort) } : {}),
@@ -147,8 +154,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       : [];
     const rawRouting = view.hostModelRouting;
     const validProtocols = Array.isArray(rawRouting?.protocols)
-      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
-          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      ? rawRouting.protocols.filter(p => GHOST_HARNESS_MODEL_PROTOCOLS.includes(p))
       : [];
     const validProviders = Array.isArray(rawRouting?.providers)
       ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
@@ -159,7 +165,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     const offered: PluginEngineView = {
       ...(view as PluginEngineView),
       models,
-      ...(typeof view.defaultModelAllowed === 'boolean' ? { defaultModelAllowed: view.defaultModelAllowed } : {}),
+      ...(disabledIds.length ? { defaultModelAllowed: false } : {}),
       permissionModes,
       defaultPermissionMode: isPluginEnginePermissionModeId(view.defaultPermissionMode) ? view.defaultPermissionMode : 'ask',
       ...(view.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),

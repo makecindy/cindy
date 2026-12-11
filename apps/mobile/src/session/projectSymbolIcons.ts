@@ -23,7 +23,7 @@ export function projectSymbolIcon(
   const icon = createLucideIcon(name, drawing.node as unknown as IconNode);
   const component = drawing.filled
     ? (((props: LucideProps) =>
-        createElement(icon, { ...props, fill: props.color })) as LucideIcon)
+        createElement(icon, { ...props, fill: props.fill ?? props.color })) as LucideIcon)
     : icon;
   icons.set(drawing.id, component);
   return component;

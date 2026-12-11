@@ -13,10 +13,12 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const hostSrc = path.join(import.meta.dirname, '..');
   const production = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
-      && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts'));
-  const users = production.filter(file => /provider-group(-runtime)?\.(js|ts)['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime/
-    .test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
-  assert.deepEqual(users, [], 'a production Host module wires the provider-group binding or runtime before the switch package');
+      && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts')
+      && file !== path.join('agent', 'provider-share-received.ts'));
+  const users = production.filter(file => new RegExp(['provider-group(-runtime)?\\.(js|ts)[\'"]', 'provider-share-received\\.(js|ts)[\'"]',
+    'providerGroupReadBindings', 'PROVIDER_GROUP_COMMAND_IPC', 'createHostProviderGroupRuntime', 'createHostProviderShareGuest',
+    'createHostReceivedShareAuthority'].join('|')).test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(users, [], 'a production Host module wires the provider-group binding, runtime or received-share poller before the switch package');
 });
 
 test('every Host read action answers during a profile hold and writes nothing', async t => {
@@ -154,4 +156,23 @@ test('get, candidates and remote-view are reads: answered during a hold, nothing
   assert.deepEqual(f.statuses, [200, 501, 200]);
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.snapshot(), before);
+});
+
+test('the read-only Host keeps ordinary and plugin group configuration without enabling plugin group mutations', async t => {
+  const f = await fixture(t);
+  const providerId = 'acp-plugin:example:engine';
+  f.desktopReplace(f.files.groups, { groups: { anthropic: { members: [LOCAL, MINI] },
+    [providerId]: { members: [{ kind: 'local' }] } } });
+  const before = f.snapshot();
+  assert.deepEqual(await f.command({ action: 'list' }), {
+    anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, MINI] },
+    [providerId]: { strategy: 'expiring', autoSwitch: true, members: [
+      { kind: 'local', key: 'local', providerId, agentDeviceId: null, limit: 4, weight: 1, paused: false },
+    ] },
+  });
+  await assert.rejects(f.command({ action: 'candidates', providerId }), { code: 'UNSUPPORTED_CAPABILITY' });
+  f.release();
+  await assert.rejects(f.command({ action: 'save', providerId, config: { members: [{ kind: 'local' }] } }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(f.writes, []);
 });

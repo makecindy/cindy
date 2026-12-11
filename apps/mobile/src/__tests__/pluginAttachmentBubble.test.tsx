@@ -31,7 +31,7 @@ vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null
 vi.mock('react-native', async () => {
   const React = await import('react');
   const window = { width: 402, height: 874, scale: 3, fontScale: 1 };
-  const view = ({ children, testID, accessibilityLabel, onPress }: any) => React.createElement('div', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress }, children);
+  const view = ({ children, testID, accessibilityLabel, accessibilityState, accessibilityRole, 'aria-expanded': ariaExpanded, onPress }: any) => React.createElement('div', { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': ariaExpanded ?? accessibilityState?.expanded, role: accessibilityRole, onClick: onPress }, children);
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
     View: view, Text: view, Pressable: view, ScrollView: view, Modal: () => null,
@@ -57,7 +57,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
 }));
 vi.mock('lucide-react-native', () => ({
-  Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
+  CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null, FileArchive: () => null, FileAudio: () => null, FileChartColumn: () => null,
   FileCode: () => null, FileImage: () => null, FileSpreadsheet: () => null, FileText: () => null, FileVideo: () => null,
   ArrowLeftRight: () => null, ArrowUp: () => null, Bot: () => null, Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null, Circle: () => null, CircleAlert: () => null, CircleCheck: () => null, CircleDashed: () => null, CircleMinus: () => null, CircleStop: () => null, CircleX: () => null, Copy: () => null, Ellipsis: () => null, ExternalLink: () => null, File: () => null, Ghost: () => null, Layers: () => null, ListTodo: () => null, LoaderCircle: () => null, PencilLine: () => null, RefreshCw: () => null, Send: () => null, Share: () => null, Sparkles: () => null, Split: () => null, Timer: () => null, Trash2: () => null, TriangleAlert: () => null, Undo2: () => null, X: () => null,
@@ -107,9 +107,111 @@ import {
   installMessageReadingPositionStorage, messageReadingPosition,
 } from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
-import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
+
+it('keeps dispatch request text separate from a compact, interactive Worker sentence', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const { i18n } = await import('@/i18n');
+  const previous = i18n.language;
+  await i18n.changeLanguage('zh-CN');
+  const long = 'very-long-developer-name-for-truncation';
+  const names = { tester: 'tester', developer: long, designer: 'designer' };
+  const expansion = vi.mocked(useFoldableExpandedState);
+  const previousExpansion = expansion.getMockImplementation()!;
+  expansion.mockImplementation((key, ...args) => {
+    const [expanded, setExpanded] = useState(false);
+    return key?.startsWith('orca-expanded-') || key?.startsWith('orca-dispatch:')
+      ? [expanded, () => setExpanded(value => !value)] : previousExpansion(key, ...args);
+  });
+  try {
+    const rows = [msg('orca-user', 'user', 'Do a review')];
+    for (const [target, title] of [...Object.keys(names).map(id => [id, 'old name']), ['missing', 'reviewer'], ['no-name', undefined]] as const) {
+      rows.push(msg(`tool-${target}`, 'tool_use', { toolName: 'mcp:cindy_orca:send_to_worker', input: { message: 'Read the release notes' }, toolUseId: target }),
+        msg(`result-${target}`, 'tool_result', { ok: true, target_session_id: `id-${target}`, target_title: title }, { toolUseId: target }));
+    }
+    const reply = msg('orca-answer', 'assistant', 'Working on it.', { agentMeta: { turnCompleted: true } });
+    const onOpenOriginSession = vi.fn();
+    const onOpenOrcaWorker = vi.fn();
+    const orcaWorkers = Object.entries(names).map(([id, label]) => ({ workerId: `id-${id}`, sessionId: id, label, role: 'worker' }));
+    function show(inputs: RemoteMessage[]) {
+      const items = attachCompanionStartedTasks(buildMobileMessageRenderItems([...inputs, reply]));
+      act(() => root.render(<MessageRenderer items={items} orcaWorkers={orcaWorkers} onOpenOriginSession={onOpenOriginSession} onOpenOrcaWorker={onOpenOrcaWorker} />));
+      return host.querySelector<HTMLElement>('[data-testid="companion.orcaDispatchLine"]')!;
+    }
+    const history = show([
+      rows[0]!,
+      msg('create', 'tool_use', { toolName: 'mcp:cindy_orca:create_worker', toolUseId: 'create' }),
+      msg('created', 'tool_result', { ok: true, worker_session_id: 'archived', worker_id: 'archived-worker-ref', role: 'archived tester',
+        initial_task_state: 'delivered' }, { toolUseId: 'create' }),
+      msg('send', 'tool_use', { toolName: 'mcp:cindy_orca:send_to_worker', toolUseId: 'send' }),
+      msg('sent', 'tool_result', { ok: true, target_session_id: 'archived' }, { toolUseId: 'send' }),
+      msg('interrupt', 'tool_use', { toolName: 'mcp:cindy_orca:interrupt_worker', toolUseId: 'interrupt' }),
+      msg('interrupted', 'tool_result', { ok: true, target_session_id: 'archived-worker-ref', target_title: 'archived tester' }, { toolUseId: 'interrupt' }),
+    ]);
+    expect(history.textContent).toBe('已交给 archived tester');
+    act(() => history.querySelector<HTMLElement>('[aria-label]')!.click());
+    expect(onOpenOriginSession).toHaveBeenLastCalledWith('archived');
+    onOpenOriginSession.mockClear();
+    const few = show(rows.slice(0, 5));
+    const sentence = (node: HTMLElement) => node.textContent!.replaceAll('\u00a0', ' ');
+    expect(sentence(few)).toBe('已交给 tester、' + long.slice(0, 24) + '…');
+    expect(few.querySelector('[aria-expanded]')).toBeNull();
+    const threeNamed = show([...rows.slice(0, 7), ...rows.slice(-2)]);
+    expect(threeNamed.querySelector('[aria-expanded]')).toBeNull();
+    expect(sentence(threeNamed)).toContain('designer 和 1 位未命名 Worker');
+    const line = show(rows);
+    const dispatch = host.querySelector<HTMLElement>('[data-testid="message.orcaCard.dispatch"]')!;
+    expect(dispatch).toBeTruthy();
+    expect(host.textContent).not.toContain('Read the release notes');
+    act(() => dispatch.click());
+    expect(host.textContent).toContain('Read the release notes');
+
+    const toggle = line.querySelector<HTMLElement>('[aria-expanded]')!;
+    expect(sentence(toggle)).toBe('等 5 位 Worker ›');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(sentence(line)).toContain('tester、' + long.slice(0, 24) + '…、designer 等 5 位 Worker');
+    expect(line.textContent).not.toContain('\u2060');
+    expect(sentence(line)).not.toContain('未命名 Worker');
+    expect(line.textContent).not.toContain('id-no-name');
+    expect(line.textContent).not.toContain('reviewer');
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toBe('收起');
+    expect(sentence(line)).toContain('reviewer 和 1 位未命名 Worker 收起');
+    const reviewer = [...line.querySelectorAll<HTMLElement>('[aria-label]')].find(el => el.textContent === 'reviewer');
+    expect(reviewer?.getAttribute('role')).toBeNull();
+    act(() => reviewer!.click());
+    expect(onOpenOriginSession).not.toHaveBeenCalled();
+    const tester = [...line.querySelectorAll<HTMLElement>('[role="link"]')].find(el => el.textContent === 'tester');
+    expect(tester).toBeDefined();
+    act(() => tester!.click());
+    expect(onOpenOrcaWorker).toHaveBeenCalledWith('tester');
+    expect(onOpenOriginSession).not.toHaveBeenCalled();
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(line.textContent).not.toContain('reviewer');
+    expect(line.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+    const historical = show([
+      rows[0],
+      msg('historical-tool', 'tool_use', { toolName: 'mcp:cindy_orca:create_worker', input: {} }, { toolUseId: 'historical' }),
+      msg('historical-result', 'tool_result', { ok: true, worker_session_id: 'archived-session', label: 'archived', initial_task_state: 'delivered' }, { toolUseId: 'historical' }),
+    ]);
+    const archived = historical.querySelector<HTMLElement>('[role="link"]')!;
+    expect(archived.textContent).toBe('archived');
+    act(() => archived.click());
+    expect(onOpenOriginSession).toHaveBeenCalledWith('archived-session');
+    expect(onOpenOrcaWorker).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    expansion.mockImplementation(previousExpansion);
+    await i18n.changeLanguage(previous);
+  }
+});
 
 it.each([false, true])('renders discovered action results once (child already anchored=%s)', anchored => {
   cardHarness.read.mockImplementation((...args: unknown[]) => args[2] === 'card-root'

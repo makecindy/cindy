@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
 	applyDesktopStartupConfigForPhase,
+	buildDesktopDevStartupArgs,
 	clearInheritedIsolatedAuthAuthorization,
 	clearDesktopDevCaches,
 	commandUsesUserDataDir,
@@ -69,6 +70,7 @@ import {
 import {
 	DESKTOP_DEV_VERDICT_PREFIX,
 	ISOLATED_RESTART_NEXT,
+	MOCK_KEYCHAIN_ARG,
 	WORKTREE_ISOLATED_ARG,
 	SHARED_USERDATA_ARG,
 	DEFAULT_ISOLATED_ARG,
@@ -552,6 +554,41 @@ test("--mock defaults to the ui-mock sandbox and refuses shared userData", () =>
 			/--mock .* isolated sandbox/,
 		);
 	}
+});
+
+test("--use-mock-keychain requires an isolated sandbox and forwards cleanly to startupArgs", () => {
+	for (const shared of [SHARED_USERDATA_ARG, "--preserve-running"]) {
+		assert.match(
+			desktopRestartArgvConflictMessage(normalizeDesktopRestartArgv([MOCK_KEYCHAIN_ARG, shared], {}), {}),
+			/--use-mock-keychain .* isolated sandbox/,
+		);
+	}
+	assert.equal(
+		desktopRestartArgvConflictMessage([MOCK_KEYCHAIN_ARG, "--isolated=seat-o1"], {}),
+		null,
+	);
+	assert.deepEqual(
+		buildDesktopDevStartupArgs({
+			argv: ["--isolated=seat-o1", MOCK_KEYCHAIN_ARG],
+			rootDir: "/repo",
+		}),
+		[MOCK_KEYCHAIN_ARG],
+	);
+	assert.deepEqual(
+		buildDesktopDevStartupArgs({
+			argv: ["--isolated=seat-o1", MOCK_KEYCHAIN_ARG, "--endpoints-file=config/endpoint.global.json"],
+			rootDir: "/repo",
+			endpointManifestFile: "config/endpoint.global.json",
+		}),
+		[`--endpoints-file=${path.resolve("/repo", "config/endpoint.global.json")}`, MOCK_KEYCHAIN_ARG],
+	);
+	const withHandoff = buildDesktopDevStartupArgs({
+		argv: ["--isolated=seat-o1", MOCK_KEYCHAIN_ARG],
+		rootDir: "/repo",
+		handoffProfile: "/tmp/profile",
+		handoffId: "launch-1",
+	});
+	assert.equal(withHandoff.filter((arg) => arg === MOCK_KEYCHAIN_ARG).length, 1);
 });
 
 test("isOfficialProductionUserDataDir matches every official region profile", () => {
@@ -1302,6 +1339,40 @@ test("devEnvPrefix forwards only the requested local relay override and unsets s
 	assert.ok(devEnvPrefix(env, "darwin").includes("XDT_DEVICE_LINK_GLOBAL_LOCAL_URL='http://127.0.0.1:33356'"));
 	assert.ok(devEnvPrefix(env, "win32").includes('set "XDT_DEVICE_LINK_CN_LOCAL_URL=http://127.0.0.1:33355"'));
 	assert.ok(darwinStaleDevEnvUnset({}).includes("XDT_DEVICE_LINK_GLOBAL_LOCAL_URL"));
+});
+
+test("devEnvPrefix turns provider sync on in the dev instance only when it is asked for with 1", () => {
+	const on = { CINDY_PROVIDER_SYNC: "1" };
+	assert.ok(devEnvPrefix(on, "darwin").includes("CINDY_PROVIDER_SYNC='1'"));
+	assert.ok(devEnvPrefix(on, "win32").includes('set "CINDY_PROVIDER_SYNC=1"'));
+	assert.ok(!darwinStaleDevEnvUnset(on).includes("CINDY_PROVIDER_SYNC"));
+	for (const env of [{}, { CINDY_PROVIDER_SYNC: "0" }, { CINDY_PROVIDER_SYNC: "true" }, { CINDY_PROVIDER_SYNC: "" }]) {
+		assert.ok(!devEnvPrefix(env, "darwin").includes("CINDY_PROVIDER_SYNC"));
+		assert.ok(!devEnvPrefix(env, "win32").includes("CINDY_PROVIDER_SYNC"));
+		assert.ok(darwinStaleDevEnvUnset(env).includes("CINDY_PROVIDER_SYNC"));
+	}
+});
+
+test("devEnvPrefix forwards the Orca team opt-in to a new terminal", () => {
+	const on = { VITE_CINDY_ORCA_TEAM_MODE: "1" };
+	assert.ok(devEnvPrefix(on, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE='1'"));
+	assert.ok(devEnvPrefix(on, "win32").includes('set "VITE_CINDY_ORCA_TEAM_MODE=1"'));
+	assert.ok(!unsetKeys(darwinStaleDevEnvUnset(on)).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+});
+
+test("a new terminal omits an unset Orca flag and clears stale macOS values", () => {
+	assert.ok(!devEnvPrefix({}, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	assert.ok(!devEnvPrefix({}, "win32").includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	assert.ok(unsetKeys(darwinStaleDevEnvUnset({})).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+});
+
+test("a new terminal forwards an explicit Orca opt-out so it takes precedence over Vite env files", () => {
+	for (const value of ["0", "false", ""]) {
+		const off = { VITE_CINDY_ORCA_TEAM_MODE: value };
+		assert.ok(devEnvPrefix(off, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE='0'"));
+		assert.ok(devEnvPrefix(off, "win32").includes('set "VITE_CINDY_ORCA_TEAM_MODE=0"'));
+		assert.ok(!unsetKeys(darwinStaleDevEnvUnset(off)).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	}
 });
 
 test("devEnvPrefix carries the Cindy Make test-window marker through restart", () => {

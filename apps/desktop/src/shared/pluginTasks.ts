@@ -147,6 +147,7 @@ export type PluginTaskRequest = (
       hidden?: boolean;
     }
   | { type: 'tasks-request'; kind: 'setHidden'; taskId: string; hidden: boolean }
+  | { type: 'tasks-request'; kind: 'open'; taskId: string }
   | { type: 'tasks-request'; kind: 'archive'; taskId: string }
   | { type: 'tasks-request'; kind: 'list'; after?: string; limit?: number }
   | { type: 'tasks-request'; kind: 'get'; taskId: string }

@@ -366,6 +366,7 @@ describe("invoke admission", () => {
 
   it("classifies PR reads as background and keeps control/lease maintenance outside the queue", () => {
     expect(isBackgroundInvoke("git-context:pr-refs:list")).toBe(true);
+    expect(isBackgroundInvoke("git-context:pr-refs:list-all")).toBe(true);
     expect(isBackgroundInvoke("git-context:pr-status")).toBe(true);
     expect(isBackgroundInvoke("maker:session-background-activity")).toBe(true);
     expect(isBackgroundInvoke("maker:session-background-tasks:list")).toBe(true);

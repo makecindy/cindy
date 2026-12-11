@@ -14,7 +14,37 @@ import {
 import type { CustomProviderConfig } from "../types.js";
 import type { ModelRegistry } from "../modelAccessBean.js";
 import { BUNDLED_CATALOG } from "../catalog.js";
+import { parseModelsListResponse } from "../modelDiscovery.js";
+import { orderEffortsForDisplay, reconcileInvocationEffort } from "../effortResolution.js";
 import { providerCatalogId } from "../provider-identity.js";
+
+it('projects registered and declared capabilities on a Responses relay without changing its upstream IDs', () => {
+  const models = [
+    { id: 'gpt-6.2-sol', name: 'Registered alias' },
+    { id: 'openai/gpt-6.2-sol', name: 'Registered base' },
+    { id: 'cpa-private', name: 'Opaque alias' },
+    { id: 'cpa-declared', name: 'Declared', discoveredMetadata: {
+      efforts: ['low', 'high'] as ('low' | 'high')[], supportsFastMode: true,
+    } },
+    { id: 'cpa-disabled', name: 'Disabled', discoveredMetadata: { efforts: [], supportsFastMode: false } },
+  ];
+  const runtime = { baseUrl: 'https://relay.invalid/v1', wireProtocol: 'openai-responses' as const, models };
+  const view = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'none' },
+    runtimes: { codex: runtime, pi: runtime, 'claude-code': runtime },
+  }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  for (const agent of ['codex', 'claude-code', 'pi'] as const) {
+    const rows = view.models[agent]!;
+    expect(rows.map(model => model.id)).toEqual(models.map(model => model.id));
+    for (const model of rows.slice(0, 2)) {
+      expect(model.efforts).toContain('xhigh');
+      expect(model.supportsFastMode).not.toBe(true);
+    }
+    expect(rows[2].efforts).toEqual([]);
+    expect(rows[2].supportsFastMode).toBeUndefined();
+    expect(rows[3]).toMatchObject({ efforts: ['low', 'high'], supportsFastMode: true });
+    expect(rows[4]).toMatchObject({ efforts: [], supportsFastMode: false });
+  }
+});
 
 describe('native subscription instances', () => {
   it('retired independent Claude accounts stay listed but serve no agent', () => {
@@ -86,6 +116,58 @@ const codexOnly: CustomProviderConfig = {
     },
   },
 };
+
+describe("provider effort display order", () => {
+  it("orders a Sub2API manifest for display while preserving its original request fallback", () => {
+    const models = parseModelsListResponse({ models: [{
+      slug: "test/sub2api",
+      supported_reasoning_levels: [{ effort: "max" }, { effort: "low" }],
+    }] })!;
+    const provider = buildUserProvider({
+      id: "sub2api-test",
+      name: "Sub2API",
+      runtimes: { codex: { baseUrl: "https://relay.example/v1", models } },
+    });
+    const [model] = provider.models.codex!;
+    expect(orderEffortsForDisplay(model.efforts)).toEqual(["low", "max"]);
+    expect(reconcileInvocationEffort({ requested: undefined, model, noEffortFallback: null })).toBe("max");
+  });
+
+  it.each(["claude-code", "codex", "pi"] as const)(
+    "projects discovered and saved %s tiers from fast to smart",
+    (agent) => {
+      const baseUrl = "https://openrouter.ai/api/v1";
+      const [discovered] = parseModelsListResponse({ data: [{
+        id: "test/discovered",
+        reasoning: { supported_efforts: ["xhigh", "medium", "low"], default_effort: "medium" },
+      }] }, `${baseUrl}/models`)!;
+      const saved = {
+        id: "test/saved",
+        name: "Saved",
+        reasoning: true,
+        reasoningEfforts: ["high", "minimal", "medium"],
+        reasoningDefaultEffort: "high",
+      } satisfies NonNullable<CustomProviderConfig["runtimes"]["pi"]>["models"][number];
+      const provider = buildUserProvider({
+        id: "openrouter-test",
+        name: "OpenRouter",
+        runtimes: { [agent]: { baseUrl, models: [discovered, saved] } },
+      });
+      const [discoveredModel, savedModel] = provider.models[agent]!;
+      expect(orderEffortsForDisplay(discoveredModel.efforts)).toEqual(["low", "medium", "xhigh"]);
+      expect(discoveredModel.defaultEffort).toBe("medium");
+      expect(orderEffortsForDisplay(savedModel.efforts)).toEqual(["minimal", "medium", "high"]);
+      expect(savedModel.defaultEffort).toBe("high");
+      expect(savedModel.userModelConfig?.reasoningEfforts).toEqual(["high", "minimal", "medium"]);
+      expect(discoveredModel.efforts).toEqual(["xhigh", "medium", "low"]);
+      expect(savedModel.efforts).toEqual(["high", "minimal", "medium"]);
+      expect(discovered.discoveredMetadata?.efforts).toEqual(["xhigh", "medium", "low"]);
+      expect(reconcileInvocationEffort({
+        requested: "xhigh", model: discoveredModel, noEffortFallback: null,
+      })).toBe("xhigh");
+    },
+  );
+});
 
 describe("buildUserProvider (per-runtime)", () => {
   it("keeps native Codex accounts distinct while preserving bearer passthrough", () => {

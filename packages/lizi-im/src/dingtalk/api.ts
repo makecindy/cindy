@@ -29,6 +29,22 @@ export interface DingTalkOutboundTarget {
   sessionWebhookExpiresAt: number | null;
 }
 
+function markdownTitle(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) continue;
+    const preview = trimmed
+      .replace(/^(?:#{1,6}|>|[-+*]|\d+\.)\s+/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/^(\*\*|__|`)(.+)\1$/, "$2")
+      .trim();
+    if (!preview || /^[-*_#\s]+$/.test(preview)) continue;
+    const chars = Array.from(preview);
+    return chars.length > 64 ? chars.slice(0, 63).join("") + "…" : preview;
+  }
+  return "Cindy";
+}
+
 export class DingTalkApiClient {
   private accessToken: AccessTokenCache | null = null;
   private oapiAccessToken: AccessTokenCache | null = null;
@@ -58,17 +74,18 @@ export class DingTalkApiClient {
     await this.getAccessToken();
   }
 
-  async sendText(target: DingTalkOutboundTarget, text: string): Promise<void> {
+  async sendText(target: DingTalkOutboundTarget, text: string, assertCurrent?: () => void): Promise<void> {
     await this.sendReply(
       target,
       { msgtype: "text", text: { content: text } },
       "sampleText",
       { content: text },
+      assertCurrent,
     );
   }
 
   async sendMarkdown(target: DingTalkOutboundTarget, text: string): Promise<void> {
-    const markdown = { title: "Cindy", text };
+    const markdown = { title: markdownTitle(text), text };
     await this.sendReply(
       target,
       { msgtype: "markdown", markdown },
@@ -82,8 +99,10 @@ export class DingTalkApiClient {
     webhookBody: Record<string, unknown>,
     msgKey: "sampleText" | "sampleMarkdown",
     params: { content: string } | { title: string; text: string },
+    assertCurrent?: () => void,
   ): Promise<void> {
     if (target.sessionWebhook && this.isWebhookUsable(target)) {
+      assertCurrent?.();
       try {
         await this.postJson(target.sessionWebhook, webhookBody);
         return;
@@ -91,7 +110,9 @@ export class DingTalkApiClient {
       }
     }
 
+    assertCurrent?.();
     const token = await this.getAccessToken();
+    assertCurrent?.();
     const recipient = target.kind === "group"
       ? { openConversationId: target.id }
       : { userIds: [target.id] };

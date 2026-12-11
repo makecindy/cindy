@@ -20,6 +20,11 @@ function locations(name: string, home: string, root: LegacyRoot, token: string, 
   };
 }
 
+export function learnLegacyBackupLocations(legacy: LearnLegacyInstall, target: string, name: string, token: string, owner: string) {
+  const root = LEGACY_SKILL_ROOTS.find(candidate => legacy[candidate]);
+  return root ? locations(name, baseOf(target, name), root, token, owner) : undefined;
+}
+
 function baseOf(target: string, name: string): string {
   const home = fs.realpathSync.native(os.homedir());
   if (target !== path.join(home, '.agents', 'skills', name)) throw new Error('Unexpected Learn installation path');

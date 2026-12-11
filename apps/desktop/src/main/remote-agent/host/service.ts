@@ -2,6 +2,9 @@ import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/provide
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
+import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
+import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
+import { decisionsNativeFirst, unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
 import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
 import { effectiveGuestHomeRetentionDays } from '../../../shared/remoteAgentLimits.js';
@@ -20,7 +23,7 @@ import {
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import type { Maker } from '@cindy/maker-core';
-import { hostedStartOptions, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
+import { hostedStartOptions, startHostedAfterFastPolicy, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
 import { getDeviceId } from '../../authManager.js';
@@ -54,6 +57,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubs
 import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
+import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
 import { remoteAgentPollerFor } from '../controller/service';
 import { RemoteAgentRunClient, type RemoteAgentInvoke } from '../controller/runClient.js';
@@ -67,7 +71,7 @@ import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
 import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
-import { reshareKeyForGuest } from './groupRelay.js';
+import { relayKeyFor, reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
 import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedImageArtifacts, prepareGeneratedImageTransport } from '../../cindy-media/generatedImageStorage';
 
@@ -1033,15 +1037,13 @@ export function installRemoteAgentHost(options: {
         hostedStartOptions(input)),
     },
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
-    startHosted: async (input) => {
-      if (input.groupProviderId) await bindLocalHostedGroupFastPolicy(input.groupProviderId, input.hostSessionId);
-      return options.getMaker().startHostedAgentSession(input.kind, {
+    startHosted: (input) => startHostedAfterFastPolicy(input, bindLocalHostedGroupFastPolicy,
+      () => options.getMaker().startHostedAgentSession(input.kind, {
         ...hostedStartOptions(input),
         ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
         fastModePolicy: createSubscriptionFastPolicy(input.hostSessionId,
           () => getSessionProvider(input.hostSessionId) ?? input.options.providerId, input.requireGroupFastPolicy),
-      });
-    },
+      })),
     settleContextWindowBudget: options.settleContextWindowBudget,
     readHostedSessionProvider: (hostSessionId) => getSessionProvider(hostSessionId),
     forkHosted: (kind, opts) => options.getMaker().forkSdkSession(kind, opts),
@@ -1159,9 +1161,80 @@ export function installRemoteAgentHost(options: {
       else if (!peer) recordDeviceUsage(controller, sample, 'relay');
     },
     recordOwnerUsage: (controller, sample) => recordDeviceUsage(controller, sample, 'device'),
-    groupRelay,
+    groupRelay: {
+      ...groupRelay,
+      canSwitchMemberAccount: input => canSwitchRelayMemberAccount(getSelfDeviceId(), remoteBackgroundInvoke, input),
+    },
     generateSharedImage: generateSharedSubscriptionImage,
     sharedImageMemberAllowed: (providerId, member, reshareKey) => {
+      const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
+      return !!current && !current.paused && current.providerId === member.providerId
+        && (current.kind === 'local' ? !member.agentDeviceId :
+          current.agentDeviceId === member.agentDeviceId
+          && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
+    },
+    decisions: {
+      list: async (controller, isGuest, isAllowed, options) => {
+        if (!isGuest) return listHostedDecisionModels({ isGuest: false, isAllowed });
+        const access = guestAccessForTask(controller);
+        if (!access) return [];
+        const group = !options?.relay ? readProviderGroup(access.providerId) : null;
+        if (!group) return listHostedDecisionModels({ isGuest: true, guestProviderId: access.providerId, isAllowed });
+        const reshareKey = reshareKeyForGuest(controller);
+        const relay = relayKeyFor(controller);
+        const merged = new Map<string, RemoteHostedDecisionModel>();
+        const addModel = (model: RemoteHostedDecisionModel) => {
+          if (!isAllowed(access.providerId, model.id)) return;
+          const key = unprefixDecisionModelId(model.id);
+          const previous = merged.get(key);
+          if (previous && (decisionsNativeFirst(previous, model) < 0
+            || (previous.execution_mode === model.execution_mode && (previous.id === key || model.id !== key)))) return;
+          merged.set(key, { ...model, providerId: access.providerId, name: model.modelName });
+        };
+        const memberResults = await Promise.all(group.members.map(async member => {
+          if (member.paused) return [] as RemoteHostedDecisionModel[];
+          if (member.kind === 'local' || !member.agentDeviceId) {
+            return listHostedDecisionModels({
+              isGuest: true,
+              guestProviderId: member.providerId,
+              isAllowed: (_providerId, model) => isAllowed(access.providerId, model),
+            });
+          }
+          if (member.kind === 'share' && !providerGroupReshare.allows(member.agentDeviceId, reshareKey)) return [];
+          const { invoke } = groupRelay.connect(member.agentDeviceId);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const listed = await Promise.race([
+              RemoteAgentRunClient.caps(invoke).then(caps => caps.decisions === true
+                ? listRemoteHostedDecisions(command => invoke([command]), {
+                  relay,
+                  ...(member.kind === 'share' && reshareKey ? { reshareKey } : {}),
+                })
+                : []),
+              new Promise<RemoteHostedDecisionModel[]>(resolve => { timer = setTimeout(() => resolve([]), 4_000); }),
+            ]);
+            return listed.filter(item => item.providerId === member.providerId);
+          } catch {
+            return [];
+          } finally {
+            clearTimeout(timer);
+          }
+        }));
+        for (const list of memberResults) {
+          for (const model of list) addModel(model);
+        }
+        return [...merged.values()].sort(decisionsNativeFirst);
+      },
+      supportsLocalModel: (providerId, model, executionMode) => listHostedDecisionModels({
+        isGuest: true,
+        guestProviderId: providerId,
+        isAllowed: () => true,
+      }).some(item => unprefixDecisionModelId(item.id) === unprefixDecisionModelId(model)
+        && (!executionMode || item.execution_mode === executionMode)),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedDecision({ ...request, assertAllowed, signal, onUsage, ownComputer }),
+    },
+    decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
       return !!current && !current.paused && current.providerId === member.providerId
         && (current.kind === 'local' ? !member.agentDeviceId :

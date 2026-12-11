@@ -439,6 +439,8 @@ export function findRememberedMode(
 }
 
 export function remoteDesktopFailureKey(code: string): string | null {
+  if (/DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED/.test(code))
+    return "lockScreenServiceRequired";
   if (/DESKTOP_INPUT_UNSUPPORTED/.test(code)) return "inputUnsupported";
   if (/DESKTOP_IDLE_TIMEOUT/.test(code)) return "idleDisconnected";
   if (/DESKTOP_CONNECTION_TIMEOUT/.test(code)) return "connectionTimeout";

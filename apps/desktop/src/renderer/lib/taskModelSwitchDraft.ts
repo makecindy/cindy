@@ -8,10 +8,12 @@ export function resolveTaskModelSwitchDraftWrite(input: {
   memoryProviderId: string | null | undefined;
   effectiveSourceId: string | null | undefined;
   initialProviderId: string | null | undefined;
+  requestedSelectDraftAgent?: boolean;
 }): {
   markModelChoice: boolean;
   modelOnly: boolean;
   sourceUnknown: boolean;
+  selectsDraftAgent: boolean;
   taskProviderId: string | null;
   draftProviderId: string | null;
 } {
@@ -23,5 +25,6 @@ export function resolveTaskModelSwitchDraftWrite(input: {
   const markModelChoice = input.requestedMarkModelChoice && !sourceUnknown;
   const modelOnly = markModelChoice && sameEngine && !!taskSourceId && taskProviderId === taskSourceId;
   const draftProviderId = modelOnly ? taskProviderId : (input.activeProviderId ?? null);
-  return { markModelChoice, modelOnly, sourceUnknown, taskProviderId, draftProviderId };
+  const selectsDraftAgent = input.requestedSelectDraftAgent === true && markModelChoice;
+  return { markModelChoice, modelOnly, sourceUnknown, selectsDraftAgent, taskProviderId, draftProviderId };
 }

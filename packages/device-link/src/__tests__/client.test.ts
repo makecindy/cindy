@@ -1,3 +1,4 @@
+import { diagnosticOperation } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -296,6 +297,15 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['list', { collectionId: 'teammates' }, 'teammates'],
+    ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
+    ['get', { collectionId: 'plugins', ref: { collectionId: 'private@example.com' } }, 'other'],
+  ] as const)('projects resource %s to a static collection', (op, input, collection) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+  });
+
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
     'classifies parsed remote resource actionId %s in slow request diagnostics', async actionId => {
       vi.useFakeTimers();
@@ -318,7 +328,7 @@ describe('outbound invoke admission', () => {
         const records = info.mock.calls.filter(([s]) => s.startsWith('device-link diagnostic '))
           .map(([s]) => JSON.parse(s.slice('device-link diagnostic '.length)));
         expect(records).toContainEqual(expect.objectContaining({ stage: 'request', channel: 'maker:remote-resources:invoke',
-          operation: actionId === 'PRIVATE_ACTION' ? 'other-resource-action' : actionId }));
+          operation: `maker:remote-resources:invoke:plugins:${actionId === 'PRIVATE_ACTION' ? 'other' : actionId}` }));
         expect(JSON.stringify(info.mock.calls)).not.toContain('PRIVATE_');
       } finally { h.client.stop(); vi.useRealTimers(); }
     },
@@ -8475,12 +8485,13 @@ describe('DeviceLinkClient', () => {
 
   it('suspendConnectionsForSystemSleep 正常关闭 relay、保持期内不重连，唤醒或清醒满保持期后重连', async () => {
     vi.useFakeTimers();
+    const onSystemSuspendHoldExpired = vi.fn();
     const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 600_000 } });
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       expect(h.client.getStatus()).toBe('online');
       const asleep = h.current();
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
       expect(h.client.getStatus()).toBe('connecting');
       const count = h.sockets.length;
@@ -8490,13 +8501,15 @@ describe('DeviceLinkClient', () => {
       h.client.restartConnections('system-resume');
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sockets.length).toBe(count + 1);
+      expect(onSystemSuspendHoldExpired).not.toHaveBeenCalled();
       h.current().ack();
       expect(h.client.getStatus()).toBe('online');
 
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       const held = h.sockets.length;
       await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
       expect(h.sockets.length).toBe(held + 1);
+      expect(onSystemSuspendHoldExpired).toHaveBeenCalledOnce();
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -9903,6 +9916,83 @@ describe('DeviceLinkClient relay 拥塞断连(close 1013)', () => {
       expect(h.client.canSendPush('listing-only')).toBe(true);
       expect(h.client.getStatus()).toBe('online');
     } finally { h.client.stop(); }
+  });
+
+  it.each(['outbound-close', 'inbound-link-close'] as const)(
+    'returns false from canSendPush after %s without affecting other peers or unlinked legacy pushes, and recovers on reopen',
+    async (closeMode) => {
+      const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+      h.client.start();
+      await tick();
+      h.current().ack();
+      try {
+        await establishInboundReliableLink(h, 'stream-b', 1, 'dev-b');
+        await establishInboundReliableLink(h, 'stream-c', 1, 'dev-c');
+        expect(h.client.canSendPush('dev-b')).toBe(true);
+        expect(h.client.canSendPush('dev-c')).toBe(true);
+
+        if (closeMode === 'outbound-close') {
+          h.client.closeLink('dev-b', 'user');
+        } else {
+          h.current().push({ v: 1, kind: 'link-close', src: 'dev-b', payload: { reason: 'user' } });
+        }
+
+        const hasStagedPush = vi.fn(() => true);
+        expect(h.client.canSendPush('dev-b', hasStagedPush)).toBe(false);
+        expect(hasStagedPush).not.toHaveBeenCalled();
+        expect(h.client.canSendPush('dev-c')).toBe(true);
+        expect(h.client.canSendPush('listing-only')).toBe(true);
+
+        expect(() => h.client.sendPush('dev-b', SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running' }))
+          .toThrow(expect.objectContaining({ code: 'LINK_NOT_OPEN' }));
+        for (const legacyChannel of [
+          PLUGIN_SYNC_CHANNEL,
+          'device-link:voice:dictionary:snapshot',
+          'device-link:remote-control-consent',
+        ]) {
+          expect(() => h.client.sendPush('dev-b', legacyChannel, { ok: true })).not.toThrow();
+        }
+
+        await establishInboundReliableLink(h, 'stream-b-reopened', 1, 'dev-b');
+        expect(h.client.canSendPush('dev-b')).toBe(true);
+        expect(h.client.hasReliableSendProgress('dev-b')).toBe(true);
+        expect(h.client.hasReliableSendProgress('listing-only')).toBe(false);
+        expect(() => h.client.sendPush('dev-b', SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed' }))
+          .not.toThrow();
+      } finally {
+        h.client.stop();
+      }
+    },
+  );
+
+  it('reports hasReliableSendProgress false for online legacy peers and true for reliable, closed, or offline peers', async () => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    h.client.start();
+    await tick();
+    h.current().ack();
+    try {
+      expect(h.client.hasReliableSendProgress('legacy-peer')).toBe(false);
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'legacy-open-1',
+        src: 'legacy-peer',
+        payload: { controllerName: 'Legacy', protocolVersion: 1, appVersion: '1.0.0', capabilities: [] },
+      });
+      h.client.sendLinkAccept('legacy-peer', 'legacy-open-1', { appVersion: '1.0.0', allowlistHash: 'hash' });
+      expect(h.client.hasReliableSendProgress('legacy-peer')).toBe(false);
+
+      await establishInboundReliableLink(h, 'stream-r', 1, 'reliable-peer');
+      expect(h.client.hasReliableSendProgress('reliable-peer')).toBe(true);
+
+      h.client.closeLink('reliable-peer', 'user');
+      expect(h.client.hasReliableSendProgress('reliable-peer')).toBe(true);
+
+      h.current().emit('close', 1006, 'offline');
+      expect(h.client.hasReliableSendProgress('legacy-peer')).toBe(true);
+    } finally {
+      h.client.stop();
+    }
   });
 
   it('1013 计入拥塞连击,握手成功不清零,稳定在线满窗口才清零;普通断线不计入', async () => {
@@ -16002,6 +16092,84 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         async () => ({ ok: true, result: {} }),
       );
       expect(scopedRun).toBeNull();
+
+      const resourceWireCalls: Array<{ channel: string; args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
+      const runResource = (channel: string, args: unknown[]) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel, args },
+          'background',
+          5_000,
+          undefined,
+          (_p, _b, exec) => exec(),
+          (ctx) => new Promise((resolve) => {
+            resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+          }),
+        )!;
+      const composer1 = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['b', 'a'] }]);
+      const composer2 = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+      expect(resourceWireCalls).toHaveLength(1);
+      coalescer.onSourcePush('desktop', 'maker:remote-resources:changed');
+      const composerAfterPush = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+      expect(resourceWireCalls).toHaveLength(2);
+      resourceWireCalls[0]!.resolve({ ok: true, result: [{ id: 'old' }] });
+      resourceWireCalls[1]!.resolve({ ok: true, result: [{ id: 'new' }] });
+      expect(await composer1).toEqual({ ok: true, result: [{ id: 'old' }] });
+      expect(await composer2).toEqual({ ok: true, result: [{ id: 'old' }] });
+      expect(await composerAfterPush).toEqual({ ok: true, result: [{ id: 'new' }] });
+
+      for (const pushChannel of ['maker:plugin-engines:changed', 'maker:controlled-plugin-engines:changed'] as const) {
+        const before = resourceWireCalls.length;
+        const engineRead1 = runResource('maker:list-plugin-engines', []);
+        const engineRead2 = runResource('maker:list-plugin-engines', []);
+        expect(resourceWireCalls).toHaveLength(before + 1);
+        coalescer.onSourcePush('desktop', pushChannel);
+        const engineReadAfter = runResource('maker:list-plugin-engines', []);
+        expect(resourceWireCalls).toHaveLength(before + 2);
+        resourceWireCalls[before]!.resolve({ ok: true, result: [{ id: 'old-engine' }] });
+        resourceWireCalls[before + 1]!.resolve({ ok: true, result: [{ id: 'fresh-engine' }] });
+        expect(await engineRead1).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
+        expect(await engineRead2).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
+        expect(await engineReadAfter).toEqual({ ok: true, result: [{ id: 'fresh-engine' }] });
+      }
+
+      const skillGate: Array<() => void> = [];
+      const skillWireCalls: Array<{ args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
+      const runSkills = (args: unknown[]) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel: 'maker:list-agent-skills', args },
+          'foreground',
+          5_000,
+          undefined,
+          (_p, _b, exec) => new Promise((resolve, reject) => {
+            skillGate.push(() => void exec().then(resolve, reject));
+          }),
+          (ctx) => new Promise((resolve) => {
+            skillWireCalls.push({ args: ctx.payload.args, resolve });
+          }),
+        )!;
+      const skillQueued = runSkills(['claude-code', { workingDir: '/repo' }]);
+      const skillReloadQueued = runSkills(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      expect(skillGate).toHaveLength(1);
+      skillGate.shift()!();
+      await Promise.resolve();
+      expect(skillWireCalls).toHaveLength(1);
+      expect(skillWireCalls[0]!.args).toEqual(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      const skillReloadInFlight = runSkills(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      skillWireCalls[0]!.resolve({ ok: true, result: { skills: ['v1'] } });
+      expect(await skillQueued).toEqual({ ok: true, result: { skills: ['v1'] } });
+      expect(await skillReloadQueued).toEqual({ ok: true, result: { skills: ['v1'] } });
+      await Promise.resolve();
+      expect(skillGate).toHaveLength(1);
+      skillGate.shift()!();
+      await Promise.resolve();
+      expect(skillWireCalls).toHaveLength(2);
+      expect(skillWireCalls[1]!.args).toEqual(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      skillWireCalls[1]!.resolve({ ok: true, result: { skills: ['v2'] } });
+      expect(await skillReloadInFlight).toEqual({ ok: true, result: { skills: ['v2'] } });
     } finally {
       controller.stop();
       host.stop();

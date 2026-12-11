@@ -167,6 +167,7 @@ export function createSlashHandlers(
       await safeSendText(ctx, ui.slash.localTaskAccessUnavailable?.(cmd) ?? ui.slash.unknownCommand(cmd));
       return true;
     }
+    if (LOCAL_TASK_ACCESS_COMMANDS.has(cmd) && ctx.scopeKey) ctx = { ...ctx, scopeKey: undefined };
 
     if (isCompanionManagedCommand(cmd) && turnRunner.companionBotIdFor?.(ctx.botContextId)) {
       await safeSendText(ctx, ui.slash.companionManagedCommand ?? companionManagedCommandFallback());
@@ -251,10 +252,7 @@ export function createSlashHandlers(
           );
           return true;
         }
-        if (adapter.sessions.createTaskOnNew) {
-          if (!repo.createFreshSession) {
-            throw new Error(`${channel} session rotation is not available`);
-          }
+        if (adapter.sessions.createTaskOnNew !== false && repo.createFreshSession) {
           const identity: IdentityKey = {
             channel,
             botContextId: ctx.botContextId,
@@ -277,6 +275,9 @@ export function createSlashHandlers(
           if (previous) await turnRunner.disposeOneSession(previous.id);
           await safeSendText(ctx, ui.slash.new);
           return true;
+        }
+        if (adapter.sessions.createTaskOnNew) {
+          throw new Error(`${channel} session rotation is not available`);
         }
         const existing = await repo.findActiveSession(ctx.botContextId, ctx.userId, ...scopeArgs);
         const row =

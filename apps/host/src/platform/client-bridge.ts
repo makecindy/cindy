@@ -1,3 +1,4 @@
+import { isRetiredDesktop, type DesktopIdentity } from './desktop-process-presence.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,12 +9,14 @@ import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { id: string; pid: number; protocol: number; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
   ownerId: string;
   profileDir?: string;
+  isRetired?(identity: DesktopIdentity): Promise<boolean>;
+  onExecutorAttach?(identity: DesktopIdentity): () => void;
   uploadRoots?(id: string): Promise<string[]>;
 }) {
   let current: (PlatformIdentity & { socket: WebSocket }) | null = null;
@@ -38,13 +41,48 @@ export function createPlatformClientBridge(options: {
 
   let attaching = false;
   const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
-    isRetired: async ({ pid }: { pid: number }) => {
-      try { process.kill(pid, 0); return false; }
-      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-    },
+    isRetired: options.isRetired ?? (async (identity: DesktopIdentity) => isRetiredDesktop(identity)),
   });
   return {
     call: gate.call,
+    callReviewWindow(peer: string, request: Record<string, unknown>, signal: AbortSignal) {
+      const status = gate.status();
+      if (!current || current.id !== peer || current.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
+        throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      return gate.call(request, { signal });
+    },
+    async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
+      signal: AbortSignal) {
+      options.assertCurrent();
+      const selected = current;
+      const isAvailable = () => {
+        const { attached, paused } = gate.status();
+        return !!selected && current === selected && selected.pluginTransferStatus === true &&
+          selected.socket.readyState === WebSocket.OPEN && attached && !paused;
+      };
+      if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+      const result = await gate.call({ method, transferId, ownerId: options.ownerId }, { signal });
+      options.assertCurrent(); signal.throwIfAborted();
+      if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+      return { result, isAvailable };
+    },
+    async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
+      options.assertCurrent();
+      const selected = current;
+      const status = gate.status();
+      if (!selected || selected.imTaskDefaults !== true || !status.attached || status.paused
+        || selected.socket.readyState !== WebSocket.OPEN) return null;
+      const check = () => {
+        options.assertCurrent();
+        if (current !== selected || selected.socket.readyState !== WebSocket.OPEN || gate.status().paused)
+          throw Error('PLATFORM_CLIENT_CHANGED');
+      };
+      register(check);
+      signal.throwIfAborted();
+      const result = await gate.call({ method: 'im.readTaskDefaults' }, { signal });
+      check();
+      return result;
+    },
     async requestSshWindow(request: SshWindowRequest, signal: AbortSignal) {
       const selected = current;
       if (!selected) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
@@ -115,10 +153,13 @@ export function createPlatformClientBridge(options: {
           gate.reconnect(executor, identity.frozen === true);
         } else {
           if (current) { await gate.retireLost(current); current = null; }
+          if (socket.readyState !== WebSocket.OPEN) throw Error('PLATFORM_CLIENT_INVALID');
           gate.attach(executor);
         }
         current = selected;
+        const disconnected = options.onExecutorAttach?.(identity);
         socket.once('close', () => {
+          disconnected?.();
           try { if (current === selected) gate.lost(selected); } catch { }
         });
       } catch (error) { rpc?.close(); socket.terminate(); throw error; }

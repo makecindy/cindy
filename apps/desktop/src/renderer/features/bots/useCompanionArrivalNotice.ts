@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
@@ -17,6 +18,7 @@ const shown = new Map<string, { owner: DataOwnerGeneration; batch: string }>();
 
 export function useCompanionArrivalNotice(botId: string | undefined, name: string | undefined): void {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const notices = useCompanionCloud().actors.find((actor) => actor.externalId === botId)?.arrivalNotices;
   useEffect(() => {
     if (!botId || !notices?.length) return;
@@ -26,10 +28,24 @@ export function useCompanionArrivalNotice(botId: string | undefined, name: strin
     const entry = { owner: getDataOwnerGeneration(), batch };
     shown.set(botId, entry);
     for (const notice of notices) {
-      toast.info(t(ARRIVAL_NOTICE_KEYS[notice] ?? 'bots.cloud.arrivalPermissions', { name: name ?? '' }));
+      const message = t(ARRIVAL_NOTICE_KEYS[notice] ?? 'bots.cloud.arrivalPermissions', { name: name ?? '' });
+      if (notice === 'model_setup') {
+        toast.info(message, {
+          duration: 8000,
+          pauseOnHover: true,
+          action: {
+            label: t('bots.model.openSettings'),
+            onClick: () => {
+              if (isDataOwnerGenerationCurrent(entry.owner)) navigate('/settings?tab=model-groups&section=buddies');
+            },
+          },
+        });
+      } else {
+        toast.info(message);
+      }
     }
     void Promise.resolve(companionCloudApi()?.dismissCompanionArrivalNotices?.(botId))
       .then(() => refreshCompanionCloudSettled(), () => undefined)
       .finally(() => { if (shown.get(botId) === entry) shown.delete(botId); });
-  }, [botId, name, notices, t]);
+  }, [botId, name, navigate, notices, t]);
 }

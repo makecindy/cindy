@@ -116,6 +116,30 @@ it('exposes server media only after a current read-only group detail is verified
   expect(result.media).toBeUndefined();
 });
 
+it.each([
+  null,
+  'http://cdn.example.com/group.png',
+  'https://user:pass@cdn.example.com/group.png',
+  'not-a-url',
+])('keeps the group picture from the computer and drops it on refresh with %s', async replacement => {
+  const picture = 'https://cdn.example.com/group.png';
+  let avatarUrl: string | null = picture;
+  h.link.invoke.mockImplementation(async () => {
+    const snapshot = resource('Cloud group');
+    snapshot.blocks[0]!.primitive = 'bot-group-chat-read-only';
+    Object.assign(snapshot.blocks[0]!.data, { serverBacked: true, avatarUrl });
+    return snapshot;
+  });
+  await render();
+  expect(result.state).toMatchObject({ kind: 'ready', group: { avatarUrl: picture } });
+
+  avatarUrl = replacement;
+  await push({ collectionId: 'bot-groups' });
+  expect(reads()).toHaveLength(2);
+  expect(result.state).toMatchObject({ kind: 'ready', group: { name: 'Cloud group' } });
+  expect(result.state).not.toHaveProperty('group.avatarUrl');
+});
+
 it('reads back the group assistant after a remote write', async () => {
   let enabled = true;
   h.link.invoke.mockImplementation(async (device, channel, args) => {

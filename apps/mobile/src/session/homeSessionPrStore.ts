@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { remotePrStatuses, prStatusQuery } from '@cindy/maker-shared';
+import { createPrReadSupport, remotePrStatuses, prStatusQuery } from '@cindy/maker-shared';
+import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { utf8ByteLength } from './mobileHomeListCache';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
@@ -16,6 +17,29 @@ export interface HomeSessionPrInfo {
 }
 
 type Invoke = <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
+
+type PrReadLink = Pick<
+  DeviceLinkContextValue,
+  'connectionEpoch' | 'getConnectionEpoch' | 'getDevicePresenceEpoch' | 'getPeerLinkIdentity'
+>;
+
+const prReadSupport = createPrReadSupport();
+
+export function prReadLinkGeneration(link: PrReadLink, scope: string, deviceId: string): string {
+  const peerLink = link.getPeerLinkIdentity?.(deviceId);
+  return JSON.stringify([
+    scope,
+    link.getConnectionEpoch?.(deviceId) ?? link.connectionEpoch,
+    peerLink?.linkGeneration ?? 0,
+    peerLink?.sessionGeneration ?? 0,
+    link.getDevicePresenceEpoch?.(deviceId) ?? 0,
+  ]);
+}
+
+export function guardPrReads(invoke: Invoke, linkGeneration: (deviceId: string) => string): Invoke {
+  return <T>(deviceId: string, channel: string, args: unknown[]) =>
+    prReadSupport.guard(deviceId, linkGeneration(deviceId), channel, () => invoke<T>(deviceId, channel, args));
+}
 
 export interface HomeSessionPrPersistTarget {
   scope: string;
@@ -331,6 +355,7 @@ export async function clearHomeSessionPrCache(): Promise<void> {
   pendingPersist = null;
   hydrations.clear();
   entries.clear();
+  prReadSupport.forget();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
   if (targets.length > 0) await AsyncStorage.multiRemove(targets).catch(() => undefined);
@@ -387,6 +412,7 @@ export const __testing = {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
     pendingPersist = null;
+    prReadSupport.forget();
   },
   storageKeyForUser,
 };

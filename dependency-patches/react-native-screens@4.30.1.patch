@@ -1,5 +1,5 @@
 diff --git a/ios/RNSBarButtonItem.h b/ios/RNSBarButtonItem.h
-index a26d125..ddf5b9d 100644
+index a26d1254eafd89268f65d968988cf6a3b8c1e457..ddf5b9daa192ca0f13e7cea8ecd15d268c1b3c4c 100644
 --- a/ios/RNSBarButtonItem.h
 +++ b/ios/RNSBarButtonItem.h
 @@ -15,6 +15,14 @@ typedef void (^RNSBarButtonMenuItemAction)(NSString *menuId);
@@ -18,7 +18,7 @@ index a26d125..ddf5b9d 100644
  
  @end
 diff --git a/ios/RNSBarButtonItem.mm b/ios/RNSBarButtonItem.mm
-index c435fdd..bc4ed79 100644
+index c435fdd1dab11f39dc78367860e8f568c953ea8c..27e4e092da828a929f0a4dfdbff5f0a9b09db83b 100644
 --- a/ios/RNSBarButtonItem.mm
 +++ b/ios/RNSBarButtonItem.mm
 @@ -6,9 +6,63 @@
@@ -280,8 +280,7 @@ index c435fdd..bc4ed79 100644
  + (void)resolveImageFromConfig:(NSDictionary *)dict
                     imageLoader:(RCTImageLoader *)imageLoader
                 completionBlock:(void (^)(UIImage *_Nullable))completionBlock
-@@ -222,11 +453,14 @@ + (UIAction *)createActionItemFromConfig:(NSDictionary *)dict
-                              imageLoader:(RCTImageLoader *)imageLoader
+@@ -223,10 +454,13 @@ + (UIAction *)createActionItemFromConfig:(NSDictionary *)dict
  {
    NSString *menuId = dict[@"menuId"];
  
@@ -297,7 +296,7 @@ index c435fdd..bc4ed79 100644
                                                }];
  
 diff --git a/ios/RNSScreen.mm b/ios/RNSScreen.mm
-index 9b66012dc8db1e3af0cb5457f8dad86e7f2fe5e3..b158bd573bbbba236daaf206c00180e385743fb4 100644
+index 049fd22427b2bde17fd7ca59b8de65d0ee07b4b5..2533d691bca8d42f2ba56abf87b264cd80d3a34f 100644
 --- a/ios/RNSScreen.mm
 +++ b/ios/RNSScreen.mm
 @@ -638,8 +638,14 @@ - (void)didMoveToWindow
@@ -317,124 +316,8 @@ index 9b66012dc8db1e3af0cb5457f8dad86e7f2fe5e3..b158bd573bbbba236daaf206c00180e3
      [_touchHandler detachFromView:self];
    }
  }
-diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
-index 12f2272..811b3d8 100644
---- a/ios/RNSScreenStackHeaderConfig.mm
-+++ b/ios/RNSScreenStackHeaderConfig.mm
-@@ -676,8 +676,13 @@ + (void)updateViewController:(UIViewController *)vc
-   navitem.leftItemsSupplementBackButton = config.backButtonInCustomView;
- #endif
-   navitem.titleView = nil;
--  navitem.leftBarButtonItems = nil;
--  navitem.rightBarButtonItems = nil;
-+  // Cindy patch: build the bar button lists locally and assign them only when they change.
-+  // Clearing them first (the original behaviour) removes every bar button on each header
-+  // update, which dismisses an open menu even for keepsMenuPresented actions.
-+  NSArray<UIBarButtonItem *> *previousLeftItems = navitem.leftBarButtonItems ?: @[];
-+  NSArray<UIBarButtonItem *> *previousRightItems = navitem.rightBarButtonItems ?: @[];
-+  NSMutableArray<UIBarButtonItem *> *leftItems = [NSMutableArray new];
-+  NSMutableArray<UIBarButtonItem *> *rightItems = [NSMutableArray new];
- 
- #if !TARGET_OS_TV
-   // We want to set navitem.searchController to nil only if we are sure
-@@ -690,17 +695,11 @@ + (void)updateViewController:(UIViewController *)vc
-     // `- [RNSScreenStackHeaderConfig replaceNavigationBarViewsWithSnapshotOfSubview:]` method.
-     switch (subview.type) {
-       case RNSScreenStackHeaderSubviewTypeLeft: {
--        NSArray<UIBarButtonItem *> *currentItems = navitem.leftBarButtonItems ?: @[];
--        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
--        [mutableItems addObject:[subview getUIBarButtonItem]];
--        navitem.leftBarButtonItems = mutableItems;
-+        [leftItems addObject:[subview getUIBarButtonItem]];
-         break;
-       }
-       case RNSScreenStackHeaderSubviewTypeRight: {
--        NSArray<UIBarButtonItem *> *currentItems = navitem.rightBarButtonItems ?: @[];
--        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
--        [mutableItems addObject:[subview getUIBarButtonItem]];
--        navitem.rightBarButtonItems = mutableItems;
-+        [rightItems addObject:[subview getUIBarButtonItem]];
-         break;
-       }
-       case RNSScreenStackHeaderSubviewTypeCenter:
-@@ -765,10 +764,18 @@ + (void)updateViewController:(UIViewController *)vc
-   // This assignment should be done after `navitem.titleView = ...` assignment (iOS 16.0 bug).
-   // See: https://github.com/software-mansion/react-native-screens/issues/1570 (comments)
-   navitem.title = config.title;
--  navitem.leftBarButtonItems = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
--                                                withCurrentItems:navitem.leftBarButtonItems];
--  navitem.rightBarButtonItems = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
--                                                 withCurrentItems:navitem.rightBarButtonItems];
-+  NSArray<UIBarButtonItem *> *nextLeftItems = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
-+                                                                withCurrentItems:leftItems
-+                                                                   reusableItems:previousLeftItems];
-+  NSArray<UIBarButtonItem *> *nextRightItems = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
-+                                                                 withCurrentItems:rightItems
-+                                                                    reusableItems:previousRightItems];
-+  if (![nextLeftItems isEqualToArray:previousLeftItems]) {
-+    navitem.leftBarButtonItems = nextLeftItems;
-+  }
-+  if (![nextRightItems isEqualToArray:previousRightItems]) {
-+    navitem.rightBarButtonItems = nextRightItems;
-+  }
- 
-   // Setting navigation bar visibility is split to mitigate iOS 26 bug with bar button items
-   // (setting nav bar visibility should be done after `navitem.*BarButtonItems`).
-@@ -901,6 +908,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
- 
- - (NSArray<UIBarButtonItem *> *)barButtonItemsFromConfigs:(NSArray<NSDictionary<NSString *, id> *> *)dicts
-                                          withCurrentItems:(NSArray<UIBarButtonItem *> *)currentItems
-+                                            reusableItems:(NSArray<UIBarButtonItem *> *)reusableItems
- {
-   if (dicts.count == 0) {
-     return currentItems;
-@@ -910,7 +918,27 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
-   for (NSUInteger i = 0; i < dicts.count; i++) {
-     NSDictionary *dict = dicts[i];
-     if (dict[@"buttonId"] || dict[@"menu"]) {
--      RNSBarButtonItem *item = [[RNSBarButtonItem alloc] initWithConfig:dict
-+      RNSBarButtonMenuItemAction menuAction = ^(NSString *menuId) {
-+        auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
-+            self->_eventEmitter);
-+        if (eventEmitter && menuId) {
-+          eventEmitter->onPressHeaderBarButtonMenuItem(
-+              facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
-+                  .menuId = std::string([menuId UTF8String])});
-+        }
-+      };
-+      RNSBarButtonItem *reused = nil;
-+      for (UIBarButtonItem *candidate in reusableItems) {
-+        if ([candidate isKindOfClass:[RNSBarButtonItem class]] && ![items containsObject:candidate] &&
-+            [(RNSBarButtonItem *)candidate rns_canReuseWithConfig:dict]) {
-+          reused = (RNSBarButtonItem *)candidate;
-+          break;
-+        }
-+      }
-+      if (reused != nil) {
-+        [reused rns_updateMenuWithConfig:dict menuAction:menuAction imageLoader:_imageLoader];
-+      }
-+      RNSBarButtonItem *item = reused ?: [[RNSBarButtonItem alloc] initWithConfig:dict
-           action:^(NSString *buttonId) {
-             auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
-                 self->_eventEmitter);
-@@ -920,15 +948,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
-                       .buttonId = std::string([buttonId UTF8String])});
-             }
-           }
--          menuAction:^(NSString *menuId) {
--            auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
--                self->_eventEmitter);
--            if (eventEmitter && menuId) {
--              eventEmitter->onPressHeaderBarButtonMenuItem(
--                  facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
--                      .menuId = std::string([menuId UTF8String])});
--            }
--          }
-+          menuAction:menuAction
-           imageLoader:_imageLoader];
-       NSNumber *index = dict[@"index"];
-       if (index.integerValue < items.count) {
 diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..b2b93eb3d7ea8a89f800c6962ddb75d1e684f138 100644
 --- a/ios/RNSScreenStack.mm
 +++ b/ios/RNSScreenStack.mm
 @@ -256,6 +256,7 @@ @implementation RNSPanGestureRecognizer
@@ -484,3 +367,165 @@ diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
      if (mutation.type == react::ShadowViewMutation::Delete) {
        RNSScreenView *_Nullable toBeRemovedChild = [self childScreenForTag:mutation.oldChildShadowView.tag];
        if (toBeRemovedChild != nil) {
+diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
+index 12f2272070030a771ca521140d99a3cfc854bf5f..1decf1fef61cda2563c67bdb2ed1591588b86e96 100644
+--- a/ios/RNSScreenStackHeaderConfig.mm
++++ b/ios/RNSScreenStackHeaderConfig.mm
+@@ -573,15 +573,11 @@ + (void)updateViewController:(UIViewController *)vc
+                     animated:(BOOL)animated
+ {
+   UINavigationItem *navitem = vc.navigationItem;
+-  UINavigationController *navctr = (UINavigationController *)vc.parentViewController;
+-
+-  // When modal is shown the underlying RNSScreen isn't attached to any navigation controller.
+-  // During the modal dismissal transition this update method is called on this RNSScreen resulting in nil navctr.
+-  // After the transition is completed it will be called again and will configure the navigation controller correctly.
+-  // Also see: https://github.com/software-mansion/react-native-screens/pull/2336
+-  if (navctr == nil) {
++  UIViewController *parentVC = vc.parentViewController;
++  if (![parentVC isKindOfClass:[UINavigationController class]]) {
+     return;
+   }
++  UINavigationController *navctr = (UINavigationController *)parentVC;
+ 
+   NSUInteger currentIndex = [navctr.viewControllers indexOfObject:vc];
+   UIViewController *prevVC = currentIndex > 0 ? [navctr.viewControllers objectAtIndex:currentIndex - 1] : nil;
+@@ -633,11 +629,13 @@ + (void)updateViewController:(UIViewController *)vc
+ 
+ #if RNS_IPHONE_OS_VERSION_AVAILABLE(27_0)
+   if (@available(iOS 27.0, *)) {
+-    // Due to native limitations related to opaque header and minimization behavior, we disable it for opaque headers.
+-    UIBarMinimization *minimization = [UIBarMinimization new];
+-    minimization.minimizationBehavior =
+-        config.translucent ? UIBarMinimizationBehaviorAutomatic : UIBarMinimizationBehaviorNever;
+-    navitem.navigationBarMinimization = minimization;
++    if (NSClassFromString(@"UIBarMinimization") != nil &&
++        [navitem respondsToSelector:@selector(setNavigationBarMinimization:)]) {
++      UIBarMinimization *minimization = [UIBarMinimization new];
++      minimization.minimizationBehavior =
++          config.translucent ? UIBarMinimizationBehaviorAutomatic : UIBarMinimizationBehaviorNever;
++      navitem.navigationBarMinimization = minimization;
++    }
+   }
+ #endif // RNS_IPHONE_OS_VERSION_AVAILABLE(27_0)
+ #endif
+@@ -676,8 +674,13 @@ + (void)updateViewController:(UIViewController *)vc
+   navitem.leftItemsSupplementBackButton = config.backButtonInCustomView;
+ #endif
+   navitem.titleView = nil;
+-  navitem.leftBarButtonItems = nil;
+-  navitem.rightBarButtonItems = nil;
++  // Cindy patch: build the bar button lists locally and assign them only when they change.
++  // Clearing them first (the original behaviour) removes every bar button on each header
++  // update, which dismisses an open menu even for keepsMenuPresented actions.
++  NSArray<UIBarButtonItem *> *previousLeftItems = navitem.leftBarButtonItems ?: @[];
++  NSArray<UIBarButtonItem *> *previousRightItems = navitem.rightBarButtonItems ?: @[];
++  NSMutableArray<UIBarButtonItem *> *leftItems = [NSMutableArray new];
++  NSMutableArray<UIBarButtonItem *> *rightItems = [NSMutableArray new];
+ 
+ #if !TARGET_OS_TV
+   // We want to set navitem.searchController to nil only if we are sure
+@@ -685,22 +688,17 @@ + (void)updateViewController:(UIViewController *)vc
+   bool searchBarPresent = false;
+ #endif /* !TARGET_OS_TV */
+ 
+-  for (RNSScreenStackHeaderSubview *subview in config.reactSubviews) {
++  NSArray<RNSScreenStackHeaderSubview *> *headerSubviews = [config.reactSubviews copy];
++  for (RNSScreenStackHeaderSubview *subview in headerSubviews) {
+     // This code should be kept in sync on Fabric with analogous switch statement in
+     // `- [RNSScreenStackHeaderConfig replaceNavigationBarViewsWithSnapshotOfSubview:]` method.
+     switch (subview.type) {
+       case RNSScreenStackHeaderSubviewTypeLeft: {
+-        NSArray<UIBarButtonItem *> *currentItems = navitem.leftBarButtonItems ?: @[];
+-        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
+-        [mutableItems addObject:[subview getUIBarButtonItem]];
+-        navitem.leftBarButtonItems = mutableItems;
++        [leftItems addObject:[subview getUIBarButtonItem]];
+         break;
+       }
+       case RNSScreenStackHeaderSubviewTypeRight: {
+-        NSArray<UIBarButtonItem *> *currentItems = navitem.rightBarButtonItems ?: @[];
+-        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
+-        [mutableItems addObject:[subview getUIBarButtonItem]];
+-        navitem.rightBarButtonItems = mutableItems;
++        [rightItems addObject:[subview getUIBarButtonItem]];
+         break;
+       }
+       case RNSScreenStackHeaderSubviewTypeCenter:
+@@ -765,10 +763,18 @@ + (void)updateViewController:(UIViewController *)vc
+   // This assignment should be done after `navitem.titleView = ...` assignment (iOS 16.0 bug).
+   // See: https://github.com/software-mansion/react-native-screens/issues/1570 (comments)
+   navitem.title = config.title;
+-  navitem.leftBarButtonItems = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
+-                                                withCurrentItems:navitem.leftBarButtonItems];
+-  navitem.rightBarButtonItems = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
+-                                                 withCurrentItems:navitem.rightBarButtonItems];
++  NSArray<UIBarButtonItem *> *nextLeftItems = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
++                                                                withCurrentItems:leftItems
++                                                                   reusableItems:previousLeftItems];
++  NSArray<UIBarButtonItem *> *nextRightItems = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
++                                                                 withCurrentItems:rightItems
++                                                                    reusableItems:previousRightItems];
++  if (![nextLeftItems isEqualToArray:previousLeftItems]) {
++    navitem.leftBarButtonItems = nextLeftItems;
++  }
++  if (![nextRightItems isEqualToArray:previousRightItems]) {
++    navitem.rightBarButtonItems = nextRightItems;
++  }
+ 
+   // Setting navigation bar visibility is split to mitigate iOS 26 bug with bar button items
+   // (setting nav bar visibility should be done after `navitem.*BarButtonItems`).
+@@ -901,6 +907,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+ 
+ - (NSArray<UIBarButtonItem *> *)barButtonItemsFromConfigs:(NSArray<NSDictionary<NSString *, id> *> *)dicts
+                                          withCurrentItems:(NSArray<UIBarButtonItem *> *)currentItems
++                                            reusableItems:(NSArray<UIBarButtonItem *> *)reusableItems
+ {
+   if (dicts.count == 0) {
+     return currentItems;
+@@ -910,7 +917,27 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+   for (NSUInteger i = 0; i < dicts.count; i++) {
+     NSDictionary *dict = dicts[i];
+     if (dict[@"buttonId"] || dict[@"menu"]) {
+-      RNSBarButtonItem *item = [[RNSBarButtonItem alloc] initWithConfig:dict
++      RNSBarButtonMenuItemAction menuAction = ^(NSString *menuId) {
++        auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
++            self->_eventEmitter);
++        if (eventEmitter && menuId) {
++          eventEmitter->onPressHeaderBarButtonMenuItem(
++              facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
++                  .menuId = std::string([menuId UTF8String])});
++        }
++      };
++      RNSBarButtonItem *reused = nil;
++      for (UIBarButtonItem *candidate in reusableItems) {
++        if ([candidate isKindOfClass:[RNSBarButtonItem class]] && ![items containsObject:candidate] &&
++            [(RNSBarButtonItem *)candidate rns_canReuseWithConfig:dict]) {
++          reused = (RNSBarButtonItem *)candidate;
++          break;
++        }
++      }
++      if (reused != nil) {
++        [reused rns_updateMenuWithConfig:dict menuAction:menuAction imageLoader:_imageLoader];
++      }
++      RNSBarButtonItem *item = reused ?: [[RNSBarButtonItem alloc] initWithConfig:dict
+           action:^(NSString *buttonId) {
+             auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+                 self->_eventEmitter);
+@@ -920,15 +947,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+                       .buttonId = std::string([buttonId UTF8String])});
+             }
+           }
+-          menuAction:^(NSString *menuId) {
+-            auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+-                self->_eventEmitter);
+-            if (eventEmitter && menuId) {
+-              eventEmitter->onPressHeaderBarButtonMenuItem(
+-                  facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
+-                      .menuId = std::string([menuId UTF8String])});
+-            }
+-          }
++          menuAction:menuAction
+           imageLoader:_imageLoader];
+       NSNumber *index = dict[@"index"];
+       if (index.integerValue < items.count) {

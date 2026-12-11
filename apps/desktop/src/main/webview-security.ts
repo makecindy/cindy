@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { installNativeTrackpad } from './nativeTrackpad';
-import { installBrowserGuestNavigationGestures } from './windowNavigationGestures.js';
+import {
+  installBrowserGuestNavigationGestures,
+  interruptBrowserGuestNavigationGesture,
+} from './windowNavigationGestures.js';
 
 import { app, BrowserWindow, session, type Session, type WebContents } from 'electron';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
@@ -673,6 +676,7 @@ export function installBrowserGuestHandlers(
     const action = resolveGuestShortcutAction(input, bindings);
     if (!action) return;
     event.preventDefault();
+    interruptBrowserGuestNavigationGesture(guestContents);
     let target: WebContents | null = null;
     try {
       target = popupHostResolver?.(hostContents) ?? null;

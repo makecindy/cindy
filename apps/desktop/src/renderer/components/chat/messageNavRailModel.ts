@@ -142,10 +142,22 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
   );
 }
 
+const HTML_COMMENT_STRIP_MAX_PASSES = 8;
+
+function stripHtmlComments(raw: string): string {
+  let stripped = raw;
+  let previous: string;
+  let passes = 0;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<!--[\s\S]*?-->/g, '');
+    passes += 1;
+  } while (stripped !== previous && passes < HTML_COMMENT_STRIP_MAX_PASSES);
+  return stripped;
+}
 
 export function normalizeExcerpt(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, '')
+  return stripHtmlComments(raw)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')

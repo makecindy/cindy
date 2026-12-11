@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
+const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../src/renderer/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
 const identifiers = {'cc-agent.sidebar.filter.taskInfo': JSON.stringify({version: 4, fields: ['time', 'harness', 'project', 'teammate']})};
 export default {
   name:'project-icon-list',entry:'./fixture.tsx',viewport:{width:360,height:420},
@@ -8,10 +8,17 @@ export default {
   stubs:{
     'src/renderer/features/bots/botFollowScopes': {partial: `export const useSessionFollowers = session => session.id === 'demo-0-0' ? [{id:'test', name:'Cindy', avatar:'cindy://avatar/preset/cindy', avatarColor:'blue'}] : [];`},
     'src/renderer/contexts/AuthContext':{partial:'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});'}},
-  cases:{flat:{data:{avatarData,flat:'list'},storage:identifiers,about:'Project icons beside source labels on task cards'},compact:{data:{avatarData,flat:'text'},storage:identifiers,about:'Project icons beside source labels on compact task rows'},default:{data:{avatarData},about:'Sidebar folders preserve expand/collapse semantics regardless of saved project icon'}},
+  cases:{flat:{data:{avatarData,flat:'list'},storage:identifiers,about:'Project icons beside source labels on task cards'},compact:{data:{avatarData,flat:'text'},storage:identifiers,about:'Project icons beside source labels on compact task rows'},gradient:{data:{avatarData,gradient:true},about:'Sidebar row renders gradient strokes and soft initials'},default:{data:{avatarData},about:'Sidebar folders preserve expand/collapse semantics regardless of saved project icon'}},
   async ready(page){await page.locator('[data-project-source] img, [data-project-working-dir="local:/Projects/Cindy"] .lucide-folder-open').first().waitFor();},
   async check(page,ui){
-    if(ui.case !== 'default') {
+    if(ui.case === 'gradient') {
+      await page.locator('[data-gradient-icon-row] svg defs stop').first().waitFor({ state: 'attached' });
+      if (await page.locator('[data-gradient-icon-row] svg defs stop').count() !== 2)
+        throw new Error('Gradient sidebar row did not render both stops');
+      await ui.capture('gradient-row');
+      return;
+    }
+    if(ui.case !== 'default' && ui.case !== 'gradient') {
       await page.locator('[data-project-source] img').first().waitFor();
       await page.locator('[data-project-source] [data-project-monogram]').first().waitFor();
       const row = page.locator('[data-session-id="demo-0-0"]');

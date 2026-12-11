@@ -48,7 +48,7 @@ export async function runSessionExecutionAction(params: {
     setExecutionPaused(id: string, paused: boolean): void;
     isExecutionPaused(id: string): boolean;
     isQueuePaused(id: string): boolean;
-    getQueueBlockAfterResume(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
+    getQueueBlock(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
     resume(id: string): unknown;
     retryLastErrorWithOutcome(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
       guards?: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void>; ownerConfirmed?: boolean }): Promise<{
@@ -90,7 +90,7 @@ export async function runSessionExecutionAction(params: {
   }
   await deps.persist(id);
   await beforeMutation();
-  const queueBlock = action === 'resume' ? coordinator.getQueueBlockAfterResume(id) : undefined;
+  const queueBlock = action === 'resume' ? coordinator.getQueueBlock(id) : undefined;
   return { ok: true as const, result: {
     ...(action === 'retry' ? { status: 'requested' as const } : {}),
     executionPaused: coordinator.isExecutionPaused(id),

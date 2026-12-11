@@ -1,3 +1,4 @@
+import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
@@ -71,6 +72,7 @@ import {
 } from '@/features/remote-desktop/TaskLiveScreenButtons';
 import { useTaskLiveScreens } from '@/features/remote-desktop/useTaskLiveScreens';
 import { installLiveScreenRelay } from '@/features/remote-desktop/liveScreenRelay';
+import { AgentNetCredentialsBanner } from '@/components/layout/AgentNetCredentialsBanner';
 import { CredentialStoreBanner } from '@/components/layout/CredentialStoreBanner';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { useAgentIslandRemoteSessionsSync } from '@/features/device-link/agentIslandRemoteSessions';
@@ -106,6 +108,7 @@ import {
   resetCachesForHostTransition,
   setActiveTab,
 } from '@/features/right-sidebar/store';
+import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import {
   findGlobalTab,
@@ -174,7 +177,9 @@ import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
-import { patchDraft } from '@/state/newMakerDraft';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
+import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -215,20 +220,40 @@ const SIDEBAR_RAIL_KEY = 'sidebar-rail';
 
 const RSB_TERRITORY_SELECTOR = '[data-panel-drag-root="right-tabs"], [data-rsb-territory]';
 
-function readCollapsedFor(sessionId: string | null): boolean {
-  if (!sessionId) return true;
-  return readPanelCollapsed('right-tabs', { sessionId }, true);
+function isCanonicalPartnerSession(sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  const localBot = findBotProfileForSession(getBotProfiles(), sessionId);
+  if (localBot && canonicalBotSessionId(localBot) === sessionId) return true;
+  return readRemoteBots().some((bot) => bot.sessionId === sessionId);
 }
 
-function writeCollapsedFor(sessionId: string | null, collapsed: boolean): void {
+function readCollapsedFor(sessionId: string | null, partnerScope?: boolean): boolean {
+  if (!sessionId) return true;
+  return readPanelCollapsed(
+    'right-tabs',
+    { sessionId, partnerScope: partnerScope ?? isCanonicalPartnerSession(sessionId) },
+    true,
+  );
+}
+
+function writeCollapsedFor(
+  sessionId: string | null,
+  collapsed: boolean,
+  partnerScope?: boolean,
+): void {
   if (!sessionId) return;
-  writePanelCollapsed('right-tabs', { sessionId }, collapsed);
+  writePanelCollapsed(
+    'right-tabs',
+    { sessionId, partnerScope: partnerScope ?? isCanonicalPartnerSession(sessionId) },
+    collapsed,
+  );
 }
 
 interface RightSidebarSessionDeclarationOptions {
   initialCollapsed?: boolean;
   writeInitialCollapsedRecord?: boolean;
   subagentsAvailable?: boolean;
+  partnerScope?: boolean;
 }
 
 const applicationMenuLog = createLogger('ApplicationMenu');
@@ -291,7 +316,7 @@ function SidebarPinSpacer({ width }: { width: number }) {
     <div
       aria-hidden
       className="h-full shrink-0 transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0"
-      style={{ width: animatedWidth }}
+      style={{ width: animatedWidth, maxWidth: 'var(--docked-sidebar-max-width)' }}
     />
   );
 }
@@ -384,6 +409,7 @@ export function MainLayout() {
   useActiveCompanionWallpaper();
   const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
   const splitGroup = useSplitGroup();
+  const { confirm: confirmDialog } = useConfirmDialog();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(getInitialCollapsed);
   const [performanceTraceStatusHost, setPerformanceTraceStatusHost] = useState<HTMLDivElement | null>(null);
   const [sharedTaskInvitation, setSharedTaskInvitation] = useState<{ link: string; id: number } | null>(null);
@@ -451,14 +477,14 @@ export function MainLayout() {
       const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
       if (pendingReveal) {
         setIsRightSidebarCollapsed(false);
-        writeCollapsedFor(sessionId, false);
+        writeCollapsedFor(sessionId, false, opts.partnerScope);
       } else {
         const nextCollapsed = hasInitialCollapsed
           ? opts.initialCollapsed === true
-          : readCollapsedFor(sessionId);
+          : readCollapsedFor(sessionId, opts.partnerScope);
         setIsRightSidebarCollapsed(nextCollapsed);
         if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
-          writeCollapsedFor(sessionId, nextCollapsed);
+          writeCollapsedFor(sessionId, nextCollapsed, opts.partnerScope);
         }
       }
 
@@ -810,11 +836,12 @@ export function MainLayout() {
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
+        | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => {
       if (payload.type === 'chat-message') {
         const search = new URLSearchParams({ messageId: payload.messageId });
@@ -873,6 +900,23 @@ export function MainLayout() {
         );
         return;
       }
+      if (payload.type === 'ask') {
+        void applyAskDeepLink(payload, {
+          getInstalledGhosts: readInstalledGhostsSnapshot,
+          getSetupStatus: (instanceId) => window.electronAPI.ghosts.setupStatus(instanceId),
+          navigate,
+          notifyError: (message) => toast.error(message),
+          confirmReplaceDraft: (options) =>
+            confirmDialog({
+              title: options.title,
+              description: options.description,
+              confirmText: options.confirmText,
+              cancelText: options.cancelText,
+            }),
+          t: (key, params) => t(key, params),
+        });
+        return;
+      }
       if (payload.type === 'session') {
         navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
         return;
@@ -887,8 +931,7 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'new-session') {
-        patchDraft({ workingDir: payload.workingDir, extraDirs: [], writableDirs: [] });
-        navigate('/cc-agent/new');
+        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir });
         return;
       }
       if (payload.type === 'share-import') {
@@ -919,10 +962,11 @@ export function MainLayout() {
             : '';
         const intent = payload.tab === 'billing' && payload.intent === 'topup' ? '&intent=topup' : '';
         const imGroup = payload.tab === 'im-bot' && payload.imGroup ? `&imGroup=${payload.imGroup}` : '';
+        const imApp = payload.tab === 'im-bot' && payload.imApp ? `&imApp=${payload.imApp}` : '';
         const device = payload.tab === 'remote-control' && payload.focusDeviceId
           ? '&section=devices&device=' + encodeURIComponent(payload.focusDeviceId)
           : '';
-        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${device}`);
+        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${imApp}${device}`);
       }
     },
   );
@@ -945,6 +989,10 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'gift-card') {
+        void pullChatInvitations();
+        return;
+      }
+      if (payload.type === 'ask') {
         void pullChatInvitations();
         return;
       }
@@ -992,10 +1040,20 @@ export function MainLayout() {
 
   const rightSidebarRef = useRef<RightSidebarHandle>(null);
 
+  const declaredPartnerScopeFor = useStableCallback((sessionId: string | null): boolean | undefined =>
+    sessionId && latestRightSidebarDeclarationRef.current?.sessionId === sessionId
+      ? latestRightSidebarDeclarationRef.current.opts.partnerScope
+      : undefined,
+  );
+
   const handleOpenRightSidebar = useStableCallback(() => {
     if (!rsbWindow.loaded) return;
     if (rsbDetached) {
-      writeCollapsedFor(rightSidebarSessionId, false);
+      writeCollapsedFor(
+        rightSidebarSessionId,
+        false,
+        declaredPartnerScopeFor(rightSidebarSessionId),
+      );
       void window.electronAPI.rightSidebarWindow
         .open()
         .catch((err) => log.warn('show detached right sidebar failed', err));
@@ -1003,7 +1061,11 @@ export function MainLayout() {
     }
     if (!isRightSidebarCollapsed) return;
     rightSidebarRef.current?.requestAnimateNextChange();
-    writeCollapsedFor(rightSidebarSessionId, false);
+    writeCollapsedFor(
+      rightSidebarSessionId,
+      false,
+      declaredPartnerScopeFor(rightSidebarSessionId),
+    );
     setIsRightSidebarCollapsed(false);
   });
 
@@ -1011,7 +1073,17 @@ export function MainLayout() {
     if (rsbDetached || isRightSidebarCollapsed) return;
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
-    writeCollapsedFor(rightSidebarSessionId, true);
+    writeCollapsedFor(
+      rightSidebarSessionId,
+      true,
+      declaredPartnerScopeFor(rightSidebarSessionId),
+    );
+    setIsRightSidebarCollapsed(true);
+  });
+
+  const handleAutoCollapseRightSidebar = useStableCallback(() => {
+    if (rsbDetached || isRightSidebarCollapsed || isRightSidebarMaximized) return;
+    rightSidebarRef.current?.requestAnimateNextChange();
     setIsRightSidebarCollapsed(true);
   });
 
@@ -1040,7 +1112,7 @@ export function MainLayout() {
     if (sessionId == null) return;
     rightSidebarRef.current?.requestAnimateNextChange();
     setIsRightSidebarCollapsed(true);
-    writeCollapsedFor(sessionId, true);
+    writeCollapsedFor(sessionId, true, declaredPartnerScopeFor(sessionId));
   });
 
   useEffect(() => {
@@ -1069,7 +1141,7 @@ export function MainLayout() {
       const detachedNow = !isSecondaryWindow() && windowState.detached;
       if (detachedNow) {
         if (!targetSessionId) return;
-        writeCollapsedFor(targetSessionId, targetCollapsed);
+        writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         if (visibility === 'open') {
           detachedHostSessionIdRef.current = detachedHostAfterOpen({
             currentSessionId,
@@ -1088,7 +1160,7 @@ export function MainLayout() {
         return;
       }
       if (targetSessionId === currentSessionId) {
-        writeCollapsedFor(targetSessionId, targetCollapsed);
+        writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         setIsRightSidebarCollapsed((prev) => {
           if (prev === targetCollapsed) return prev;
           if (shouldAnimateSidebarVisibilityRequest(opts)) {
@@ -1097,7 +1169,7 @@ export function MainLayout() {
           return targetCollapsed;
         });
       } else if (targetSessionId) {
-        writeCollapsedFor(targetSessionId, targetCollapsed);
+        writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         if (visibility === 'open' && opts.userInitiated !== false) {
           navigateToSessionRef.current?.(targetSessionId);
         }
@@ -1297,6 +1369,7 @@ export function MainLayout() {
     };
     const globalTab = findGlobalTab(tabId);
     if (globalTab) {
+      if (!isTabKindDetachable(globalTab.kind)) return;
       const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
       void api
         .open({ tabId, sessionId: null, context, handoff: null, ...target })
@@ -1311,7 +1384,7 @@ export function MainLayout() {
     const sessionId = rightSidebarSessionIdRef.current;
     if (!sessionId) return;
     const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
-    if (!tab) return;
+    if (!tab || !isTabKindDetachable(tab.kind)) return;
     const topicKey = topicKeyForTab(tab, sessionId);
     void api
       .open({
@@ -1969,6 +2042,7 @@ export function MainLayout() {
   const rightSidebarHostBridge = useMemo<RightSidebarHostBridge>(
     () => ({
       isCollapsed: () => rsbDetachedRef.current || isRightSidebarCollapsedRef.current,
+      isDetached: () => rsbDetachedRef.current,
       subscribeCollapsed: (listener) => {
         rightSidebarCollapsedListenersRef.current.add(listener);
         return () => {
@@ -1982,6 +2056,15 @@ export function MainLayout() {
       subscribeVisibleTab: (listener) => {
         rightSidebarActiveTabListeners.current.add(listener);
         return () => { rightSidebarActiveTabListeners.current.delete(listener); };
+      },
+      getTabAvailabilityInput: (sessionId) => {
+        if (rightSidebarSessionIdRef.current !== sessionId) return null;
+        const workdir = rightSidebarWorkdirInfoRef.current;
+        return {
+          remoteHostId: workdir.remoteHostId,
+          deviceLinkDeviceId: workdir.deviceLinkDeviceId,
+          subagentsAvailable: rightSidebarSubagentsAvailableRef.current,
+        };
       },
       setAvailable: setRightSidebarAvailable,
       setSessionId: declareRightSidebarSessionId,
@@ -2031,6 +2114,12 @@ export function MainLayout() {
       <div
         ref={rowRef}
         data-plugin-ui-element="workspace"
+        style={isMac && !isSettingsRoute ? {
+          '--docked-sidebar-max-width': 'max(40vw, calc(100vw - 320px))',
+          '--docked-sidebar-chrome-overlap': !isFullscreen && !isSidebarCollapsed && !isRailMode
+            ? `max(0px, calc(${CHROME_ACTIONS_MAC_RIGHT_EDGE}px - min(${sidebarWidth}px, var(--docked-sidebar-max-width))))`
+            : '0px',
+        } as React.CSSProperties : undefined}
         className={cn(
           'relative flex h-screen bg-content-area text-foreground',
           isDragging && 'select-none cursor-col-resize',
@@ -2054,6 +2143,7 @@ export function MainLayout() {
               onOpenStorage={() => navigate('/settings?tab=storage')}
               peekState={sidebarPeek.isPeekVisible ? sidebarPeek.peekState : null}
               peekDrawerProps={sidebarPeek.drawerProps}
+              contentErrorResetKey={location.pathname}
             />
           </div>
         )}
@@ -2131,6 +2221,7 @@ export function MainLayout() {
                   }
                 >
                   <CredentialStoreBanner />
+                  <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
@@ -2231,6 +2322,7 @@ export function MainLayout() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
+              onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>
         </BuiltinPanelBridgeProvider>

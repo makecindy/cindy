@@ -3,6 +3,9 @@ import type { AgentEvent, InteractionRequest } from '@cindy/maker-core';
 import { DEFAULT_TOOL_ROW_WORDING } from '@cindy/maker-shared/message-presentation';
 import { DEFAULT_AGENT_ISLAND_STRINGS } from '../../../shared/agentIsland.js';
 import { buildMenubarActivities } from '../../menubar/activity.js';
+import { MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
+import { createMenubarTranslate } from '../../menubar/strings.js';
+import { createMainI18n } from '../../i18n.js';
 import { toSessionActivity } from '../sessionActivitySnapshot.js';
 import { resolveMobileSessionRightStatus } from '../../../../../mobile/src/session/sessionRightStatus';
 
@@ -180,7 +183,25 @@ describe('subtle island reminders', () => {
   });
 });
 
-describe('menu bar task ordering', () => {
+describe('menu bar activity rows', () => {
+  const { rawMainString } = createMainI18n(() => ['zh-CN']);
+  const translate = createMenubarTranslate('zh-CN', key => rawMainString(key, 'zh-CN'));
+
+  it.each([
+    ['acp', '插件引擎'], ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['pi', 'Pi'],
+  ] as const)('preserves the %s identity and redacts the running task in privacy mode', (agentKind, name) => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'task', title: 'New Maker', agentKind };
+    applyAgentIslandUserPrompt(state, meta, 'Private request', 1_000);
+    const rows = (privacy: boolean) => buildMenubarActivities(buildAgentIslandTaskOverview(state, 2_000), privacy, translate);
+    expect(rows(false)[0].title).toBe('未命名任务');
+
+    applyAgentIslandMetadata(state, { ...meta, title: 'Private title' }, 1_100);
+    const identity = { sessionId: 'task', phase: 'running', startedAtMs: 1_000, logoSvg: MENUBAR_HARNESS_LOGOS[agentKind] };
+    expect(rows(true)).toMatchObject([{ ...identity, title: `${name} 任务`, preview: '运行中' }]);
+    expect(rows(false)).toMatchObject([{ ...identity, title: 'Private title', preview: 'Private request' }]);
+  });
+
   it('updates previews without reordering output, but promotes new prompts and waiting tasks', () => {
     const state = createAgentIslandState();
     const a = { sessionId: 'a', title: 'A' };
@@ -2969,24 +2990,26 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
 
   it('reads requested sidebar flags and retained unread terminals without inspecting chat previews', () => {
     const state = createAgentIslandState();
-    applyAgentIslandEvent(state, { sessionId: 'earlier' }, terminalErrorEvent('failure'), 2_000);
-    buildAgentIslandDisplayState(state, 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1);
+    applyAgentIslandEvent(state, { sessionId: 'earlier' }, doneEvent(), 2_000);
+    applyAgentIslandEvent(state, { sessionId: 'expired-err' }, terminalErrorEvent('failure'), 2_000);
+    buildAgentIslandDisplayState(state, 2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 1);
     applyAgentIslandUserPrompt(state, { sessionId: 'live' }, 'prompt', 3_000);
     Object.defineProperty(state.sessions.get('live')!, 'messagePreview', { get() { throw new Error('preview read'); } });
-    expect(readSessionActivityFlags(state, ['live', 'earlier', 'absent'])).toEqual(new Map([
-      ['live', { phase: 'running', attention: false }], ['earlier', { phase: 'error', attention: true }],
+    expect(readSessionActivityFlags(state, ['live', 'earlier', 'expired-err', 'absent'])).toEqual(new Map([
+      ['live', { phase: 'running', attention: false }], ['earlier', { phase: 'completed', attention: true }],
     ]));
   });
 
-  it('keeps a ledger-only unread error through a fresh running turn and App badge mirror', () => {
+  it('keeps an unexpired ledger-only unread error through a fresh running turn and App badge mirror', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'err', title: 'Err' }, terminalErrorEvent('boom'), 2_000);
-    const afterExpiryAt = 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1_000;
-    buildAgentIslandDisplayState(state, afterExpiryAt);
+    applyAgentIslandUserPrompt(state, { sessionId: 'err', title: 'Err' }, 'retry', 2_500);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'err', title: 'Err' }, permissionRequest('p1'), 2_600);
+    closeAgentIslandSessionPreservingUnread(state, 'err', 2_700);
     expect(state.sessions.has('err')).toBe(false);
     expect(state.remoteUnreadTerminals.get('err')).toMatchObject({ phase: 'error' });
 
-    applyAgentIslandUserPrompt(state, { sessionId: 'err', title: 'Err' }, 'retry', afterExpiryAt + 10);
+    applyAgentIslandUserPrompt(state, { sessionId: 'err', title: 'Err' }, 'retry', 2_800);
     expect(markAgentIslandSessionAttention(state, 'err')).toBe(true);
     expect(state.sessions.get('err')?.phase).toBe('running');
     expect(state.sessions.get('err')?.unread).toBe(true);
@@ -2994,10 +3017,10 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
     expect(buildAllSessionActivitySnapshots(state)).toEqual([
       expect.objectContaining({ sessionId: 'err', phase: 'running' }),
     ]);
-    expect(acknowledgeAgentIslandSessionRead(state, 'err', afterExpiryAt + 20, { source: 'passive' })).toBe('error-immune');
+    expect(acknowledgeAgentIslandSessionRead(state, 'err', 2_900, { source: 'passive' })).toBe('error-immune');
     expect(state.remoteUnreadTerminals.get('err')).toMatchObject({ phase: 'error' });
 
-    expect(acknowledgeAgentIslandSessionRead(state, 'err', afterExpiryAt + 30, { source: 'explicit' })).toBe('cleared');
+    expect(acknowledgeAgentIslandSessionRead(state, 'err', 3_000, { source: 'explicit' })).toBe('cleared');
     expect(state.remoteUnreadTerminals.has('err')).toBe(false);
     expect(state.sessions.get('err')?.unread).toBe(false);
   });
@@ -3201,7 +3224,7 @@ describe('Agent Island 终态驻留 TTL(完成最多保留一天,报错沿用短
     expect(state.sessions.has('done')).toBe(false);
   });
 
-  it('unread error 超过 TTL 后也离开岛面,账本仍在且 passive 仍免疫', () => {
+  it('unread error 超过 TTL 后同时离开岛面与未读账本,不再继续挂红', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'err', title: 'Err' }, terminalErrorEvent('boom'), 2_000);
 
@@ -3209,8 +3232,8 @@ describe('Agent Island 终态驻留 TTL(完成最多保留一天,报错沿用短
     const afterExpiry = buildAgentIslandDisplayState(state, afterExpiryAt);
     expect(afterExpiry.totalCount).toBe(0);
     expect(state.sessions.has('err')).toBe(false);
-    expect(acknowledgeAgentIslandSessionRead(state, 'err', afterExpiryAt, { source: 'passive' })).toBe('error-immune');
-    expect(acknowledgeAgentIslandSessionRead(state, 'err', afterExpiryAt, { source: 'explicit' })).toBe('cleared');
+    expect(state.remoteUnreadTerminals.has('err')).toBe(false);
+    expect(acknowledgeAgentIslandSessionRead(state, 'err', afterExpiryAt, { source: 'passive' })).toBe('not-found');
     expect(buildAllSessionActivitySnapshots(state)).toEqual([]);
   });
 
@@ -3239,9 +3262,8 @@ describe('Agent Island 终态驻留 TTL(完成最多保留一天,报错沿用短
     const display = buildAgentIslandDisplayState(state, afterExpiry);
     expect(display.totalCount).toBe(0);
     expect(state.sessions.has('err')).toBe(false);
-    expect(buildAllSessionActivitySnapshots(state)).toEqual([
-      expect.objectContaining({ sessionId: 'err', phase: 'error', attention: true, activityLines: [] }),
-    ]);
+    expect(state.remoteUnreadTerminals.has('err')).toBe(false);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([]);
   });
 
   it('TTL prune 后再 process-close 不得清掉独立未读账本', () => {
@@ -3258,19 +3280,23 @@ describe('Agent Island 终态驻留 TTL(完成最多保留一天,报错沿用短
     ]);
   });
 
-  it('仅 ledger 存在时 process-close 也不得清掉未读账本', () => {
+  it('未过期的 ledger-only error 保留未读并安排 4 小时到期清理', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'err', title: 'Err' }, terminalErrorEvent('boom'), 2_000);
-    const afterExpiryAt = 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1_000;
-    buildAgentIslandDisplayState(state, afterExpiryAt);
+    applyAgentIslandUserPrompt(state, { sessionId: 'err', title: 'Err' }, 'retry', 2_500);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'err', title: 'Err' }, permissionRequest('p1'), 2_600);
+    closeAgentIslandSessionPreservingUnread(state, 'err', 2_700);
     expect(state.sessions.has('err')).toBe(false);
-
-    closeAgentIslandSessionPreservingUnread(state, 'err', afterExpiryAt + 10);
-
-    expect(acknowledgeAgentIslandSessionRead(state, 'err', afterExpiryAt + 20, { source: 'passive' })).toBe('error-immune');
-    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+    expect(acknowledgeAgentIslandSessionRead(state, 'err', 2_800, { source: 'passive' })).toBe('error-immune');
+    expect(buildAllSessionActivitySnapshots(state, 2_800)).toEqual([
       expect.objectContaining({ sessionId: 'err', phase: 'error', attention: true, activityLines: [] }),
     ]);
+    expect(getNextAgentIslandTimerAt(state, 2_800)).toBe(2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS);
+
+    const afterExpiryAt = 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
+    buildAgentIslandDisplayState(state, afterExpiryAt);
+    expect(state.remoteUnreadTerminals.has('err')).toBe(false);
+    expect(buildAllSessionActivitySnapshots(state, afterExpiryAt)).toEqual([]);
   });
 });
 

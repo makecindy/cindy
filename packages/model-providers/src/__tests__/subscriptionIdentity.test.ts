@@ -162,4 +162,141 @@ describe('listedSourceFolds', () => {
       others: [{ deviceId: 'mini', providers: [remoteOldPeer] }],
     }))).toEqual([]);
   });
+
+  it('does not mark remote copies unavailable when the base computer only has unconfigured builtin slots', () => {
+    const builtinSlot = (id: string, extra: Partial<ProviderView> = {}) => ({
+      id,
+      name: id,
+      source: 'builtin',
+      connected: false,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      models: { 'claude-code': [] },
+      ...extra,
+    } as ProviderView);
+    const remoteBuiltin = (id: string, accountKey: string, extra: Partial<ProviderView> = {}) => ({
+      id,
+      name: id,
+      source: 'builtin',
+      connected: true,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      models: { 'claude-code': [model] },
+      subscriptionAccountKeys: [accountKey],
+      ...extra,
+    } as ProviderView);
+    const base = [
+      builtinSlot('anthropic', { subscriptionAccount: { source: 'unknown' } }),
+      builtinSlot('xai', { auth: { method: 'oauth', native: 'xai' }, subscriptionAccount: { source: 'oauth' } }),
+      builtinSlot('openai', { openAiAccount: { source: 'unknown', reconnectRequired: false } }),
+    ];
+    const others = [
+      {
+        deviceId: 'studio',
+        providers: [
+          remoteBuiltin('anthropic', 'acc-1'),
+          remoteBuiltin('xai', 'xai:a@example.com', { auth: { method: 'oauth', native: 'xai' } }),
+          remoteBuiltin('openai', 'oa-1'),
+        ],
+      },
+      { deviceId: 'mini', providers: [remoteBuiltin('anthropic', 'acc-1')] },
+      { deviceId: 'work', providers: [remoteBuiltin('anthropic', 'acc-2')] },
+    ];
+
+    const picker = listedSourceFolds({ base, others, honorRunLocation: true });
+    expect(picker.askBeforeUse.size).toBe(0);
+    expect(hidden(picker)).toEqual(['mini:anthropic']);
+
+    const onRemoteCurrent = listedSourceFolds({
+      base,
+      others,
+      honorRunLocation: true,
+      current: { deviceId: 'studio', providerId: 'anthropic' },
+    });
+    expect(onRemoteCurrent.askBeforeUse.size).toBe(0);
+    expect(hidden(onRemoteCurrent)).toEqual(['mini:anthropic']);
+  });
+
+  it.each([
+    ['retained presentation', { removed: false }],
+    ['subscription pool', { subscriptionPool: 'anthropic' as const }],
+    ['subscription read unavailable', { subscriptionReadUnavailable: true as const }],
+    ['subscription read unreachable', { subscriptionReadUnreachable: true as const }],
+    ['bound account keys', { subscriptionAccountKeys: ['acc-1'] }],
+    ['subscription identity', { subscriptionAccount: { source: 'oauth' as const, identity: 'user@example.com' } }],
+    ['subscription reconnect required', { subscriptionAccount: { source: 'oauth' as const, reconnectRequired: true } }],
+    ['openai reconnect required', { openAiAccount: { source: 'oauth' as const, reconnectRequired: true } }],
+    ['openai identity', { openAiAccount: { source: 'oauth' as const, identity: 'user@example.com' } }],
+    ['openai account key', { openAiAccount: { source: 'oauth' as const, accountKey: 'oa-1' } }],
+    ['discovery failure', { modelDiscoveryFailure: { kind: 'unauthorized' as const, at: '2026-01-01T00:00:00Z' } }],
+    ['custom name', { customName: true as const }],
+  ])('still asks before using a remote copy when a disconnected builtin was configured (%s)', (_label, marker) => {
+    const base: ProviderView[] = [{
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      connected: false,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { 'claude-code': [] },
+      ...marker,
+    }];
+    const others = [{
+      deviceId: 'studio',
+      providers: [{
+        id: 'anthropic',
+        name: 'Anthropic',
+        source: 'builtin',
+        connected: true,
+        agents: ['claude-code'],
+        auth: { method: 'oauth' },
+        routing: {},
+        models: { 'claude-code': [model] },
+        subscriptionAccountKeys: ['acc-1'],
+      } satisfies ProviderView],
+    }];
+    const picker = listedSourceFolds({ base, others, honorRunLocation: true });
+    expect([...picker.askBeforeUse]).toEqual([['studio\nanthropic', 'anthropic']]);
+  });
+
+  it('still asks before using a remote copy when the current task uses an unconfigured local slot or a disconnected user provider', () => {
+    const unconfiguredLocal: ProviderView = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      connected: false,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { 'claude-code': [] },
+    };
+    const remoteAnthropic: ProviderView = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      connected: true,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { 'claude-code': [model] },
+      subscriptionAccountKeys: ['acc-1'],
+    };
+    const currentLocal = listedSourceFolds({
+      base: [unconfiguredLocal],
+      others: [{ deviceId: 'studio', providers: [remoteAnthropic] }],
+      honorRunLocation: true,
+      current: { deviceId: null, providerId: 'anthropic' },
+    });
+    expect([...currentLocal.askBeforeUse]).toEqual([['studio\nanthropic', 'anthropic']]);
+
+    const disconnectedUser = { ...unconfiguredLocal, id: 'custom-a', source: 'user' as const };
+    const remoteUser = { ...remoteAnthropic, id: 'custom-a', source: 'user' as const, subscriptionAccountKeys: undefined };
+    const userPicker = listedSourceFolds({
+      base: [disconnectedUser],
+      others: [{ deviceId: 'studio', providers: [remoteUser] }],
+      honorRunLocation: true,
+    });
+    expect([...userPicker.askBeforeUse]).toEqual([['studio\ncustom-a', 'custom-a']]);
+  });
 });

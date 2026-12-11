@@ -1,3 +1,9 @@
+import { installedSourceProofOf, customSourceIdsOf, installedSourceIdFromProof, type CustomSourceIds } from './customMarketPackageCore.js';
+import { assertReviewedMarketDownload, recordFrom } from './marketReleaseCore.js';
+import { installedGhostMatchingMarketPlugin, selectMarketRemoval } from './marketRemovalCore.js';
+import { ownerMarketSources } from './marketLifecycleCore.js';
+import { assertDetailMatchesSummary, createOfficialModelPager } from './officialModelPageCore.js';
+import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -8,7 +14,6 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
   compareCindyVersions,
-  isPureHostRoutedHarnessDecl,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -78,7 +83,6 @@ import {
   isPluginMarketSort,
   projectInstalledOperationAttribution,
   type InstalledInstanceFacts,
-  isPluginMarketSourceId,
   marketSourceKey,
   parseCustomMarketPluginId,
   PLUGIN_MARKET_CUSTOM_ICON_PROJECTION_TOKEN_LENGTH,
@@ -89,6 +93,7 @@ import { getAccessToken, getAuthState, getCurrentUserId } from '../authManager.j
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
+  readInitializedGhostUninstallRoster,
   hasAdditionalGhostActivity,
   hasPendingGhostCalls,
   hasRunningGhostCindyWork,
@@ -118,6 +123,7 @@ import {
 } from '../cindy-brain/GhostManager.js';
 import {
   getActiveAppSession,
+  peekCommittedAppSession,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
   type ActiveAppSession,
@@ -141,7 +147,6 @@ import {
 import {
   createPluginLogicalIdentity,
   deliveryNamespaceFields,
-  downloadIdentityMatchesPlugin,
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
@@ -152,7 +157,6 @@ import {
   pluginNewInstallRelId,
   knownDeliveryNamespacesDiffer,
   pluginLedgerRecordKey,
-  sameDeliveryNamespaceState,
 } from '../../shared/pluginIdentity.js';
 import { ghostBrokerRedirectPortInstallError } from '../cindy-brain/ghostBrokerRedirectPort.js';
 import {
@@ -186,6 +190,7 @@ import {
   pluginMarketLedgerRevision,
   ghostManifestDigest,
   type PluginMarketInstallationRecord,
+  withOrganizationAdopted,
 } from './ledger.js';
 import {
   installedMarketManifestIdentity,
@@ -200,7 +205,6 @@ import { MarketSourceManager } from './sources/index.js';
 import {
   createMarketSourceIdOf,
   SOURCE_ID_KEY_DIR,
-  SOURCE_ID_KEY_ID_PATTERN,
   type MarketSourceIdOf,
 } from './sources/sourceId.js';
 import { MarketSourceStore } from './sources/store.js';
@@ -248,8 +252,7 @@ const LOCAL_REFRESH_CONTEXT_TTL_MS = 10 * 60 * 1_000;
 const LOCAL_REFRESH_CONTEXT_LIMIT = 8;
 const MARKET_COUNT_DEDUCTION_MAX_BATCHES = 10;
 
-function captureMarketOwner(): ActiveAppSession {
-  const session = getActiveAppSession();
+function captureMarketOwner(session = getActiveAppSession()): ActiveAppSession {
   if (
     (session.mode !== 'cloud' && session.mode !== 'local') ||
     !session.dataOwnerId ||
@@ -305,25 +308,6 @@ function requirePluginVisibleForOwner(
 async function yieldMarketReconciliation(owner: ActiveAppSession): Promise<void> {
   await yieldToEventLoop();
   requireSameMarketOwner(owner);
-}
-
-function installedGhostMatchingMarketPlugin(
-  plugin: { ghostId: string; namespace?: string | null; scope?: string },
-  ghosts: readonly InstalledGhost[],
-): InstalledGhost | undefined {
-  if (!isValidGhostId(plugin.ghostId)) {
-    return ghosts.find((ghost) => ghost.manifest.id === plugin.ghostId);
-  }
-  const installed = findInstalledGhostByIdentity(
-    ghosts,
-    createPluginLogicalIdentity(
-      hasDeliveryNamespace(plugin) ? plugin.namespace : null,
-      plugin.ghostId,
-    ),
-  );
-  return installed ?? (isSimulatorMigrationTarget(plugin)
-    ? findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, LEGACY_SIMULATOR_ID))
-    : isLegacySimulatorListing(plugin) ? findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, SIMULATOR_ID)) : undefined);
 }
 
 function findCachedMarketInstallation(
@@ -464,49 +448,6 @@ function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePlug
   const installed = snapshotGhost(local, resolved);
   if (installed && installedGhostPhysicalRelId(installed) === target.ghostId) return target;
   return resolved;
-}
-
-function recordFrom(
-  plugin: VisiblePluginSummary | VisiblePluginDetail,
-  source: PluginMarketInstallationRecord['source'],
-  identity: InstalledMarketManifestIdentity,
-): PluginMarketInstallationRecord {
-  return {
-    pluginId: plugin.id,
-    ghostId: plugin.ghostId,
-    releaseId: plugin.currentRelease.id,
-    version: plugin.currentRelease.version,
-    sha256: plugin.currentRelease.sha256,
-    scope: plugin.scope,
-    organizationId: plugin.organizationId,
-    source,
-    ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
-    installed: true,
-    updatedAt: new Date().toISOString(),
-    manifestDigest: identity.legacyManifestDigest,
-    rawManifestSha256: identity.rawManifestSha256,
-    ...deliveryNamespaceFields(plugin),
-  };
-}
-
-function assertDetailMatchesSummary(
-  summary: VisiblePluginSummary,
-  detail: VisiblePluginDetail,
-): void {
-  if (
-    detail.id !== summary.id ||
-    detail.ghostId !== summary.ghostId ||
-    detail.scope !== summary.scope ||
-    detail.organizationId !== summary.organizationId ||
-    !sameDeliveryNamespaceState(detail, summary) ||
-    detail.defaultInstall !== summary.defaultInstall ||
-    detail.currentRelease.id !== summary.currentRelease.id ||
-    detail.currentRelease.version !== summary.currentRelease.version ||
-    detail.currentRelease.sha256 !== summary.currentRelease.sha256 ||
-    detail.currentRelease.sizeBytes !== summary.currentRelease.sizeBytes
-  ) {
-    throwIpcError('PRECONDITION_FAILED', 'Plugin release changed while loading details');
-  }
 }
 
 type ServerSourceReplacementMode =
@@ -718,59 +659,6 @@ function stageRemoteOperationBinding(
       approval: ghostInstallApprovalToken(installed.approval),
     },
   };
-}
-
-interface CustomSourceIds {
-  keyId: string | null;
-  localSourceIdOf: (sourceKey: string) => string | null;
-}
-
-function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
-  return { keyId: manager.sourceKeyId(), localSourceIdOf: (sourceKey) => manager.localSourceIdOf(sourceKey) };
-}
-
-type InstalledCustomSourceProof =
-  | { kind: 'verified'; sourceId: string }
-  | { kind: 'unverified'; localSourceId: string | null }
-  | { kind: 'receipt-mismatch' };
-
-function installedSourceIdFromProof(proof: InstalledCustomSourceProof): string | null {
-  if (proof.kind === 'verified') return proof.sourceId;
-  if (proof.kind === 'unverified') return proof.localSourceId;
-  return null;
-}
-
-function installedSourceProofOf(
-  record: PluginMarketInstallationRecord,
-  sourceIds: CustomSourceIds,
-  installed: Pick<InstalledGhost, 'approval'>,
-): InstalledCustomSourceProof {
-  const localFallback = (): string | null =>
-    record.source === 'local-market' && typeof record.sourceKey === 'string' && record.sourceKey
-      ? sourceIds.localSourceIdOf(record.sourceKey)
-      : null;
-  const binding: unknown = record.sourceIdBinding;
-  if (binding !== undefined) {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) {
-      return { kind: 'receipt-mismatch' };
-    }
-    const value = binding as Record<string, unknown>;
-    const currentApproval =
-      installed.approval?.state === 'approved' && installed.approval.revision
-        ? ghostInstallApprovalToken(installed.approval)
-        : null;
-    const bound = isPluginMarketSourceId(value.sourceId) &&
-      typeof value.keyId === 'string' && SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) &&
-      typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
-      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
-      typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
-    if (!bound) return { kind: 'receipt-mismatch' };
-    if (sourceIds.keyId && value.keyId === sourceIds.keyId) {
-      return { kind: 'verified', sourceId: value.sourceId as string };
-    }
-    return { kind: 'unverified', localSourceId: localFallback() };
-  }
-  return { kind: 'unverified', localSourceId: localFallback() };
 }
 
 interface CustomMarketEntry {
@@ -1143,7 +1031,8 @@ function catalogReconciliationFingerprint(catalog: MarketCatalog): string {
     plugins: catalog.plugins.map((plugin) => ({
       id: plugin.id, ghostId: plugin.ghostId, namespace: plugin.namespace,
       scope: plugin.scope, organizationId: plugin.organizationId,
-      defaultInstall: plugin.defaultInstall, release: { ...plugin.currentRelease, icon: undefined },
+      defaultInstall: plugin.defaultInstall, organizationAdopted: plugin.organizationAdopted === true,
+      release: { ...plugin.currentRelease, icon: undefined },
     })).sort((a, b) => a.id.localeCompare(b.id)),
     removals: [...catalog.removals].sort((a, b) => a.pluginId.localeCompare(b.pluginId)),
     organization: catalog.currentOrganization,
@@ -1298,8 +1187,7 @@ function removalNoticeKey(owner: ActiveAppSession): string {
 
 export class PluginMarketService {
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
-  private readonly officialEngineReads = new Map<string, Promise<VisiblePluginDetail>>();
-  private readonly officialEngineCapabilities = new Map<string, { digest: string; hasEngine: boolean }>();
+  private readonly officialModelPage = createOfficialModelPager();
   private readonly catalogFlights = new Map<string, { promise: Promise<MarketCatalog>; generation: string }>();
   private readonly localReadFlights = new Map<string, { promise: Promise<LocalInstallSnapshot>; generation: string }>();
   private readonly localRefreshContexts = new Map<string, { context: PluginMarketRefreshContext; lastUsed: number }>();
@@ -1434,10 +1322,10 @@ export class PluginMarketService {
     await fs.promises.rm(entry.tempPath, { force: true }).catch(() => undefined);
   }
 
-  private clearDeferredManualUpgradeForPlugin(pluginId: string): void {
+  private clearDeferredManualUpgradeForPlugin(pluginId: string, ownerKey?: string): void {
     let removed = false;
     for (const entry of this.deferredManualUpgrades.values()) {
-      if (entry.pluginId === pluginId) {
+      if (entry.pluginId === pluginId && (ownerKey === undefined || entry.ownerKey === ownerKey)) {
         removed = this.removeDeferredManualUpgrade(entry) || removed;
       }
     }
@@ -1867,53 +1755,8 @@ export class PluginMarketService {
       if (endpoint !== getClientEndpoint('pluginApiBaseUrl')) throwIpcError('PRECONDITION_FAILED', 'Plugin endpoint changed');
     };
     assertCurrent();
-    const page = await this.api.catalog({ scope: 'public', limit: 100, cursor, counts: cursor === null, filter: 'official-model-engines' }).catch(error => {
-      assertCurrent();
-      if (error?.statusCode === 401 || error?.statusCode === 403)
-        throwIpcError('PERMISSION_DENIED', 'Plugin catalog access denied');
-      if (cursor && error?.statusCode === 400 && error?.code === 'INVALID_PARAMS')
-        throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin catalog cursor changed');
-      throw error;
-    });
-    assertCurrent();
-    const candidates = (page.legacyQueryPlugins ?? page.plugins).filter(plugin => plugin.scope === 'public' && plugin.publisherKind === 'official');
-    const items: OfficialModelPluginPage['items'] = [];
-    let incomplete = false;
-    for (const plugin of candidates) {
-      if (!active()) break;
-      const key = JSON.stringify([endpoint, plugin.id]);
-      const digest = plugin.currentRelease.sha256;
-      let capability = this.officialEngineCapabilities.get(key);
-      if (capability?.digest !== digest) {
-        const flightKey = JSON.stringify([key, digest, owner?.dataOwnerId, getActiveAppSession().generation]);
-        let read = this.officialEngineReads.get(flightKey);
-        if (!read) {
-          read = this.api.detail(plugin.id).finally(() => this.officialEngineReads.delete(flightKey));
-          this.officialEngineReads.set(flightKey, read);
-        }
-        const detail = await read.catch(() => null);
-        assertCurrent();
-        if (!detail) {
-          incomplete = true;
-          continue;
-        }
-        if (detail.publisherKind !== 'official') continue;
-        try { assertDetailMatchesSummary(plugin, detail); } catch { continue; }
-        const manifest = validateNormalizedGhostManifest(detail.currentRelease.manifest);
-        if (!manifest.ok) continue;
-        capability = {
-          digest,
-          hasEngine: manifest.manifest.harnesses?.some(
-            engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine),
-          ) === true,
-        };
-        this.officialEngineCapabilities.set(key, capability);
-      }
-      if (capability.hasEngine)
-        items.push({ pluginId: plugin.id, ghostId: plugin.ghostId, ...deliveryNamespaceFields(plugin), name: plugin.name, description: plugin.description });
-    }
-    return { items, incomplete, nextCursor: page.legacyQueryPlugins ? null : page.nextCursor, officialIds: candidates.map(plugin => plugin.id),
-      totalOfficial: page.filterApplied === 'official-model-engines' ? null : page.counts?.official ?? null };
+    return this.officialModelPage(cursor, JSON.stringify([endpoint, owner?.dataOwnerId, getActiveAppSession().generation,
+      getResolvedMainLocale()]), { catalog: options => this.api.catalog(options), detail: id => this.api.detail(id) }, active, assertCurrent);
   }
 
   async query(input: PluginMarketQuery = {}): Promise<PluginMarketPage> {
@@ -1989,8 +1832,10 @@ export class PluginMarketService {
       const visible = owner ? visiblePluginsForOwner(owner, page.plugins) : page.plugins.filter(item => item.scope === 'public');
       if (scope !== 'custom') items.push(...visible.map(plugin => this.toItem(plugin, local)).filter(item => !input.excludeInstalled || !isInstalled(item)));
       if (includeCounts && page.counts) {
+        const publicCounts = { ...page.counts };
+        delete publicCounts.organizationAdopted;
         const queryCounts: PluginMarketCounts = !owner || owner.mode !== 'cloud'
-          ? { ...page.counts, all: page.counts.public + custom.length, organization: 0, personal: 0, custom: custom.length }
+          ? { ...publicCounts, all: page.counts.public + custom.length, organization: 0, personal: 0, custom: custom.length }
           : { ...page.counts, custom: custom.length, all: page.counts.all + custom.length };
         counts = queryCounts;
         if (input.excludeInstalled && owner) {
@@ -2008,6 +1853,7 @@ export class PluginMarketService {
                 queryCounts[plugin.scope]--; queryCounts.all--;
                 const group = pluginCatalogPublisherGroup(plugin.scope, plugin.publisherKind);
                 if (group && queryCounts[group] !== undefined) queryCounts[group]--;
+                if (plugin.organizationAdopted && queryCounts.organizationAdopted !== undefined) queryCounts.organizationAdopted--;
               }
             };
             if (page.legacyQueryPlugins) {
@@ -2021,7 +1867,8 @@ export class PluginMarketService {
                 for (const row of result.results) if (row.status === 'available' && row.matchesQuery) deduct(row.plugin);
               }
             }
-            if (Object.values(queryCounts).some(value => value < 0) || (queryCounts.official ?? 0) + (queryCounts.community ?? 0) > queryCounts.public)
+            if (Object.values(queryCounts).some(value => value < 0) || (queryCounts.official ?? 0) + (queryCounts.community ?? 0) > queryCounts.public
+              || (queryCounts.organizationAdopted ?? 0) > queryCounts.public)
               throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin query changed while counting installed matches');
           }
         }
@@ -2283,6 +2130,7 @@ export class PluginMarketService {
       }
       return this.snapshotPublicCatalogWithoutOwner();
     }
+    if (!options.discoveryOnly) await this.ledgerForOwner(owner).recoverInterruptedWriteAsync(() => requireSameMarketOwner(owner));
     const refresh: PluginMarketRefreshContext = {
       installed: createMarketBackgroundRefresh(),
     };
@@ -2411,7 +2259,7 @@ export class PluginMarketService {
       await yieldMarketReconciliation(owner);
       await this.clearStaleDefaultInstallOptOuts(ledger, owner, refresh);
       await yieldMarketReconciliation(owner);
-      ledger.backfillMissingNamespacesFromCatalog(plugins);
+      await this.withLedgerMutation(owner, () => ledger.backfillMissingNamespacesFromCatalog(plugins));
       try {
         await getGhostManager().reconcilePendingRootNamespaces?.(true, refresh.installed);
       } catch (error) {
@@ -2433,10 +2281,16 @@ export class PluginMarketService {
               const plugin = pluginsById.get(record.pluginId);
               if (!plugin || !record.installed || (record.source !== 'market' && record.source !== 'legacy-adopted')
                 || record.ghostId !== plugin.ghostId || record.scope !== plugin.scope || record.organizationId !== plugin.organizationId
-                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)
-                || record.defaultInstall === plugin.defaultInstall) continue;
-              if (ledger.updateDefaultInstall(record, plugin.defaultInstall)) {
-                installations[key] = { ...record, defaultInstall: plugin.defaultInstall };
+                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)) continue;
+              let current = record;
+              if (current.defaultInstall !== plugin.defaultInstall && ledger.updateDefaultInstall(current, plugin.defaultInstall)) {
+                current = { ...current, defaultInstall: plugin.defaultInstall };
+                installations[key] = current;
+                placementChanged = true;
+              }
+              const adopted = plugin.organizationAdopted === true;
+              if ((current.organizationAdopted === true) !== adopted && ledger.updateOrganizationAdopted(current, adopted)) {
+                installations[key] = withOrganizationAdopted(current, adopted);
                 placementChanged = true;
               }
             }
@@ -3082,46 +2936,65 @@ export class PluginMarketService {
     if (!parseCustomMarketPluginId(pluginId) && !isValidPluginResourceId(pluginId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
     }
-    const owner = captureMarketOwner();
-    const ledger = this.ledgerForOwner(owner);
+    const session = peekCommittedAppSession();
+    if (!session) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
+    const owner = captureMarketOwner(session);
     return this.withMutation(pluginId, async () => {
       requireSameMarketOwner(owner);
       if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
-      const data = ledger.read();
-      const record = Object.values(data.installations).find(
-        (candidate) => candidate.pluginId === pluginId && candidate.installed,
-      );
-      if (!record) {
-        throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
-      }
+      const roster = readInitializedGhostUninstallRoster();
+      if (!roster) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
+      const ledger = this.ledgerForOwner(owner);
+      const { record, installed } = selectMarketRemoval(ledger, roster, pluginId, confirmed);
       const installSubject = defaultInstallSubject(owner);
       requireSameMarketOwner(owner);
-      const installed = installedGhostMatchingMarketPluginNow(record);
       if (installed) {
         await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
-          skipMarketLedger: true,
-          ...(confirmed ? { confirmed } : {}),
-        });
-      } else if (confirmed) {
-        throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
+          skipMarketLedger: true, ...(confirmed ? { confirmed } : {}),
+        }, this.trackMarketRemoval(ledger, record, installSubject, owner));
+      } else {
+        await ledger.removeWithInstallation(record, installSubject, () => requireSameMarketOwner(owner), async publish => publish());
+        this.clearRemovedPluginUpgrades(pluginId, marketOwnerKey(owner));
       }
-      try {
-        await this.withCapturedLedgerMutation(ledger, () => {
-          ledger.markRemovedRecord(record, installSubject);
-        });
-      } catch (error) {
-        log.warn('market uninstall ledger reconciliation deferred', {
-          ghostId: record.ghostId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      this.clearDeferredManualUpgradeForPlugin(pluginId);
-      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
       return { ok: true };
     });
   }
 
-  prepareLocalUninstallTracking(target: string | InstalledGhost): (() => Promise<void>) | null {
+  private clearRemovedPluginUpgrades(pluginId: string, ownerKey: string): void {
+    this.clearDeferredManualUpgradeForPlugin(pluginId, ownerKey);
+    this.idleUpgradeCoordinator?.resolveWhere(entry => entry.pluginId === pluginId && entry.ownerKey === ownerKey);
+  }
+
+  private trackMarketRemoval(
+    ledger: PluginMarketLedger, record: PluginMarketInstallationRecord, subject: string | null,
+    owner: ActiveAppSession, onRemoved?: () => void,
+  ): (remove: (publish: () => void) => Promise<void>) => Promise<void> {
+    const ownerKey = marketOwnerKey(owner);
+    return async remove => {
+      let removalTargetValidated = false;
+      let removalFailed = false;
+      try {
+        await ledger.removeWithInstallation(record, subject, () => requireSameMarketOwner(owner), remove, () => {
+          removalTargetValidated = true;
+        });
+      } catch (error) {
+        removalFailed = true;
+        throw error;
+      } finally {
+        if (removalTargetValidated) {
+          try {
+            onRemoved?.();
+            this.clearRemovedPluginUpgrades(record.pluginId, ownerKey);
+          } catch (error) {
+            if (!removalFailed) throw error;
+            log.warn('market plugin post-removal cleanup failed', { pluginId: record.pluginId });
+          }
+        }
+      }
+    };
+  }
+
+  prepareLocalUninstallTracking(target: string | InstalledGhost): ((remove: (commit: () => void) => Promise<void>) => Promise<void>) | null {
     let owner: ActiveAppSession;
     try {
       owner = captureMarketOwner();
@@ -3134,22 +3007,17 @@ export class PluginMarketService {
       : target;
     if (!ghost) return null;
     const record = ledger.installationForLocalUninstall({
-      ghostId: ghost.manifest.id,
+      ghostId: ghost.manifest.id, version: ghost.manifest.version,
       ...deliveryNamespaceFields(ghost),
     });
     if (!record) return null;
     const identity = readInstalledMarketManifestIdentity(ghost.dir);
-    if (!identity || !verifyInstalledMarketManifest(record, identity, {
+    if (!identity || identity.manifest.id !== record.ghostId || identity.manifest.version !== record.version ||
+        !verifyInstalledMarketManifest(record, identity, {
       allowLegacyRecordWithoutDigest: true,
     })) return null;
     const installSubject = defaultInstallSubject(owner);
-    return async () => {
-      await this.withCapturedLedgerMutation(ledger, () => {
-        ledger.markRemovedRecordIfUnchanged(record, installSubject);
-      });
-      this.clearDeferredManualUpgradeForPlugin(record.pluginId);
-      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === record.pluginId);
-    };
+    return this.trackMarketRemoval(ledger, record, installSubject, owner);
   }
 
   async listSources(): Promise<MarketSourceSummary[]> {
@@ -3895,11 +3763,8 @@ export class PluginMarketService {
 
   private sourceManagerForOwner(owner: ActiveAppSession): MarketSourceManager {
     requireSameMarketOwner(owner);
-    return new MarketSourceManager({
-      store: this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')),
-      cloneRoot: ownerScopedUserDataPath('plugin-market', 'sources'),
-      sourceIdOf: createMarketSourceIdOf(ownerScopedUserDataPath('plugin-market', SOURCE_ID_KEY_DIR)),
-    });
+    return ownerMarketSources(ownerScopedUserDataPath('plugin-market'),
+      this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')));
   }
 
   private async installDetail(
@@ -3999,17 +3864,7 @@ export class PluginMarketService {
     const verifiedServerRoot = downloadServerRoot === getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '')
       ? downloadServerRoot : undefined;
     requireSameMarketOwner(owner);
-    if (
-      download.sha256 !== plugin.currentRelease.sha256 ||
-      download.sizeBytes !== plugin.currentRelease.sizeBytes ||
-      !downloadIdentityMatchesPlugin(download, serverPlugin)
-    ) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin release metadata changed');
-    }
-    const expiresAt = Date.parse(download.expiresAt);
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throwIpcError('GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED', 'Plugin download authorization expired');
-    }
+    assertReviewedMarketDownload(download, serverPlugin);
 
     const tempPath = path.join(
       app.getPath('temp'),
@@ -4504,6 +4359,7 @@ export class PluginMarketService {
       scope: plugin.scope,
       organizationId: plugin.organizationId,
       defaultInstall: plugin.defaultInstall,
+      ...(plugin.scope === 'public' && plugin.organizationAdopted === true ? { organizationAdopted: true as const } : {}),
       releaseId: plugin.currentRelease.id,
       version: plugin.currentRelease.version,
       sizeBytes: plugin.currentRelease.sizeBytes,
@@ -5026,7 +4882,7 @@ export class PluginMarketService {
         continue;
       }
       try {
-        const removed = await this.withMutation(removal.pluginId, async () => {
+        await this.withMutation(removal.pluginId, async () => {
           requireSameMarketOwner(owner);
           const current = ledger.read().installations;
           const resolved = removalIdentity(removal, current);
@@ -5035,7 +4891,8 @@ export class PluginMarketService {
           const reason = ledgerGateReason(record, removal);
           if (reason) return skip(removal, reason);
 
-          removalGhosts ??= listMarketInstallations();
+          removalGhosts ??= readInitializedGhostUninstallRoster();
+          if (!removalGhosts) return skip(removal, 'roster-unavailable');
           const installed = snapshotGhost({
             ...EMPTY_LOCAL_INSTALL_SNAPSHOT,
             ghosts: removalGhosts,
@@ -5053,22 +4910,34 @@ export class PluginMarketService {
             return skip(removal, 'manifest-digest-mismatch');
           }
 
+          const physicalId = installedGhostPhysicalRelId(installed);
+          const confirmed: ConfirmedGhostUninstall = {
+            owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+            physicalId,
+            approval: ghostInstallApprovalToken(installed.approval),
+            version: installed.manifest.version,
+            ...(installed.approval?.state === 'invalid' && installed.approval.fingerprint
+              ? { fingerprint: installed.approval.fingerprint } : {}),
+          };
+          const assertCurrent = () => {
+            requireSameMarketOwner(owner);
+            const current = readInstalledMarketManifestIdentity(installed.dir);
+            if (current?.rawManifestSha256 !== identity.rawManifestSha256) {
+              throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
+            }
+          };
           await uninstallGhostAndCleanup(
-            installedGhostPhysicalRelId(installed),
-            { skipMarketLedger: true },
+            physicalId,
+            { skipMarketLedger: true, confirmed, assertCurrent },
+            this.trackMarketRemoval(ledger, record, null, owner, () => {
+              removedNames.push(stripDirectionalControls(installed.manifest.name) || null);
+            }),
           );
-          await this.withCapturedLedgerMutation(ledger, () => {
-            if (record) ledger.markRemovedRecord(record, null);
-          });
           log.info('server plugin removal applied', {
             pluginId: removal.pluginId,
             ghostId: removal.ghostId,
           });
-          return {
-            name: stripDirectionalControls(installed.manifest.name) || null,
-          };
         });
-        if (removed) removedNames.push(removed.name);
       } catch (error) {
         log.error('server plugin removal failed', {
           pluginId: removal.pluginId,
@@ -5964,10 +5833,10 @@ export class PluginMarketService {
     owner: ActiveAppSession,
     operation: () => T | Promise<T>,
   ): Promise<T> {
-    const current = this.ledgerMutation.then(() => {
+    const current = this.ledgerMutation.then(() => retryLedgerAdmission(() => {
       requireSameMarketOwner(owner);
       return operation();
-    });
+    }));
     this.ledgerMutation = current.then(
       () => undefined,
       () => undefined,
@@ -5979,9 +5848,7 @@ export class PluginMarketService {
     _ledger: PluginMarketLedger,
     operation: () => T | Promise<T>,
   ): Promise<T> {
-    const current = this.ledgerMutation.then(() => {
-      return operation();
-    });
+    const current = this.ledgerMutation.then(() => retryLedgerAdmission(operation));
     this.ledgerMutation = current.then(
       () => undefined,
       () => undefined,
