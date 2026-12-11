@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "僅生圖",
       "tasksInUse": {
+        "nextTurnTarget": "下一輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -7458,6 +7459,7 @@
         "description": "把 Slack、Telegram、飛書 / Lark 等渠道接入同一個 Cindy：訊息都會派發到這臺裝置，共用這裡的專案清單和任務；每個專案的模型和權限所有渠道共用一份，帳號繫結按渠道分開保存。",
         "slackDescription": "繫結 Slack workspace，在 Slack 裡 @Cindy 派發任務。",
         "slackDisabledHint": "開啟開關即發起 Slack 授權，繫結完成後即可在 Slack 裡派活。",
+        "slackPluginHint": "如只需在多台電腦搜尋、閱讀或傳送 Slack 訊息而不接管 Bot 對話，可在「插件」中安裝獨立的 Slack 插件。",
         "slackBoundHint": "已完成繫結。關閉開關將解除繫結，重新開啟需再次授權。",
         "lifecycleAnnouncement": {
           "label": "上下線通知",
@@ -14767,7 +14769,14 @@
           "topicPostPermissionManagers": "僅群主和管理員",
           "topicPostPermissionAllHint": "所有群成員都可以發布新話題。",
           "topicPostPermissionManagersHint": "僅群主和管理員可發布新話題；其他成員仍可在已有話題內回覆。",
-          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。"
+          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。",
+          "leaveAndDissolveHint": "群裡沒有其他成員，退出後將直接解散並從列表移出",
+          "transferLeaveTitle": "轉讓群主並退出",
+          "transferLeaveDescription": "選擇一位新群主接管群聊，確認後將完成轉讓並退出；你的夥伴也會一併離開。",
+          "transferLeaveLabel": "將群主轉交給",
+          "transferLeaveConfirm": "轉讓並退出",
+          "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
+          "hideQuiet": "僅從我的列表隱藏"
         },
         "edit": {
           "bannerTitle": "編輯訊息",
@@ -14792,7 +14801,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群聊",
-        "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
+        "dissolveNote": "解散後無法復原。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效，且群聊將自動從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。",
         "hide": "從我的列表移除",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
@@ -14805,7 +14814,9 @@
         "unavailable": "目前伺服器或電腦尚不支援此操作。",
         "dissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
         "failed": "操作未完成，請重試。",
-        "lastOwner": "請先轉讓群主或解散群聊，再退出。"
+        "lastOwner": "請先轉讓群主或解散群聊，再退出。",
+        "leaveAndDissolve": "退出並解散群聊",
+        "leaveAndDissolveNote": "群裡沒有其他成員，退出後將直接解散此群聊並從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。"
       },
       "externalBadge": "外部",
       "links": {
@@ -19167,6 +19178,10 @@
         "labelNeutral": "重新連線",
         "labelUsageReset": "用量已恢復，已自動繼續",
         "labelNetworkRecovered": "網路已恢復，已自動繼續",
+        "labelStreamInterrupted": "回覆中途中斷，已自動繼續",
+        "labelNoResponse": "長時間沒有回覆，已自動繼續",
+        "labelServerError": "服務暫時出錯，已自動繼續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷原因",
           "attempt": "本次重試 {{attempt}}/{{total}}",

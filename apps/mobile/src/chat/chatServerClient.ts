@@ -796,7 +796,7 @@ export function chatGroupView(
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { companionHome?: boolean; companionDeleteDisposition?: number; groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { companionHome?: boolean; companionDeleteDisposition?: number; groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number; groupOwnerTransferLeave?: number; groupDissolveHide?: number } };
 
 export interface ChatThreadListOptions {
   chatMode?: BotGroupChatMode;
@@ -947,6 +947,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     return { messages, before: next, ...(projection ? { historyRevision: projection.generation, messageUpdates: projection.messages } : {}) };
   }
   let supportsDissolve = false;
+  let supportsOwnerTransferLeave = false;
+  let supportsDissolveHide = false;
   let supportsListRemoval = false;
   let singleSpeaker = false;
   let independentReplies = false;
@@ -966,6 +968,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let capabilitiesKnown = !!account.known;
   function adopt(capabilities: ChatMe['capabilities']) {
     supportsDissolve = capabilities?.groupLifecycleVersion === 1;
+    supportsOwnerTransferLeave = capabilities?.groupOwnerTransferLeave === 1;
+    supportsDissolveHide = capabilities?.groupDissolveHide === 1;
     supportsListRemoval = capabilities?.conversationListStateVersion === 1;
     independentReplies = capabilities?.independentReplies === 1;
     singleSpeaker = capabilities?.groupSingleSpeaker === 1;
@@ -1223,14 +1227,58 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (snapshot.room.kind !== 'group') throw new Error('GROUP_REQUIRED');
       const owner = snapshot.members.find(m => m.state === 'joined' && m.role === 'owner' && (m.id === self || m.ownerActorId === self));
       if (!owner) throw new Error('OWNER_REQUIRED');
-      const result = await request<{ revision: number; dissolvedAt: string; dissolvedBy: string }>(`/conversations/${roomId}/dissolve`, 'POST', { operationId, expectedRevision }, owner.id);
+      const result = await request<{ revision: number; dissolvedAt: string; dissolvedBy: string; listState?: unknown }>(
+        `/conversations/${roomId}/dissolve`,
+        'POST',
+        { operationId, expectedRevision, ...(supportsDissolveHide ? { hideFromList: true } : {}) },
+        owner.id,
+      );
       if (!Number.isSafeInteger(result?.revision) || result.revision < 1 || !Number.isFinite(Date.parse(result.dissolvedAt))) throw new Error('INVALID_CHAT_RESPONSE');
       chatId(result.dissolvedBy);
+      let mergedHidden = false;
+      if (result.listState) {
+        try {
+          personalList.merge(result.listState);
+          mergedHidden = personalList.hidden(chatId(roomId));
+        } catch {}
+      }
+      if (!mergedHidden && supportsListRemoval) {
+        await personalList.setHidden(request, chatId(roomId), true, `${operationId}:hide`).catch(() => undefined);
+      }
     },
-    async leave(roomId: string, operationId: string) {
+    async leave(roomId: string, operationId: string, transferToActorId?: string) {
       const self = await identity();
       const snapshot = await request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`);
       if (snapshot.room.kind !== 'group') throw new Error('GROUP_REQUIRED');
+      if (transferToActorId) {
+        const targetId = chatId(transferToActorId);
+        const selfMember = snapshot.members.find(m => m.state === 'joined' && m.id === self);
+        const owner = snapshot.members.find(m => m.state === 'joined' && m.role === 'owner' && (m.id === self || m.ownerActorId === self));
+        const hasOtherOwner = snapshot.members.some(m => m.state === 'joined' && m.role === 'owner' && m.id !== self && m.ownerActorId !== self);
+        if (owner && !hasOtherOwner) {
+          const recipient = snapshot.members.find(m => m.id === targetId && m.state === 'joined');
+          if (!recipient) throw new Error('MEMBER_NOT_FOUND');
+          if (recipient.kind !== 'human') throw new Error('HUMAN_OWNER_REQUIRED');
+          if (supportsOwnerTransferLeave && selfMember?.role === 'owner') {
+            await request(`/conversations/${roomId}/members`, 'POST', {
+              operationId,
+              actorId: self,
+              action: 'leave',
+              transferOwnerTo: targetId,
+            });
+            return;
+          }
+          await request(`/conversations/${roomId}/transfer`, 'POST', { operationId: `${operationId}:transfer`, actorId: targetId }, owner.id);
+        }
+        try {
+          await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
+        } catch (error) {
+          const status = (error as { status?: number } | null)?.status;
+          if (typeof status === 'number' && status >= 400 && status < 500) throw error;
+          await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
+        }
+        return;
+      }
       await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
     },
     async list(): Promise<ChatRoom[]> {

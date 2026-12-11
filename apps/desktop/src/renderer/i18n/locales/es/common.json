@@ -4276,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Solo imágenes",
       "tasksInUse": {
+        "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} en ejecución",
           "running_one": "{{count}} en ejecución",
@@ -7604,6 +7605,7 @@
         "description": "Conecta Slack, Telegram, Feishu / Lark y otros canales al mismo Cindy. Los mensajes se envían a este dispositivo y comparten su lista de proyectos y su ejecutor de tareas; el modelo y los permisos de cada proyecto se comparten entre todos los canales, y cada canal conserva su propia vinculación de cuenta.",
         "slackDescription": "Vincula espacios de trabajo de Slack y asigna tareas a Cindy desde Slack.",
         "slackDisabledHint": "Activa el interruptor para iniciar la autorización de Slack; una vez vinculado, podrás enviar tareas desde Slack.",
+        "slackPluginHint": "Para buscar, leer o enviar mensajes de Slack en varios ordenadores sin asumir el bot, instala el complemento independiente de Slack en «Complementos».",
         "slackBoundHint": "Vinculación completa. Al desactivar el interruptor se desvincula este dispositivo; al volver a activarlo tendrás que autorizar de nuevo.",
         "lifecycleAnnouncement": {
           "label": "Notificaciones de conexión/desconexión",
@@ -14966,7 +14968,14 @@
           "topicPostPermissionManagers": "Solo propietario y administradores",
           "topicPostPermissionAllHint": "Todos los miembros del grupo pueden crear nuevos temas.",
           "topicPostPermissionManagersHint": "Solo el propietario y los administradores pueden crear nuevos temas; los demás miembros pueden responder en los temas existentes.",
-          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita."
+          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita.",
+          "leaveAndDissolveHint": "No quedan otros miembros; disuelve y quita de tu lista",
+          "transferLeaveTitle": "Transferir propiedad y salir",
+          "transferLeaveDescription": "Elige una persona para tomar la propiedad antes de salir. Tus amigos también dejarán este grupo.",
+          "transferLeaveLabel": "Nuevo propietario del grupo",
+          "transferLeaveConfirm": "Transferir y salir",
+          "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
+          "hideQuiet": "Solo ocultar de mi lista"
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -14994,7 +15003,7 @@
       },
       "lifecycle": {
         "dissolve": "Disolver grupo",
-        "dissolveNote": "Esto no se puede deshacer. Los mensajes se detendrán para todos, el trabajo activo se detendrá y las invitaciones caducarán. Los miembros mantienen el acceso al historial que ya pueden leer.",
+        "dissolveNote": "Esta acción no se puede deshacer. Se detendrán los mensajes y el trabajo en curso para todos, caducarán las invitaciones y el grupo saldrá de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda.",
         "hide": "Quitar de mi lista",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
@@ -15007,7 +15016,9 @@
         "unavailable": "El servidor o computadora actual aún no admite esta acción.",
         "dissolved": "Este grupo ha sido disuelto. Aún puedes leer el historial disponible.",
         "failed": "No se pudo completar esta acción. Inténtalo de nuevo.",
-        "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir."
+        "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
+        "leaveAndDissolve": "Dejar y disolver grupo",
+        "leaveAndDissolveNote": "No quedan otros miembros en este grupo. Al salir se disolverá y se quitará de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda."
       },
       "memberCount_many": "Miembros de {{count}}",
       "externalBadge": "Externo",
@@ -19436,6 +19447,10 @@
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Uso restablecido; se continuó automáticamente",
         "labelNetworkRecovered": "Red restablecida; continuado automáticamente",
+        "labelStreamInterrupted": "Respuesta interrumpida a mitad; continuado automáticamente",
+        "labelNoResponse": "Sin respuesta durante un tiempo; continuado automáticamente",
+        "labelServerError": "Error temporal del servicio; continuado automáticamente",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motivo de la interrupción",
           "attempt": "Intento {{attempt}}/{{total}}",

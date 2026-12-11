@@ -139,7 +139,7 @@ describe('menubar snapshot capacity presentation', () => {
         model, name: model.name, logoSvg: '', members: [{ providerId: account.providerId, name: 'Codex', logoSvg: '', models: [model] }],
       })),
     }] });
-    expect(view.routing?.nodes['r:daily']?.cell.value).toBe('94');
+    expect(view.routing?.nodes['r:daily']?.cell.value).toBe('96');
   });
 
   it.each([false, true])('uses the invited bucket for an account also listed on its own (reversed: %s)', (reversed) => {

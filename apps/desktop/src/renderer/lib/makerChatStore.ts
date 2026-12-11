@@ -2806,6 +2806,7 @@ function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatSt
     prev.queueInteractionLocks !== next.queueInteractionLocks ||
     prev.queueAbortPending !== next.queueAbortPending ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev.agentSwitchIntent !== next.agentSwitchIntent ||
     prev._authRetryInFlight !== next._authRetryInFlight ||
     prev.pendingTaskWake !== next.pendingTaskWake ||
     prev.taskUpdates !== next.taskUpdates ||
@@ -17350,12 +17351,7 @@ function noteAgentSwitchIntent(
 }
 
 function clearAgentSwitchIntent(sessionId: string): void {
-  if (!sessionId) return;
-  setState(sessionId, (s) =>
-    s.agentSwitchIntent === null
-      ? s
-      : { ...s, agentSwitchIntent: null, agentSwitchIntentRev: s.agentSwitchIntentRev + 1 },
-  );
+  mirrorAgentSwitchIntent(sessionId, null);
 }
 
 function getAgentSwitchIntent(sessionId: string): AgentSwitchIntentRecord | null {
@@ -17415,17 +17411,16 @@ function agentSwitchIntentEquals(
   );
 }
 
-function mirrorAgentSwitchIntent(sessionId: string, value: unknown): void {
+function mirrorAgentSwitchIntent(sessionId: string, value: unknown, options?: { invalidatePendingRead: true }): void {
   if (!sessionId) return;
   const next = normalizeAgentSwitchIntent(value);
-  if (agentSwitchIntentEquals(sessions.get(sessionId)?.agentSwitchIntent ?? null, next)) return;
-  if (!next) {
-    clearAgentSwitchIntent(sessionId);
-    return;
-  }
+  const current = getAgentSwitchIntent(sessionId);
+  const unchanged = agentSwitchIntentEquals(current, next);
+  const supersedesRead = options?.invalidatePendingRead && (next !== null || value === null);
+  if (unchanged && !supersedesRead) return;
   setState(sessionId, (s) => ({
     ...s,
-    agentSwitchIntent: next,
+    agentSwitchIntent: unchanged ? current : next,
     agentSwitchIntentRev: s.agentSwitchIntentRev + 1,
   }));
 }

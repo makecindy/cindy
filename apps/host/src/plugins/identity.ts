@@ -106,21 +106,21 @@ export function createHostPluginIdentity(options: {
       return (check: () => void, remove: (commit: () => void) => Promise<void>) =>
         ownerLedger.removeWithInstallation(record, ownerId, check, remove);
     },
-    brokerAuthorized(id: string) {
+    brokerAuthorized(id: string, brokerSlug?: string) {
       assertCurrent();
       const user = options.getUser();
       return authorizeGhostTokenBroker(id, firstParty.load(id, 'runtime', {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
-      }));
+      }), brokerSlug);
     },
-    brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null) {
+    brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null, brokerSlug?: string) {
       assertCurrent();
       const user = options.getUser();
       const loader = firstPartyLoader({ findGhost: lookup, findInstance: lookup,
         readMarketInstallation: record => ledger.installationForAuthorizationReadOnly(record) });
       return authorizeGhostTokenBroker(id, loader.load(id, 'runtime', {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
-      }));
+      }), brokerSlug);
     },
     connectionAudience(id: string) {
       assertCurrent();

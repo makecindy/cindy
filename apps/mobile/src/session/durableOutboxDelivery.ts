@@ -13,9 +13,12 @@ import {
   isInterruptedCreationDraft,
   needsHostCreation,
   needsPostHostCreation,
+  matchesPendingOssUpload,
+  persistDurableUploadResult,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type DurableUpload,
+  type DurableUploadPendingTransfer,
   type OutboxCreationFailureKind,
 } from "./durableOutbox";
 import type {
@@ -34,6 +37,7 @@ export type DeliveryProjection = InputProjection &
 export type OutboxSessionPolicy = 'deliver' | 'discard' | 'wait';
 export interface DurableOutboxDeliveryDeps {
   store: ReturnType<typeof createDurableOutbox>;
+  onUploadCommitted?(pending: DurableUploadPendingTransfer, attachment: RemoteSerializedAttachment): void;
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
   observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
@@ -66,6 +70,10 @@ export interface DurableOutboxDeliveryDeps {
   upload(
     record: DurableOutboxRecord,
     upload: DurableUpload,
+    options?: {
+      signal?: AbortSignal;
+      onPendingTransfer?: (transfer: DurableUploadPendingTransfer | null) => Promise<void> | void;
+    },
   ): Promise<RemoteSerializedAttachment>;
   enqueue(record: DurableOutboxRecord, preSend?: () => void, onRequestWritten?: () => void): Promise<InputProjection>;
   validateResource?(record: DurableOutboxRecord, ref: NonNullable<DurableOutboxRecord["resourceRef"]>): Promise<void>;
@@ -546,33 +554,89 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         deps.discardUploads(record, superseded);
       }
       if (!record.prepared) {
-        for (const upload of record.uploads) {
-          if (record.item.attachmentSlots[upload.slot]) continue;
-          uploadingSlot = upload.slot;
-          const attachment = await deps.upload(record, upload);
-          uploadingSlot = undefined;
-          let retained = false;
-          try {
-            if (!current(record)) return;
-            await update({
-              item: {
-                ...record.item,
-                attachmentSlots: record.item.attachmentSlots.map((old, slot) =>
-                  slot === upload.slot ? attachment : old,
-                ),
-                waitingIds: record.item.waitingIds.filter(
-                  (localId) => record.item.slotByLocalId[localId] !== upload.slot,
-                ),
-                failedIds: record.item.failedIds.filter(
-                  (localId) => record.item.slotByLocalId[localId] !== upload.slot,
-                ),
-              },
-              failedUploadSlot: undefined,
-            });
-            retained = true;
-          } finally {
-            if (!retained) deps.discardUploads(record, [attachment]);
+        const pendingUploads = record.uploads.filter((upload) => !record.item.attachmentSlots[upload.slot]);
+        if (pendingUploads.length > 0) {
+          const MAX_CONCURRENT_OUTBOX_UPLOADS = 3;
+          let nextIndex = 0;
+          let firstFailure: unknown = null;
+          let firstFailedSlot: number | undefined;
+          let updatingRecord = false;
+          let writeChain: Promise<void> = Promise.resolve();
+          const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
+            const next = writeChain.then(op, op);
+            writeChain = next.catch(() => undefined);
+            return next;
+          };
+          const uploadAbort = new AbortController();
+          const isUploadStillAlive = () => !stopped && deps.isCurrent() && (updatingRecord || current(record));
+          const worker = async (): Promise<void> => {
+            while (true) {
+              if (firstFailure !== null || !isUploadStillAlive()) return;
+              const index = nextIndex++;
+              if (index >= pendingUploads.length) return;
+              const upload = pendingUploads[index]!;
+              const onPendingTransfer = async (transfer: DurableUploadPendingTransfer | null) => {
+                await enqueueWrite(async () => {
+                  if (!current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
+                  updatingRecord = true;
+                  try {
+                    await update({
+                      uploads: record.uploads.map((entry) =>
+                        entry.slot === upload.slot
+                          ? { ...entry, ...(transfer ? { pendingTransfer: transfer } : { pendingTransfer: undefined }) }
+                          : entry,
+                      ),
+                    });
+                  } finally {
+                    updatingRecord = false;
+                  }
+                });
+              };
+              let attachment: RemoteSerializedAttachment;
+              try {
+                attachment = await deps.upload(record, upload, {
+                  signal: uploadAbort.signal,
+                  onPendingTransfer,
+                });
+              } catch (error) {
+                if (firstFailure === null) {
+                  firstFailure = error;
+                  firstFailedSlot = upload.slot;
+                }
+                return;
+              }
+              await enqueueWrite(async () => {
+                const pending = record.uploads.find(entry => entry.slot === upload.slot)?.pendingTransfer;
+                let retained = false;
+                try {
+                  if (!current(record)) return;
+                  updatingRecord = true;
+                  await persistDurableUploadResult(record, upload.slot, attachment, patch => update({
+                    ...patch,
+                    ...(firstFailedSlot === undefined ? { failedUploadSlot: undefined } : {}),
+                  }), deps.onUploadCommitted);
+                  retained = true;
+                } catch (error) {
+                  if (firstFailure === null) {
+                    firstFailure = error;
+                    firstFailedSlot = upload.slot;
+                  }
+                } finally {
+                  updatingRecord = false;
+                  if (!retained && !matchesPendingOssUpload(pending, attachment)) deps.discardUploads(record, [attachment]);
+                }
+              });
+            }
+          };
+          const workerCount = Math.min(MAX_CONCURRENT_OUTBOX_UPLOADS, pendingUploads.length);
+          await Promise.all(Array.from({ length: workerCount }, () => worker()));
+          await writeChain;
+          if (!current(record)) return;
+          if (firstFailure !== null) {
+            uploadingSlot = firstFailedSlot;
+            throw firstFailure;
           }
+          stage('uploads');
         }
         const session = sessionRead ? await sessionRead : undefined;
         if (!current(record)) return;

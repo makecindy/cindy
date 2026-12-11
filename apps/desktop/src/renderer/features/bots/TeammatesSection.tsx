@@ -339,6 +339,37 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     }
   };
 
+  const hideCloudGroup = async (group: BotGroupSummary) => {
+    if (archiveBusyRef.current || !group.serverBacked || group.supportsListRemoval !== true) return;
+    archiveBusyRef.current = true;
+    setArchiveBusy(true);
+    setArchiveError('');
+    const owner = getDataOwnerGeneration();
+    try {
+      const accepted = await confirm({
+        title: t('bots.groupChat.lifecycle.hide'),
+        description: t('bots.groupChat.lifecycle.hideNote'),
+        confirmText: t('bots.groupChat.lifecycle.hide'),
+        cancelText: t('bots.cancel'),
+        confirmVariant: 'destructive',
+      });
+      if (!accepted || !isDataOwnerGenerationCurrent(owner)) return;
+      const result = await window.electronAPI.maker.chatServer.manage({ groupId: group.id, action: { type: 'hide' } });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!result.ok) toast.error(t(chatErrorKey(result.errorCode)));
+      else {
+        setGroupPinned(group.id, false);
+        refreshBotGroups();
+        if (selectedGroupId === group.id) navigate('/bots');
+      }
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t(chatErrorKey('REQUEST_FAILED')));
+    } finally {
+      archiveBusyRef.current = false;
+      setArchiveBusy(false);
+    }
+  };
+
   const rosterAction = (action: Promise<unknown>, failedKey: 'bots.list.pinFailed' | 'bots.list.hideFailed') => {
     const owner = getDataOwnerGeneration();
     action.catch(() => {
@@ -1266,6 +1297,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
             {t('bots.groupChat.server.settings.' + (menuGroup.archived ? 'unarchive' : 'archive'))}
           </DropdownMenuItem>
         </>}
+        {menuGroup.serverBacked && menuGroup.supportsListRemoval === true && (
+          <DropdownMenuItem disabled={archiveBusy} onSelect={() => void hideCloudGroup(menuGroup)}>
+            <EyeOff size={14} className="mr-2" />
+            {t('bots.groupChat.lifecycle.hide')}
+          </DropdownMenuItem>
+        )}
       </>)}
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
         <div className="flex min-w-0 items-center gap-1">
