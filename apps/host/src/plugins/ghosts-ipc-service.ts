@@ -587,7 +587,9 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       ghostId: string,
       enabled: boolean,
       owner: HostIpcOwnerStamp,
+      signal?: AbortSignal,
     ): Promise<{ declared: boolean; enabled: boolean }> {
+      signal?.throwIfAborted();
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
       const assertRunEpoch = runtime.captureManagementMutation();
@@ -601,6 +603,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         }
         const storagePart = installedGhostStoragePart(ghost);
         const assertWritable = () => {
+          signal?.throwIfAborted();
           assertMutationStillValid(runtime, owner);
           assertRunEpoch();
           const current = runtime.getGhost(ghostId);

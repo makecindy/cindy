@@ -89,6 +89,26 @@ for (const change of ['hold', 'hold-resume', 'owner', 'approval']) {
   });
 }
 
+test('file opener cancellation while waiting for its lock leaves preferences unchanged', async (t) => {
+  const entered = Promise.withResolvers();
+  const fx = createFixture(t, { onMutationLease: () => entered.resolve() });
+  const file = ownerScopedUserDataPath('plugin-file-openers.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ helper: true, other: false }));
+  const abort = new AbortController();
+  let pending;
+  await withCrossProcessLock(`${file}.lock`, { label: 'file-opener-cancel-test' }, async (lock) => {
+    assert.equal(lock.held, true);
+    pending = fx.invoke('ghosts:file-opener:set', ['helper', false], abort.signal);
+    await entered.promise;
+    abort.abort();
+  });
+  assert.equal((await pending).status, 499);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+  assert.equal((await fx.invoke('ghosts:file-opener:set', ['helper', false])).status, 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: false, other: false });
+});
+
 function makeGhost(overrides = {}) {
   return {
     dir: overrides.dir ?? '/tmp/unused-ghost',
@@ -256,6 +276,7 @@ function createFixture(t, options = {}) {
       if (expected.dataOwnerId !== active.dataOwnerId || expected.generation !== active.ownerGeneration) {
         throw new Error('PLUGIN_OWNER_CHANGED');
       }
+      options.onMutationLease?.();
       return () => {};
     },
     reload: async () => {
