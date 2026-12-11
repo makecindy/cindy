@@ -1555,3 +1555,40 @@ it('keeps sealed delivery-prose replies suppressed across truncated-turn cache h
   );
   expect(turnFinalKeys(nextWindow.items)).toEqual([]);
 });
+
+it.each([
+  ['legacy string', JSON.stringify({ orcaSource: 'worker', content: 'done' })],
+  ['legacy object', { orcaSource: 'worker', content: 'done' }],
+] as const)('keeps the active turn across a %s Worker report', (_label, content) => {
+  const messages = [
+    message({ id: 'u0', role: 'user', content: 'previous', createdAt: timestamp(1) }),
+    message({ id: 'a0', role: 'assistant', content: 'Previous answer', agentMeta: { turnCompleted: true }, createdAt: timestamp(2) }),
+    message({ id: 'u1', role: 'user', content: 'current', createdAt: timestamp(3) }),
+    message({ id: 'a1', role: 'assistant', content: '## Summary\n\n- Item 1\n- Item 2\n- Item 3', agentMeta: { turnCompleted: true }, createdAt: timestamp(4) }),
+    message({ id: 'report', role: 'user', content, createdAt: timestamp(5) }),
+    message({ id: 'tool', role: 'tool_use', toolUseId: 'tool', content: { toolName: 'Read', input: {} }, createdAt: timestamp(6) }),
+  ];
+  const prefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
+  const options = { isSessionStreaming: true, sessionId: 's1' };
+  const build = (rows: RemoteMessage[]) => buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: rows, options, prefixCache,
+  });
+  const finalKeys = (items: readonly MobileMessageRenderItem[]): string[] => items.flatMap(item => {
+    if (item.type === 'message') return item.message.isTurnFinalAssistant === true ? [item.message.key] : [];
+    if (item.type === 'work_group') return finalKeys(item.children);
+    if (item.type === 'subagent_group') return finalKeys(item.childItems);
+    return [];
+  });
+  expect(finalKeys(buildMobileMessageRenderItems(messages, options))).toEqual(['a0']);
+  expect(finalKeys(build(messages).items)).toEqual(['a0']);
+  const continuation = [
+    ...messages,
+    message({ id: 'result', role: 'tool_result', toolUseId: 'tool', content: 'ok', createdAt: timestamp(7) }),
+    message({ id: 'progress', role: 'assistant', content: '## Continuing\n\n- Step 1\n- Step 2\n- Step 3', createdAt: timestamp(8) }),
+    message({ id: 'live', role: 'tool_use', toolUseId: 'live', content: { toolName: 'Read', input: {} }, createdAt: timestamp(9) }),
+  ];
+  expect(finalKeys(build(continuation).items)).toEqual(['a0']);
+  expect(finalKeys(buildMobileMessageRenderItems(continuation, options))).toEqual(['a0']);
+  const next = [...continuation, message({ id: 'next', role: 'user', content: 'next request', createdAt: timestamp(10) })];
+  expect(finalKeys(build(next).items)).toEqual(['a0', 'a1']);
+});

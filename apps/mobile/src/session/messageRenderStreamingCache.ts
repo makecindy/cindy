@@ -19,6 +19,7 @@ import { countMobileRenderItemDiffs } from '@/session/messagePresentation';
 import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
 import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
+import { readOrcaPersistedSource } from '@/session/orcaCollab';
 
 interface PrefixAsyncQuestionMetadata {
   answeredAskRequestIds: ReadonlySet<string>;
@@ -609,6 +610,7 @@ function hasEarlierSealedAssistantInTurn(
       message.role === 'user'
       && message.agentMeta?.delivery !== 'steer'
       && (isPlanUserBoundary(message) || message.agentMeta?.autoResume === true)
+      && readOrcaPersistedSource(message.content) !== 'worker'
     ) {
       return false;
     }
@@ -788,6 +790,7 @@ function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includ
       && (includeSteering || message.agentMeta?.delivery !== 'steer')
       && isPlanUserBoundary(message)
       && !remoteUserMessageIsSynthetic(message.content)
+      && readOrcaPersistedSource(message.content) !== 'worker'
       && !isAnsweredAsyncQuestionClientId(message.clientId)
     ) {
       return index;
