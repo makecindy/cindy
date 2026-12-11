@@ -44,6 +44,7 @@ function fixture({
     clock = 100000,
     flow;
   const cards = [],
+    receipts = [],
     continuations = [],
     writes = [],
     reads = [],
@@ -168,6 +169,10 @@ function fixture({
     cindy: {
       onHostMessage() {},
       async send(card) {
+        if (card.type === 'card-action-ack') {
+          receipts.push(copy(card));
+          return { ok: true };
+        }
         if (card.type === 'mail-draft-records') {
           return mailCardHost.handleRecords('mail-plugin', copy(card), () => true);
         }
@@ -292,6 +297,7 @@ function fixture({
   };
   return {
     cards,
+    receipts,
     continuations,
     writes,
     reads,
@@ -550,6 +556,34 @@ for (const name of ['bodyHtml', 'quoteHtml']) for (const syntax of ['css', 'srcs
       } else await f.card('send', Object.fromEntries(f.cards.findLast(c => c.draft).draft.fields.map(x => [x.name, x.value])));
       assert.equal(f.writes.length, 0);
     });
+
+test('a rejected card send reports its error without waiting for the countdown', async () => {
+  const f = fixture({ richText: true, autoSend: false });
+  f.externalEdit({ bodyHtml: '<p>Invalid image <img src="cid:missing@test"></p>' });
+  await f.present();
+  const clickId = 'send-click-0001';
+  const fields = Object.fromEntries(f.cards.findLast(card => card.draft).draft.fields.map(field => [field.name, field.value]));
+  await f.card('send', fields, { clickId });
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.receipts.length, 1);
+  assert.equal(f.receipts[0].clickId, clickId);
+  assert.equal(f.receipts[0].status, 'rejected');
+  assert.ok(f.receipts[0].note);
+  await f.card('send', fields);
+  assert.equal(f.receipts.length, 1);
+});
+
+test('Send now answers its own click after the provider refuses the send', async () => {
+  const note = 'Provider refused sending';
+  const f = fixture({ autoSend: false, write: request => request.send
+    ? { ok: false, execution: 'not_executed', message: note } : undefined });
+  await f.present();
+  const queued = f.card('send');
+  await f.waitCountdown();
+  await f.card('now', f.values(), { clickId: 'send-now-click' });
+  await queued;
+  assert.deepEqual(f.receipts, [{ type: 'card-action-ack', clickId: 'send-now-click', status: 'rejected', note }]);
+});
 
 test('shared formatting preserves styles and srcset descriptors while reconnecting image bytes', async () => {
   const f = fixture({ richText: true });

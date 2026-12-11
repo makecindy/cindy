@@ -49,6 +49,8 @@ export interface RsbWebviewBackendOptions {
   reattachWait?: { totalMs: number; pollMs: number };
   captureTimeoutMs?: number;
   pdfTimeoutMs?: number;
+  platform?: NodeJS.Platform;
+  readClipboardText?: () => string;
 }
 
 const TAB_REATTACH_TOTAL_MS = 5000;
@@ -926,15 +928,17 @@ export class RsbWebviewBackend implements BrowserBackend {
             this.assertActive();
             const sendInputEvent = (wc as unknown as {
               sendInputEvent?: (event: {
-                type: 'keyDown' | 'keyUp';
+                type: 'keyDown' | 'keyUp' | 'char';
                 keyCode: string;
                 modifiers?: string[];
               }) => void;
             }).sendInputEvent;
             if (!sendInputEvent) throw new Error('native keyboard input is unavailable');
-            sendInputEvent({ type, keyCode, modifiers });
+            sendInputEvent.call(wc, { type, keyCode, modifiers });
             this.assertActive();
           },
+          platform: this.opts.platform,
+          readClipboardText: this.opts.readClipboardText,
           waitForNetworkIdle: (timeoutMs) => this.network.waitForIdle(wc, { timeoutMs }),
         });
         if (!opening) return actionPromise;

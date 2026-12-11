@@ -16,6 +16,7 @@ import {
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
+  UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
   type InterruptedTurnAutoResumeGuard,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -24,9 +25,10 @@ import {
   isRemoteLocationUnavailableError, isStartupTakeoverReason,
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
-import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
+import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
 
 type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
 
@@ -56,6 +58,9 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   };
   workerInputs?: { has(createOpts: object): boolean };
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
+  observeSleepDecision?: ObserveSleepDecision;
+  sleepGate?: SleepWorkGate;
+  isLocalSleepExecution?(item: AgentInputQueuedMessage): boolean;
   canSwitchAccountNow?(sessionId: string): Promise<boolean>;
   saveTurnStartedAtForDeferred(sessionId: string): void;
   beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
@@ -98,7 +103,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
-  canSwitchAccountNow,
+  canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
@@ -201,10 +206,15 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const ordinaryReconnect = groupScope === null && signals.reason === 'codex_reconnect_stalled';
       const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
         item.autoResumeInfo?.reason === signals.reason;
+      const boundedReasonMaxAttempts =
+        acpTransientMaxAttempts ??
+        (signals.reason === UPSTREAM_SERVER_ERROR_REASON
+          ? UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS
+          : undefined);
       const maxConsecutiveAttempts = repeatReconnect
         ? 1
-        : groupScope === null && acpTransientMaxAttempts !== undefined
-          ? acpTransientMaxAttempts
+        : groupScope === null && boundedReasonMaxAttempts !== undefined
+          ? boundedReasonMaxAttempts
           : undefined;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
         ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
@@ -222,12 +232,14 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         }
         return null;
       }
+      observeSleepDecision?.('would-not-count', { sessionId, attempt: decision.attempt });
       saveTurnStartedAtForDeferred(sessionId);
       const groupSwitch = groupSwitchesNow
         || ((groupScope === 'transient' || groupScope === 'overload') && decision.attempt > MODEL_GROUP_SAME_SOURCE_RETRIES);
       const requireRouteChange = modelGroupPolicy !== undefined
         ? groupSwitch
         : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
+      if (groupSwitch) observeSleepDecision?.('would-not-switch', { sessionId, attempt: decision.attempt });
       const scheduledDelayMs = groupSwitch ? 0 : decision.delayMs;
       log.info('interrupted-turn auto-resume scheduled', {
         sessionId,
@@ -274,7 +286,17 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, { surfaceBanner: false });
               return false;
             } : isCurrent;
+            const holdForSleep = () => sleepGate?.isHeld() === true && isLocalSleepExecution?.(item) !== false;
+            const waitUntilAwake = async () => {
+              while (sleepGate && holdForSleep() && mayContinue()) {
+                await new Promise<void>(resolve => {
+                  const off = sleepGate.subscribeAwake(() => { off(); resolve(); });
+                });
+              }
+              return mayContinue();
+            };
             try {
+              if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
               const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
                 ? PROVIDER_SAFETY_REFUSAL_REASON
@@ -295,6 +317,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     retrySameSource: !groupSwitch,
                     accountUnavailable: groupScope === 'connection',
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
+                    ...(signals.providerGroupMemberBlocked ? { providerGroupMemberBlocked: true as const } : {}),
                     ...(isRemoteLocationUnavailableError(signals) ? { locationUnavailable: true as const } : {}),
                     hasImages: item.files?.some(file => file.category === 'image') === true
                       || (Array.isArray((item as { images?: unknown[] }).images) && (item as { images?: unknown[] }).images!.length > 0),
@@ -333,6 +356,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 await closeSessionForRebuild(sessionId);
                 if (!mayContinue()) return;
               }
+              if (holdForSleep() && !await waitUntilAwake()) return;
+              if (!mayContinue()) return;
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,

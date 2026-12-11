@@ -441,3 +441,19 @@ it('skips full-session card scans on in-place mail updates and broadcasts new vi
   expect(f.list).toHaveBeenCalledTimes(1);
   expect(readMailCard(f.rows.get('first')!.html)?.supersededBy).toBe('second');
 });
+it('gives Send and Send now the sending text the card shows while the click is handled; older drafts stay valid', () => {
+  const key = snapshot().key;
+  const label = (html: string, action: string) =>
+    new RegExp(`data-ghost-action="mail:${action}:${key}"[^>]*data-ghost-pending-label="([^"]*)"`).exec(html)?.[1];
+  const draft = renderMailCard(snapshot({ sendingLabel: 'Sending…' }));
+  expect(label(draft, 'send')).toBe('Sending…');
+  expect(label(draft, 'delete')).toBeUndefined();
+  const waiting = renderMailCard(snapshot({ state: 'sending', sendingLabel: 'Sending…',
+    pendingSend: { deadline: 1, label: '{seconds}', cancelLabel: 'Undo', sendNowLabel: 'Send now' } }));
+  expect(label(waiting, 'now')).toBe('Sending…');
+  expect(label(waiting, 'cancel')).toBeUndefined();
+  expect(readMailCard(draft)?.sendingLabel).toBe('Sending…');
+  const older = renderMailCard(snapshot());
+  expect(readMailCard(older)?.sendingLabel).toBeUndefined();
+  expect(older).not.toContain('data-ghost-pending-label');
+});

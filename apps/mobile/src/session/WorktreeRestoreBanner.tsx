@@ -24,6 +24,7 @@ import {
   resolveWorktreeRestoreBannerVariant,
   worktreeNameFromPath,
   worktreeRestoreBannerSignature,
+  worktreeRestoreErrorReason,
   worktreeRestoreFailureI18nKey,
   type MobileWorktreeRestoreResult,
   type MobileWorktreeRestoreStatus,
@@ -57,7 +58,7 @@ export function WorktreeRestoreBanner({
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<WorktreeRestoreBannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
-  const [autoRestoreFailed, setAutoRestoreFailed] = useState(false);
+  const [autoRestoreFailure, setAutoRestoreFailure] = useState<'git-error' | 'references-unverified' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [feedbackIsError, setFeedbackIsError] = useState(false);
   const generationRef = useRef(0);
@@ -93,7 +94,8 @@ export function WorktreeRestoreBanner({
         if (cancelled || generation !== generationRef.current || dismissed) return;
         setWorktreePath(resolved.worktreePath);
         setVariant(resolved.variant);
-        setAutoRestoreFailed(resolved.autoRestoreFailed);
+        setAutoRestoreFailure(resolved.autoRestoreFailed && status.state === 'restorable'
+          ? status.autoRestoreFailureReason ?? 'git-error' : null);
         setPhase('restorable');
       } catch (error) {
         if (isWorktreeChannelNotAllowedError(error)) return;
@@ -124,7 +126,7 @@ export function WorktreeRestoreBanner({
       if (result?.ok) {
         if (result.snapshotApplied === false) {
           setVariant('pending');
-          setAutoRestoreFailed(false);
+          setAutoRestoreFailure(null);
           setPhase('restorable');
           setFeedback(t('session.worktreeRestore.restoredNoSnapshot'));
           setFeedbackIsError(false);
@@ -143,10 +145,10 @@ export function WorktreeRestoreBanner({
         setFeedback(message);
         setFeedbackIsError(true);
       }
-    } catch {
+    } catch (error) {
       if (generation !== generationRef.current) return;
       const message = t('session.worktreeRestore.failed', {
-        message: t('session.worktreeRestore.failures.unknown'),
+        message: t(worktreeRestoreFailureI18nKey(worktreeRestoreErrorReason(error))),
       });
       setPhase('restorable');
       setFeedback(message);
@@ -160,14 +162,14 @@ export function WorktreeRestoreBanner({
 
   const handleDismiss = useCallback(() => {
     setPhase('hidden');
-    if (deviceId && sessionId && worktreePath && !autoRestoreFailed) {
+    if (deviceId && sessionId && worktreePath && !autoRestoreFailure) {
       void dismissWorktreeRestoreBanner(
         deviceId,
         sessionId,
         worktreeRestoreBannerSignature(variant, worktreePath),
       );
     }
-  }, [autoRestoreFailed, deviceId, sessionId, variant, worktreePath]);
+  }, [autoRestoreFailure, deviceId, sessionId, variant, worktreePath]);
 
   if (!online || phase === 'hidden') return null;
 
@@ -194,10 +196,10 @@ export function WorktreeRestoreBanner({
           <Text style={styles.message} testID="session.worktreeRestoreBanner.text">
             {pending
               ? t('session.worktreeRestore.textPendingSnapshot', { name })
-              : autoRestoreFailed
+              : autoRestoreFailure
                 ? t('session.worktreeRestore.textAutoRestoreFailed', {
                     name,
-                    message: t('session.worktreeRestore.failures.gitError'),
+                    message: t(worktreeRestoreFailureI18nKey(autoRestoreFailure)),
                   })
                 : t('session.worktreeRestore.text', { name })}
           </Text>

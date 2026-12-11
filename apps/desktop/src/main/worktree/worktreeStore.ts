@@ -92,8 +92,14 @@ function getCleanupStore(): SafeDirectoryCleanupStoreBackend {
   return cleanup;
 }
 
+function getSnapshotStore(): Pick<WorktreesStoreBackend, 'get'> {
+  return storeOverride
+    ?? new JsonWorktreesStore(path.join(getUserDataDir(), 'worktrees.json'), false, { repairReads: false });
+}
+
 configureWorktreeStorePorts({
   getStore,
+  getSnapshotStore,
   getCleanupStore,
   getOwnerStamp: () => getActiveDataOwnerPushStamp(),
 });
@@ -101,6 +107,11 @@ configureWorktreeStorePorts({
 export function readWorktreesForRead(profileDir: string): WorktreeMeta[] {
   const reader = new JsonWorktreesStore(path.join(profileDir, 'worktrees.json'), false, { repairReads: false });
   return Object.values(normalizeWorktreeRegistry(reader.get('worktrees', {})));
+}
+
+export function getForRead(sessionId: string): WorktreeMeta | null {
+  if (!sessionId) return null;
+  return normalizeWorktreeRegistry(getSnapshotStore().get('worktrees', {}))[sessionId] ?? null;
 }
 
 export function _setStoreForTests(store: WorktreesStoreBackend | null): void {

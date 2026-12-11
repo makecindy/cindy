@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { fetchJsonWithTimeout, downloadToFileWithTimeout, createDownloadProgressLogger } from '../shared/fetch-with-timeout.mjs';
 import { normalizeExpectedSha256, verifyFileSha256OrRemove, sha256File } from '../shared/verify-sha256.mjs';
-import { writeDirDistManifest, verifyDirDistManifest } from '../shared/dir-dist-manifest.mjs';
+import { missingDirDistFile, writeDirDistManifest, verifyDirDistManifest } from '../shared/dir-dist-manifest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
@@ -25,6 +25,7 @@ const REQUIRED_THEME_FILES = Object.freeze([
   'theme/light.json',
   'theme/theme-schema.json',
 ]);
+export const requiredDirDistFiles = Object.freeze(['photon_rs_bg.wasm', ...REQUIRED_THEME_FILES]);
 
 const ASSET_DIGEST_FILE = '.asset-digest.bin';
 
@@ -146,14 +147,18 @@ export function ensurePiThemeAssets(destDir) {
 }
 
 export function hasPiThemeAssets(destDir) {
-  return REQUIRED_THEME_FILES.every((relativePath) => {
-    const filePath = path.join(destDir, relativePath);
-    try {
-      return fs.statSync(filePath).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return !missingDirDistFile(destDir, REQUIRED_THEME_FILES);
+}
+
+function assertPiDistAssets(destDir) {
+  const missing = missingDirDistFile(destDir, requiredDirDistFiles);
+  if (missing) throw new Error(`Pi distribution missing required file: ${path.join(destDir, missing)}`);
+}
+
+export function prepareExtractedPiDist(destDir, binFile) {
+  flattenExtractedDir(destDir, binFile);
+  ensurePiThemeAssets(destDir);
+  assertPiDistAssets(destDir);
 }
 
 function targetsMatchUpstreamDigest(meta, version, targets) {
@@ -189,8 +194,8 @@ function targetsExist(version, targets) {
   return targets.every(({ key, binFile }) => {
     const dir = path.join(UPDATES_DIR, version, key);
     return isUsableCache(path.join(dir, binFile))
-      && verifyDirDistManifest(dir)
-      && hasPiThemeAssets(dir);
+      && !missingDirDistFile(dir, requiredDirDistFiles)
+      && verifyDirDistManifest(dir);
   });
 }
 
@@ -247,10 +252,11 @@ async function downloadAsset(meta, version, platformKey, assetName, finalBinName
 
   if (!force && isUsableCache(finalBinPath)) {
     const sha256Path = finalBinPath + '.sha256.bin';
+    const missing = missingDirDistFile(destDir, requiredDirDistFiles);
     if (
       fs.existsSync(sha256Path)
+      && !missing
       && verifyDirDistManifest(destDir)
-      && hasPiThemeAssets(destDir)
       && assetDigestMatchesUpstream(readCachedAssetDigest(destDir), asset)
     ) {
       const storedHash = fs.readFileSync(sha256Path, 'utf8').trim();
@@ -259,7 +265,8 @@ async function downloadAsset(meta, version, platformKey, assetName, finalBinName
       console.log(`  [${platformKey}] skip (cached, sha256 ok, manifest complete, digest pinned, ${formatMB(size)})`);
       return;
     }
-    console.log(`  [${platformKey}] cache stale (missing sha256 marker / incomplete manifest / upstream digest changed), re-downloading for verification...`);
+    const reason = missing ? `missing required file: ${missing}` : 'missing sha256 marker / incomplete manifest / upstream digest changed';
+    console.log(`  [${platformKey}] cache stale (${reason}), re-downloading for verification...`);
   }
 
   fs.rmSync(destDir, { recursive: true, force: true });
@@ -296,8 +303,7 @@ async function downloadAsset(meta, version, platformKey, assetName, finalBinName
     console.log(`    [${platformKey}] sha256 ok`);
 
     await extractArchive(tmpArchive, destDir);
-    flattenExtractedDir(destDir, finalBinName);
-    ensurePiThemeAssets(destDir);
+    prepareExtractedPiDist(destDir, finalBinName);
     fs.writeFileSync(finalBinPath + '.sha256.bin', sha256File(finalBinPath) + '\n');
     fs.writeFileSync(path.join(destDir, ASSET_DIGEST_FILE), verifiedDigest + '\n');
     writeDirDistManifest(destDir);
@@ -340,6 +346,7 @@ function promoteOnePlatform(version, key, binFile) {
     try { fs.chmodSync(destBin, 0o755); } catch { }
   }
 
+  assertPiDistAssets(destDir);
   writeDirDistManifest(destDir);
   try { fs.writeFileSync(path.join(destDir, '.version'), version + '\n'); } catch { }
 
@@ -366,6 +373,15 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   assertPinnedRuntimeAsset(readCache(), meta, version, platformKey, entry.asset);
   await downloadAsset(meta, version, platformKey, entry.asset, entry.binFile, { force, throughputGuard: true });
   promoteOnePlatform(version, platformKey, entry.binFile);
+}
+
+export async function unpackCdnDist({ archivePath, destDir, platformKey }) {
+  const entry = PLATFORMS.find((p) => p.key === platformKey);
+  if (!entry) throw new Error(`Unknown platform key for pi: ${platformKey}`);
+  fs.mkdirSync(destDir, { recursive: true });
+  await extractArchive(archivePath, destDir);
+  prepareExtractedPiDist(destDir, entry.binFile);
+  if (!entry.binFile.endsWith('.exe')) fs.chmodSync(path.join(destDir, entry.binFile), 0o755);
 }
 
 function parseArgs(argv) {

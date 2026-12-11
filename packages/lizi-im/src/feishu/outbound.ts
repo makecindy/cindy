@@ -357,7 +357,10 @@ export function bindClient(c: BotCredentials): void {
   S().lastBoundCreds = c;
   S().creds = c;
   const redact = getScope().redactRestErrors;
-  const createHttp = () => redact ? createRedactedFeishuRestHttp(Lark.defaultHttpInstance) : Lark.defaultHttpInstance;
+  const createHttp = () => {
+    const http = Lark.defaultHttpInstance as unknown as Lark.HttpInstance;
+    return redact ? createRedactedFeishuRestHttp(http) : http;
+  };
   const rest = createFeishuTenantRest(createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
@@ -608,17 +611,29 @@ async function createMessage(
   msgType: string,
   content: string,
   uuid?: string,
+  assertCurrent?: () => void | Promise<void>,
 ): Promise<{ messageId: string; chatId?: string }> {
-  const c = ensureClient();
+  const post = async <T>(request: (client: Lark.Client) => Promise<T>): Promise<T> => {
+    try {
+      const validation = assertCurrent?.();
+      if (validation) await validation;
+    } catch {
+      throw new UnsentMessageReceipt();
+    }
+    return request(ensureClient());
+  };
   if (target.kind === 'reply') {
-    const sendReply = (inThread: boolean) => ensureClient().im.v1.message.reply({
-      path: { message_id: target.messageId },
-      data: {
-        content,
-        msg_type: msgType,
-        ...(inThread ? { reply_in_thread: true } : {}),
-      },
-    });
+    ensureClient();
+    const sendReply = (inThread: boolean) => post((client) =>
+      client.im.v1.message.reply({
+        path: { message_id: target.messageId },
+        data: {
+          content,
+          msg_type: msgType,
+          ...(inThread ? { reply_in_thread: true } : {}),
+        },
+      }),
+    );
     const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
     const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
     const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
@@ -656,7 +671,7 @@ async function createMessage(
     try {
       res = await sendReply(inThread);
     } catch (err) {
-      if (topicKey && rejectedMessagePost(err)) {
+      if (topicKey && (err instanceof UnsentMessageReceipt || rejectedMessagePost(err))) {
         ensureClient();
         topicReceipts!.remove(receiptKey!);
       }
@@ -706,10 +721,10 @@ async function createMessage(
     }
     return { messageId: id };
   }
-  const res = await c.im.v1.message.create({
+  const res = await post((client) => client.im.v1.message.create({
     params: { receive_id_type: target.kind },
     data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
-  });
+  }));
   if (res.code && res.code !== 0) {
     if (!res.data?.message_id) throw new RejectedMessagePost(res.code, '[feishu/outbound] create: no message_id in response');
     throw new UnverifiedMessageReceipt(res.data.message_id);
@@ -810,6 +825,34 @@ function ensureClient(): Lark.Client {
 
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+}
+
+export interface FeishuProactiveTextOptions {
+  plain: boolean;
+  replyToMessageId?: string;
+  assertCurrent: () => void;
+}
+
+export async function sendProactiveText(
+  userId: string,
+  text: string,
+  opts: FeishuProactiveTextOptions,
+): Promise<{ messageId: string }> {
+  opts.assertCurrent();
+  const msgType = opts.plain ? 'text' : 'interactive';
+  const content = JSON.stringify(opts.plain ? { text } : buildMarkdownCardV2(text));
+  const send = (target: SendTarget) => createMessage(target, msgType, content, undefined, opts.assertCurrent);
+  const replyToMessageId = opts.replyToMessageId;
+  if (replyToMessageId) {
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+      send({ kind: 'reply', messageId: replyToMessageId }),
+    );
+  }
+  return withSendTarget(userId, undefined, async (target) => {
+    const result = await send(target);
+    if (!opts.plain && isPinnedAccountCurrent()) registerCardLane(userId, result.messageId);
+    return result;
+  });
 }
 
 export function sendDirectText(userId: string, text: string): Promise<{ messageId: string }> {
@@ -1410,10 +1453,18 @@ export async function sendFile(
   userId: string,
   absPath: string,
   displayName?: string,
-  opts?: { threadTs?: string },
+  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void },
 ): Promise<FeishuSendFileResult> {
   try {
-    return await withSendTarget(userId, opts, (target) => sendFileToTarget(target, absPath, displayName));
+    const send = (target: SendTarget) =>
+      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
+    const replyToMessageId = opts?.replyToMessageId;
+    if (replyToMessageId) {
+      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+        send({ kind: 'reply', messageId: replyToMessageId }),
+      );
+    }
+    return await withSendTarget(userId, opts, send);
   } catch {
     getLog().error('[feishu/outbound] sendFile: target or delivery unavailable');
     return { ok: false, reason: 'SEND_FAIL' };
@@ -1733,7 +1784,8 @@ async function sendFileToTarget(
   target: SendTarget,
   absPath: string,
   displayName?: string,
-  uuid?: string,
+  asDocument = false,
+  assertCurrent?: () => void,
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
 
@@ -1748,6 +1800,8 @@ async function sendFileToTarget(
     const stat = await handle.stat({ bigint: true });
     const identity = { dev: String(stat.dev), ino: String(stat.ino) };
     const realPath = await attestedRealPath(handle.fd, identity);
+    assertCurrent?.();
+    ensureClient();
     const result = await sendFileSourceToTarget(
       c,
       target,
@@ -1755,9 +1809,11 @@ async function sendFileToTarget(
         absPath,
         size: Number(stat.size),
         createReadStream: () => handle.createReadStream({ autoClose: false }),
+        ...(assertCurrent ? { assertCurrent } : {}),
       },
       displayName,
-      uuid,
+      undefined,
+      asDocument,
     );
     if (result.ok) {
       result.uploadedSource = {
@@ -1778,6 +1834,7 @@ async function sendFileSourceToTarget(
   source: OutboundFileSource,
   displayName?: string,
   uuid?: string,
+  asDocument = false,
 ): Promise<FeishuSendFileResult> {
   const log = getLog();
   const baseName = path.basename(source.absPath);
@@ -1786,7 +1843,7 @@ async function sendFileSourceToTarget(
   if (source.size === 0) return { ok: false, reason: 'EMPTY' };
   if (source.size > FEISHU_FILE_SIZE_LIMIT) return { ok: false, reason: 'TOO_LARGE' };
 
-  if (isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
+  if (!asDocument && isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
     return sendImageMessage(c, target, source.createReadStream, uuid, source.assertCurrent);
   }
 
@@ -1809,11 +1866,9 @@ async function sendFileSourceToTarget(
     return { ok: false, reason: 'UPLOAD_FAIL' };
   }
 
-  try { await source.assertCurrent?.(); }
-  catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
   try {
     const content = JSON.stringify({ file_key: fileKey });
-    const res = await createMessage(target, 'file', content, uuid);
+    const res = await createMessage(target, 'file', content, uuid, source.assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,
@@ -2195,6 +2250,19 @@ export async function unpinMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/pins/${encodeURIComponent(messageId)}` });
 }
 
+export async function addReactionStrict(messageId: string, emojiType: string): Promise<string> {
+  const res = await callApi({
+    method: 'POST',
+    path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+    data: { reaction_type: { emoji_type: emojiType } },
+  });
+  const data = (res.data ?? {}) as { reaction_id?: string };
+  if (typeof data.reaction_id !== 'string' || !data.reaction_id) {
+    throw new FeishuApiError({ msg: 'missing reaction_id in response' });
+  }
+  return data.reaction_id;
+}
+
 export async function recallMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
 }
@@ -2229,11 +2297,9 @@ async function sendImageMessage(
     const imageKey = (upRes as { image_key?: string }).image_key;
     if (!imageKey) return { ok: false, reason: 'UPLOAD_FAIL' };
 
-    try { await assertCurrent?.(); }
-    catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
     const content = JSON.stringify({ image_key: imageKey });
     posting = true;
-    const res = await createMessage(target, 'image', content, uuid);
+    const res = await createMessage(target, 'image', content, uuid, assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,

@@ -292,7 +292,7 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
-import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
+import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
 import {
@@ -321,8 +321,10 @@ import {
   extractAnchorCardId,
   extractGhostCardId,
   extractToolResultMedia,
+  GeneratedImagesShownOutsideContext,
   type ToolMediaItem,
 } from './AgentActionRow';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import { CARD_EXPAND_TOGGLE_EVENT, GhostToolCard } from './GhostToolCard';
 import {
   ensureCard,
@@ -350,6 +352,7 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -468,7 +471,9 @@ interface MessageStreamProps {
   focusMessageClientId?: string | null;
   focusMessageRequestId?: number;
   onJumpToMessage?: (clientId: string) => void;
+  reopenAskClientId?: string | null;
   pendingQueueClientIds?: readonly string[];
+  pendingAskUserRequestIds?: ReadonlySet<string>;
   forkOrigin?: {
     parentSessionId: string;
     forkedAtMessageId: string;
@@ -606,18 +611,18 @@ function ForkOriginMarker({
 }) {
   const { t } = useTranslation();
   return (
-    <div data-render-item-key={renderItemKey} className="flex items-center gap-4 py-3">
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+    <div data-render-item-key={renderItemKey} className="flex select-none items-center gap-3 py-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       <button
         type="button"
         onClick={onClick}
         disabled={!onClick}
-        className="group inline-flex shrink-0 items-center gap-2 bg-transparent p-0 text-13 font-medium leading-5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:text-[var(--text-tertiary)] disabled:hover:no-underline"
+        className="group inline-flex shrink-0 items-center gap-1.5 bg-transparent p-0 text-12 font-medium leading-[1.667] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:text-[var(--text-tertiary)] disabled:hover:no-underline"
       >
-        <GitFork size={15} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+        <GitFork size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
         <span>{t('chat.forkOrigin.label')}</span>
       </button>
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
     </div>
   );
 }
@@ -625,12 +630,12 @@ function ForkOriginMarker({
 function HistoryClearedMarker() {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-4 py-3" role="status">
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
-      <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
+    <div className="flex select-none items-center gap-3 py-3 text-12 leading-[1.667] text-[var(--text-tertiary)]" role="status">
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
+      <span className="shrink-0">
         {t('settings.about.storage.dbSlimmingHistoryCleared')}
       </span>
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
     </div>
   );
 }
@@ -1417,6 +1422,7 @@ export function buildRenderItems(
     cindyMakeSessionId?: string;
     cindyMakeCompletionInComposer?: boolean;
     subagentRunStatuses?: SubagentRunStatusIndex;
+    pendingAskUserRequestIds?: ReadonlySet<string>;
   },
 ): {
   items: RenderItem[];
@@ -1760,8 +1766,10 @@ export function buildRenderItems(
     const slice = originalTurnSlice(lo, hi);
     if (!opts?.suppressStartedTasks) {
       const startedTasks = collectBotStartedTasks(slice);
-      if (startedTasks.length > 0) {
-        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks });
+      const replyAccess = collectReplyAccessPrompts(slice);
+      if (startedTasks.length > 0 || replyAccess.length) {
+        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks,
+          ...(replyAccess.length ? { replyAccess } : {}) });
       }
     }
     const generatedByPath = new Map<string, GeneratedFileRef>();
@@ -1847,7 +1855,14 @@ export function buildRenderItems(
       turnStartIdx = i;
     }
 
-    if (msg.role === 'ask_user' && msg.askUserStatus !== 'answered' && msg.askUserStatus !== 'expired') {
+    if (
+      msg.role === 'ask_user' &&
+      ((msg.askUserStatus !== 'answered' && msg.askUserStatus !== 'expired') ||
+        (msg.askUserStatus === 'expired' &&
+          !msg.askUserWithdrawalReason &&
+          Boolean(msg.askUserRequestId) &&
+          opts?.pendingAskUserRequestIds?.has(msg.askUserRequestId!)))
+    ) {
       i++;
       continue;
     }
@@ -2015,7 +2030,7 @@ export function buildRenderItems(
         ghostCardItemByCallId.set(live.callId, liveCardItem);
       };
       const collectResultMedia = (result: string): void => {
-        let media = extractToolResultMedia(result);
+        let media: ToolMediaItem[] = [...extractToolResultMedia(result), ...generatedImageStepImages(toolName, result)];
         const inlineMediaUrls = inlineMediaUrlsByTurnStart.get(turnStartIdx);
         if (inlineMediaUrls?.size) {
           media = media.filter((item) => !inlineMediaUrls.has(item.url));
@@ -2224,6 +2239,7 @@ export function buildCachedRenderItems(
     opts?.historyArtifacts,
     opts?.cindyMakeSessionId,
     opts?.cindyMakeCompletionInComposer,
+    opts?.pendingAskUserRequestIds,
   ];
   const index = recentRenderProjections.findIndex((entry) =>
     entry.dependencies.every((value, i) => Object.is(value, dependencies[i])),
@@ -2281,6 +2297,14 @@ export function buildMessageStreamRenderProjection({
     const buildHistory = (): RenderProjection => {
       const results = new Map<string, string>();
       let orderedOverlayTail: HistoryChatMessage | undefined;
+      const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
+      const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
+      for (const row of historyLiveMessages) {
+        if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
+          liveAnsweredAskByClientId.set(row.clientId, row);
+          if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
+        }
+      }
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2292,13 +2316,32 @@ export function buildMessageStreamRenderProjection({
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: isEphemeralHistoryRow,
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
             !!row.blockedByGhost ||
             !!row.localSendPrecedingClientIds),
         build: (rows, _streaming, historyArtifacts) => {
-          const chunk = buildRenderItems([...rows], taskUpdates, ghostCardSnapshot, {
+          const overlaidRows = liveAnsweredAskByClientId.size > 0
+            ? rows.map((row) => {
+                if (row.role !== 'ask_user' || row.askUserStatus !== 'expired') return row;
+                const answered =
+                  liveAnsweredAskByClientId.get(row.clientId) ??
+                  (row.askUserRequestId ? liveAnsweredAskByRequestId.get(row.askUserRequestId) : undefined);
+                if (!answered) return row;
+                return {
+                  ...row,
+                  askUserStatus: 'answered' as const,
+                  askUserReply: answered.askUserReply,
+                  askUserAnswers: answered.askUserAnswers,
+                  askUserSkippedKeys: answered.askUserSkippedKeys,
+                  askUserAnsweredBy: answered.askUserAnsweredBy,
+                  ...(answered.askUserImages ? { askUserImages: answered.askUserImages } : {}),
+                };
+              })
+            : [...rows];
+          const chunk = buildRenderItems(overlaidRows, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             historyWindowIncomplete: true,
             historyArtifacts,
@@ -2366,6 +2409,7 @@ export function buildMessageStreamRenderProjection({
         renderOptions?.subagentRunStatuses,
         renderOptions?.cindyMakeSessionId,
         renderOptions?.cindyMakeCompletionInComposer,
+        renderOptions?.pendingAskUserRequestIds,
         handoff?.pending.size,
         ...(handoff?.pending ?? []),
         handoff?.tail.size,
@@ -2838,7 +2882,9 @@ export function MessageStream({
   focusMessageClientId,
   focusMessageRequestId,
   onJumpToMessage,
+  reopenAskClientId,
   pendingQueueClientIds,
+  pendingAskUserRequestIds,
   forkOrigin,
   onOpenForkOrigin,
   isLocalUserSend,
@@ -3094,6 +3140,7 @@ export function MessageStream({
       activeVoiceCallId,
       markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
+      pendingAskUserRequestIds,
     },
     buildRaw: () => streamProjection(
       displayMessages,
@@ -3114,6 +3161,7 @@ export function MessageStream({
         cindyMakeSessionId,
         cindyMakeCompletionInComposer,
         subagentRunStatuses,
+        pendingAskUserRequestIds,
         historyView,
       ],
       () =>
@@ -3130,6 +3178,7 @@ export function MessageStream({
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
+          pendingAskUserRequestIds,
         }),
       !simplifiedBotConversation && !historyView,
     ),
@@ -3145,6 +3194,7 @@ export function MessageStream({
     isSessionStreaming,
     taskUpdates,
     subagentRunStatuses,
+    pendingAskUserRequestIds,
     ghostCardSnapshot,
     historyLoaded,
     hasMoreMessages,
@@ -5850,8 +5900,7 @@ export function MessageStream({
 
   const prevUserMsgVisible = prevUserMsgId !== null;
 
-  const { enabled: navRailPreferenceEnabled } = useMessageNavRailPreference();
-  const navRailEnabled = navRailPreferenceEnabled && !simplifiedBotConversation;
+  const { enabled: navRailEnabled } = useMessageNavRailPreference();
   const navRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
@@ -5860,8 +5909,7 @@ export function MessageStream({
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
-    if (!navRailEnabled) return;
-    if (!onLoadMore) return;
+    if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -5889,6 +5937,7 @@ export function MessageStream({
   }, [
     sessionId,
     navRailEnabled,
+    simplifiedBotConversation,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
@@ -6139,11 +6188,12 @@ export function MessageStream({
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
       <FilePreviewLightboxProvider key={sessionId}>
+      <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">
             {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
+              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
             ) : null}
             <div
               ref={scrollRef}
@@ -6170,6 +6220,7 @@ export function MessageStream({
                   </div>
                 )}
 
+                <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
@@ -6249,7 +6300,7 @@ export function MessageStream({
                     }
 
                     if (item.type === 'bot_started_tasks') {
-                      const tasks = <BotStartedTasks tasks={item.tasks} hostSessionId={sessionId} />;
+                      const tasks = <BotStartedTasks tasks={item.tasks} replyAccess={item.replyAccess} hostSessionId={sessionId} />;
                       return botReplyColumnSpacer
                         ? withAssistantAvatar(botReplyColumnSpacer, tasks, item.key)
                         : <div key={item.key} data-render-item-key={item.key}>{tasks}</div>;
@@ -6454,6 +6505,7 @@ export function MessageStream({
                               })
                             : null
                         }
+                        reopenAskFollowUp={msg.role === 'ask_user' && msg.clientId === reopenAskClientId}
                         onJumpToMessage={onJumpToMessage}
                       />
                     );
@@ -6521,6 +6573,7 @@ export function MessageStream({
                       ))}
                 </div>
                   )}</MessageViewport>
+                </GeneratedImagesShownOutsideContext.Provider>
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}
@@ -6564,6 +6617,7 @@ export function MessageStream({
           </div>
         </>
       </GhostFulfillmentContext.Provider>
+      </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
   );
@@ -6617,6 +6671,7 @@ const MessageItem = memo(function MessageItem({
   onDiagnoseError,
   askUserFollowUpEntry,
   askUserSourceTarget,
+  reopenAskFollowUp = false,
   onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
@@ -6649,6 +6704,7 @@ const MessageItem = memo(function MessageItem({
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
+  reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
@@ -6786,11 +6842,13 @@ const MessageItem = memo(function MessageItem({
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
             simplifiedBotConversation={simplifiedBotConversation}
-            botLearning={message.botLearning}
+            botLearning={simplifiedBotConversation || sessionSource !== 'bot' ? message.botLearning : undefined}
+            memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
+            replyAccess={message.replyAccess}
           />
         </>,
       );
@@ -6813,6 +6871,7 @@ const MessageItem = memo(function MessageItem({
           readOnly={readOnly}
           followUpEntry={askUserFollowUpEntry}
           sourceContextTarget={askUserSourceTarget}
+          autoOpenFollowUp={reopenAskFollowUp}
           onJumpToMessage={onJumpToMessage}
         />
       );

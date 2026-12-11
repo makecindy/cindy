@@ -28,6 +28,7 @@ import {
   readExpiredSessionInput,
 } from '../agentInputQueueSnapshots.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { localTaskActionAuthDigest, type PersistedLocalTaskActionAuth } from '../../maker-ipc/taskActionAuthorization.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -667,6 +668,106 @@ describe('agent input queue snapshot durability boundary', () => {
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow();
     where.mockRejectedValueOnce(new Error('db unavailable'));
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow('db unavailable');
+  });
+
+  it('round-trips local task action auth as a separate marker and ignores inline, tampered, or duplicate markers', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
+      INSERT INTO sessions (id) VALUES ('local-auth');
+    `);
+    mocks.getDbClient.mockReturnValue({
+      drizzle: drizzle(sqlite),
+      query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args),
+    });
+    const sid = 'local-auth';
+    const item: AgentInputQueuedMessage = {
+      ...queued('Please fix PR #17299', 'msg-1'),
+      taskActionRequiresAuthorization: true,
+      origin: { kind: 'session', senderSessionId: 'host-session', displayText: 'Please fix PR #17299' },
+    };
+    const baseline = {
+      senderSessionId: 'host-session',
+      senderClearedAt: null,
+      senderClearBoundaryMs: null,
+    };
+    const auth: PersistedLocalTaskActionAuth = {
+      ...baseline,
+      textDigest: localTaskActionAuthDigest(sid, item, baseline),
+    };
+    const readPayload = () => JSON.parse(
+      (sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(sid) as { payload: string }).payload,
+    );
+    try {
+      await saveAgentInputQueueSnapshot(sid, [{ ...item, localTaskActionAuth: auth }]);
+      expect(readPayload()).toEqual([
+        item,
+        { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth },
+      ]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...item, localTaskActionAuth: auth }]);
+      expect(await loadAgentInputQueueSnapshotCounts([sid])).toEqual({ [sid]: 1 });
+      expect(await listResumableQueuedSessionIds()).toEqual([sid]);
+
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+        .run(JSON.stringify([{ ...item, localTaskActionAuth: auth }]), sid);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([item]);
+
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+        .run(JSON.stringify([
+          { ...item, text: 'Tampered body' },
+          { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth },
+        ]), sid);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...item, text: 'Tampered body' }]);
+
+      for (const tampered of [
+        { ...item, persistedContent: 'tampered persisted content' },
+        { ...item, sessionRefs: [{ sessionId: 'other-task' }] },
+        { ...item, chatMessage: { ...item.chatMessage, content: 'tampered rich content' } },
+        { ...item, mentions: [{ type: 'file' as const, name: 'other', path: '/other' }] },
+      ]) {
+        sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+          .run(JSON.stringify([
+            tampered,
+            { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth },
+          ]), sid);
+        expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([tampered]);
+      }
+
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+        .run(JSON.stringify([
+          item,
+          { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth: { ...auth, senderSessionId: 'other-session' } },
+        ]), sid);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([item]);
+
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+        .run(JSON.stringify([
+          item,
+          { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth },
+          { type: 'local-task-action-auth', version: 1, clientId: 'msg-1', auth },
+        ]), sid);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([item]);
+
+      const remoteItem: AgentInputQueuedMessage = {
+        ...item,
+        clientId: 'remote-task-action:r1',
+        origin: { kind: 'session', senderSessionId: 'peer::host-session', displayText: item.text },
+      };
+      const remoteAuth: PersistedLocalTaskActionAuth = {
+        ...baseline,
+        textDigest: localTaskActionAuthDigest(sid, remoteItem, baseline),
+      };
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?')
+        .run(JSON.stringify([
+          remoteItem,
+          { type: 'local-task-action-auth', version: 1, clientId: remoteItem.clientId, auth: remoteAuth },
+        ]), sid);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([remoteItem]);
+    } finally {
+      sqlite.close();
+    }
   });
 
 });

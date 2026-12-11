@@ -1,3 +1,4 @@
+import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
@@ -45,6 +46,7 @@ function handlerFailure(error, signal) {
  *   instanceId?: string,
  *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
  *   unsupported?: readonly string[],
+ *   nativeOnlyChannels?: readonly string[],
  *   entries?: readonly import('@cindy/maker-shared/host-ipc-registry').HostIpcEntry[],
  *   readOwnerStamp: () => { dataOwnerId: string | null, ownerGeneration: number },
  *   isOwnerBoundaryPending?: () => boolean,
@@ -59,6 +61,7 @@ export function createHostIpcRoute(deps) {
   const entries = deps.entries ?? HOST_IPC_ENTRIES;
   const byChannel = new Map(entries.map(entry => [entry.channel, entry]));
   const unsupported = new Set(deps.unsupported ?? []);
+  const nativeOnly = new Set(deps.nativeOnlyChannels ?? []);
   const silentChannels = new Set(deps.silentChannels ?? []);
   for (const entry of entries) {
     const bound = Object.prototype.hasOwnProperty.call(deps.bindings, entry.channel);
@@ -97,7 +100,9 @@ export function createHostIpcRoute(deps) {
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
     if (!entry.audience.includes(audience)) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
-    if (isOwnerLocationChooser(channel) && !trustedNativeClient) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    if ((entry.nativeOnly || isOwnerLocationChooser(channel) || nativeOnly.has(channel)) && !trustedNativeClient) {
+      return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    }
     if (unsupported.has(channel)) return reject(501, HOST_IPC_REJECTION.channelUnsupported, 'Channel is not served by this Host');
     if (headers[HOST_IPC_CONTRACT_HEADER] !== fingerprints.get(channel)) {
       return reject(409, HOST_IPC_REJECTION.contractMismatch, 'Channel contract differs on this Host');
@@ -123,13 +128,22 @@ export function createHostIpcRoute(deps) {
     }
     const clearsDocumentFocus = focus && !focus.ticket && body.args[0] === null;
     let checkReply;
-    const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
+    const paging = isModelPageChannel(channel) && trustedNativeClient
+      ? { clientVersion: headers[MODEL_CLIENT_VERSION_HEADER], connection: headers[MODEL_CONNECTION_HEADER], sequence: Number(headers[MODEL_SEQUENCE_HEADER]) } : undefined;
+    if (paging && (!callerDocument || typeof paging.clientVersion !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/.test(paging.clientVersion)
+      || typeof paging.connection !== 'string'
+      || !Number.isSafeInteger(paging.sequence) || paging.sequence < 1)) return reject(400, 'INVALID_PARAMS', 'Invalid model page');
+    const uiLocale = trustedNativeClient && (paging || usesGhostDisplayLocale(channel))
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const requestReplyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
+      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+        && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
+        ? { pickedProject: body.pickedProject } : {}),
       ...(focus ? { focus } : {}),
+      ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,

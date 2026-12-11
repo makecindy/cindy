@@ -54,8 +54,10 @@ import type { createInputQueue } from './agent/input-queue.mjs';
 import type { createHostRuntimeSelection } from './agent/runtime-selection.js';
 import type { createHostAutoReview } from './agent/auto-review.js';
 import type { createInteractionBroker } from './agent/interactions.mjs';
-import type { createHostMessageStore } from './message-store.js';
+import { sessionActionMessagePublisher } from './assembly/session-actions.js';
+import { imClaimPersistence, type createHostMessageStore } from './message-store.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
+import { createImTaskDefaultsReader } from './assembly/im-bindings.js';
 import { createHostTelegram, type HostTelegramPorts } from './telegram.js';
 import { createHostFeishu, type HostFeishuPorts } from './feishu.js';
 import { createHostImBindingWrites, subscribeHostImBindingChanges } from './ipc-bindings/im-bindings.js';
@@ -76,6 +78,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   selection: ReturnType<typeof createHostRuntimeSelection>;
   autoReview: ReturnType<typeof createHostAutoReview>;
   interactions: ReturnType<typeof createInteractionBroker>;
+  taskDefaults?: Pick<Parameters<typeof createImTaskDefaultsReader>[0], 'read' | 'owner'>;
   listProviders: ImRuntimePorts['listProviders'];
   listPluginEngineViews: ImRuntimePorts['listPluginEngineViews'];
   readGatewayKey: ImRuntimePorts['readGatewayKey'];
@@ -144,6 +147,8 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       check();
       await selection.applyPendingAgentSwitch(sessionId, { signal });
       check();
+      await input.contextRecoveryRollover()?.prepareUnhealthySession(sessionId);
+      check();
       return release;
     } catch (error) {
       release();
@@ -155,7 +160,9 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       assertCurrent();
       return write();
     });
+  const claims = imClaimPersistence(owner.client.drizzle, sessionActionMessagePublisher(getActiveDataOwnerPushStamp(), ports.isCurrent, ports.publish));
   const persistence = createImUserMessagePersistence({
+    rejected: claims.rejected,
     createMessage: (id, body) => {
       assertCurrent();
       return ports.createMessage(id, body, { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
@@ -205,9 +212,14 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       check();
       return session;
     },
-    async prepareDirectTurn(id) {
+    withInputAttempt: input.withInputAttempt,
+    claimQueuedInput: input.claimQueuedInput,
+    persistQueuedClaim: claims.claim,
+    rejectClaimedInput: claims.reject,
+    captureNewInput: input.captureNewInput,
+    async prepareDirectTurn(id, checkNew, markerWritten, failOnWriterLock) {
       assertCurrent();
-      const abandon = await input.beginImTurnUnderSendLock(id);
+      const abandon = await input.beginImTurnUnderSendLock(id, checkNew, markerWritten, failOnWriterLock);
       try {
         assertCurrent();
         return abandon;
@@ -237,12 +249,25 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       isSessionInTurn: id => input.isTurnRunning(id) || maker.getSession(id)?.isTurnRunning() === true,
     },
     persistUserMessage: persistence,
+    persistDispatchError: (id, content) => {
+      const clientId = createId();
+      return writeBehind(id, 'im-dispatch-error', async () => {
+        await ports.createMessage(id, { clientId, role: 'error', content: { ...content, diagnosticOnly: true } },
+          { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
+      });
+    },
+    recordStartupError(id, message, requestId, category) {
+      assertCurrent();
+      input.recordStartupError(id, message, requestId, category);
+    },
     readAutoReviewHistory: id => input.readAutoReviewHistory(id),
     enqueueDurableWrite: writeBehind,
     redactToolInputForUntrustedBoundary,
     resolveImageUrl: resolveImage,
     materializeTaskImageText: (id, value) => delivery.materializeTaskImageText(id, value),
-    getTaskDefaults: () => undefined,
+    getTaskDefaults: ports.taskDefaults ? createImTaskDefaultsReader({
+      ...ports.taskDefaults, assertCurrent, holdGeneration: () => input.profileHoldGeneration(),
+    }) : () => undefined,
     resolveLenientSessionRoute: (...args) => resolveLenientSessionRouteWithProviders(() => ports.listProviders(true), ...args),
     async resolveNewTaskDefaultModelRoute(agent, requiredProviderId) {
       return resolveNewTaskDefaultRoute({ providers: await ports.listProviders(true), agent, requiredProviderId });

@@ -578,7 +578,7 @@ var cindyMail = (function () {
         attachments: readBack.attachments.map(a => a.filename || a.mimeType || ""),
         ...(readBack.images ? { images: readBack.images } : {}),
         state: sendView ? sendView.state : unconfirmed ? "unconfirmed" : note === copy.syncing ? "syncing" : note && note !== copy.waiting ? "error" : "draft",
-        status: sendView ? sendView.status : note || copy.saved, sendLabel: copy.send, fromLabel: copy.from,
+        status: sendView ? sendView.status : note || copy.saved, sendLabel: copy.send, sendingLabel: copy.sending, fromLabel: copy.from,
         ...(sendView?.cancelLabel ? { cancelLabel: sendView.cancelLabel } : {}),
         ...(sendView?.pendingSend ? { pendingSend: sendView.pendingSend } : {}),
         ...(canAddQuote ? { addQuoteLabel: copy.addQuote } : {}),
@@ -1110,10 +1110,13 @@ var cindyMail = (function () {
           }
           if (!result.ok) edit.sending = false;
           resolve(result);
+          return result;
         }
         catch (_) {
           edit.sending = false;
-          resolve({ ok: false, execution: "unknown", message: "无法确认发送结果，请核对邮箱，不要重复发送。" });
+          const result = { ok: false, execution: "unknown", message: "无法确认发送结果，请核对邮箱，不要重复发送。" };
+          resolve(result);
+          return result;
         } finally {
           if (edit.pendingSend === pending && pending.phase === 'sending') edit.pendingSend = undefined;
         }
@@ -1301,7 +1304,7 @@ var cindyMail = (function () {
         if (match[1] === "now") {
           if (record.state !== "draft") return;
           if (edit.pendingSend) {
-            await edit.pendingSend.finish(copy);
+            return edit.pendingSend.finish(copy);
           } else {
             const selected = await adapter.selectAccount(record.account);
             if (selected.ok) await showMailDraft({ callId: record.callId },
@@ -1396,6 +1399,7 @@ var cindyMail = (function () {
         record = { ...record, state: "sent", receipt: result.data.receipt, continuePending: true };
         await continueMailTask(message, record, copy, key);
       }
+      return result;
     }
     async function beforeTool(args) {
       var { operation, account, draftId, sourceCallId, readOnly } = args;
@@ -1495,10 +1499,24 @@ var cindyMail = (function () {
       }
       return operation === "send" || !result.ok ? result : null;
     }
+    async function handleMailCardWithReceipt(message) {
+      const clickId = /^mail:(send|now):/.test(message.actionId) ? message.clickId : undefined;
+      let result;
+      try {
+        result = await handleMailCard(message);
+      } catch (_) {
+        const note = (await mailCopy()).failed;
+        result = { ok: false, message: note };
+        await mailStatus(message.callId, note).catch(() => {});
+      }
+      if (!clickId) return;
+      const rejected = result?.ok === false && !result.cancelled;
+      await cindy.send({ type: 'card-action-ack', clickId, status: rejected ? 'rejected' : 'done',
+        ...(rejected && result.message ? { note: result.message } : {}) }).catch(() => {});
+    }
     cindy.onHostMessage(async function (message) {
       if (message?.type !== "event" || message.name !== "card-action" || !message.actionId?.startsWith("mail:")) return;
-      try { await handleMailCard(message); }
-      catch (_) { await mailStatus(message.callId, (await mailCopy()).failed); }
+      await handleMailCardWithReceipt(message);
     });
     return {
       present: (message, account, snapshot) =>
@@ -1512,13 +1530,7 @@ var cindyMail = (function () {
           ) || null
         );
       },
-      handleCard: async function (message) {
-        try {
-          await handleMailCard(message);
-        } catch (_) {
-          await mailStatus(message.callId, (await mailCopy()).failed);
-        }
-      },
+      handleCard: handleMailCardWithReceipt,
     };
   }
   return { version: 1, sendGraceMs: 10000, register: create };

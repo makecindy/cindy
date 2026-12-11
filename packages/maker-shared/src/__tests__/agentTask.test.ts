@@ -11,6 +11,7 @@ import {
   isSubagentResultError,
   isSubagentSpawnToolName,
   lookupSubagentRunStatus,
+  MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS,
   mergeAgentTaskUpdate,
   PI_SUBAGENT_TOOL_NAME,
   normalizeAgentTaskUpdate,
@@ -41,6 +42,7 @@ describe('remote Pi Subagent control compatibility', () => {
     expect(remoteSubagentStopFailureKind({ code: 'CHANNEL_NOT_ALLOWED' })).toBe('unsupported');
     expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
     expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
+    expect(MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS).toContain('DEVICE_LINK_BUSY');
     expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
   });
 

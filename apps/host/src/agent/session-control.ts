@@ -219,7 +219,8 @@ export function createHostSessionControl(ports: {
       const origin: AgentInputQueuedMessage['origin'] = params.remoteSender?.kind === 'session'
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
           ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
-          displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}) }
+          displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}),
+          ...(params.remoteSender.replyUnavailable ? { replyUnavailable: true as const } : {}) }
         : params.callerSessionId
           ? { kind: 'session', senderSessionId: params.callerSessionId,
             ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
@@ -319,7 +320,11 @@ export function createHostSessionControl(ports: {
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
-      write(params.targetSessionId, check => service.controlSession({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+      write(params.targetSessionId, check => service.controlSession({
+        ...params,
+        beforeMutation: before(check, params.beforeMutation),
+        preserveLocalTaskActionBaseline: !params.beforeMutation,
+      })),
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();

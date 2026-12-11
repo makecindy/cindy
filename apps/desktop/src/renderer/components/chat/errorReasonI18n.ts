@@ -21,6 +21,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
+  request_budget_exceeded: 'chat.errorBanner.requestBudgetExceeded',
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
   'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
   'empty-response': 'logic.errors.emptyResponse',
@@ -45,6 +46,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
     'logic.errors.codexCompactionNotConvergingModelSwitch',
   session_event_loop_crashed: 'logic.errors.sessionInterrupted',
   session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
+  orca_worker_archived_mid_turn: 'logic.errors.orcaWorkerArchivedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   bridge_turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   [REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON]: 'chat.errorBanner.remoteCompactEncryptedContent',
@@ -73,6 +75,10 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 }
 
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
+    || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
+    return 'newChat.sourceDisconnected.description';
+  }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';

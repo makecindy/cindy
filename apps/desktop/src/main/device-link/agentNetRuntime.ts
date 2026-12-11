@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
 import { authorizeAgentNetSharingRequest, prepareAgentNetSharingPrimary } from './agentNetSharingPolicy.js';
@@ -137,8 +138,13 @@ function relayChanged(): void {
   }
 }
 export function agentNetNetworkChanged(): void {
+  resetDesktopAgentNetMediaRoutes();
   current?.networkChanged?.();
   for (const socket of scopedSockets) socket.networkChanged?.();
+}
+export function refreshAgentNetLocalCandidates(): void {
+  current?.refreshLocalCandidates?.();
+  for (const socket of scopedSockets) socket.refreshLocalCandidates?.();
 }
 export function agentNetRelayStalled(peer: string): void { sessionSocket(peer)?.relayStalled?.(peer); }
 export function agentNetNoteDeviceRemoved(deviceId: string): void { currentMembership()?.noteRemoved(deviceId); }
@@ -754,6 +760,7 @@ export function outgoingAgentNetClientForRelay(relayId: string, baseUrl: string)
   return new AgentNetClient(baseUrl, decodeIdentity(secrets), stored.certificate, stored.rootPublicKey, undefined, {
     ownerPinnedHttp: true, fetch: outboundFetch,
     createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
+    mediaRoute: desktopAgentNetMediaRoute(baseUrl),
   });
 }
 export function currentAgentNetClient(): AgentNetClient | null {
@@ -968,6 +975,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     ...(initialPeerPathPreferences ? { initialPeerPathPreferences } : {}),
     observeUdpTraffic: read => currentLinkTraffic().track('agent-net', read), native: agentNetNative(),
     ...(members ? { peerRule: members.rule() } : {}),
+    verifyUpgradeRefusal: !relay,
     scoped: true, onDelegationRequests: requests => approver.update(requests),
     ...(identityConflict ? { onRelayReplaced() {
       if (attempt !== socketAttempt || scope !== activeOwnerScopeKey()
@@ -996,7 +1004,9 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   }); } catch (error) {
     approver.close();
     assertOwner();
-    if (!relay && isAgentNetIdentityRefusal(error) && !isAgentNetIdentityUnreadable(error)) await checkRemoval();
+    if (attempt !== socketAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED');
+    if (!relay && (error as { code?: unknown } | null)?.code !== 'DEVICE_REVOKED'
+      && isAgentNetIdentityRefusal(error) && !isAgentNetIdentityUnreadable(error)) await checkRemoval();
     throw error;
   }
   socket.once('close', () => approver.close());
