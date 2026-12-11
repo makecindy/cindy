@@ -7,10 +7,10 @@ import { teammateWorkspaceDir } from './botProjectMemory.js';
 import { registeredTaskProject } from '../mcp-integrations/projectManagementCore.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { ensureBotChatOnlyWorkspaceDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
-import { getDbClient } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botGroupPlans, botSessionLinks, sessions } from '../localDb/schema.js';
 import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
-import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
 
@@ -60,12 +60,19 @@ export async function prepareBotWorkspaceRuntime(
   const sessionId = opts.id;
   if (!sessionId) return;
 
-  const db = getDbClient().drizzle;
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) throw new Error('DbClient not ready');
+  const ownerScope = activeOwnerScopeKey();
+  const isCurrent = () => getCurrentDbClientSnapshot() === owner
+    && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
+  if (!isCurrent()) return;
+  const db = owner.client.drizzle;
   const link = await db
     .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey })
     .from(botSessionLinks)
     .where(eq(botSessionLinks.sessionId, sessionId))
     .limit(1);
+  if (!isCurrent()) return;
   const botId = link[0]?.botId;
   if (!botId || link[0]?.role === 'collab') return;
 
@@ -74,8 +81,11 @@ export async function prepareBotWorkspaceRuntime(
   const [lane] = groupRouteKey ? await db.select({
     workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind, projectDir: sessions.projectDir,
   }).from(sessions).where(eq(sessions.id, sessionId)).limit(1) : [];
+  if (!isCurrent()) return;
   if (groupRouteKey && groupLaneUsesChatWorkspace(groupRouteKey)) {
-    opts.workingDir = await ensureBotChatOnlyWorkspaceDir(ownerUserDataPath(), botId, groupLaneOfRouteKey(groupRouteKey));
+    const workingDir = await ensureBotChatOnlyWorkspaceDir(ownerUserDataPath(), botId, groupLaneOfRouteKey(groupRouteKey));
+    if (!isCurrent()) return;
+    opts.workingDir = workingDir;
     opts.workspaceKind = 'dialogue';
     opts.projectDir = lane?.projectDir ?? undefined;
     opts.remoteHostId = undefined;
@@ -91,12 +101,15 @@ export async function prepareBotWorkspaceRuntime(
         .from(botGroupPlans)
         .where(eq(botGroupPlans.id, planRoute.planId))
         .limit(1);
+      if (!isCurrent()) return;
       workDir = plan && plan.groupId === planRoute.groupId ? plan.workDir : null;
     } else {
       workDir = lane?.workingDir;
     }
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!workDir || !(await isDirectory(workDir))) throw new BotPlanWorkDirUnavailableError();
+    const available = workDir && await isDirectory(workDir);
+    if (!isCurrent()) return;
+    if (!workDir || !available) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = workDir;
     opts.workspaceKind = lane?.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane?.projectDir ?? undefined;
@@ -106,7 +119,9 @@ export async function prepareBotWorkspaceRuntime(
 
   if (groupRouteKey && lane?.workingDir) {
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!(await isDirectory(lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
+    const available = await isDirectory(lane.workingDir);
+    if (!isCurrent()) return;
+    if (!available) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = lane.workingDir;
     opts.workspaceKind = lane.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane.projectDir ?? undefined;
@@ -117,13 +132,28 @@ export async function prepareBotWorkspaceRuntime(
     }
     return;
   }
-  const workspace = await privateBotWorkspace(botId, await readTeammateProjectMode(botId), deps);
+  const projectMode = await readTeammateProjectMode(botId, owner.client);
+  if (!isCurrent()) return;
+  const ownerChanged = new Error('OWNER_CHANGED');
+  const workspace = await privateBotWorkspace(botId, projectMode, {
+    ...deps,
+    assertWritable: () => {
+      if (!isCurrent()) throw ownerChanged;
+      deps.assertWritable?.();
+    },
+  }).catch(error => {
+    if (error !== ownerChanged) throw error;
+  });
+  if (!workspace || !isCurrent()) return;
   const [stored] = await db.select({ workspaceKind: sessions.workspaceKind, projectDir: sessions.projectDir,
     workingDir: sessions.workingDir, createdAt: sessions.createdAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (!isCurrent()) return;
   let dir = workspace.workingDir;
   if (!dir) {
-    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await isExistingDirectory(stored.workingDir)
-      ? stored.workingDir : (deps.dialogueWorkspace ?? ensureDialogueWorkspaceDir)(sessionId, stored?.createdAt ?? Date.now());
+    const storedDir = stored?.workingDir;
+    const reuse = storedDir && isManagedDialogueWorkspace(storedDir) && await isExistingDirectory(storedDir);
+    if (!isCurrent()) return;
+    dir = reuse ? storedDir : (deps.dialogueWorkspace ?? ensureDialogueWorkspaceDir)(sessionId, stored?.createdAt ?? Date.now());
   }
   opts.workingDir = dir;
   opts.workspaceKind = workspace.workspaceKind;

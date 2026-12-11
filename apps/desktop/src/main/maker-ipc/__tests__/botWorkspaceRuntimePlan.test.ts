@@ -1,20 +1,18 @@
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-const h = vi.hoisted(() => ({ sqlite: null as import('better-sqlite3').Database | null }));
 
 vi.mock('../../mcp-integrations/projectManagementCore.js', () => ({ registeredTaskProject: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => '/legacy-user-data' } }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: () => '/owner-root',
   activeOwnerScopeKey: () => 'bot-workspace-test-owner:1',
+  isAppSessionBoundaryPending: () => false,
 }));
-vi.mock('../../localDb/client/current.js', async () => {
-  const { drizzle } = await import('drizzle-orm/better-sqlite3');
-  return { getDbClient: () => ({ drizzle: drizzle(h.sqlite!) }) };
-});
 
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { BotPlanWorkDirUnavailableError, prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 
@@ -23,14 +21,15 @@ function opts(id: string): MakerSessionCreateOpts {
 }
 
 describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
+  let sqlite: Database.Database;
   const ensureWorkspaceDir = vi.fn(async () => '/owner-root/bots/mimi/workspace');
   const directories = new Set(['/work/site-wt']);
-  const deps = { ensureWorkspaceDir, ownerUserDataPath: () => '/owner-root', dialogueWorkspace: () => '/dialogues/session', registeredProject: async (dir: string) => dir, isDirectory: async (dir: string) => directories.has(dir) };
+  const deps = { ensureWorkspaceDir, ownerUserDataPath: () => '/owner-root', legacyUserDataPath: () => '/legacy-user-data', dialogueWorkspace: () => '/dialogues/session', registeredProject: async (dir: string) => dir, isDirectory: async (dir: string) => directories.has(dir) };
 
   beforeEach(() => {
     ensureWorkspaceDir.mockClear();
-    h.sqlite = new Database(':memory:');
-    h.sqlite.exec(`
+    sqlite = new Database(':memory:');
+    sqlite.exec(`
       CREATE TABLE bot_session_links (
         id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, session_id TEXT NOT NULL, profile_version INTEGER,
         role TEXT NOT NULL, route_key TEXT, created_at INTEGER, archived_at INTEGER
@@ -59,9 +58,13 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
       CREATE TABLE sessions (id TEXT PRIMARY KEY, working_dir TEXT, workspace_kind TEXT, project_dir TEXT, created_at INTEGER);
       INSERT INTO sessions VALUES ('v2-main', '/owner-root/bots/v2/workspace', 'dialogue', NULL, 1);
     `);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'owner-a');
   });
 
-  afterEach(() => h.sqlite?.close());
+  afterEach(() => {
+    clearCurrentDbClient();
+    sqlite.close();
+  });
 
   it('keeps Bot main Sessions and group lanes in the Home workspace', async () => {
     for (const id of ['canonical', 'lane']) {
@@ -75,7 +78,7 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
     const o = opts('v2-main');
     await prepareBotWorkspaceRuntime(o, deps);
     expect(o).toMatchObject({ workingDir: path.join('/owner-root', 'bots', 'v2', 'workspace'), workspaceKind: 'project', projectDir: path.join('/owner-root', 'bots', 'v2', 'workspace') });
-    expect(h.sqlite!.prepare('SELECT workspace_kind, project_dir FROM sessions WHERE id = ?').get('v2-main'))
+    expect(sqlite.prepare('SELECT workspace_kind, project_dir FROM sessions WHERE id = ?').get('v2-main'))
       .toEqual({ workspace_kind: 'project', project_dir: path.join('/owner-root', 'bots', 'v2', 'workspace') });
   });
 
@@ -84,7 +87,7 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
     await prepareBotWorkspaceRuntime(o, { ...deps, registeredProject: async () => null });
     expect(o).toMatchObject({ workspaceKind: 'dialogue', projectDir: undefined, workingDir: '/dialogues/session' });
     expect(ensureWorkspaceDir).not.toHaveBeenCalled();
-    expect(h.sqlite!.prepare('SELECT project_dir FROM sessions WHERE id = ?').get('v2-main'))
+    expect(sqlite.prepare('SELECT project_dir FROM sessions WHERE id = ?').get('v2-main'))
       .toEqual({ project_dir: null });
   });
 
@@ -107,5 +110,37 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
     const o = opts('plain');
     await prepareBotWorkspaceRuntime(o, deps);
     expect(o).toMatchObject({ workingDir: '/somewhere/else', workspaceKind: 'project', remoteHostId: 'remote-1' });
+  });
+
+  it('abandons private workspace preparation when the account changes during the link lookup', async () => {
+    const link = Promise.withResolvers<Array<{ botId: string; role: string; routeKey: null }>>();
+    const readLink = vi.fn(() => link.promise);
+    const update = vi.fn(() => ({ set: () => ({ where: async () => undefined }) }));
+    const firstDb = {
+      select: vi.fn()
+        .mockReturnValueOnce({ from: () => ({ where: () => ({ limit: readLink }) }) })
+        .mockReturnValueOnce({ from: () => ({ where: () => ({ limit: async () => [
+          { workingDir: '/owner-a/workspace', workspaceKind: 'dialogue', projectDir: null, createdAt: 1 },
+        ] }) }) }),
+      update,
+    };
+    const readOtherMode = vi.fn(() => ({
+      from: () => ({ innerJoin: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    }));
+    let root = '/owner-a';
+    setCurrentDbClient({ drizzle: firstDb } as unknown as DbClient, 'owner-a');
+    const options = opts('canonical');
+    const preparation = prepareBotWorkspaceRuntime(options, { ...deps, ownerUserDataPath: () => root });
+    expect(readLink).toHaveBeenCalledOnce();
+
+    root = '/owner-b';
+    setCurrentDbClient({ drizzle: { select: readOtherMode } } as unknown as DbClient, 'owner-b');
+    link.resolve([{ botId: 'mimi', role: 'canonical', routeKey: null }]);
+    await preparation;
+
+    expect.soft(readOtherMode).not.toHaveBeenCalled();
+    expect.soft(ensureWorkspaceDir).not.toHaveBeenCalled();
+    expect.soft(update).not.toHaveBeenCalled();
+    expect(options).toEqual(opts('canonical'));
   });
 });
