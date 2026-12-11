@@ -73,6 +73,7 @@ export interface CachedRemoteSessionSwitchEntry {
   orcaLeadSessionId: string | null;
   agentKind?: string;
   activityAt: number;
+  focusedAt?: number;
 }
 
 export interface CachedDeviceSwitchIndex {
@@ -160,6 +161,10 @@ export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitc
     typeof input.activityAt === 'number' && Number.isFinite(input.activityAt) && input.activityAt >= 0
       ? input.activityAt
       : sessionListActivityTime(input);
+  const focusedAt =
+    typeof input.focusedAt === 'number' && Number.isFinite(input.focusedAt) && input.focusedAt > 0
+      ? input.focusedAt
+      : undefined;
   return {
     id: input.id,
     source,
@@ -167,6 +172,7 @@ export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitc
     orcaLeadSessionId,
     ...(agentKind !== undefined ? { agentKind } : {}),
     activityAt,
+    ...(focusedAt !== undefined ? { focusedAt } : {}),
   };
 }
 
@@ -179,7 +185,8 @@ function sameSwitchIndexMetadata(
     left.source === right.source &&
     left.orcaRole === right.orcaRole &&
     left.orcaLeadSessionId === right.orcaLeadSessionId &&
-    left.agentKind === right.agentKind
+    left.agentKind === right.agentKind &&
+    left.focusedAt === right.focusedAt
   );
 }
 
@@ -199,19 +206,38 @@ function normalizeStoredSwitchEntries(input: readonly unknown[]): CachedRemoteSe
 function mergeSwitchIndexEntries(
   existing: readonly CachedRemoteSessionSwitchEntry[],
   incoming: readonly CachedRemoteSessionSwitchEntry[],
-  priority: 'focus' | 'list',
+  priority: 'focus' | 'detail' | 'list',
+  focusTimestamp?: number,
 ): { entries: CachedRemoteSessionSwitchEntry[]; changed: boolean } {
   if (incoming.length === 0) return { entries: [...existing], changed: false };
-  const incomingById = new Map<string, CachedRemoteSessionSwitchEntry>();
-  for (const entry of incoming) {
-    const prev = incomingById.get(entry.id);
-    if (!prev || entry.activityAt >= prev.activityAt) {
-      incomingById.set(entry.id, entry);
-    }
-  }
   const existingIndexById = new Map<string, number>();
   for (let i = 0; i < existing.length; i += 1) {
     existingIndexById.set(existing[i].id, i);
+  }
+  const incomingById = new Map<string, CachedRemoteSessionSwitchEntry>();
+  for (const entry of incoming) {
+    const prevIncoming = incomingById.get(entry.id);
+    if (!prevIncoming || entry.activityAt >= prevIncoming.activityAt) {
+      const existingIdx = existingIndexById.get(entry.id);
+      const prevStored = existingIdx !== undefined ? existing[existingIdx] : undefined;
+      const preservedLead =
+        priority !== 'list' &&
+        entry.orcaRole === 'worker' &&
+        entry.orcaLeadSessionId === null &&
+        prevStored?.orcaRole === 'worker' &&
+        prevStored.orcaLeadSessionId !== null
+          ? prevStored.orcaLeadSessionId
+          : entry.orcaLeadSessionId;
+      const resolvedFocusedAt =
+        priority === 'focus'
+          ? (focusTimestamp ?? entry.focusedAt ?? prevStored?.focusedAt)
+          : (entry.focusedAt ?? prevStored?.focusedAt);
+      incomingById.set(entry.id, {
+        ...entry,
+        orcaLeadSessionId: preservedLead,
+        ...(resolvedFocusedAt !== undefined ? { focusedAt: resolvedFocusedAt } : {}),
+      });
+    }
   }
   let allSameAndInPlace = true;
   for (const next of incomingById.values()) {
@@ -226,7 +252,7 @@ function mergeSwitchIndexEntries(
       break;
     }
     if (
-      priority === 'focus' &&
+      priority !== 'list' &&
       existing.length >= MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE &&
       idx >= 64
     ) {
@@ -495,7 +521,13 @@ export interface MirrorCache {
     deviceId: string,
     sessions: readonly unknown[],
     context: RemoteSessionSwitchWriteContext,
-    priority?: 'focus' | 'list',
+    priority?: 'focus' | 'detail' | 'list',
+  ): Promise<boolean>;
+  hydrateRemoteWorkerLeadSessionId(
+    deviceId: string,
+    workerSessionId: string,
+    leadSessionId: string,
+    context: RemoteSessionSwitchWriteContext,
   ): Promise<boolean>;
   removeRemoteSessionSwitchEntries(
     deviceId: string,
@@ -520,6 +552,14 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
   }
 
   let generation = 0;
+
+  let lastFocusTimestamp = 0;
+
+  function nextFocusTimestamp(): number {
+    const next = Math.max(Date.now(), lastFocusTimestamp + 1);
+    lastFocusTimestamp = next;
+    return next;
+  }
 
   let purgeAllEpoch = 0;
 
@@ -1207,7 +1247,12 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
               isRecord(parsed) && parsed.deviceId === id && Array.isArray(parsed.entries)
                 ? normalizeStoredSwitchEntries(parsed.entries)
                 : [];
-            const { entries: merged, changed } = mergeSwitchIndexEntries(existing, incoming, priority);
+            const { entries: merged, changed } = mergeSwitchIndexEntries(
+              existing,
+              incoming,
+              priority,
+              priority === 'focus' ? nextFocusTimestamp() : undefined,
+            );
             const fitted = fitSwitchIndexPayload(id, merged);
             const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
             if (!changed && existing.length > 0 && fitted.entries.length === existing.length) {
@@ -1229,6 +1274,81 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             }
             rememberWritten(file, body);
             await evictSwitchIndexIfNeeded(dir, fileName, lastWritten);
+            return true;
+          });
+        });
+      });
+    },
+
+    async hydrateRemoteWorkerLeadSessionId(deviceId, workerSessionId, leadSessionId, context) {
+      const id = deviceId.trim();
+      const workerId = workerSessionId.trim();
+      const leadId = leadSessionId.trim();
+      if (
+        !id ||
+        isScopedPeer(id) ||
+        !workerId ||
+        workerId.length > MAX_SWITCH_INDEX_ID_CHARS ||
+        !leadId ||
+        leadId.length > MAX_SWITCH_INDEX_ID_CHARS
+      ) {
+        return false;
+      }
+      const epoch = generation;
+      const rootAtStart = resolveRoot();
+      if (context.ownerRoot !== rootAtStart) return false;
+      return withRootMutex(rootAtStart, async () => {
+        if (
+          await hasPendingClears(rootAtStart) ||
+          await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter) ||
+          await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter) ||
+          await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)
+        ) {
+          return false;
+        }
+        return withCacheFileLock(rootAtStart, async (held) => {
+          const dir = path.join(rootAtStart, SWITCH_INDEX_DIR);
+          const fileName = switchIndexFileName(id);
+          const file = path.join(dir, fileName);
+          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId: id };
+          const canCommit = async (): Promise<boolean> => {
+            if (!held || isStale(writeGuard)) return false;
+            if (resolveRoot() !== rootAtStart) return false;
+            if (await hasPendingClears(rootAtStart)) return false;
+            if (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) return false;
+            if (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter)) return false;
+            if (await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)) return false;
+            return true;
+          };
+          return serializeWrite(file, async () => {
+            if (!(await canCommit())) return false;
+            const parsed = await readJson(file);
+            if (!isRecord(parsed) || parsed.deviceId !== id || !Array.isArray(parsed.entries)) {
+              return false;
+            }
+            const existing = normalizeStoredSwitchEntries(parsed.entries);
+            const idx = existing.findIndex((entry) => entry.id === workerId);
+            if (idx === -1) return false;
+            const current = existing[idx];
+            if (current.orcaRole !== 'worker') return false;
+            if (current.orcaLeadSessionId === leadId) return true;
+            const updated = [...existing];
+            updated[idx] = { ...current, orcaLeadSessionId: leadId };
+            const fitted = fitSwitchIndexPayload(id, updated);
+            const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
+            await ensureDir(dir);
+            if (!(await canCommit())) return false;
+            const written = await writeFileAtomic(file, fitted.serialized);
+            if (!written.ok) {
+              lastWritten.delete(file);
+              return false;
+            }
+            if (isStale(writeGuard)) {
+              lastWritten.delete(file);
+              await fsp.rm(file, { force: true }).catch(() => undefined);
+              return false;
+            }
+            rememberWritten(file, body);
             return true;
           });
         });

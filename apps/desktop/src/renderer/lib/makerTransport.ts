@@ -13,6 +13,7 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
   accountCounterAtRequestStart,
   invalidationAtRequestStart,
+  isRemoteSessionVerifiedInSwitchIndex,
   noteVerifiedRemoteSessions,
   ownerTokenAtRequestStart,
   persistCachedMessages,
@@ -810,9 +811,30 @@ function remoteOrcaWorkflows(deviceId: string): RoutableOrcaWorkflows {
       invokeRemote(deviceId, channel, args);
   return {
     getByLeadSession: t('local-db:orca-workflows:get-by-lead') as FullOrca['getByLeadSession'],
-    getByWorkerSession: t(
-      'local-db:orca-workflows:get-by-worker-session',
-    ) as FullOrca['getByWorkerSession'],
+    getByWorkerSession: ((workerSessionId: string) => {
+      const ownerAtStart = getDataOwnerGeneration();
+      const promise = invokeRemote(deviceId, 'local-db:orca-workflows:get-by-worker-session', [
+        workerSessionId,
+      ]) as ReturnType<FullOrca['getByWorkerSession']>;
+      void promise.then(
+        (team) => {
+          if (
+            !isDataOwnerGenerationCurrent(ownerAtStart) ||
+            !team ||
+            typeof team.leadSessionId !== 'string' ||
+            !team.leadSessionId ||
+            (team.status !== undefined && team.status !== 'active')
+          ) {
+            return;
+          }
+          if (isRemoteSessionVerifiedInSwitchIndex(workerSessionId)) {
+            noteVerifiedRemoteSessions(deviceId, [{ id: workerSessionId, status: 'active' }], true);
+          }
+        },
+        () => undefined,
+      );
+      return promise;
+    }) as FullOrca['getByWorkerSession'],
     listWorkersByLead: t(
       'local-db:orca-workflows:list-workers-by-lead',
     ) as FullOrca['listWorkersByLead'],

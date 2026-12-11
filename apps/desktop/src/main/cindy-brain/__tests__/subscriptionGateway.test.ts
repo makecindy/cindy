@@ -211,13 +211,7 @@ describe('did-session-switched primary session resolution', () => {
       },
     ];
 
-    expect(findRemoteSessionSwitchRow(devices, 'remote-dup')).toEqual({
-      deviceId: 'dev-new',
-      source: 'desktop',
-      orcaRole: null,
-      orcaLeadSessionId: null,
-      agentKind: 'codex',
-    });
+    expect(findRemoteSessionSwitchRow(devices, 'remote-dup')).toBeNull();
     expect(findRemoteSessionSwitchRow(devices, 'shared-guest-session')).toBeNull();
     expect(findRemoteSessionSwitchRow(devices, 'provider-share-session')).toBeNull();
 
@@ -249,7 +243,7 @@ describe('did-session-switched primary session resolution', () => {
         resolveLocalWorkerLead,
         readRemoteSession,
       }),
-    ).resolves.toBe('remote-dup');
+    ).resolves.toBeNull();
     await expect(
       resolveGhostFocusPrimarySessionId('remote-lead', {
         readLocalSession,
@@ -395,6 +389,140 @@ describe('did-session-switched primary session resolution', () => {
         readRemoteSession,
       }),
     ).resolves.toBe('archived-500');
+  });
+
+  it('resolves duplicate remote IDs strictly by confirmed focused device and hydrates missing worker lead from same-device list', () => {
+    const duplicateList = [
+      {
+        deviceId: 'dev-b',
+        deviceName: 'Device B',
+        sessions: [
+          {
+            id: 'dup-id',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'cc',
+            updatedAt: '2025-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            status: 'active',
+            source: 'bot',
+            orcaRole: null,
+            updatedAt: '2025-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'worker-from-list',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-on-b',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+      {
+        deviceId: 'dev-c',
+        deviceName: 'Device C',
+        sessions: [
+          {
+            id: 'dup-id',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'codex',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    ];
+
+    expect(findBestRemoteSessionSwitchRow([], duplicateList, 'dup-id')).toBeNull();
+
+    const switchIndexWithFocusedB = [
+      {
+        deviceId: 'dev-b',
+        entries: [
+          {
+            id: 'dup-id',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'cc',
+            activityAt: Date.parse('2025-01-01T00:00:00.000Z'),
+            focusedAt: 1000,
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            source: 'bot',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            activityAt: Date.parse('2025-01-01T00:00:00.000Z'),
+            focusedAt: 1000,
+          },
+          {
+            id: 'worker-from-list',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: null,
+            activityAt: Date.parse('2026-01-01T00:00:00.000Z'),
+            focusedAt: 1000,
+          },
+        ],
+      },
+      {
+        deviceId: 'dev-c',
+        entries: [
+          {
+            id: 'dup-id',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            activityAt: Date.parse('2026-12-01T00:00:00.000Z'),
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            activityAt: Date.parse('2026-12-01T00:00:00.000Z'),
+          },
+        ],
+      },
+    ];
+
+    expect(findBestRemoteSessionSwitchRow(switchIndexWithFocusedB, duplicateList, 'dup-id')).toEqual({
+      deviceId: 'dev-b',
+      source: 'desktop',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+      agentKind: 'cc',
+    });
+    expect(
+      findBestRemoteSessionSwitchRow(switchIndexWithFocusedB, duplicateList, 'dup-ineligible-on-b'),
+    ).toEqual({
+      deviceId: 'dev-b',
+      source: 'bot',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+    });
+    expect(
+      findBestRemoteSessionSwitchRow(switchIndexWithFocusedB, duplicateList, 'worker-from-list'),
+    ).toEqual({
+      deviceId: 'dev-b',
+      source: 'desktop',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-on-b',
+    });
   });
 
   it('evaluates remote session-switch eligibility with deviceId and no local workdir while keeping default scope local-only', async () => {

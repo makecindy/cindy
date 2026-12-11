@@ -2172,4 +2172,116 @@ describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引
       ),
     ).toBe(false);
   });
+
+  it('detail/focus 写入保留列表派生的 worker orcaLeadSessionId、仅 focus 刷新 focusedAt，并支持按 worker 查询补齐 lead', async () => {
+    const c = rawCache(() => root);
+    const ctx = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctx).not.toBeNull();
+
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-same',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-a',
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+          {
+            id: 'worker-late-lead',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+        ctx!,
+        'list',
+      ),
+    ).toBe(true);
+
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-same',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaRemoteLead: null,
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+        ctx!,
+        'focus',
+      ),
+    ).toBe(true);
+
+    const afterFocus = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-a');
+    const workerEntry = afterFocus?.entries.find((e) => e.id === 'worker-same');
+    expect(workerEntry?.orcaLeadSessionId).toBe('lead-a');
+    expect(typeof workerEntry?.focusedAt).toBe('number');
+    const firstFocusedAt = workerEntry!.focusedAt!;
+
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-same',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaRemoteLead: null,
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:01:00.000Z',
+          },
+        ],
+        ctx!,
+        'detail',
+      ),
+    ).toBe(true);
+    const afterDetail = (await c.readRemoteSessionSwitchIndex())
+      .find((d) => d.deviceId === 'dev-a')
+      ?.entries.find((e) => e.id === 'worker-same');
+    expect(afterDetail?.orcaLeadSessionId).toBe('lead-a');
+    expect(afterDetail?.focusedAt).toBe(firstFocusedAt);
+
+    expect(await c.hydrateRemoteWorkerLeadSessionId('dev-a', 'worker-late-lead', 'lead-hydrated', ctx!)).toBe(true);
+    const hydrated = (await c.readRemoteSessionSwitchIndex())
+      .find((d) => d.deviceId === 'dev-a')
+      ?.entries.find((e) => e.id === 'worker-late-lead');
+    expect(hydrated?.orcaLeadSessionId).toBe('lead-hydrated');
+
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-same',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: null,
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:02:00.000Z',
+          },
+        ],
+        ctx!,
+        'list',
+      ),
+    ).toBe(true);
+    const afterTeamEnded = (await c.readRemoteSessionSwitchIndex())
+      .find((d) => d.deviceId === 'dev-a')
+      ?.entries.find((e) => e.id === 'worker-same');
+    expect(afterTeamEnded?.orcaLeadSessionId).toBeNull();
+    expect(afterTeamEnded?.focusedAt).toBe(firstFocusedAt);
+  });
 });

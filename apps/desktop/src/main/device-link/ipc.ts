@@ -190,6 +190,7 @@ import {
   sessionListActivityTime,
   type CoerceSessionWorkBudget,
 } from '../../shared/mirrorCacheSessionList.js';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import {
   getMirrorCache,
   MirrorCachePurgeError,
@@ -1134,6 +1135,7 @@ const REMOTE_SESSION_SWITCH_RECORD_CHANNELS = new Set([
   'local-db:sessions:get',
   'local-db:sessions:get-many',
   'local-db:sessions:list',
+  'local-db:orca-workflows:get-by-worker-session',
 ]);
 
 async function recordVerifiedRemoteSessionSwitchMetadata(
@@ -1141,6 +1143,7 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
   deviceId: string,
   channel: string,
   callArgs: readonly unknown[],
+  scheduling: unknown,
   result: InvokeResultPayload,
   context: Awaited<ReturnType<MirrorCache['captureRemoteSessionSwitchWriteContext']>>,
   ownerScopeAtStart: string,
@@ -1157,6 +1160,25 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
       if (requestedId) {
         await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
       }
+    }
+    return;
+  }
+  if (channel === 'local-db:orca-workflows:get-by-worker-session') {
+    const workerSessionId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+    const value = result.result;
+    if (!workerSessionId || !value || typeof value !== 'object' || Array.isArray(value)) return;
+    const team = value as { leadSessionId?: unknown; status?: unknown };
+    if (
+      typeof team.leadSessionId === 'string' &&
+      team.leadSessionId.length > 0 &&
+      (team.status === undefined || team.status === 'active')
+    ) {
+      await cache.hydrateRemoteWorkerLeadSessionId?.(
+        deviceId,
+        workerSessionId,
+        team.leadSessionId,
+        context,
+      );
     }
     return;
   }
@@ -1177,7 +1199,13 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
       return;
     }
     if (row.status === 'active' || row.status === 'archived') {
-      await cache.upsertRemoteSessionSwitchEntries(deviceId, [row], context, 'focus');
+      const isBackground =
+        scheduling && typeof scheduling === 'object' && 'background' in scheduling && scheduling.background === true;
+      const priority =
+        callArgs[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER && !isBackground
+          ? 'focus'
+          : 'detail';
+      await cache.upsertRemoteSessionSwitchEntries(deviceId, [row], context, priority);
     }
     return;
   }
@@ -1206,7 +1234,7 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
       deviceId,
       upserts,
       context,
-      channel === 'local-db:sessions:get-many' ? 'focus' : 'list',
+      channel === 'local-db:sessions:get-many' ? 'detail' : 'list',
     );
   }
 }
@@ -1417,6 +1445,7 @@ export async function handleInvoke(
       normalizedDeviceId,
       channel,
       callArgs,
+      scheduling,
       result,
       switchWriteContext,
       switchOwnerScopeAtStart,

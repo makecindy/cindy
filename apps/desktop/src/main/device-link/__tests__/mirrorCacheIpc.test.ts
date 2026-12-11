@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 vi.mock('electron', () => ({
   app: {
@@ -70,6 +71,7 @@ function fakeCache() {
       anyCounter: 0,
     })),
     upsertRemoteSessionSwitchEntries: vi.fn(async () => true),
+    hydrateRemoteWorkerLeadSessionId: vi.fn(async () => true),
     removeRemoteSessionSwitchEntries: vi.fn(async () => true),
     clearDevice: vi.fn(async () => undefined),
     clearAll: vi.fn(async () => undefined),
@@ -83,6 +85,7 @@ function fakeCache() {
     readRemoteSessionSwitchIndex: ReturnType<typeof vi.fn>;
     captureRemoteSessionSwitchWriteContext: ReturnType<typeof vi.fn>;
     upsertRemoteSessionSwitchEntries: ReturnType<typeof vi.fn>;
+    hydrateRemoteWorkerLeadSessionId: ReturnType<typeof vi.fn>;
     removeRemoteSessionSwitchEntries: ReturnType<typeof vi.fn>;
     clearDevice: ReturnType<typeof vi.fn>;
     clearAll: ReturnType<typeof vi.fn>;
@@ -1336,13 +1339,38 @@ describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写�
       'dev-1',
       [{ id: 'batch-1', status: 'active', source: 'desktop' }],
       expect.any(Object),
-      'focus',
+      'detail',
     );
     expect(cache.removeRemoteSessionSwitchEntries).toHaveBeenCalledWith(
       'dev-1',
       ['batch-del'],
       expect.any(Object),
     );
+
+    cache.upsertRemoteSessionSwitchEntries.mockClear();
+    invoke.mockResolvedValueOnce({ ok: true, result: getRow });
+    await handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['old-150', DEVICE_LINK_RECONCILIATION_PROBE_MARKER]);
+    expect(cache.upsertRemoteSessionSwitchEntries).toHaveBeenCalledWith(
+      'dev-1',
+      [getRow],
+      expect.any(Object),
+      'detail',
+    );
+
+    cache.hydrateRemoteWorkerLeadSessionId.mockClear();
+    invoke.mockResolvedValueOnce({ ok: true, result: { leadSessionId: 'lead-1', status: 'active' } });
+    await handleInvoke(deps, 'dev-1', 'local-db:orca-workflows:get-by-worker-session', ['worker-1']);
+    expect(cache.hydrateRemoteWorkerLeadSessionId).toHaveBeenCalledWith(
+      'dev-1',
+      'worker-1',
+      'lead-1',
+      expect.any(Object),
+    );
+
+    cache.hydrateRemoteWorkerLeadSessionId.mockClear();
+    invoke.mockResolvedValueOnce({ ok: true, result: { leadSessionId: 'lead-ended', status: 'ended' } });
+    await handleInvoke(deps, 'dev-1', 'local-db:orca-workflows:get-by-worker-session', ['worker-ended']);
+    expect(cache.hydrateRemoteWorkerLeadSessionId).not.toHaveBeenCalled();
 
     cache.upsertRemoteSessionSwitchEntries.mockClear();
     invoke.mockResolvedValueOnce({

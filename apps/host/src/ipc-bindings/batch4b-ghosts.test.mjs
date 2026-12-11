@@ -877,6 +877,91 @@ test('ghosts:session-focused dispatches did-session-switched for older remote se
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'archived-500', deviceId: 'peer-archive' } },
   ]);
+
+  const ctxB = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-b');
+  const ctxC = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-c');
+  assert.ok(ctxB && ctxC);
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-b',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'worker-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'worker',
+        orcaLeadSessionId: 'lead-b',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'lead-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'lead',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    ctxB,
+    'list',
+  );
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-c',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    ctxC,
+    'list',
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  assert.equal(fx.publishedEvents.length, 1);
+
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-b',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'worker-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'worker',
+        orcaRemoteLead: null,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    ctxB,
+    'focus',
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['worker-b'])).status, 200);
+  await flushFocus();
+
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'archived-500', deviceId: 'peer-archive' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'dup-remote', deviceId: 'peer-b' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'lead-b', deviceId: 'peer-b' } },
+  ]);
 });
 
 test('setup-status counts connection metadata only and never reads token tails', async (t) => {

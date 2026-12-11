@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
       anyCounter: 0,
     })),
     upsertRemoteSessionSwitchEntries: vi.fn(async () => true),
+    hydrateRemoteWorkerLeadSessionId: vi.fn(async () => true),
     removeRemoteSessionSwitchEntries: vi.fn(async () => true),
     clearDevice: vi.fn(async () => undefined),
     clearAll: vi.fn(async () => undefined),
