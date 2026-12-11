@@ -18290,6 +18290,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",
+      "branchOnlyTitle": "Muchas ramas locales",
+      "branchOnlyEmpty": "El aviso se debe al número de ramas locales. No hay worktrees que se puedan limpiar directamente.",
       "entryUrgentTitle": "Limpiar worktrees inactivos",
       "entrySub": "{{cindyBranches}} ramas históricas y {{idleWorktrees}} copias inactivas acumuladas",
       "entrySubWithFailed": "{{cindyBranches}} ramas históricas, {{idleWorktrees}} inactivas y {{failed}} pendientes",

@@ -18024,6 +18024,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
+      "branchOnlyTitle": "ローカルブランチが多数あります",
+      "branchOnlyEmpty": "ローカルブランチの数に対する通知です。直接整理できる worktree はありません。",
       "entryUrgentTitle": "未使用の worktree を整理",
       "entrySub": "履歴ブランチ {{cindyBranches}} 件・未使用コピー {{idleWorktrees}} 件が蓄積",
       "entrySubWithFailed": "履歴ブランチ {{cindyBranches}} 件・未使用 {{idleWorktrees}} 件・回収保留 {{failed}} 件",

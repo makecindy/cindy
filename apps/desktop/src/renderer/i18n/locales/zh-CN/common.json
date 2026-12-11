@@ -18024,6 +18024,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
+      "branchOnlyTitle": "本地分支较多",
+      "branchOnlyEmpty": "本次提醒来自本地分支数量。当前没有可直接清理的 worktree。",
       "entryUrgentTitle": "建议清理闲置 worktree",
       "entrySub": "已累计 {{cindyBranches}} 个历史分支与 {{idleWorktrees}} 个闲置副本",
       "entrySubWithFailed": "含 {{cindyBranches}} 个历史分支、{{idleWorktrees}} 个闲置副本及 {{failed}} 处回收残留",

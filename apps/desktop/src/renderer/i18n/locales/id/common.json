@@ -18101,6 +18101,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Bersihkan worktree & branch menganggur",
+      "branchOnlyTitle": "Banyak branch lokal",
+      "branchOnlyEmpty": "Pengingat ini muncul karena jumlah branch lokal. Tidak ada worktree yang bisa langsung dibersihkan.",
       "entryUrgentTitle": "Bersihkan worktree menganggur",
       "entrySub": "{{cindyBranches}} branch historis & {{idleWorktrees}} salinan menganggur menumpuk",
       "entrySubWithFailed": "{{cindyBranches}} branch historis, {{idleWorktrees}} salinan menganggur & {{failed}} sisa",

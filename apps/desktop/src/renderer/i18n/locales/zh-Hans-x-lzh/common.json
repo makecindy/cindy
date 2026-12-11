@@ -18024,6 +18024,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
+      "branchOnlyTitle": "本地分支颇多",
+      "branchOnlyEmpty": "本地分支多，故有此示。今无可径清之 worktree。",
       "entryUrgentTitle": "宜清理闲置 worktree",
       "entrySub": "已积旧枝 {{cindyBranches}}、闲院 {{idleWorktrees}}",
       "entrySubWithFailed": "含旧枝 {{cindyBranches}}、闲院 {{idleWorktrees}}、残件 {{failed}}",
