@@ -295,9 +295,9 @@ describe('parseBotGroupChatData', () => {
 
   it.each([true, false, undefined, 'true'])('retains requester permission without granting it to old or malformed hosts (%s)', isSelfRequested => {
     const parsed = parseBotGroupChatData(chatData({ round: { status: 'running', speakers: [{
-      botId: 'mimi', sessionId: null, activity: 'reply', executionId: 'work', timelineAt: 123, sourceMessageId: 'source', requesterName: 'Ann', isSelfRequested,
+      botId: 'mimi', sessionId: null, inputClientId: 'accepted-input', activity: 'reply', executionId: 'work', timelineAt: 123, sourceMessageId: 'source', requesterName: 'Ann', isSelfRequested,
     }] } }))!;
-    expect(parsed.round.speakers[0]).toMatchObject({ timelineAt: 123, sourceMessageId: 'source', requesterName: 'Ann' });
+    expect(parsed.round.speakers[0]).toMatchObject({ inputClientId: 'accepted-input', timelineAt: 123, sourceMessageId: 'source', requesterName: 'Ann' });
     expect(parsed.round.speakers[0]?.isSelfRequested === true).toBe(isSelfRequested === true);
   });
 

@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   resourceChanged: vi.fn(() => () => {}),
   focused: true,
   remoteGroup: null as BotGroupRemoteChatData | null,
+  readDeviceList: vi.fn(),
+  accountGeneration: 1,
 }));
 
 vi.mock('react-native', () => ({
@@ -38,8 +40,8 @@ vi.mock('lucide-react-native', () => ({ CircleAlert: () => null, Sparkles: () =>
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}), useTheme: () => ({ colors: {} }), iconStroke: { regular: 1.5 } }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, subscribe: h.subscribe, unsubscribe: h.unsubscribe,
-  openLink: h.openLink, getPresenceAvailability: h.availability, onRemoteResourceChanged: h.resourceChanged }) }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+  openLink: h.openLink, readDeviceList: h.readDeviceList, getPresenceAvailability: h.availability, onRemoteResourceChanged: h.resourceChanged }) }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.accountGeneration }) }));
 vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: vi.fn(async () => null) }));
 vi.mock('@/session/botGroupRemote', () => ({ BOT_GROUP_CLIENT_PRIMITIVES: [], botGroupChatDataFromResource: () => h.remoteGroup, botGroupResourceRef: (id: string) => ({ id }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28, BOT_GROUP_INLINE_AVATAR_SIZE: 20, BotGroupAvatar: () => null }));
@@ -74,6 +76,7 @@ import { BotGroupSpeakerRow } from '@/session/BotGroupSpeakerRow';
 import { BotGroupWorkArea } from '@/session/BotGroupWorkArea';
 import i18n from '@/i18n';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { getRemoteResource } from '@/device-link/remoteResources';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
@@ -87,6 +90,9 @@ beforeEach(async () => {
   vi.clearAllMocks(); h.pending = {}; h.live = {}; h.panel = null;
   h.focused = true;
   h.remoteGroup = null;
+  h.accountGeneration = 1;
+  vi.mocked(getRemoteResource).mockResolvedValue(null as any);
+  h.readDeviceList.mockResolvedValue({ devices: [{ deviceId: 'executor', online: true, remoteControlEnabled: true, platform: 'win32', app: 'cindy' }] });
   remoteSessionStore.clear();
   h.invoke.mockResolvedValue([{ request: { requestId: 'r1' } }]);
   node = document.createElement('div'); root = createRoot(node);
@@ -178,6 +184,81 @@ function workGroup(): BotGroupRemoteChatData {
 async function renderWork(group: BotGroupRemoteChatData, online = true, controls: { onStop?: () => Promise<void>; stopping?: boolean } = {}) {
   await act(async () => root.render(el(BotGroupWorkArea, { group, deviceId: 'mac', online, identityFor: (botId, name) => ({ botId, name }), onError: vi.fn(), ...controls })));
 }
+it.each([null, 'unverified-session'])('resolves my public assistant from its actual execution computer (session=%s)', async sessionId => {
+  const group = workGroup();
+  group.serverBacked = true;
+  group.members[0] = { ...group.members[0], isOwned: false, assistant: true, homeDeviceId: 'wrong-home' };
+  group.round.speakers = [{ ...group.round.speakers[0], sessionId, executionStatus: 'needs_input' }];
+  h.remoteGroup = { ...group, round: { ...group.round, speakers: [{ ...group.round.speakers[0], sessionId: 'actual-session', inputClientId: 'actual-input' }] } };
+  h.pending['actual-session'] = [{ request: { requestId: 'confirm', kind: 'issue_confirm' } }];
+  await renderWork(group);
+  expect(h.invoke).toHaveBeenCalledWith('executor', 'maker:get-pending-interactions', ['actual-session']);
+  expect(h.panel).toMatchObject({ deviceId: 'executor', sessionId: 'actual-session', interactions: h.pending['actual-session'] });
+  expect(h.openLink).not.toHaveBeenCalledWith('wrong-home');
+  expect(h.invoke.mock.calls.some(([, channel, args]) => channel === 'maker:get-pending-interactions' && args[0] === 'unverified-session')).toBe(false);
+});
+function publicWork() {
+  const group = workGroup();
+  group.serverBacked = true;
+  group.members[0] = { ...group.members[0], isOwned: false, assistant: true };
+  group.round.speakers = [{ ...group.round.speakers[0], sessionId: 'actual-session', executionStatus: 'needs_input' }];
+  h.remoteGroup = structuredClone(group);
+  return group;
+}
+it.each(['other-requester', 'companion', 'queued', 'stopping', 'idle'] as const)('does not resolve ineligible public work: %s', async reason => {
+  const group = publicWork();
+  if (reason === 'other-requester') group.round.speakers[0].isSelfRequested = false;
+  if (reason === 'companion') group.members[0].assistant = false;
+  if (reason === 'queued' || reason === 'stopping') group.round.speakers[0].executionStatus = reason;
+  if (reason === 'idle') group.round.status = 'idle';
+  await renderWork(group);
+  expect(h.openLink).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.panel).toBeNull();
+});
+it.each(['foreign-group', 'foreign-execution', 'foreign-requester', 'non-assistant', 'queued', 'stopping', 'idle'] as const)('rejects a host whose execution binding is %s', async reason => {
+  const group = publicWork();
+  const remote = h.remoteGroup!;
+  if (reason === 'foreign-group') remote.id = 'foreign';
+  if (reason === 'foreign-execution') remote.round.speakers[0].executionId = 'foreign';
+  if (reason === 'foreign-requester') remote.round.speakers[0].isSelfRequested = false;
+  if (reason === 'non-assistant') remote.members[0].assistant = false;
+  if (reason === 'queued' || reason === 'stopping') remote.round.speakers[0].executionStatus = reason;
+  if (reason === 'idle') remote.round.status = 'idle';
+  await renderWork(group);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.panel).toBeNull();
+});
+it.each([
+  { remoteControlEnabled: false }, { online: false }, { platform: 'ios' }, { platform: 'android' }, { app: 'cindy-host' },
+])('does not open an unauthorized execution computer: %j', async override => {
+  const group = publicWork();
+  h.readDeviceList.mockResolvedValue({ devices: [{ deviceId: 'forbidden', online: true, remoteControlEnabled: true, platform: 'win32', ...override }] });
+  await renderWork(group);
+  expect(h.openLink).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+it('rejects ambiguous local execution receipts from two computers', async () => {
+  const group = publicWork();
+  h.readDeviceList.mockResolvedValue({ devices: ['first', 'second'].map(deviceId => ({ deviceId, online: true, remoteControlEnabled: true, platform: 'win32' })) });
+  await renderWork(group);
+  expect(h.openLink).toHaveBeenCalledTimes(2);
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+it.each(['account', 'execution', 'stopped', 'blur'] as const)('discards a late execution lookup after %s changes', async change => {
+  const group = publicWork();
+  let release!: (value: any) => void;
+  vi.mocked(getRemoteResource).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  await renderWork(group);
+  if (change === 'account') h.accountGeneration++;
+  if (change === 'execution') group.round.speakers[0].executionId = 'new-execution';
+  if (change === 'stopped') group.round.status = 'idle';
+  if (change === 'blur') h.focused = false;
+  await renderWork(group);
+  h.invoke.mockClear();
+  await act(async () => release(null));
+  expect(h.invoke).not.toHaveBeenCalled();
+});
 it.each([undefined, 'bot-group:group:e1:3:abu', 'chat-only-queue'].flatMap(inputClientId => [false, true].map(remote => ({ inputClientId, remote }))))('loads existing process history with host input $inputClientId (remote=$remote)', async ({ inputClientId, remote }) => {
   const group = workGroup();
   group.round.speakers = [{ ...group.round.speakers[0], executionStatus: 'running', inputClientId }];

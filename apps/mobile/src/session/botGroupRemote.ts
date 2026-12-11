@@ -397,6 +397,7 @@ function parseRound(value: unknown): BotGroupRoundView {
         ...(id(speaker.sourceMessageId) ? { sourceMessageId: id(speaker.sourceMessageId)! } : {}),
         ...(speaker.threadRootId === null ? { threadRootId: null } : id(speaker.threadRootId) ? { threadRootId: id(speaker.threadRootId)! } : {}),
         sessionId: optionalId(speaker.sessionId),
+        ...(id(speaker.inputClientId) ? { inputClientId: id(speaker.inputClientId)! } : {}),
         activity: enumOf(speaker.activity, SPEAKER_ACTIVITIES) ?? 'reply',
         ...(id(speaker.sourceMessageId) ? { sourceMessageId: id(speaker.sourceMessageId)! } : {}),
         ...(typeof speaker.isSelfRequested === 'boolean' ? { isSelfRequested: speaker.isSelfRequested } : {}),
