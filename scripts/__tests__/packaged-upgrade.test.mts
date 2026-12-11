@@ -559,7 +559,7 @@ test('pins, dedicated image and live renderer version are independent prerequisi
   assert.throws(() => checkLiveWindow({ ...live, owner: 'another' }, build, host));
 });
 
-test('guest measurement socket is private from its first bind', async t => {
+test('guest measurement socket is private from its first bind', { skip: process.platform === 'win32' }, async t => {
   const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
   const base = await mkdtemp(path.join(await realpath(os.tmpdir()), 'obs-'));
   t.after(() => rm(base, { recursive: true, force: true }));
@@ -581,7 +581,7 @@ test('guest measurement socket is private from its first bind', async t => {
 
 const guestScenarios = ['safe','continuity','updater-retry','manual-reopen','mixed apply','replay click','unknown origin','window without readiness',
   'changed at first failure','no sources','retry other process','manual other process','late apply','late manual events','manual never ends','concurrent prepare'] as const;
-for (const scenario of guestScenarios) test('guest measurement socket ' + scenario, { timeout: 20000 }, async t => {
+for (const scenario of guestScenarios) test('guest measurement socket ' + scenario, { timeout: 20000, skip: process.platform === 'win32' }, async t => {
   const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
   const { startImageObserver } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
   const { instrumentation } = await import('../packaged-attach/upgrade/mac-driver.ts');
