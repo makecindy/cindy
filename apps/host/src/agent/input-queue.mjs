@@ -821,7 +821,7 @@ export function createInputQueue(deps) {
         const session = liveSessionOf(id);
         return { session, turn: session?.getTurnGeneration?.() ?? null, interactions: deps.interactions?.captureSessionBinding?.(id) };
       },
-      abortTurn: id => directAbort.around(id, () => coordinatorDeps.abortSession(id)),
+      abortTurn: (id, assertAuthority) => directAbort.around(id, () => coordinatorDeps.abortSession(id, assertAuthority)),
       settlePendingInteractions: (id, boundary) => {
         if (closing || !isCurrent()) return;
         const live = liveSessionOf(id);
@@ -2136,30 +2136,58 @@ export function createInputQueue(deps) {
         const controller = getDeviceLinkInvokeContext();
         if (controller && !controller.controllerDeviceId) throwIpcError('INVALID_PARAMS', 'Missing clear request controller');
         const holdGeneration = profileHoldGeneration;
-        const commit = captureSessionClearCommit(id, () => {
+        const assertClearAuthority = () => {
           check();
           assertCurrent();
           refuseWhileHeld();
           if (holdGeneration !== profileHoldGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
-        });
+        };
+        if (controller?.sharedTask) {
+          return stop(id, { keepQueue: true }, undefined, assertClearAuthority,
+            () => coordinatorDeps.abortSession(id, assertClearAuthority));
+        }
+        const commit = captureSessionClearCommit(id, assertClearAuthority);
         return command(id, async (state, admission) => {
           await flushed(id);
-          if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before clear');
+          const assertAdmission = () => {
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before clear');
+            assertTaskNotBeingRemoved(id);
+          };
+          assertAdmission();
           const requested = resolveClearSessionBoundary({ clearedAt, isRemoteInvoke: !!controller });
-          const { applied, boundary } = commit({
+          const request = {
             at: typeof requested === 'number' ? requested : explicitAt,
             explicitAt, controllerId: controller?.controllerDeviceId, liveBoundary: coordinator.getClearBoundaryMs(id),
-          });
-          if (!applied) {
-            coordinator.observeClearBoundary(id, boundary);
+          };
+          const preview = commit(request, true);
+          if (!preview.applied) {
+            coordinator.observeClearBoundary(id, preview.boundary);
             return api.projection(id);
           }
-          panelLockHolders.forget(id);
-          state.admission++;
-          coordinator.clearSession(id, boundary);
-          holdIfHeld(id);
-          await flushed(id);
-          return api.projection(id);
+          const pausedBeforeWrite = pauseForWrite(id);
+          try {
+            turnNotificationRegistry.onUserAction(id);
+            await abortSession(id, () => { assertAdmission(); assertClearAuthority(); });
+            await flushed(id);
+            assertAdmission();
+            assertClearAuthority();
+            if (liveSessionOf(id)?.isTurnRunning?.()) {
+              throwIpcError('PRECONDITION_FAILED', 'Session turn has not stopped');
+            }
+            const { applied, boundary } = commit({ ...request, liveBoundary: coordinator.getClearBoundaryMs(id) });
+            if (!applied) {
+              coordinator.observeClearBoundary(id, boundary);
+              return api.projection(id);
+            }
+            panelLockHolders.forget(id);
+            state.admission++;
+            coordinator.clearSession(id, boundary);
+            holdIfHeld(id);
+            await flushed(id);
+            return api.projection(id);
+          } finally {
+            releaseWritePause(id, pausedBeforeWrite, { resume: !state.persistenceError });
+          }
         });
       },
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),

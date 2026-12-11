@@ -7288,6 +7288,142 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it("restores the permission file when a lease retires during a write with a queued generation", async () => {
+    const handle = await new PiAgent({
+      ...byomDeps(async () => ({ providers: [], env: {} })),
+      spawnPiSubagentRunner: undefined,
+    }).startSession({
+      sessionId: "lease-permission-rollback", workingDir: cwd, model: "local-model", extraDirs: ["/refs/previous"],
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (...args) => {
+      await writeFile(...args);
+      queued = expect(handle.setPermissionMode!("auto")).rejects.toThrow("writer retired");
+      active = false;
+    });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], "/refs/rejected", undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("writer retired");
+      await queued;
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(2);
+      expect(readFileSync(file, "utf8")).toBe(previous);
+      expect(captured.closes).toBe(0);
+      await handle.setPermissionMode!("auto");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...JSON.parse(previous), mode: "auto" });
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("rolls back to the last persisted generation even when it finished with a newer write queued", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-persisted", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        queued = expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+          assertCurrent: () => { if (!active) throw Error("writer retired"); },
+        })).rejects.toThrow("writer retired");
+      })
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      });
+    try {
+      await handle.setExtraDirs!(["/refs/previous"], "/refs/previous");
+      await queued;
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        readOnlyRoots: ["/refs/previous"], libraryRoot: "/refs/previous",
+      });
+      await handle.setPermissionMode!("auto");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        mode: "auto", readOnlyRoots: ["/refs/previous"], libraryRoot: "/refs/previous",
+      });
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it.each(["subagent publish failed", "writer retired"])("restores subagent permissions and stops owned runs on %s", async (failure) => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-subagent-permission-rollback", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(1);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-subagent-permission-rollback",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        if (failure === "subagent publish failed") throw Error(failure);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow(failure);
+      const [root, , runtimeOwnerId] = publish.mock.calls[0]!;
+      expect(publish).toHaveBeenNthCalledWith(2, root, JSON.parse(previous), runtimeOwnerId);
+      expect(stopRuns).toHaveBeenCalledWith(root, "owned-task", "stop", { runtimeOwnerId });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("closes Pi and blocks queued and future permission writes when rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-rollback-failed", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        queued = expect(handle.setExtraDirs!(["/refs/newer"])).rejects.toThrow("Pi permission rollback failed");
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback failed",
+        errors: [new Error("writer retired"), new Error("rollback disk unavailable")],
+      });
+      await queued;
+      await expect(handle.setPermissionMode!("auto")).rejects.toThrow("Pi permission rollback failed");
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(2);
+      expect(existsSync(file)).toBe(false);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
   it("projects only the persisted task library grant into native read context", async () => {
     const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
       sessionId: "library-native-context", workingDir: cwd, model: "local-model", permissionMode: "ask",

@@ -5,7 +5,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 export function captureSessionClearCommit(id: string, assertCurrent: () => void) {
   const owner = getCurrentDbClientSnapshot();
-  return (request: { at: number; explicitAt?: number; controllerId?: string; liveBoundary: number | null }) => {
+  return (request: { at: number; explicitAt?: number; controllerId?: string; liveBoundary: number | null }, preview = false) => {
     assertCurrent();
     if (!owner?.client.withMemberDatabase || getCurrentDbClientSnapshot() !== owner) {
       throwIpcError('PRECONDITION_FAILED', 'Session database owner changed');
@@ -34,19 +34,20 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
           }
           if (request.explicitAt > request.at)
             throwIpcError('INVALID_PARAMS', 'Remote clear timestamp is ahead of the Host clock');
-          db.prepare(`INSERT INTO migration_meta(key, value) VALUES (?, ?)
+          if (!preview) db.prepare(`INSERT INTO migration_meta(key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, String(request.explicitAt));
         }
       }
       const boundary = Math.max(request.at, previous + 1);
       if (!Number.isSafeInteger(boundary)) throwIpcError('PRECONDITION_FAILED', 'Clear boundary cannot advance');
+      if (preview) return { applied: true, boundary };
       db.prepare(`UPDATE sessions SET cleared_at = ?, updated_at = MAX(COALESCE(updated_at, 0), ?),
         sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL
         WHERE id = ?`).run(boundary, boundary, id);
       db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
       return { applied: true, boundary };
     }).immediate());
-    if (result.applied) invalidateSessionGetFlight(id);
+    if (!preview && result.applied) invalidateSessionGetFlight(id);
     return result;
   };
 }

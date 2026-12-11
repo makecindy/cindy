@@ -11589,11 +11589,84 @@ test('session writer retirement at SQLite commit preserves the clear boundary an
   h.queue.orcaCoordinator().setExecutionPaused(id, true);
   await h.queue.enqueue(id, { clientId: 'keep', text: 'keep' });
   const withDb = unitDatabase.withMemberDatabase.bind(unitDatabase);
-  t.mock.method(unitDatabase, 'withMemberDatabase', operation => { active = false; return withDb(operation); });
+  let clearAttempts = 0;
+  t.mock.method(unitDatabase, 'withMemberDatabase', operation => {
+    if (++clearAttempts === 2) active = false;
+    return withDb(operation);
+  });
   await assert.rejects(h.queue.sessionControls().clearSession(id), /writer retired/);
   assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
   assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), ['keep']);
   assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
+});
+
+test('leased clear waits for the running turn and goal before clearing its boundary', async t => {
+  const id = 'writer-clear-running';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const abortStarted = Promise.withResolvers();
+  const finishAbort = Promise.withResolvers();
+  const finishGoalPause = Promise.withResolvers();
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    beforeGoalStop: stoppedId => { assert.equal(stoppedId, id); return finishGoalPause.promise; } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,sdk_session_id) VALUES (?,'desktop','active',1,1,'old-sdk')", [id]);
+  await enqueue(h, id, { clientId: 'running', text: 'old turn' });
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+  await h.queue.enqueue(id, { clientId: 'pending', text: 'must not dispatch' });
+  const abort = session.abort.bind(session);
+  t.mock.method(session, 'abort', async () => {
+    abortStarted.resolve();
+    await finishAbort.promise;
+    await abort();
+  });
+  const readContext = () => unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]);
+  const stamp = '2025-01-02T03:04:05.000Z';
+  const clearing = h.queue.clearSession(id, stamp);
+  try {
+    await Promise.race([abortStarted.promise, clearing.then(() => assert.fail('clear completed without aborting'))]);
+    assert.deepEqual(await readContext(), { cleared_at: null, sdk_session_id: 'old-sdk' });
+    finishAbort.resolve();
+    assert.deepEqual(await readContext(), { cleared_at: null, sdk_session_id: 'old-sdk' });
+  } finally {
+    finishAbort.resolve();
+    finishGoalPause.resolve();
+    await clearing;
+  }
+  assert.equal(session.aborted, 1);
+  assert.equal(session.isTurnRunning(), false);
+  assert.deepEqual(session.sent, ['old turn']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.deepEqual(await readContext(), { cleared_at: Date.parse(stamp), sdk_session_id: null });
+  const nextTurn = Promise.withResolvers();
+  t.after(h.maker.onSent(sentId => {
+    if (sentId === id) nextTurn.resolve(h.maker.getSession(id));
+  }));
+  await h.queue.enqueue(id, { clientId: 'new', text: 'new turn' });
+  const nextSession = await nextTurn.promise;
+  const abortCount = nextSession.aborted;
+  await h.queue.clearSession(id, stamp);
+  assert.equal(nextSession.aborted, abortCount);
+  assert.equal(nextSession.isTurnRunning(), true);
+});
+
+test('leased shared-task clear stops the turn without clearing the task context or queue', async t => {
+  const id = 'writer-clear-shared';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,sdk_session_id) VALUES (?,'desktop','active',1,1,'shared-sdk')", [id]);
+  await enqueue(h, id, { clientId: 'running', text: 'old turn' });
+  const session = h.maker.getSession(id);
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'keep', text: 'keep' });
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:input:clear-session',
+    sharedTask: { author: { sessionId: id }, isCurrent: () => true, authorize: operation => operation === 'agent.stop' },
+  }, () => h.queue.clearSession(id));
+  assert.equal(session.aborted, 1);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['keep']);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]),
+    { cleared_at: null, sdk_session_id: 'shared-sdk' });
 });
 
 test('session writer clear advances the supplied boundary and invalidates old queue generations', async t => {

@@ -7,7 +7,7 @@ export interface HostSessionStopPort {
   resetAutoResume(sessionId: string): void;
   isLive(sessionId: string): boolean;
   captureBoundary(sessionId: string): unknown;
-  abortTurn(sessionId: string): Promise<void>;
+  abortTurn(sessionId: string, assertAuthority?: () => void): Promise<void>;
   settlePendingInteractions(sessionId: string, boundary: unknown): void;
 }
 
@@ -56,7 +56,7 @@ export function createHostSessionAbort(port: HostSessionStopPort): HostSessionAb
       return settleExplicitStop(Promise.resolve(), goalPause);
     }
     const boundary = port.captureBoundary(sessionId);
-    const aborted = attemptStopStep(() => port.abortTurn(sessionId))
+    const aborted = attemptStopStep(() => port.abortTurn(sessionId, assertAuthority))
       .finally(() => port.settlePendingInteractions(sessionId, boundary));
     return settleExplicitStop(aborted, goalPause);
   };

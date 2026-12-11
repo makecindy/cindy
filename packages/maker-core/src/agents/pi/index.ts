@@ -3063,8 +3063,10 @@ export class PiAgent extends BaseAgent {
     };
     let permissionWriteChain: Promise<void> = Promise.resolve();
     let permissionWriteGen = 0;
+    let permissionRollbackFailure: Error | undefined;
     let pendingExtraDirsGuard: (() => void) | undefined;
     let autoReviewDirectoryGeneration = 0;
+    let proc: PiRpcProcess;
     const directoryPermissionsPendingPersistence = (): boolean => (
       requestedPermissionSnapshot.readOnlyRoots.length !== mutableExtraDirs.length
       || requestedPermissionSnapshot.readOnlyRoots.some((dir, index) => dir !== mutableExtraDirs[index])
@@ -3072,6 +3074,7 @@ export class PiAgent extends BaseAgent {
       || requestedPermissionSnapshot.writableRoots.some((dir, index) => dir !== mutableWritableDirs[index])
     );
     const writePermissionFile = (next: PermissionSnapshot): Promise<void> => {
+      if (permissionRollbackFailure) return Promise.reject(permissionRollbackFailure);
       const directoryPermissionsChanged =
         requestedPermissionSnapshot.readOnlyRoots.length !== next.readOnlyRoots.length
         || requestedPermissionSnapshot.readOnlyRoots.some((dir, index) => dir !== next.readOnlyRoots[index])
@@ -3097,25 +3100,44 @@ export class PiAgent extends BaseAgent {
         ...reviewPathSnapshot,
       };
       const run = permissionWriteChain.then(async () => {
+        if (permissionRollbackFailure) throw permissionRollbackFailure;
         try {
           assertCurrent?.();
           if (gen !== permissionWriteGen) return;
+          const previous = persistedPermissionSnapshot;
           await writeFile(permissionFile, JSON.stringify(snapshot) + '\n');
           try {
+            assertCurrent?.();
             if (localSubagentSupported) {
-              assertCurrent?.();
               await syncPiSubagentPermissions(subagentRunRoot, snapshot, subagentRuntimeOwnerId, assertCurrent);
+              assertCurrent?.();
             }
           } catch (error) {
-            const activeRuns = await listPiSubagentRuns(subagentRunRoot).catch(() => []);
-            await Promise.all(activeRuns
-              .filter((run) =>
-                !isPiSubagentTerminal(run.state)
-                && run.runtimeOwnerId === subagentRuntimeOwnerId)
-              .map((run) => controlPiSubagentRuns(subagentRunRoot, run.taskId, 'stop', {
-                runtimeOwnerId: subagentRuntimeOwnerId,
-              })),
-            ).catch(() => undefined);
+            try {
+              await writeFile(permissionFile, JSON.stringify(previous) + '\n');
+              if (localSubagentSupported) {
+                await syncPiSubagentPermissions(subagentRunRoot, previous, subagentRuntimeOwnerId);
+              }
+            } catch (rollbackError) {
+              permissionRollbackFailure = new AggregateError([error, rollbackError], 'Pi permission rollback failed');
+              permissionMode = 'ask';
+              await Promise.allSettled([
+                rmPath(permissionFile, undefined, true),
+                proc?.close(),
+                localSubagentSupported && stopPiSubagentRunsForAccountBoundary(subagentRunRoot, {
+                  runtimeOwnerId: subagentRuntimeOwnerId,
+                }),
+              ]);
+              throw permissionRollbackFailure;
+            }
+            if (localSubagentSupported) {
+              const activeRuns = await listPiSubagentRuns(subagentRunRoot).catch(() => []);
+              await Promise.allSettled(activeRuns
+                .filter((run) => !isPiSubagentTerminal(run.state) && run.runtimeOwnerId === subagentRuntimeOwnerId)
+                .map((run) => controlPiSubagentRuns(subagentRunRoot, run.taskId, 'stop', {
+                  runtimeOwnerId: subagentRuntimeOwnerId,
+                })));
+            }
             throw error;
           }
         } catch (error) {
@@ -3131,19 +3153,13 @@ export class PiAgent extends BaseAgent {
           }
           throw error;
         }
+        persistedPermissionSnapshot = snapshot;
+        mutableExtraDirs = [...snapshot.readOnlyRoots];
+        mutableLibraryRoot = snapshot.libraryRoot;
+        mutableWritableDirs = [...snapshot.writableRoots];
         if (gen === permissionWriteGen) {
           pendingExtraDirsGuard = undefined;
           permissionMode = snapshot.mode;
-          mutableExtraDirs = [...snapshot.readOnlyRoots];
-          mutableLibraryRoot = snapshot.libraryRoot;
-          mutableWritableDirs = [...snapshot.writableRoots];
-          persistedPermissionSnapshot = {
-            mode: snapshot.mode,
-            readOnlyRoots: [...snapshot.readOnlyRoots],
-            libraryRoot: snapshot.libraryRoot,
-            writableRoots: [...snapshot.writableRoots],
-            ...reviewPathSnapshot,
-          };
         }
       });
       permissionWriteChain = run.catch(() => {});
@@ -4552,7 +4568,6 @@ export class PiAgent extends BaseAgent {
     let planModeRevision = 0;
     let syncNativePlanMode: (() => void) | undefined;
 
-    let proc: PiRpcProcess;
     let nativeAutoCompactNeedsRollover = false;
     let sessionRpcChain: Promise<void> = Promise.resolve();
     const waitForSessionRpcIdle = async (): Promise<void> => {
@@ -5640,7 +5655,7 @@ export class PiAgent extends BaseAgent {
           persistedPermissionSnapshot.mode === 'bypassPermissions' &&
           (next.mode !== 'bypassPermissions' ||
             next.readOnlyRoots.some((root) => !persistedPermissionSnapshot.readOnlyRoots.includes(root)));
-        if (staleBypassWouldRemain) {
+        if (staleBypassWouldRemain && !permissionRollbackFailure) {
           await proc.close().catch(() => undefined);
         }
         throw error;
