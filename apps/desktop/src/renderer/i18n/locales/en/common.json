@@ -4038,6 +4038,7 @@
         "imported": "Already imported",
         "sourceError": "Couldn’t read {{name}} history"
       },
+      "directoryUnconfirmed": "Folder status unconfirmed",
       "missingDir": "Folder missing",
       "groupTasks_one": "1 session",
       "groupTasks_other": "{{count}} sessions",
@@ -15183,6 +15184,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
       "shadowTitle": "This buddy now runs on “{{device}}”",
       "shadowHint": "This computer keeps a read-only copy of its conversation. Open the main computer to see later messages.",
+      "localRestorePendingTitle": "This buddy hasn’t finished restoring on this computer",
+      "localRestorePendingHint": "This computer keeps a read-only copy of its conversation. Retry restoring here to resume.",
       "openOnHome": "Open on “{{device}}”",
       "runsOn": "Runs on “{{device}}”",
       "runsHere": "Runs on this computer",

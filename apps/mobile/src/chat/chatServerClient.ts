@@ -2,7 +2,7 @@ import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupTopicTitle, type BotGroupChatMode, type BotGroupTopicPostPermission } from '@cindy/maker-shared/botGroupChat';
 import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
-import { teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
+import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
@@ -329,11 +329,11 @@ function chatUnread(snapshot: ChatSnapshot, selfId: string): NonNullable<HostedR
     if (message.deleted || message.authorId === selfId || message.origin === 'system' || message.origin === 'import') return false;
     const read = message.threadRootId ? snapshot.reads?.find(read => read.thread_key === message.threadRootId) : main;
     return !read?.muted && BigInt(chatCursor(message.seq)) > BigInt(chatCursor(read?.read_seq ?? '0'))
-      && (!message.threadRootId || read?.following || message.mentions?.includes(selfId));
+      && (!message.threadRootId || read?.following || isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds));
   });
-  return { count: messages.length, mentioned: messages.some(message => message.mentions?.includes(selfId)),
+  return { count: messages.length, mentioned: messages.some(message => isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds)),
     threadCount: messages.filter(message => message.threadRootId).length,
-    threadMentioned: messages.some(message => message.threadRootId && message.mentions?.includes(selfId)) };
+    threadMentioned: messages.some(message => message.threadRootId && isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds)) };
 }
 
 const incomingReply = (message: ChatMessage, selfId: string) => !message.deleted && !message.threadRootId
@@ -548,7 +548,7 @@ export function chatGroupView(
     const mentionReadIds = page.snapshot.mentionReadIds;
     return {
       count: unread.length,
-      mentioned: unread.some(reply => reply.mentions?.includes(selfId) && !mentionReadIds?.includes(reply.id)),
+      mentioned: unread.some(reply => isUnreadGroupMentionForSelf(reply, selfId, mentionReadIds)),
       ...(unread.length ? { latest } : {}),
     };
   };
@@ -1341,6 +1341,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const last = botGroupListMessage(snapshot.messages);
       const lastMessageAt = last ? Date.parse(last.createdAt) : 0;
       const selfId = account.known?.id ?? '';
+      const planById = new Map(plans.flatMap(plan => plan.id ? [[plan.id, plan]] : []));
+      const memberById = new Map(snapshot.members.map(member => [member.id, { assistant: member.assistant === true, isOwned: member.ownerActorId === selfId }]));
       const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
         assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
       return teammateChatActivity({
@@ -1348,6 +1350,12 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         plans,
         archived: snapshot.room.archived,
         lastMessageAt,
+        selfId,
+        isRelevantInteraction: row => isRelevantBotGroupInteraction(row, {
+          selfId,
+          member: row.bot_id ? memberById.get(row.bot_id) : undefined,
+          planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
+        }),
       });
     },
     async snapshot(roomId: string, metadata = false): Promise<ChatSnapshot> {

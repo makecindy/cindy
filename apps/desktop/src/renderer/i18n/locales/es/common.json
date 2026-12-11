@@ -4086,6 +4086,7 @@
         "imported": "Ya importadas",
         "sourceError": "No se pudo leer el historial de {{name}}"
       },
+      "directoryUnconfirmed": "Estado de la carpeta sin confirmar",
       "missingDir": "Falta la carpeta",
       "groupTasks_one": "{{count}} tarea",
       "groupTasks_other": "{{count}} tareas",
@@ -15319,6 +15320,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Actualiza Cindy en ese ordenador o elige otro.",
       "shadowTitle": "Este amigo ahora se ejecuta en “{{device}}”",
       "shadowHint": "Este equipo conserva su conversación en modo de solo lectura. Abre el equipo principal para ver los mensajes posteriores.",
+      "localRestorePendingTitle": "Este amigo aún no ha terminado de restaurarse en este equipo",
+      "localRestorePendingHint": "Este equipo conserva su conversación en modo de solo lectura. Vuelve a intentar la restauración aquí para continuar.",
       "openOnHome": "Abrir en “{{device}}”",
       "runsOn": "Se ejecuta en “{{device}}”",
       "runsHere": "Se ejecuta en esta computadora",

@@ -4035,6 +4035,7 @@
         "imported": "Sudah pernah diimpor",
         "sourceError": "Riwayat {{name}} tidak bisa dibaca"
       },
+      "directoryUnconfirmed": "Status folder belum dikonfirmasi",
       "missingDir": "Folder asli sudah tidak ada",
       "groupTasks_one": "1 tugas",
       "groupTasks_other": "{{count}} tugas",
@@ -15167,6 +15168,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal",
       "shadowTitle": "Rekan ini sudah berjalan di “{{device}}”",
       "shadowHint": "Riwayat percakapan di komputer ini hanya bisa dibaca. Buka percakapan di komputer utama untuk melihat pesan berikutnya.",
+      "localRestorePendingTitle": "Pemulihan rekan ini di komputer ini belum selesai",
+      "localRestorePendingHint": "Riwayat percakapan di komputer ini hanya bisa dibaca. Coba lanjutkan pemulihan di sini untuk meneruskan.",
       "openOnHome": "Buka Rekan di “{{device}}”",
       "runsOn": "Berjalan di “{{device}}”",
       "runsHere": "Berjalan di komputer ini",
@@ -19634,6 +19637,7 @@
     },
     "turnChanges": {
       "title": "{{count}} berkas diubah",
+      "recordedTitle": "{{count}} berkas tercatat",
       "partialTitle": "Perubahan berkas pada pesan ini tidak tercatat lengkap",
       "review": "Tinjau",
       "undo": "Batalkan",

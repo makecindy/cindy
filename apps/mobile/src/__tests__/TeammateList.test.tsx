@@ -157,8 +157,8 @@ it('distinguishes unnamed teammate hosts in visible and accessible labels', asyn
   await act(async () => root.render(el(Rows, { items: rows, isOnline: () => true, onSelect })));
   for (const [id, ordinal] of [['host-a', 1], ['host-b', 2]] as const) {
     const row = node.querySelector(`[data-testid="teammates.item.${id}.bot"]`) as HTMLButtonElement;
-    expect(row.textContent).toContain(`another computer (${ordinal})`);
-    expect(row.getAttribute('aria-label')).toContain(`another computer (${ordinal})`);
+    expect(row.textContent).toContain(`Unnamed computer (${ordinal})`);
+    expect(row.getAttribute('aria-label')).toContain(`Unnamed computer (${ordinal})`);
     await act(async () => row.click());
     expect(onSelect).toHaveBeenLastCalledWith(rows.find(item => item.host.deviceId === id));
   }

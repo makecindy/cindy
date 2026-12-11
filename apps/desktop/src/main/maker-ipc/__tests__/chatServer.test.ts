@@ -8490,6 +8490,67 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await unread()).toEqual({ count: after, mentioned: false });
     });
 
+    it('excludes muted thread replies and mentionReadIds from desktop serverUnread and ignores peer needs_input/plans in teammateActivity', async () => {
+      const readMention = { ...replies[2], mentions: [selfId] };
+      const mutedThreadReply = { ...replies[1], mentions: [selfId] };
+      const peerMentionMain = msg('70000000-0000-4000-8000-000000099001', 20, aliceId, { mentions: [aliceId] });
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members,
+              messages: [peerMentionMain, readMention, mutedThreadReply, root],
+              cursor: '20',
+              mentionReadIds: [readMention.id],
+              reads: [
+                { thread_key: 'main', read_seq: '1' },
+                { thread_key: rootId, read_seq: '1', muted: true },
+              ],
+            },
+          };
+        }
+        if (route.endsWith('/executions')) {
+          return {
+            body: [{
+              id: '40000000-0000-4000-8000-000000000777',
+              conversation_id: roomId,
+              source_message_id: peerMentionMain.id,
+              bot_id: aliceId,
+              requester_id: aliceId,
+              status: 'needs_input',
+              epoch: 1,
+              updated_at: '2026-10-03T00:05:00Z',
+            }],
+          };
+        }
+        if (route.endsWith('/plans')) {
+          return {
+            body: [{
+              id: '40000000-0000-4000-8000-000000000778',
+              revision: 1,
+              kind: 'work',
+              source_message_id: peerMentionMain.id,
+              request_text: 'Peer plan',
+              organizer_id: botId,
+              creator_id: aliceId,
+              status: 'waiting',
+              current_step: 0,
+              created_at: '2026-10-03T00:00:00Z',
+              updated_at: '2026-10-03T00:00:01Z',
+              steps: [{ position: 0, botId, botName: 'Bot', task: 'draft', status: 'done' }],
+            }],
+          };
+        }
+        return threadResponse(route, method, body);
+      });
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error(JSON.stringify(detail));
+      expect(detail.group.serverUnread).toEqual({ count: 1, mentioned: false });
+      expect(detail.group.teammateActivity).toEqual({ phase: 'idle' });
+    });
+
     it('exposes the server main readSequence on group detail when reads are present', async () => {
       fixture.handle.mockImplementation((route, method, body) => {
         if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)), cursor: '8', reads: [{ thread_key: 'main', read_seq: '2' }] } };
