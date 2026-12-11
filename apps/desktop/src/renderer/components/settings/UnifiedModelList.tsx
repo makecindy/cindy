@@ -135,6 +135,7 @@ export function loadCollapsedMap(): Record<string, boolean> {
 
 export interface UnionModelRow {
   aliasRows?: readonly UnionModelRow[];
+  byokOnlyModel?: CatalogModel;
   id: string;
   name: string;
   byAgent: Partial<Record<AgentKind, CatalogModel>>;
@@ -250,10 +251,19 @@ export function buildUnionRows(provider: ProviderView,
     byKey.set(m.id, row);
     rows.push(row);
   }
+  if (provider.source === 'organization' && provider.byokPluginEngine) {
+    for (const model of provider.byokPluginModels ?? []) {
+      if (realIds.has(model.id) || byKey.has(model.id)) continue;
+      const row: UnionModelRow = { id: model.id, name: model.name, byAgent: {}, avail: [], byokOnlyModel: model };
+      byKey.set(row.id, row);
+      rows.push(row);
+    }
+  }
   if (!aliasPreferences) return rows;
   const groups = markedSelectionAliasGroups(provider, aliasPreferences);
   const emitted = new Set<string>();
   return rows.flatMap((row) => {
+    if (row.byokOnlyModel) return [row];
     const group = groups.find((g) => Object.values(g.members).some((models) => models?.some((m) => m.id === row.id)));
     if (!group) return [row];
     if (emitted.has(group.keyModelId)) return [];
@@ -408,6 +418,7 @@ function sortRowsForManagement(rows: readonly UnionModelRow[]): UnionModelRow[] 
 }
 
 export function managementKindsOfRow(row: UnionModelRow, userProvider: boolean): ManagementKind[] {
+  if (row.byokOnlyModel) return ['chat'];
   const kinds = new Set<ManagementKind>();
   for (const agent of row.avail) {
     const model = row.byAgent[agent];
@@ -610,6 +621,7 @@ export function UnifiedModelList({
       unionRows.find((row) => {
         if (row.aliasRows?.some((m) => m.avail.some((a) => (!focusAgent || a === focusAgent) && m.byAgent[a]?.id === focusModelId))) return true;
         if (focusAgent) return row.byAgent[focusAgent]?.id === focusModelId;
+        if (row.byokOnlyModel) return row.id === focusModelId;
         return row.avail.some((agent) => row.byAgent[agent]?.id === focusModelId);
       }) ?? null
     );
@@ -725,7 +737,7 @@ export function UnifiedModelList({
   const presentCategories = useMemo(() => {
     const present = new Set<ModelCategory | 'chat'>();
     for (const row of unionRows) {
-      const rep = row.byAgent[row.avail[0]];
+      const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]];
       if (rep)
         for (const kind of managementKindsOfRow(row, provider.source === 'user')) present.add(kind);
     }
@@ -747,13 +759,13 @@ export function UnifiedModelList({
     const capabilityRow = (r: UnionModelRow) => isCapabilityRow(r, provider.source === 'user');
     const active = matched.filter((r) => capabilityRow(r) || !rowDisabledEffective(r));
     const disabled = matched.filter((r) => !capabilityRow(r) && rowDisabledEffective(r));
-    const sinkHidden = (r: UnionModelRow) => !capabilityRow(r) && rowState(r).hidden;
+    const sinkHidden = (r: UnionModelRow) => !r.byokOnlyModel && !capabilityRow(r) && rowState(r).hidden;
     const hidden = active.filter(sinkHidden);
     const shown = active.filter((r) => !sinkHidden(r));
     const repByRow = new Map<string, UnionModelRow>();
     const reps: CatalogModel[] = [];
     for (const r of shown) {
-      const rep = r.byAgent[r.avail[0]];
+      const rep = r.byokOnlyModel ?? r.byAgent[r.avail[0]];
       if (!rep) continue;
       repByRow.set(rep.id, r);
       reps.push(rep);
@@ -817,6 +829,7 @@ export function UnifiedModelList({
 
   const selectableRows = unionRows.filter(
     (row) =>
+      !row.byokOnlyModel &&
       !isCapabilityRow(row, provider.source === 'user') &&
       !isRowPaymentRequired(row) &&
       !rowDisabledEffective(row),
@@ -975,6 +988,16 @@ export function UnifiedModelList({
   );
 
   const renderModelRow = (row: UnionModelRow) => {
+    if (row.byokOnlyModel) return (
+      <div key={row.id} ref={focusedRow?.id === row.id ? focusRowRef : undefined}
+        tabIndex={focusedRow?.id === row.id ? -1 : undefined}
+        className="flex min-w-0 items-center justify-between gap-3 px-2 py-1.5">
+        <span className="min-w-0 truncate text-14 font-medium text-[var(--text-primary)]">
+          {localizedModelName(row.name, t)}
+        </span>
+        {rowAdvancedButton(row)}
+      </div>
+    );
     const rep = row.byAgent[row.avail[0]]!;
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);

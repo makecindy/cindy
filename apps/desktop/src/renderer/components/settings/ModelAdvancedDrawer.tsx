@@ -1,3 +1,12 @@
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { usePluginEngines } from '@/hooks/usePluginEngines';
+import { matchingHostRoutedPluginHarnesses } from '@/lib/pluginEngineSelection';
+import {
+  boundByokEngineMessage,
+  boundByokUnavailableKey,
+  BoundByokPluginSettingsButton,
+  findUnavailableBoundByokEngine,
+} from '@/components/BoundByokEngineDetails';
 import { modelImageInputDefault } from '../../../shared/modelImageInputOverride';
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
@@ -149,6 +158,35 @@ interface Props {
   disabled: boolean;
   canEnable?: boolean;
   paymentRequired: boolean;
+}
+
+function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+  const { t } = useTranslation();
+  const engines = usePluginEngines();
+  const ready = provider.connected && !provider.suspended &&
+    provider.byokPluginInstallState !== 'confirmation-required'
+    ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
+      .find(engine => engine.boundByokModels !== undefined)
+    : undefined;
+  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const engine = ready ?? unavailable;
+  const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
+  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  return (
+    <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <PluginEngineIcon iconDataUrl={engine?.iconDataUrl} size={14} className="text-[var(--text-secondary)]" />
+        <span className="min-w-0 break-words text-13 text-[var(--text-primary)]">{name}</span>
+        <Badge>{t('newChat.pluginEngines.byokEnterpriseManaged')}</Badge>
+      </div>
+      {reason && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <p className="min-w-0 grow basis-44 text-12 leading-[1.33333] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{reason}</p>
+          {unavailable && <BoundByokPluginSettingsButton instanceId={unavailable.ghostId} />}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ModelAdvancedDrawer({
@@ -369,6 +407,28 @@ export function ModelAdvancedDrawer({
     setCtxDraft(defaultWindow > 0 ? String(defaultWindow) : '');
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
+
+  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+    ? provider.byokPluginModels?.find(model => model.id === row.id ||
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+    : undefined;
+
+  if (row?.byokOnlyModel && boundModelId) {
+    return (
+      <Dialog.Root open={open} onOpenChange={onOpenChange}>
+        <Dialog.Portal>
+          <ModelAdvancedContent title={localizedModelName(row.name, t)} providerName={providerDisplayName(provider, t)}>
+            <div className={modelAdvancedLayoutClasses.body}>
+              <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
+                hint={t(providersSettings.modelEngines.descriptionKey)}>
+                <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+              </Section>
+            </div>
+          </ModelAdvancedContent>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  }
 
   if (!row || !primaryAgent || !primaryModel) {
     return (
@@ -663,7 +723,7 @@ export function ModelAdvancedDrawer({
             >
               <div className={modelAdvancedLayoutClasses.grid}>
                 <div className="min-w-0">
-                  {conversational && (
+                  {(conversational || boundModelId) && (
                     <Section
                       id={providersSettings.modelEngines.targetId}
                       title={t(providersSettings.modelEngines.titleKey)}
@@ -820,6 +880,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {

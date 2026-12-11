@@ -18,9 +18,12 @@ import {
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import { isPluginEngineEffort, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
-import { parsePluginInstanceId } from '../../../shared/pluginIdentity';
-import { useInstalledGhostByInstance } from '@/cindy-brain/useInstalledGhosts';
-import { useNavigate } from 'react-router-dom';
+import {
+  boundByokEngineMessage,
+  boundByokUnavailableKey,
+  BoundByokPluginSettingsButton,
+  findUnavailableBoundByokEngine,
+} from '@/components/BoundByokEngineDetails';
 import {
   isPluginEngineFavoriteActive,
   matchesPluginEngineFavoriteQuery,
@@ -341,22 +344,10 @@ export interface UnifiedModelPanelProps {
   };
 }
 
-function BoundByokPluginSettingsButton({ instanceId }: { instanceId: string }) {
-  const { t } = useTranslation();
-  const navigate = useNavigate();
-  return (
-    <Button size="lg" compact variant="secondary" className="ml-auto"
-      onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(instanceId)}&section=settings&device=local`)}>
-      {t('pluginUi.settings')}
-    </Button>
-  );
-}
-
 function BoundByokUnavailableEngineRow({ engine }: { engine: PluginEngineChoice }) {
   const { t } = useTranslation();
-  const ghost = useInstalledGhostByInstance(engine.ghostId);
   const reasonId = useId();
-  const message = engine.availability.message?.trim().slice(0, 200);
+  const message = boundByokEngineMessage(engine);
   return (
     <div role="group" aria-label={engine.name}
       className="mt-1 rounded-lg border border-[var(--model-dropdown-border)] px-1.5 py-1">
@@ -371,7 +362,7 @@ function BoundByokUnavailableEngineRow({ engine }: { engine: PluginEngineChoice 
         <p id={reasonId} className="min-w-0 grow basis-44 text-12 leading-[1.33333] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
           {message || t('newChat.pluginEngines.unavailable')}
         </p>
-        {ghost?.manifest.settingsHtml && <BoundByokPluginSettingsButton instanceId={engine.ghostId} />}
+        <BoundByokPluginSettingsButton instanceId={engine.ghostId} />
       </div>
     </div>
   );
@@ -2136,22 +2127,12 @@ function UnifiedModelPanelContent({
     }).map(model => ({ provider, model }));
   }) : [];
   const boundPluginUnavailable = (provider: ProviderView, modelId: string) => {
-    const unavailable = provider.byokPluginInstallState === 'installed' && provider.source === 'organization'
-      && !provider.byokPluginBindingInvalid && pluginEngines?.engines.find(engine =>
-      !engine.deviceId && !engine.accountProviderOf && !engine.key.includes('~') &&
-      !engine.hidden && !engine.suspended && engine.availability.state === 'unavailable' &&
-      engine.boundByokModels?.[provider.id]?.includes(modelId) &&
-      parsePluginInstanceId(engine.ghostId)?.ghostId === provider.byokPluginEngine?.ghostId,
-    );
+    const unavailable = findUnavailableBoundByokEngine(pluginEngines?.engines ?? [], provider, modelId);
     if (unavailable) return <BoundByokUnavailableEngineRow engine={unavailable} />;
     return (
       <div className="flex items-center justify-between gap-2 px-2 py-1 text-12 text-[var(--text-secondary)]">
         <span className="min-w-0">
-          {provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName')} · {t(provider.byokPluginBindingInvalid ? 'newChat.pluginEngines.unavailable' : provider.byokPluginInstallState === 'installing'
-            ? 'newChat.pluginEngines.byokInstalling' : provider.byokPluginInstallState === 'permissions-blocked'
-              ? 'newChat.pluginEngines.byokPermissionsBlocked' : provider.byokPluginInstallState === 'unsupported'
-              ? 'newChat.pluginEngines.byokUnsupported' : provider.byokPluginInstallState === 'confirmation-required' ? 'newChat.pluginEngines.byokConfirmationRequired' : provider.byokPluginInstallState === 'failed'
-                ? 'newChat.pluginEngines.byokInstallFailed' : 'newChat.pluginEngines.unavailable')}
+          {provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName')} · {t(boundByokUnavailableKey(provider))}
         </span>
         {!provider.byokPluginBindingInvalid && provider.byokPluginInstallState !== 'installing' && provider.byokPluginInstallState !== 'installed' && (
           <Button size="sm" variant="secondary" disabled={interactionDisabled || actionPending}
