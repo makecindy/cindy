@@ -194,7 +194,7 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
   if (kindResult.kind === 'md') {
     let content: string;
     try {
-      const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
+      const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs, { bigint: true });
       if (st.size > MAX_SKILL_MD) {
         return {
           ok: false,
@@ -234,7 +234,7 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
 
   let zipBuf: Buffer;
   try {
-    const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
+    const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs, { bigint: true });
     if (st.size > MAX_SKILL_ZIP) {
       return {
         ok: false,
@@ -461,10 +461,10 @@ export async function importLocalSkill(
   const rollback = async () => {
     try {
       const current = fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false });
-      if (publishedIdentity && directoryIdentity(current) === publishedIdentity && !fs.lstatSync(stagingDir, { throwIfNoEntry: false })) {
+      if (publishedIdentity && directoryIdentity(current) === publishedIdentity && !fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) {
         fs.renameSync(finalDir, stagingDir);
       }
-      if (replaceDir && replacementIdentity && !fs.lstatSync(finalDir, { throwIfNoEntry: false })
+      if (replaceDir && replacementIdentity && !fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })
         && directoryIdentity(fs.lstatSync(replaceDir, { bigint: true, throwIfNoEntry: false })) === replacementIdentity) {
         fs.renameSync(replaceDir, finalDir);
       }
