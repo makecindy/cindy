@@ -3,7 +3,7 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper, WallpaperContext, wallpaperReadingSurface, withReadingWallpaper, type WallpaperScope } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingSurface, withReadingWallpaper, type WallpaperScope } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
@@ -578,6 +578,7 @@ export interface MobileHomeProps {
   active?: boolean;
   width?: number;
   currentSessionId?: string;
+  highlightSidebarSelection?: boolean;
   currentDeviceId?: string;
   currentBotId?: string;
   currentGroupId?: string;
@@ -611,12 +612,13 @@ export function MobileHome(props: MobileHomeProps) {
   const { accountGeneration } = useAuth();
   const activeSelection = useMemo<HomeActiveSelection>(
     () => ({
+      highlightSidebarSelection: props.highlightSidebarSelection,
       sessionId: props.currentSessionId || undefined,
       deviceId: props.currentDeviceId || undefined,
       botId: props.currentBotId || undefined,
       groupId: props.currentGroupId || undefined,
     }),
-    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId],
+    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId, props.highlightSidebarSelection],
   );
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
@@ -6462,7 +6464,7 @@ function HomeSessionRowInner({
     sessionId: item.session.id,
     deviceId: (item.session as RemoteSession).deviceLinkDeviceId,
     source: item.session.source,
-    automationGroupSessionIds: group?.sessionIds,
+    automationGroupSessionIds: activeSelection.highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
     automationGroupExpanded: groupExpanded,
   });
   const groupChevronVisible = !!group && !selectionMode;
@@ -6595,7 +6597,9 @@ function HomeSessionRowInner({
         rowStyle={styles.sessionListRow}
         style={({ pressed }) => [
           pinnedView === 'card' && styles.pinnedCard,
-          active && { backgroundColor: resolveSidebarActiveFill(colors, mode, wallpaperChoice) },
+          active && { backgroundColor: activeSelection.highlightSidebarSelection
+            ? resolveSidebarActiveFill(colors, mode, wallpaperChoice)
+            : wallpaperChoice.selected === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, wallpaperChoice.appearance) },
           !showPreviewLine && styles.sessionListRowSingleLine,
           pressed && !dragging && styles.pressed,
           dragging && styles.projectRowDragging,

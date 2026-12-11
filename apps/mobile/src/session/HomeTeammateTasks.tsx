@@ -236,10 +236,11 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
                       key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                       accessibilityRole="button"
                       accessibilityLabel={title}
-                      accessibilityState={{ selected: active }}
+                      accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                       onPress={() => onOpenTask(item.session)}
                       style={({ pressed }) => [
                         styles.nestedRow,
+                        activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
                         active && { backgroundColor: activeFill },
                         pressed && mobileInteractionStyles.pressed,
                       ]}
@@ -433,10 +434,11 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                           key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                           accessibilityRole="button"
                           accessibilityLabel={`${entry.teammateName}, ${title}`}
-                          accessibilityState={{ selected: active }}
+                          accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                           onPress={() => onOpenTask(item.session)}
                           style={({ pressed }) => [
                             styles.stripTaskRow,
+                            activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
                             active && { backgroundColor: activeFill },
                             pressed && mobileInteractionStyles.pressed,
                           ]}
@@ -534,8 +536,7 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       gap: spacing.sm,
       borderRadius: radius.control,
-      paddingHorizontal: spacing.sm,
-      marginHorizontal: -spacing.sm,
+
     },
     taskTitle: {
       flex: 1,
@@ -544,6 +545,10 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.regular,
+    },
+    sidebarTaskRow: {
+      paddingHorizontal: spacing.sm,
+      marginHorizontal: -spacing.sm,
     },
     taskTitleActive: {
       color: colors.textPrimary,
@@ -604,8 +609,7 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       gap: spacing.sm,
       borderRadius: radius.control,
-      paddingHorizontal: spacing.sm,
-      marginHorizontal: -spacing.sm,
+
     },
     stripMoreRow: {
       minHeight: TASK_ROW_MIN_HEIGHT,

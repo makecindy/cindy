@@ -579,7 +579,7 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
-        el(HomeActiveSelectionContext.Provider, { value: { deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
+        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
           el(HomeTeammatesSection, {
             context: { navigation: null, route: null, shared: { roster, groups } } as any,
             active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',
@@ -594,7 +594,7 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
-        el(HomeActiveSelectionContext.Provider, { value: { deviceId: 'host', groupId: 'group' } },
+        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'group' } },
           el(HomeTeammatesSection, {
             context: { navigation: null, route: null, shared: { roster, groups } } as any,
             active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',

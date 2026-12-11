@@ -307,7 +307,7 @@ it.each(['light', 'dark'] as const)('highlights only the active bot or group row
   };
   await act(async () => root.render(
     el(selection.Provider, { value: 'none' },
-      el(HomeActiveSelectionContext.Provider, { value: { deviceId: 'host', sessionId: 'bot-s1' } },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', sessionId: 'bot-s1' } },
         el(Rows, {
           items: [botWithSession],
           isOnline: () => true,
@@ -322,7 +322,7 @@ it.each(['light', 'dark'] as const)('highlights only the active bot or group row
 
   await act(async () => root.render(
     el(selection.Provider, { value: 'none' },
-      el(HomeActiveSelectionContext.Provider, { value: { deviceId: 'host', groupId: 'g1' } },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'g1' } },
         el(Rows, {
           items: [botWithSession],
           isOnline: () => true,

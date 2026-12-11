@@ -538,7 +538,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
-            selected={entry.kind === 'group'
+            selected={!activeSelection.highlightSidebarSelection ? undefined : entry.kind === 'group'
               ? isBotGroupRowActive(activeSelection, { groupId: entry.row.item.ref.id, deviceId: entry.row.host.deviceId })
               : isTeammateRowActive(activeSelection, {
                   botId: entry.row.item.ref.id,
@@ -646,7 +646,7 @@ interface StripCellProps {
   onPress(): void;
 }
 
-function StripCell({ entry, selected = false, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
+function StripCell({ entry, selected, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
   const { i18n } = useTranslation();
   const currentPress = useRef(onPress);
   useLayoutEffect(() => { currentPress.current = onPress; }, [onPress]);
@@ -666,7 +666,7 @@ function StripCell({ entry, selected = false, online, connected, quiet, taskSumm
 }
 
 const StripAvatar = memo(RemoteCompanionAvatar);
-const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected = false, title, lastReplyAt,
+const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, lastReplyAt,
   avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, sessionId, activityPhase, failed, taskSummary }: {
   deviceId: string; botId: string; selected?: boolean; title: string; lastReplyAt?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
@@ -692,7 +692,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected = fa
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const dimmed = connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, selected }}
+  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, ...(selected === undefined ? {} : { selected }) }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
@@ -706,7 +706,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected = fa
   </HomeReadingRow>;
 });
 
-function GroupStripCell({ entry, selected = false, online, connected, quiet, onPress }: StripCellProps) {
+function GroupStripCell({ entry, selected, online, connected, quiet, onPress }: StripCellProps) {
   const { t, i18n } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
@@ -730,7 +730,7 @@ function GroupStripCell({ entry, selected = false, online, connected, quiet, onP
   const status = resolveTeammateStatus({ online, unread, working, activities: [activity] });
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, selected }}
+  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(selected === undefined ? {} : { selected }) }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>

@@ -4,6 +4,7 @@ import type { ThemeColors, ThemeMode } from '@/theme/tokens';
 import { isWallpaperActive, wallpaperRaisedFill, type WallpaperChoice } from '@/theme/wallpaper';
 
 export interface HomeActiveSelection {
+  highlightSidebarSelection?: boolean;
   sessionId?: string;
   deviceId?: string;
   botId?: string;
@@ -44,6 +45,10 @@ export function isSessionRowActive(
   },
 ): boolean {
   if (!selection.sessionId) return false;
+  if (!selection.highlightSidebarSelection) {
+    return target.sessionId === selection.sessionId
+      || !!target.automationGroupSessionIds?.includes(selection.sessionId);
+  }
   if (target.automationGroupSessionIds) {
     if (target.automationGroupExpanded) return false;
     return target.sessionId === selection.sessionId
@@ -60,7 +65,7 @@ export function isNestedTaskActive(
   selection: HomeActiveSelection,
   session: { id: string; deviceLinkDeviceId?: string | null; source?: string | null },
 ): boolean {
-  return isSessionRowActive(selection, {
+  return !!selection.highlightSidebarSelection && isSessionRowActive(selection, {
     sessionId: session.id,
     deviceId: session.deviceLinkDeviceId,
     source: session.source,
@@ -71,7 +76,7 @@ export function isTeammateRowActive(
   selection: HomeActiveSelection,
   target: { botId: string; deviceId: string; conversationSessionId?: string | null },
 ): boolean {
-  if (selection.groupId) return false;
+  if (!selection.highlightSidebarSelection || selection.groupId) return false;
   if (selection.botId) {
     if (selection.botId !== target.botId) return false;
     return !selection.deviceId || !target.deviceId || selection.deviceId === target.deviceId;
@@ -85,6 +90,6 @@ export function isBotGroupRowActive(
   selection: HomeActiveSelection,
   target: { groupId: string; deviceId: string },
 ): boolean {
-  if (!selection.groupId || selection.groupId !== target.groupId) return false;
+  if (!selection.highlightSidebarSelection || !selection.groupId || selection.groupId !== target.groupId) return false;
   return (selection.deviceId ?? '') === (target.deviceId ?? '');
 }

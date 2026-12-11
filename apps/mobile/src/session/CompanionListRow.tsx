@@ -22,7 +22,7 @@ export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind
 
 export function CompanionListRow({
   avatar, title, titleBadge, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, unreadLabel, active = false, disabled = false, last = false, accessibilityLabel, onPress, testID,
+  unread = false, unreadCount, mentioned = false, unreadLabel, active, disabled = false, last = false, accessibilityLabel, onPress, testID,
 }: {
   avatar: ReactNode;
   title: string;
@@ -85,7 +85,7 @@ export function CompanionListRow({
     </>
   );
   if (!trailingAction) {
-    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, selected: active }}
+    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
       disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => [active && { backgroundColor: activeFill }, pressed && !disabled && styles.pressed]} testID={testID}>
       <View style={styles.avatar}>{avatar}</View>
       <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
@@ -93,7 +93,7 @@ export function CompanionListRow({
   }
   return (
     <View style={[styles.rowWithAction, readingSurface, active && { backgroundColor: activeFill }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, selected: active }}
+      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
         disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
         <View style={[styles.bodyWithAction, !last && styles.divider]}>{bodyContent}</View>

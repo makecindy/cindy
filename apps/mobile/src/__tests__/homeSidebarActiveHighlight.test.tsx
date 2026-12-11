@@ -159,8 +159,20 @@ function makeGroupRow(groupId: string, deviceId: string): HostedRemoteCollection
 }
 
 describe('HomeActiveSelectionContext matching rules', () => {
+  it('keeps phone and floating-drawer selection rules without sidebar opt-in', () => {
+    expect(isTeammateRowActive({ botId: 'cindy', deviceId: 'mac-1' },
+      { botId: 'cindy', deviceId: 'mac-1' })).toBe(false);
+    expect(isBotGroupRowActive({ groupId: 'g1' }, { groupId: 'g1', deviceId: '' })).toBe(false);
+    expect(isNestedTaskActive({ sessionId: 't1' }, makeSession('t1'))).toBe(false);
+    expect(isSessionRowActive({ sessionId: 's1' }, {
+      sessionId: 's0', automationGroupSessionIds: ['s0', 's1'], automationGroupExpanded: true,
+    })).toBe(true);
+    expect(isSessionRowActive({ sessionId: 's1', deviceId: 'mac-1' },
+      { sessionId: 's1', source: 'plugin-page', deviceId: 'mac-2' })).toBe(true);
+  });
+
   it('matches regular sessions, plugin-page device scoping, and automation groups only while collapsed', () => {
-    const selection: HomeActiveSelection = { sessionId: 's1', deviceId: 'mac-1' };
+    const selection: HomeActiveSelection = { highlightSidebarSelection: true, sessionId: 's1', deviceId: 'mac-1' };
     expect(isSessionRowActive(selection, { sessionId: 's1' })).toBe(true);
     expect(isSessionRowActive(selection, { sessionId: 's2' })).toBe(false);
     expect(isSessionRowActive(selection, { sessionId: 's1', source: 'plugin-page', deviceId: 'mac-1' })).toBe(true);
@@ -179,36 +191,36 @@ describe('HomeActiveSelectionContext matching rules', () => {
 
   it('matches teammates by botId + deviceId or fallback conversationSessionId and isolates nested tasks', () => {
     expect(isTeammateRowActive(
-      { sessionId: 'bot-s1', deviceId: 'mac-1', botId: 'cindy' },
+      { highlightSidebarSelection: true, sessionId: 'bot-s1', deviceId: 'mac-1', botId: 'cindy' },
       { botId: 'cindy', deviceId: 'mac-1', conversationSessionId: 'bot-s1' },
     )).toBe(true);
     expect(isTeammateRowActive(
-      { sessionId: 'bot-s1', deviceId: 'mac-1', botId: 'cindy' },
+      { highlightSidebarSelection: true, sessionId: 'bot-s1', deviceId: 'mac-1', botId: 'cindy' },
       { botId: 'cindy', deviceId: 'mac-2', conversationSessionId: 'bot-s2' },
     )).toBe(false);
     expect(isTeammateRowActive(
-      { sessionId: 'bot-s1', deviceId: 'mac-1' },
+      { highlightSidebarSelection: true, sessionId: 'bot-s1', deviceId: 'mac-1' },
       { botId: 'cindy', deviceId: 'mac-1', conversationSessionId: 'bot-s1' },
     )).toBe(true);
     expect(isTeammateRowActive(
-      { sessionId: 'nested-task-1', deviceId: 'mac-1' },
+      { highlightSidebarSelection: true, sessionId: 'nested-task-1', deviceId: 'mac-1' },
       { botId: 'cindy', deviceId: 'mac-1', conversationSessionId: 'bot-s1' },
     )).toBe(false);
     expect(isTeammateRowActive(
-      { groupId: 'g1', deviceId: 'mac-1', botId: 'cindy' },
+      { highlightSidebarSelection: true, groupId: 'g1', deviceId: 'mac-1', botId: 'cindy' },
       { botId: 'cindy', deviceId: 'mac-1', conversationSessionId: 'bot-s1' },
     )).toBe(false);
-    expect(isNestedTaskActive({ sessionId: 'nested-task-1', deviceId: 'mac-1' }, makeSession('nested-task-1'))).toBe(true);
-    expect(isNestedTaskActive({ sessionId: 'bot-s1', deviceId: 'mac-1', botId: 'cindy' }, makeSession('nested-task-1'))).toBe(false);
+    expect(isNestedTaskActive({ highlightSidebarSelection: true, sessionId: 'nested-task-1', deviceId: 'mac-1' }, makeSession('nested-task-1'))).toBe(true);
+    expect(isNestedTaskActive({ highlightSidebarSelection: true, sessionId: 'bot-s1', deviceId: 'mac-1', botId: 'cindy' }, makeSession('nested-task-1'))).toBe(false);
   });
 
   it('matches both server-backed and device-hosted groups precisely', () => {
-    expect(isBotGroupRowActive({ groupId: 'g1' }, { groupId: 'g1', deviceId: '' })).toBe(true);
-    expect(isBotGroupRowActive({ groupId: 'g1', deviceId: '' }, { groupId: 'g1', deviceId: '' })).toBe(true);
-    expect(isBotGroupRowActive({ groupId: 'g1', deviceId: 'mac-1' }, { groupId: 'g1', deviceId: 'mac-1' })).toBe(true);
-    expect(isBotGroupRowActive({ groupId: 'g1', deviceId: 'mac-1' }, { groupId: 'g1', deviceId: 'mac-2' })).toBe(false);
-    expect(isBotGroupRowActive({ groupId: 'g1', deviceId: 'mac-1' }, { groupId: 'g1', deviceId: '' })).toBe(false);
-    expect(isBotGroupRowActive({ sessionId: 's1' }, { groupId: 'g1', deviceId: '' })).toBe(false);
+    expect(isBotGroupRowActive({ highlightSidebarSelection: true, groupId: 'g1' }, { groupId: 'g1', deviceId: '' })).toBe(true);
+    expect(isBotGroupRowActive({ highlightSidebarSelection: true, groupId: 'g1', deviceId: '' }, { groupId: 'g1', deviceId: '' })).toBe(true);
+    expect(isBotGroupRowActive({ highlightSidebarSelection: true, groupId: 'g1', deviceId: 'mac-1' }, { groupId: 'g1', deviceId: 'mac-1' })).toBe(true);
+    expect(isBotGroupRowActive({ highlightSidebarSelection: true, groupId: 'g1', deviceId: 'mac-1' }, { groupId: 'g1', deviceId: 'mac-2' })).toBe(false);
+    expect(isBotGroupRowActive({ highlightSidebarSelection: true, groupId: 'g1', deviceId: 'mac-1' }, { groupId: 'g1', deviceId: '' })).toBe(false);
+    expect(isBotGroupRowActive({ highlightSidebarSelection: true, sessionId: 's1' }, { groupId: 'g1', deviceId: '' })).toBe(false);
   });
 });
 
@@ -227,6 +239,24 @@ describe('iPad sidebar active highlight rendering', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it('keeps nested task spacing, weight and accessibility unchanged outside iPad sidebar', async () => {
+    const summary = makeSummary([makeSession('t1')]);
+    await act(async () => root.render(
+      el(HomeActiveSelectionContext.Provider, { value: { sessionId: 't1', deviceId: 'mac-1' } },
+        el(HomeTeammateNestedTasks, {
+          teammateKey: 'mac-1:cindy', summary, expanded: true, lastPartner: false, onOpenTask: vi.fn(),
+        }),
+      ),
+    ));
+    const row = container.querySelector<HTMLElement>('[data-testid="home.teammateTask.t1"]')!;
+    expect(row.getAttribute('aria-selected')).toBeNull();
+    expect(row.getAttribute('data-fill')).toBeNull();
+    expect(row.style.paddingLeft).toBe('');
+    expect(row.style.paddingRight).toBe('');
+    expect(row.style.marginLeft).toBe('');
+    expect((row.querySelector('span') as HTMLElement).style.fontWeight).toBe(fontWeight.regular);
   });
 
   it.each(['light', 'dark'] as const)('highlights active nested tasks in both list and icon-strip layouts in %s mode', async (mode) => {
@@ -257,7 +287,7 @@ describe('iPad sidebar active highlight rendering', () => {
 
       await act(async () => root.render(
         el(wallpaperSelection.Provider, { value: selectedWallpaper },
-          el(HomeActiveSelectionContext.Provider, { value: { sessionId: 't1', deviceId: 'mac-1' } },
+          el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, sessionId: 't1', deviceId: 'mac-1' } },
             el('div', null,
               el(HomeTeammateNestedTasks, {
                 teammateKey: 'mac-1:cindy',

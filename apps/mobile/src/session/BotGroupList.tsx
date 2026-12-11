@@ -16,7 +16,7 @@ import { parseMobileMarkdownInlines } from './messageMarkdown';
 
 export const OFFLINE_AVATAR_OPACITY = 0.45;
 
-export function BotGroupListRow({ row, online, active = false, last = false, statusOverride, trailingAction, onPress }: {
+export function BotGroupListRow({ row, online, active, last = false, statusOverride, trailingAction, onPress }: {
   row: HostedRemoteCollectionItem; online: boolean; active?: boolean; last?: boolean; statusOverride?: TeammateStatus; trailingAction?: ReactNode; onPress(): void;
 }) {
   const { t, i18n } = useTranslation();

@@ -132,11 +132,11 @@ export function useTeammateRowRenderer({
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
     const nestedCount = hasNestedTasks && summary ? summary.sidebarTasks.length : 0;
-    const rowActive = isTeammateRowActive(activeSelection, {
+    const rowActive = activeSelection.highlightSidebarSelection ? isTeammateRowActive(activeSelection, {
       botId: row.item.ref.id,
       deviceId: row.host.deviceId,
       conversationSessionId: teammateConversationSessionId(row),
-    });
+    }) : undefined;
     const rowEl = <TeammateRow rowKey={row.key} deviceId={row.host.deviceId} botId={row.item.ref.id}
       active={rowActive}
       title={title} device={ambiguous ? deviceDisplayName(row.host.deviceId, row.host.deviceName, deviceNameSources) : undefined}
@@ -200,10 +200,10 @@ export function useTeammateRowRenderer({
       activities: [groupActivity],
     });
     const groupStatus = mergeTeammateTaskStatus(groupBaseStatus, groupSummary, 'group');
-    const groupActive = isBotGroupRowActive(activeSelection, {
+    const groupActive = activeSelection.highlightSidebarSelection ? isBotGroupRowActive(activeSelection, {
       groupId,
       deviceId: entry.row.host.deviceId,
-    });
+    }) : undefined;
     return (
       <Fragment key={`group:${entry.row.key}`}>
         <BotGroupListRow
@@ -265,7 +265,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
   connected, quiet, attention, waiting, unread, timestamp, last,
   nestedTasksKey, nestedTasksCount = 0, nestedTasksExpanded = true, onToggleNestedTasks,
-  onSelect, status, active = false }: TeammateRowProps) {
+  onSelect, status, active }: TeammateRowProps) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
