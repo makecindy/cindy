@@ -42,7 +42,7 @@ export function imSettingMigratingError(): Error & { code: 'PRECONDITION_FAILED'
   const reason: typeof IM_SETTING_MIGRATING = IM_SETTING_MIGRATING;
   const code = 'PRECONDITION_FAILED' as const;
   return Object.assign(
-    createIpcError(code, 'This IM setting is being moved to the Host and is read-only for now'),
+    createIpcError(code, `${reason}: This IM setting is being moved to the Host and is read-only for now`),
     { code, reason },
   );
 }

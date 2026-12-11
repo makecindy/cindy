@@ -23,6 +23,12 @@ const CURRENT = {
   connectUrl: null, expiresAt: null, reason: null, remediationUrl: null, actions: [],
 };
 
+async function flushRelayFrames(socket) {
+  const received = once(socket, 'pong');
+  socket.ping();
+  await received;
+}
+
 async function hookRelay(t, options = {}) {
   const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy-host-official-telegram-'));
   let upgrades = 0;
@@ -32,12 +38,14 @@ async function hookRelay(t, options = {}) {
     host: '127.0.0.1', port: 0,
     verifyClient(_info, accept) { accept(++upgrades > (options.unauthorizedUpgrades ?? 0), 401); },
   });
+  const listening = once(relay, 'listening');
   const accountFingerprint = 'host-fixture-account';
   const lease = options.admission ? {
     current: !options.admissionLostBeforeStart,
     assertCurrent() { if (!this.current) throw Object.assign(new Error('Writer admission lost'), { code: 'WRITER_ADMISSION_LOST' }); },
   } : undefined;
   const settingsFile = path.join(root, options.explicitSettings ? 'slack-hook.json' : 'official-hook-settings.json');
+  if (options.legacySettings) await writeFile(settingsFile, options.legacySettings);
   if (options.enabled) {
     createSlackHookStore({
       filePath: settingsFile, defaultUrl: () => '',
@@ -45,6 +53,7 @@ async function hookRelay(t, options = {}) {
     }).setProviderEnabled('telegram', true);
   }
   const frames = [];
+  const initialState = Promise.withResolvers();
   const send = (socket, frame) => {
     const payload = serializeHookMessage(frame);
     assert.equal(parseHookMessage(payload).ok, true, 'the fixture produces a valid provider frame');
@@ -70,6 +79,7 @@ async function hookRelay(t, options = {}) {
           HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM,
         ] }));
         send(socket, makeProviderBindState(options.binding ?? CURRENT));
+        initialState.resolve(socket);
       }
       if (frame.type === 'provider.bind.start') {
         if (options.retireOwnerOnBindStart) currentOwner = false;
@@ -88,7 +98,7 @@ async function hookRelay(t, options = {}) {
       if (frame.type === 'provider.bind.cancel') acknowledgeCancel(frame.payload.attemptId);
     });
   });
-  await once(relay, 'listening');
+  await listening;
   const host = createHostOfficialTelegramConnection({
     accountFingerprint,
     ownerRoot: root,
@@ -109,8 +119,10 @@ async function hookRelay(t, options = {}) {
     await rm(root, { force: true, recursive: true });
   });
   host.start();
+  if (options.closeOnStart) host.close();
   await host.preparation?.();
-  return { host, lease, root, frames, cancelled, relay, refreshes: () => refreshes, upgrades: () => upgrades };
+  return { host, lease, root, frames, cancelled, relay, send, initialState: initialState.promise, settingsFile,
+    refreshes: () => refreshes, upgrades: () => upgrades };
 }
 
 test('expired official Telegram link closes the connection and stays disabled after restart', { timeout: 5_000 }, async t => {
@@ -169,6 +181,40 @@ test('a resumed Host whose writer admission was lost does not reconnect official
   // real-wait: an absent loopback connection has no event to await.
   await delay(100);
   assert.equal(upgrades(), 1);
+});
+
+test('closing during preparation keeps legacy settings unchanged and prevents restart', { timeout: 5_000 }, async t => {
+  const legacySettings = '{"enabled":true}\n';
+  const { host, settingsFile, upgrades } = await hookRelay(t, {
+    admission: true, explicitSettings: true, legacySettings, closeOnStart: true,
+  });
+  host.start();
+  await host.preparation();
+  assert.equal(await readFile(settingsFile, 'utf8'), legacySettings);
+  assert.throws(() => host.officialSettings(), /Official IM connection is closed/);
+  assert.equal(host.status().status, 'disabled');
+  assert.equal(upgrades(), 0);
+});
+
+test('an official connection drops late binding updates and refuses writes through a retained store after lease loss', { timeout: 5_000 }, async t => {
+  const binding = {
+    ...CURRENT, state: 'confirmed', bindingId: 'current-binding', principalId: 'fixture-user',
+    scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+  };
+  const { host, lease, settingsFile, initialState, send } = await hookRelay(t, {
+    admission: true, explicitSettings: true, enabled: true, binding,
+  });
+  const socket = await initialState;
+  await flushRelayFrames(socket);
+  const { store, manager } = host.officialSettings();
+  assert.equal(store.get().telegramBindingCache.bindingId, binding.bindingId);
+  const before = await readFile(settingsFile, 'utf8');
+  lease.current = false;
+  send(socket, makeProviderBindUpdate({ ...binding, bindingId: 'late-binding' }));
+  await flushRelayFrames(socket);
+  assert.equal(manager.snapshot().telegram.binding.bindingId, binding.bindingId);
+  assert.throws(() => store.setProviderEnabled('telegram', false), { code: 'WRITER_ADMISSION_LOST' });
+  assert.equal(await readFile(settingsFile, 'utf8'), before);
 });
 
 test('a replacement confirmation seen after the writer admission was lost sends no cancel', { timeout: 5_000 }, async t => {

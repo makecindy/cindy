@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { extractIpcError } from '../../../shared/ipcError';
 
 import {
   IM_COLD_SETTING_READS,
@@ -34,7 +35,12 @@ describe('advanced IM settings pause', () => {
     const h = ipcHarness();
     expect(registerImColdSettingsPause({ ipcMain: h.ipcMain, enabled: true })).toEqual([...IM_COLD_SETTING_WRITES]);
     for (const channel of IM_COLD_SETTING_WRITES) {
-      expect(() => h.handlers.get(channel)!()).toThrow(expect.objectContaining({ code: 'PRECONDITION_FAILED', reason: IM_SETTING_MIGRATING }));
+      const invoke = vi.fn(h.handlers.get(channel)!);
+      expect(invoke).toThrow(expect.objectContaining({ code: 'PRECONDITION_FAILED', reason: IM_SETTING_MIGRATING }));
+      const transported = new Error('Error invoking remote method: Error: ' + invoke.mock.results[0].value.message);
+      expect(extractIpcError(transported)).toEqual({
+        code: 'PRECONDITION_FAILED', message: expect.stringMatching(new RegExp('^' + IM_SETTING_MIGRATING + ':')),
+      });
     }
     for (const channel of IM_COLD_SETTING_READS) expect(h.handlers.get(channel)!()).toBe('local');
   });

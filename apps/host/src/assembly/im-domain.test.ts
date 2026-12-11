@@ -162,6 +162,35 @@ test('an admitted provider toggle reaches the official settings once', async () 
   assert.ok((result as { hook: SlackHookView }).hook);
 });
 
+test('a workspace sync checks its captured lease before writing and preserves the admission error', async () => {
+  const admission = lease();
+  const { ports, calls, registration } = officialPorts(admission);
+  const syncing = gate();
+  const finish = gate();
+  ports.syncProjectWorkspaces = async assertCurrent => {
+    syncing.open();
+    await finish.opened;
+    assertCurrent();
+    calls.push('writeWorkspaces');
+  };
+  registration.open({ ok: true });
+  const pending = createImOfficialBindings(ports)['maker:hook-control:add-project']!([{ directory: '/fixture/project' }], ctx);
+  await syncing.opened;
+  admission.revoke();
+  finish.open();
+  await assert.rejects(async () => pending, { code: 'WRITER_ADMISSION_LOST' });
+  assert.deepEqual(calls, []);
+});
+
+test('the workspace sync reports admission loss even if it returns without writing', async () => {
+  const admission = lease();
+  const { ports, registration } = officialPorts(admission);
+  ports.syncProjectWorkspaces = async () => { admission.revoke(); };
+  registration.open({ ok: true });
+  await assert.rejects(async () => createImOfficialBindings(ports)['maker:hook-control:add-project']!(
+    [{ directory: '/fixture/project' }], ctx), { code: 'WRITER_ADMISSION_LOST' });
+});
+
 test('removing a teammate connection keeps its record and credentials when the writer admission is lost mid-removal', async () => {
   const admission = lease();
   const { ports, calls, archive } = personalPorts(admission);

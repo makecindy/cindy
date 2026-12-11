@@ -201,7 +201,7 @@ export interface HookControlManager {
   bindRevoke(): boolean;
   addBinding(): boolean;
   rebindTeam(teamId: string): boolean;
-  revokeTeam(teamId: string): boolean | Promise<boolean>;
+  revokeTeam(teamId: string, assertCurrent?: () => void): boolean | Promise<boolean>;
   setSlackCommunications(teamId: string, enabled: boolean): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
   revokeAndDisconnect(): void;
@@ -3069,12 +3069,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!serverMultiTeam()) return false;
       return initiateMultiBind(teamId);
     },
-    revokeTeam(teamId) {
+    revokeTeam(teamId, assertCurrent) {
+      assertCurrent?.();
       const idx = multiBindings.findIndex((b) => b.teamId === teamId);
       if (idx < 0) return true;
       if (multiBindings[idx].displaced && serverFeatures.includes('slack-communications')) {
         const target = multiBindings[idx];
         return this.callSlackTool('communications.remove', {}, teamId).then((result) => {
+          assertCurrent?.();
           if (!result.ok && result.error.code !== 'NOT_BOUND') return false;
           multiBindings = multiBindings.filter((b) => b.teamId !== teamId || !b.displaced || b.slackUserId !== target.slackUserId);
           persistBindingsCache();

@@ -43,7 +43,7 @@ export interface ImOfficialPorts {
   captureOwner(): () => void;
   requireCompanion(botId: string): Promise<unknown>;
   registerProject(directory: string): Promise<{ ok: true } | { ok: false; message: string }>;
-  syncProjectWorkspaces(): Promise<void>;
+  syncProjectWorkspaces(assertCurrent: () => void): Promise<void>;
   broadcast(view: SlackHookView): void;
 }
 
@@ -87,7 +87,7 @@ export function createImOfficialBindings(ports: ImOfficialPorts): Record<(typeof
     },
     [HOOK_CONTROL_INVOKE.REVOKE_TEAM]: async ([payload]) => {
       const scope = enter();
-      const result = await revokeOfficialTeam(scope.settings.manager, requireTeamId(payload));
+      const result = await revokeOfficialTeam(scope.settings.manager, requireTeamId(payload), scope.assertSame);
       return settled(scope, result);
     },
     [HOOK_CONTROL_INVOKE.SET_PROVIDER_COMPANION]: async ([payload]) => {
@@ -110,11 +110,20 @@ export function createImOfficialBindings(ports: ImOfficialPorts): Record<(typeof
       const assertOwner = ports.captureOwner();
       const assertCurrent = () => { assertOwner(); scope.assertSame(); };
       return addOfficialProject({
-        register: directory => { assertCurrent(); return ports.registerProject(directory); },
-        syncWorkspaces: () => { assertCurrent(); return ports.syncProjectWorkspaces(); },
+        register: async directory => {
+          assertCurrent();
+          const result = await ports.registerProject(directory);
+          assertCurrent();
+          return result;
+        },
+        syncWorkspaces: async () => {
+          assertCurrent();
+          await ports.syncProjectWorkspaces(assertCurrent);
+          scope.assertSame();
+        },
         isOwnerCurrent: () => {
           try {
-            assertCurrent();
+            assertOwner();
             return true;
           } catch {
             return false;

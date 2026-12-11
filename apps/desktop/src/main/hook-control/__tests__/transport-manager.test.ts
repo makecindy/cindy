@@ -4510,6 +4510,26 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     expect(frames.some((frame) => frame.type === 'bind.start')).toBe(false);
   });
 
+  it('does not remove a displaced Slack binding when admission lapses during the remote revocation', async () => {
+    const { manager, store, frames, receive } = communicationsHarness();
+    receive(makeBindState({ bindings: [], communications: [{ ...row, enabled: true }] }));
+    const before = store.get().bindingsCache;
+    expect(before).toEqual([row]);
+    expect(manager.snapshot().bindings).toEqual([expect.objectContaining({ teamId: 'T1', displaced: true })]);
+    let admitted = true;
+    const revoked = manager.revokeTeam('T1', () => {
+      if (!admitted) throw new Error('Writer admission lost');
+    });
+    const request = frames.at(-1)!;
+    expect(request).toMatchObject({ type: 'tool.request', payload: { tool: 'communications.remove', teamId: 'T1' } });
+    if (request.type !== 'tool.request') throw new Error('unreachable');
+    admitted = false;
+    receive(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }));
+    await expect(revoked).rejects.toThrow('Writer admission lost');
+    expect(store.get().bindingsCache).toEqual(before);
+    expect(manager.snapshot().bindings).toEqual([expect.objectContaining({ teamId: 'T1', displaced: true })]);
+  });
+
   it('同 workspace 的异常跨身份快照不得把 U2 通讯权限授予 U1 Bot 卡片', () => {
     const { manager, receive } = communicationsHarness();
     receive(makeBindState({ bindings: [row], communications: [{ ...row, slackUserId: 'U2', enabled: true }] }));

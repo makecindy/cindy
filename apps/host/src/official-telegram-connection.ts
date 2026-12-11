@@ -64,10 +64,15 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   let runtimeReady = false;
   let preparing: Promise<void> | null = null;
   let startWanted = false;
-  const assertCurrent = () => {
+  let closed = false;
+  const assertAdmitted = () => {
+    if (closed) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is closed');
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
     ports.assertWritable();
     admission?.assertCurrent();
+  };
+  const assertCurrent = () => {
+    assertAdmitted();
     if (!settingsReady) throwIpcError('PRECONDITION_FAILED', 'Official IM settings are not ready');
   };
   const settingsFile = ports.settingsFile ?? path.join(ports.ownerRoot,
@@ -83,11 +88,23 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const notifyObservers = () => {
     for (const notify of observers) notify();
   };
+  const acceptsSharedFrame = () => {
+    if (!sharedSettings) return true;
+    if (!listening) return false;
+    try {
+      assertAdmitted();
+      return true;
+    } catch {
+      notifyObservers();
+      return false;
+    }
+  };
   let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
   let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
   function initializeRuntime() {
     store = createSlackHookStore({
       filePath: settingsFile,
+      ...(sharedSettings && { assertWritable: assertAdmitted }),
       defaultUrl: unavailable,
       getAccountFingerprint: () => ports.accountFingerprint,
       log,
@@ -103,8 +120,19 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       getDiscordUrl: ports.getDiscordUrl ?? unavailable,
       explicitDiscordBinding: true,
       accountInitiallyActive: false,
-      isAvailable: () => listening && ports.isCurrent(),
-      createTransport: options => createHookTransport(options, { resolveOutboundAgent: createHostWebSocketAgent }),
+      isAvailable: () => listening && ports.isCurrent() && acceptsSharedFrame(),
+      createTransport: options => createHookTransport({
+        ...options,
+        onMessage(message, send) {
+          if (acceptsSharedFrame()) options.onMessage(message, send);
+        },
+        onWelcome(payload) {
+          if (acceptsSharedFrame()) options.onWelcome?.(payload);
+        },
+        onIdentityRejected(failure) {
+          if (acceptsSharedFrame()) options.onIdentityRejected?.(failure);
+        },
+      }, { resolveOutboundAgent: createHostWebSocketAgent }),
       onProviderIdentityRejected(provider, failure) {
         if (provider === 'discord') {
           discord?.rejectIdentity(failure);
@@ -180,7 +208,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
 
   function liveBindingKey(): string | null {
     if (!listening || !ports.isCurrent() || !manager.providerBindingIsCurrent(telegram)) return null;
-    try { ports.assertWritable(); } catch { return null; }
+    try { assertAdmitted(); } catch { return null; }
     const binding = snapshot().binding;
     return binding?.state === 'confirmed' && binding.bindingId ? binding.bindingId : null;
   }
@@ -315,8 +343,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   function activate() {
     if (listening || !ports.isCurrent()) return;
     try {
-      ports.assertWritable();
-      admission?.assertCurrent();
+      assertAdmitted();
     } catch { return; }
     listening = true;
     try {
@@ -386,7 +413,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       assertCurrent();
       return discord!.control(action, value);
     },
-    status: () => (runtimeReady ? projectOfficialTelegramStatus(snapshot()) : UNPREPARED_STATUS),
+    status: () => (runtimeReady && !closed ? projectOfficialTelegramStatus(snapshot()) : UNPREPARED_STATUS),
     officialSettings() {
       assertCurrent();
       return { store, manager, assertCurrent };
@@ -421,29 +448,35 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       return isSameBinding() ? bytes : null;
     },
     start() {
+      if (closed) return;
       startWanted = true;
       if (settingsReady) {
         activate();
         return;
       }
-      const lease = admission;
-      if (!lease || preparing) return;
+      if (!admission || preparing) return;
+      const startupAdmission = { assertCurrent: () => {
+        assertAdmitted();
+        if (!startWanted) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is paused');
+      } };
       const prepared = ports.settingsFile
-        ? verifyOfficialSettingsFile(ports.settingsFile, lease).then(safe => (safe ? ports.settingsFile : null))
-        : prepareOfficialSettingsFile(ports.ownerRoot, lease, logger);
+        ? verifyOfficialSettingsFile(ports.settingsFile, startupAdmission).then(safe => (safe ? ports.settingsFile : null))
+        : prepareOfficialSettingsFile(ports.ownerRoot, startupAdmission, logger);
       preparing = prepared.then(file => {
+        if (!startWanted) return;
         if (file !== settingsFile) {
           logger.warn('Official IM settings file was refused');
           return;
         }
-        lease.assertCurrent();
+        startupAdmission.assertCurrent();
         if (!runtimeReady) initializeRuntime();
         settingsReady = true;
-        if (startWanted) activate();
+        activate();
       }).catch(() => log.warn()).finally(() => { preparing = null; });
     },
     preparation: () => preparing ?? Promise.resolve(),
     async pause() {
+      if (closed) return;
       startWanted = false;
       listening = false;
       try { feishu?.stop(); } catch { log.warn(); }
@@ -454,6 +487,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       if (runtimeReady) await manager.deactivateAccount();
     },
     close() {
+      if (closed) return;
+      closed = true;
       startWanted = false;
       listening = false;
       try { feishu?.stop(); } catch { log.warn(); }
