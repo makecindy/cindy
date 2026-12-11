@@ -7600,7 +7600,7 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  it("gives each remote handle an exclusive permission file so retiring rollbacks never touch a successor", async () => {
+  it("uses a deterministic remote permission file path and atomic CAS rollback/delete so retiring handles never touch a successor", async () => {
     const files = new Map<string, string>();
     const removed: string[] = [];
     const remoteEnvs: Array<Record<string, string | undefined>> = [];
@@ -7609,21 +7609,43 @@ describe("Pi provider-aware model routing", () => {
       close: async () => {}, pid: 4321, isClosed: () => false, remoteBinaryPath: "/remote/pi",
       killRemoteSession: async () => {},
     };
-    let afterPermissionWrite: ((file: string, content: string) => void) | undefined;
-    let failPermissionWrite: ((file: string, content: string) => Error | undefined) | undefined;
-    let failPermissionRm: ((file: string) => Error | undefined) | undefined;
+    let afterPermissionWrite: ((file: string, content: string, expectedWriter?: string) => Promise<void> | void) | undefined;
+    let failPermissionWrite: ((file: string, content: string, expectedWriter?: string) => Error | undefined) | undefined;
+    let failPermissionRm: ((file: string, expectedWriter: string) => Error | undefined) | undefined;
+    const readWriter = (file: string): unknown => {
+      const raw = files.get(file);
+      if (raw === undefined) return undefined;
+      try {
+        return (JSON.parse(raw) as { _writer?: unknown })._writer;
+      } catch {
+        return undefined;
+      }
+    };
     const fileOps = {
       mkdirp: async () => {},
       writeFile: async (file: string, content: string) => {
-        const writeError = failPermissionWrite?.(file, content);
-        if (writeError) throw writeError;
         files.set(file, content);
-        afterPermissionWrite?.(file, content);
+      },
+      writeFileAtomic: async (file: string, content: string, opts?: { mode?: number; expectedWriter?: string }) => {
+        const writeError = failPermissionWrite?.(file, content, opts?.expectedWriter);
+        if (writeError) throw writeError;
+        if (opts?.expectedWriter !== undefined && readWriter(file) !== opts.expectedWriter) {
+          return false;
+        }
+        files.set(file, content);
+        await afterPermissionWrite?.(file, content, opts?.expectedWriter);
+        return true;
+      },
+      rmFileIfWriterMatches: async (file: string, expectedWriter: string) => {
+        const rmError = failPermissionRm?.(file, expectedWriter);
+        if (rmError) throw rmError;
+        if (readWriter(file) !== expectedWriter) return false;
+        removed.push(file);
+        files.delete(file);
+        return true;
       },
       stat: async (file: string) => file.includes("/perm-") ? (files.has(file) ? { isFile: true } : null) : { isFile: true },
       rm: async (file: string) => {
-        const rmError = failPermissionRm?.(file);
-        if (rmError) throw rmError;
         removed.push(file);
         files.delete(file);
       },
@@ -7651,43 +7673,67 @@ describe("Pi provider-aware model routing", () => {
     });
     const retiring = await start();
     const retiringFile = remoteEnvs[0]!.CINDY_PI_PERMISSION_FILE!;
-    const original = files.get(retiringFile)!;
     const successorHandle = await start();
     const successorFile = remoteEnvs[1]!.CINDY_PI_PERMISSION_FILE!;
-    expect(successorFile).not.toBe(retiringFile);
+    expect(successorFile).toBe(retiringFile);
+    expect(remoteEnvs[1]).toEqual(remoteEnvs[0]);
     expect(retiringFile).toContain(remoteEnvs[0]!.CINDY_PI_PERMISSION_HASH!);
-    expect(successorFile).toContain(remoteEnvs[1]!.CINDY_PI_PERMISSION_HASH!);
-    await successorHandle.setPermissionMode!("ask");
-    const tightenedSuccessor = files.get(successorFile)!;
-    expect(JSON.parse(tightenedSuccessor).mode).toBe("ask");
     let active = true;
     const retire = { assertCurrent: () => { if (!active) throw Error("writer retired"); } };
-    afterPermissionWrite = (target) => { if (target === retiringFile) active = false; };
+    let tightenedSuccessor = "";
+    afterPermissionWrite = async (target, _content, expectedWriter) => {
+      if (target !== retiringFile || expectedWriter !== undefined) return;
+      afterPermissionWrite = undefined;
+      await successorHandle.setPermissionMode!("ask");
+      tightenedSuccessor = files.get(successorFile)!;
+      active = false;
+    };
     try {
       await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
-      expect(files.get(retiringFile)).toBe(original);
+      expect(JSON.parse(tightenedSuccessor).mode).toBe("ask");
       expect(files.get(successorFile)).toBe(tightenedSuccessor);
       expect(removed).not.toContain(successorFile);
 
       active = true;
       const rollbackWriteError = new Error("remote rollback write failed");
-      const rmError = new Error("remote rm failed (exit 1)");
-      let writesSeen = 0;
-      failPermissionWrite = (target) => {
-        if (target !== retiringFile) return undefined;
-        writesSeen += 1;
-        return writesSeen === 2 ? rollbackWriteError : undefined;
+      afterPermissionWrite = async (target, _content, expectedWriter) => {
+        if (target !== retiringFile || expectedWriter !== undefined) return;
+        afterPermissionWrite = undefined;
+        await successorHandle.setPermissionMode!("ask");
+        tightenedSuccessor = files.get(successorFile)!;
+        active = false;
       };
-      failPermissionRm = (target) => target === retiringFile ? rmError : undefined;
-      const failure = await retiring.setExtraDirs!(["/refs/rejected-2"], null, undefined, retire)
+      failPermissionWrite = (target, _content, expectedWriter) => (
+        target === retiringFile && expectedWriter !== undefined ? rollbackWriteError : undefined
+      );
+      const successorSafeFailure = await retiring.setExtraDirs!(["/refs/rejected-2"], null, undefined, retire)
         .then(() => undefined, (error: unknown) => error);
-      expect(failure).toBeInstanceOf(AggregateError);
-      if (!(failure instanceof AggregateError)) throw new Error("expected AggregateError");
-      expect(failure.message).toBe("Pi permission rollback failed and shutdown did not complete");
-      expect(failure.errors).toEqual([new Error("writer retired"), rollbackWriteError, rmError]);
+      expect(successorSafeFailure).toBeInstanceOf(AggregateError);
+      if (!(successorSafeFailure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(successorSafeFailure.message).toBe("Pi permission rollback failed");
+      expect(successorSafeFailure.errors).toEqual([new Error("writer retired"), rollbackWriteError]);
       expect(files.get(successorFile)).toBe(tightenedSuccessor);
       expect(removed).not.toContain(successorFile);
       await successorHandle.close();
+
+      const solo = await start();
+      let soloActive = true;
+      const soloRetire = { assertCurrent: () => { if (!soloActive) throw Error("writer retired"); } };
+      const rmError = new Error("remote rm failed (exit 1)");
+      afterPermissionWrite = (target, _content, expectedWriter) => {
+        if (target === retiringFile && expectedWriter === undefined) soloActive = false;
+      };
+      failPermissionWrite = (target, _content, expectedWriter) => (
+        target === retiringFile && expectedWriter !== undefined ? rollbackWriteError : undefined
+      );
+      failPermissionRm = (target) => target === retiringFile ? rmError : undefined;
+      const rmFailure = await solo.setExtraDirs!(["/refs/rejected-3"], null, undefined, soloRetire)
+        .then(() => undefined, (error: unknown) => error);
+      expect(rmFailure).toBeInstanceOf(AggregateError);
+      if (!(rmFailure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(rmFailure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(rmFailure.errors).toEqual([new Error("writer retired"), rollbackWriteError, rmError]);
+      await solo.close();
     } finally {
       afterPermissionWrite = undefined;
       failPermissionWrite = undefined;
@@ -8997,13 +9043,7 @@ describe("Pi provider-aware model routing", () => {
       remoteHostId: "remote-host",
     });
     expect(registeredToken).toBe(firstToken);
-    expect(transportOptions?.env.CINDY_PI_PERMISSION_FILE).not.toBe(
-      firstSpawnEnv.CINDY_PI_PERMISSION_FILE,
-    );
-    expect({
-      ...transportOptions?.env,
-      CINDY_PI_PERMISSION_FILE: firstSpawnEnv.CINDY_PI_PERMISSION_FILE,
-    }).toEqual(firstSpawnEnv);
+    expect(transportOptions?.env).toEqual(firstSpawnEnv);
     expect(transportOptions?.env.CINDY_PI_SESSION_TOKEN).toBe(firstToken);
     await reattached.close();
     expect(disposed).toBe(2);
@@ -9241,13 +9281,7 @@ describe("Pi provider-aware model routing", () => {
       model: "local-model",
       remoteHostId: "remote-host",
     });
-    expect(capturedRemoteEnvs[1]?.CINDY_PI_PERMISSION_FILE).not.toBe(
-      firstEnv.CINDY_PI_PERMISSION_FILE,
-    );
-    expect({
-      ...capturedRemoteEnvs[1],
-      CINDY_PI_PERMISSION_FILE: firstEnv.CINDY_PI_PERMISSION_FILE,
-    }).toEqual(firstEnv);
+    expect(capturedRemoteEnvs[1]).toEqual(firstEnv);
     expect(capturedRemoteEnvs[1]?.PI_CODING_AGENT_DIR).toBe(configHome);
     await reattached.close();
     expect(remoteRm).not.toHaveBeenCalledWith(configHome, { recursive: true });

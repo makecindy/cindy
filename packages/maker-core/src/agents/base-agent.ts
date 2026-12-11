@@ -210,6 +210,15 @@ export interface RemoteAgentFileOps {
 export interface PiRemoteFileOps extends RemoteAgentFileOps {
   mkdirp(dir: string): Promise<void>;
   writeFile(file: string, content: string, mode?: number): Promise<void>;
+  writeFileAtomic?(
+    file: string,
+    content: string,
+    opts?: { mode?: number; expectedWriter?: string },
+  ): Promise<boolean>;
+  rmFileIfWriterMatches?(
+    file: string,
+    expectedWriter: string,
+  ): Promise<boolean>;
   rm(fileOrDir: string, opts?: { recursive?: boolean }): Promise<void>;
 }
 

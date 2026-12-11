@@ -3022,10 +3022,9 @@ export class PiAgent extends BaseAgent {
       ...reviewPathSnapshot,
     };
     const permissionSnapshotHash = createHash('sha256').update(JSON.stringify(requestedPermissionSnapshot)).digest('hex').slice(0, 16);
-    const permissionHandleId = remote ? randomBytes(8).toString('hex') : undefined;
     const permissionFile = joinRemotePosixPath(
       runtimeDir,
-      `perm-${sid ?? `anon-${process.pid}-${Date.now()}`}-${runtimeInstanceId}${remote ? `-${permissionSnapshotHash}-${permissionHandleId}` : ''}.json`,
+      `perm-${sid ?? `anon-${process.pid}-${Date.now()}`}-${runtimeInstanceId}${remote ? `-${permissionSnapshotHash}` : ''}.json`,
     );
     const fastModels = nativeProviders.flatMap(provider => provider.models
       .filter(model => model.supportsFastMode === true)
@@ -3065,6 +3064,56 @@ export class PiAgent extends BaseAgent {
     let permissionWriteChain: Promise<void> = Promise.resolve();
     let permissionWriteGen = 0;
     let permissionRollbackFailure: Error | undefined;
+    const permissionWriterId = remote ? randomBytes(8).toString('hex') : undefined;
+    let permissionWriteSequence = 0;
+    const nextPermissionWriter = (): string | undefined => (
+      permissionWriterId ? `${permissionWriterId}:${++permissionWriteSequence}` : undefined
+    );
+    const serializePermissionSnapshot = (snapshot: PermissionSnapshot, writer?: string): string => JSON.stringify(
+      writer ? { ...snapshot, _writer: writer } : snapshot,
+    ) + '\n';
+    const matchesPermissionWriter = async (expectedWriter: string): Promise<boolean> => {
+      if (!(await statFile(permissionFile))?.isFile) return false;
+      const current = fileOps ? await fileOps.readFile(permissionFile) : await fs.readFile(permissionFile, 'utf8');
+      try {
+        const parsed = JSON.parse(current) as { _writer?: unknown };
+        return parsed?._writer === expectedWriter;
+      } catch {
+        return false;
+      }
+    };
+    const writePermissionSnapshot = async (
+      snapshot: PermissionSnapshot,
+      expectedWriter?: string,
+    ): Promise<string | undefined> => {
+      const writer = nextPermissionWriter();
+      const content = serializePermissionSnapshot(snapshot, writer);
+      if (fileOps) {
+        if (fileOps.writeFileAtomic) {
+          await fileOps.writeFileAtomic(permissionFile, content, expectedWriter ? { expectedWriter } : undefined);
+          return writer;
+        }
+        if (expectedWriter && !(await matchesPermissionWriter(expectedWriter))) {
+          return writer;
+        }
+        await fileOps.writeFile(permissionFile, content);
+        return writer;
+      }
+      await writeFile(permissionFile, content);
+      return writer;
+    };
+    const removePermissionFileIfOwned = async (expectedWriter?: string): Promise<void> => {
+      if (fileOps && expectedWriter) {
+        if (fileOps.rmFileIfWriterMatches) {
+          await fileOps.rmFileIfWriterMatches(permissionFile, expectedWriter);
+          return;
+        }
+        if (!(await matchesPermissionWriter(expectedWriter))) return;
+        await rmPath(permissionFile, undefined, true);
+        return;
+      }
+      await rmPath(permissionFile, undefined, true);
+    };
     const stopOwnedSubagentRuns = async (): Promise<unknown[]> => {
       const ownedActiveRuns = (await listPiSubagentRuns(subagentRunRoot))
         .filter((run) => !isPiSubagentTerminal(run.state) && run.runtimeOwnerId === subagentRuntimeOwnerId);
@@ -3146,7 +3195,7 @@ export class PiAgent extends BaseAgent {
           assertCurrent?.();
           if (gen !== permissionWriteGen) return;
           const previous = persistedPermissionSnapshot;
-          await writeFile(permissionFile, JSON.stringify(snapshot) + '\n');
+          const writtenWriter = await writePermissionSnapshot(snapshot);
           try {
             assertCurrent?.();
             if (localSubagentSupported) {
@@ -3155,14 +3204,14 @@ export class PiAgent extends BaseAgent {
             }
           } catch (error) {
             try {
-              await writeFile(permissionFile, JSON.stringify(previous) + '\n');
+              await writePermissionSnapshot(previous, writtenWriter);
               if (localSubagentSupported) {
                 await syncPiSubagentPermissions(subagentRunRoot, previous, subagentRuntimeOwnerId);
               }
             } catch (rollbackError) {
               permissionMode = 'ask';
               const cleanup = await Promise.allSettled([
-                rmPath(permissionFile, undefined, true),
+                removePermissionFileIfOwned(writtenWriter),
                 proc?.close(),
                 localSubagentSupported ? stopPiSubagentRunsForAccountBoundary(subagentRunRoot, {
                   runtimeOwnerId: subagentRuntimeOwnerId,
