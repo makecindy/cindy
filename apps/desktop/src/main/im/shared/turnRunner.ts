@@ -3778,11 +3778,11 @@ export function createTurnRunner(
     handle.replace(composeStreamingView(turn));
   }
 
-  function composeOutboundBody(source: string, final: boolean): string {
+  function composeOutboundBody(source: string, final: boolean, hideLocalImages = !final && output.kind === 'rich-card'): string {
     return projectOutboundImText(source, {
       final,
       capabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
-      hideLocalImages: !final && output.kind === 'rich-card',
+      hideLocalImages,
       ...(final ? { incompleteText: t('richAnswer.incomplete') } : {}),
     });
   }
@@ -5599,15 +5599,18 @@ export function createTurnRunner(
     maybeDispatchNextQueued(state, userId);
   }
 
-  async function materializeTurnLocalImages(state: SessionState, turn: TurnState): Promise<void> {
+  async function materializeTurnLocalImages(
+    state: SessionState,
+    turn: TurnState,
+    isCurrent: () => boolean = () => true,
+  ): Promise<void> {
     if (turn.allowedFileRoots.length === 0) return;
     const projectedBody = composeOutboundBody(turn.presenter.wholeText(), true);
     if (!projectedBody.includes('![')) return;
     try {
       if (output.kind === 'rich-card') {
-        turn.presenter.replaceBody(
-          await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id }),
-        );
+        const materialized = await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id });
+        if (isCurrent()) turn.presenter.replaceBody(materialized);
         return;
       }
       const materialized = await materializeLocalMarkdownImages({
@@ -5857,7 +5860,7 @@ export function createTurnRunner(
     if (output.kind !== 'rich-card') return;
     const state = sessionStates.get(localSessionId);
     const turn = state?.queue[0];
-    if (!turn) return;
+    if (!state || !turn) return;
     if (!turn.streamingHandle && turn.streamingHandlePromise) {
       try {
         await turn.streamingHandlePromise;
@@ -5867,10 +5870,12 @@ export function createTurnRunner(
     if (turn.done) return;
     const handle = turn.streamingHandle;
     if (!handle) return;
+    await materializeTurnLocalImages(state, turn, () => !turn.done && turn.streamingHandle === handle);
+    if (turn.done || turn.streamingHandle !== handle) return;
     const rawBody = turn.outputCardPrefix
       ? turn.outputCardPrefix + turn.presenter.wholeText()
       : turn.presenter.wholeText();
-    const outboundBody = composeOutboundBody(rawBody, true);
+    const outboundBody = composeOutboundBody(rawBody, true, true);
     const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
       image: (ref) => {
         const original = outboundBody.slice(ref.start, ref.end);

@@ -157,7 +157,8 @@ vi.mock('../../../imageCacheStore.desktop', () => ({
   resolveSafe: mocks.resolveXdtImageUrl,
 }));
 
-vi.mock('../localMarkdownImages', () => ({
+vi.mock('../localMarkdownImages', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../localMarkdownImages')>(),
   materializeLocalMarkdownImages: mocks.materializeLocalMarkdownImages,
 }));
 
@@ -8804,6 +8805,82 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       addExtraImageAbsPath: vi.fn(),
       close: vi.fn(),
     });
+
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap'] as const)(
+      'protects local image paths before an in-chat permission (%s)', async (mode) => {
+        const h = setupSession(async () => ({ accepted: true }));
+        if (mode === 'remote') {
+          mocks.findActiveSession.mockResolvedValue({
+            ...await mocks.findActiveSession(), remoteHostId: 'remote-test-host',
+          });
+        }
+        const source = 'Preview: ![preview](/Users/alice/private/preview.png)';
+        const managed = 'Preview: ![preview](xdt-image://preview.png)';
+        const conversion = deferred<string>();
+        const materialize = vi.fn(async () => {
+          if (mode === 'failed') throw new Error('conversion unavailable');
+          if (mode === 'overlap') return conversion.promise;
+          return mode === 'allowed' ? managed : source;
+        });
+        const previousPorts = readImRuntimePorts();
+        const restore = bindImRuntimeFixture({ ...previousPorts, materializeTaskImageText: materialize });
+        const stream = makeStreamHandle('private-image-stream');
+        const dmIm = {
+          ...mocks.feishuIm,
+          startStreamingText: vi.fn(async () => stream),
+          sendInteractiveCard: vi.fn(async () => ({ messageId: 'private-image-card' })),
+        };
+        mocks.buildPermissionCard.mockReturnValue({
+          title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }],
+        });
+        const localRunner = createTurnRunner({
+          ...fakeAdapter, channel: 'telegram', im: dmIm as unknown as ChannelIM,
+          output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+        }, fakeRepo, fakeCards);
+        try {
+          await localRunner.runAgentTurn({
+            botContextId: 'tg-bot', userId: '111', userMessageId: '111:12', text: 'preview', attachments: [],
+          });
+          h.emit({ type: 'text', data: { text: source, isFinal: true } });
+          await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
+          const permission = h.dispatchInteraction({
+            kind: 'permission', requestId: 'private-image-permission', toolName: 'Read', input: { path: 'report.txt' },
+          });
+          let overlapping: Promise<InteractionDecision> | undefined;
+          if (mode === 'overlap') {
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+            overlapping = h.dispatchInteraction({
+              kind: 'permission', requestId: 'overlapping-image-permission', toolName: 'Read', input: { path: 'other.txt' },
+            });
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledTimes(2));
+            conversion.resolve(managed);
+          }
+          await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(mode === 'overlap' ? 2 : 1));
+          const body = stream.finalize.mock.calls[0]?.[0];
+          expect(body).not.toContain('/Users/alice/private');
+          expect(body).toContain('Preview:');
+          if (mode === 'allowed' || mode === 'overlap') expect(body).toBe(managed);
+          if (mode === 'remote') expect(materialize).not.toHaveBeenCalled();
+          else if (mode === 'overlap') expect(materialize).toHaveBeenCalledTimes(2);
+          else expect(materialize).toHaveBeenCalledExactlyOnceWith('feishu-session', source);
+          expect(stream.finalize).toHaveBeenCalledBefore(dmIm.sendInteractiveCard);
+          if (mode === 'overlap') {
+            expect(stream.finalize).toHaveBeenCalledOnce();
+            h.emit({ type: 'text', data: { text: 'After approval', isFinal: false } });
+          }
+          h.emit({ type: 'done', data: {} });
+          await permission;
+          await overlapping;
+          if (mode === 'overlap') {
+            await waitForAssertion(() => expect(stream.finalize).toHaveBeenLastCalledWith('After approval'));
+          }
+        } finally {
+          await localRunner.disposeAllSessions();
+          restore();
+          bindImRuntimeFixture(previousPorts);
+        }
+      },
+    );
 
     it('keeps a single group stream across consecutive and overlapping owner-DM permissions without splitting', async () => {
       const h = setupSession(async () => ({ accepted: true }));
